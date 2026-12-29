@@ -303,8 +303,9 @@ capacity projection is never exceeded.
       and stamped as the absolute `hitl_claims.terminalize_at`, so a later
       config change never moves a live gate's deadline; the
       dispatcher-reconcile terminalizer cancels the run at that deadline with
-      cancel reason `hitl_timeout` (`core/pipeline_engine/classify.py`) instead
-      of a generic cancel. The org control is deliberately NOT plan-gated: the
+      raw cancel reason `hitl_review_expired` (classified into the
+      `hitl_timeout` bucket by `core/pipeline_engine/classify.py`) instead of a
+      generic cancel. The org control is deliberately NOT plan-gated: the
       `org-hitl-review-window` card on `/admin/org` renders outside the
       team_rbac FeatureGate and the route stays community-tier with an explicit
       `admin` role (`test_admin_hitl_review_window`,
@@ -402,7 +403,8 @@ capacity projection is never exceeded.
       and the in-loop node restarts in a fresh sandbox); rejecting fails
       closed as `check_failed` / `check.blocked`; an undecided gate expires
       through the standard review-window deadline and the run is cancelled at
-      it (`hitl_timeout`). A snapshot-pinned policy-gate `escalate` stays
+      it with raw cancel reason `hitl_review_expired` (classified into the
+      `hitl_timeout` bucket). A snapshot-pinned policy-gate `escalate` stays
       governing: the pin resolver accepts `escalate` in the policy-gate action
       vocabulary (`warn` / `escalate` / `block`) instead of degrading it to the
       ungoverned warn fallback. The escalation review id is not topology-derived
@@ -451,7 +453,8 @@ capacity projection is never exceeded.
 - 2026-09-29: **product-map review pass** – reconciled this tracker with the
   manifest `feat-hitl` behaviors: the configurable review window (FAR-1257 /
   FAR-1269: three-level resolution stamped once as `hitl_claims.terminalize_at`,
-  `hitl_timeout` cancel reason, org control on every tier) and the
+  `hitl_review_expired` cancel reason classified as `hitl_timeout`, org
+  control on every tier) and the
   approaching-deadline warning cron (FAR-1270) both shipped without behavior
   lines here. Added them, cited `deadline_warning.py`, the org window route in
   `admin.py`, and the review-window/deadline unit and integration suites, and

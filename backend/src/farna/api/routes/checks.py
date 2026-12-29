@@ -665,8 +665,10 @@ async def create_policy_gate(
     path. With ``evaluation_mode`` omitted, a fresh create defaults to
     ``automatic``.
 
-    The gate inherits the check's edit permission — no separate permission
-    check is performed (criterion 14).
+    Requires ``gate.create``; creating a ``block`` or ``escalate`` gate
+    additionally requires ``gate.enforcement.raise`` (both enforced inside the
+    handler, above the route's check-definition update floor). Creating a
+    ``warn`` gate needs only ``gate.create``.
 
     ``validate_binding`` is called to verify the gate-to-check binding is
     valid (cross-tenancy, guardrail-typed, suite-scoped, node_id mismatch).
@@ -680,6 +682,8 @@ async def create_policy_gate(
     (SQLSTATE 57014) → 503.
     """
     _require_gate_action_permission(principal, permission=_PERMISSION_GATE_CREATE)
+    if req.action in {"block", "escalate"}:
+        _require_gate_action_permission(principal, permission=_PERMISSION_GATE_RAISE)
 
     try:
         async with session.begin():
@@ -947,8 +951,10 @@ async def update_policy_gate(
 ) -> PolicyGateResponse:
     """Update a PolicyGate's action (operator or admin).
 
-    The gate inherits the check's edit permission — no separate permission
-    check is performed (criterion 14).
+    Requires ``gate.edit``; a transition that raises enforcement order
+    (``warn < escalate < block``) additionally requires
+    ``gate.enforcement.raise``, while a weakening transition requires the
+    admin-only ``gate.enforcement.weaken`` plus a non-blank reason.
 
     Version increments on each edit (1→2→3).  ``pre_version_raw`` captures
     ALL currently-mutable fields as ``{"action": <value>,

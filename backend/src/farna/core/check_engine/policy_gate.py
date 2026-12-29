@@ -47,8 +47,9 @@ if TYPE_CHECKING:
 
 
 #: Policy-gate action vocabulary in enforcement order (warn < escalate < block).
-#: Must match the ``ck_policy_gates_action`` CHECK constraint (widened to
-#: include ``escalate`` by FAR-1694 S1/migration 0305).
+#: Must match the ``ck_policy_gates_action`` CHECK constraint, which admits
+#: ``warn``, ``escalate`` and ``block`` (widened for FAR-1694 S1; the baseline
+#: schema carries the widened constraint).
 POLICY_GATE_ACTION_VALUES: tuple[str, ...] = ("warn", "escalate", "block")
 _POLICY_GATE_ACTION_SEVERITY = {"warn": 0, "escalate": 1, "block": 2}
 
@@ -206,10 +207,11 @@ def resolve_policy_gate(snapshot: CheckPolicySnapshot) -> Outcome:
 #: The gate-action vocabulary a human-mode gate may carry on the OUTCOME.
 #: Chunk 12's ``Outcome`` contract is the terminal ``continue|warn|block``
 #: set (chunk 12 §3.2 / RQ1: ``escalate`` is a routing transition, never a
-#: terminal resolution). The LIVE ``policy_gates.action`` CHECK was widened
-#: to ``escalate`` by FAR-1694 (migration 0305), so a live row CAN carry an
-#: action outside this set — :func:`resolve_human_evaluation` fails closed
-#: on it (see :func:`_safe_gate_action`) instead of propagating it.
+#: terminal resolution). The LIVE ``policy_gates.action`` CHECK admits
+#: ``escalate`` (widened by FAR-1694 S1; the baseline schema carries the
+#: widened constraint), so a live row CAN carry an action outside this set —
+#: :func:`resolve_human_evaluation` fails closed on it (see
+#: :func:`_safe_gate_action`) instead of propagating it.
 HumanGateAction = Literal["warn", "block"]
 
 
@@ -217,7 +219,7 @@ def _safe_gate_action(action: str) -> HumanGateAction:
     """Fail-closed normalisation of a live gate action for the human path.
 
     Only ``warn``/``block`` may reach the ``Outcome``. Anything else — in
-    particular ``escalate`` (legal on the live row since 0305, illegal on a
+    particular ``escalate`` (admitted by the live row's CHECK, illegal on a
     human-path Outcome per chunk 12 RQ1/§3.2) or corrupt data — maps to
     ``block``: the module's fail-closed action (``block`` fails CLOSED on
     undefined — the run halts; see the module docstring). The alternative,

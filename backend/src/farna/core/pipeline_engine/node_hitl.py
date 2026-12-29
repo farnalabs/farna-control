@@ -758,9 +758,9 @@ async def _ground_one_human_gate_evidence(
         return
     if dto.failure_behaviour not in gate_actions_in_set:
         # Loud, but deliberately NOT a skip: the live row's CHECK admits
-        # ``escalate`` - FAR-1694/0305 - while the Outcome contract does not,
-        # so the resolver fail-closes the out-of-set action to ``block`` (M3)
-        # and the decision is still grounded (criterion 9).
+        # ``escalate`` - FAR-1694 - while the Outcome contract does not, so the
+        # resolver fail-closes the out-of-set action to ``block`` (M3) and the
+        # decision is still grounded (criterion 9).
         _log.warning(
             "hitl_review.human_gate_action_out_of_set",
             extra={

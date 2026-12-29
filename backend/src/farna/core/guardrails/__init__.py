@@ -553,20 +553,22 @@ def _resolve_detection(check_def: CheckDefinition) -> tuple[str, dict[str, Any]]
 
 
 def _validate_guarding_regex_pattern(check_def: CheckDefinition, pattern: Any) -> None:
-    """Fail closed when a BLOCK/REDACT guardrail's regex pattern cannot compile.
+    """Fail closed when a BLOCK/REDACT/ESCALATE guardrail's regex pattern cannot compile.
 
     FAR-1700. The check engine's ``_regex_search_result`` swallows ``re.error``
     and returns a FAILED result. Under regex violation semantics (``passed``
     means "pattern matched" — see :func:`_interpret_violation`) a failed
-    result reads as *no match*, so a block/redact guardrail whose pattern does
-    not compile would silently behave like a detector that found nothing and
-    let the payload through. A broken detection mechanism must never be
-    indistinguishable from one that detected nothing.
+    result reads as *no match*, so a block/redact/escalate guardrail whose
+    pattern does not compile would silently behave like a detector that found
+    nothing and let the payload through. A broken detection mechanism must
+    never be indistinguishable from one that detected nothing.
 
     The compile failure is therefore raised here as a
     :class:`GuardrailConfigError`, which the detection loop already treats as
     a detection MECHANISM ERROR — the FAR-209 path: fail CLOSED (recorded as
-    a block) for block/redact, log-and-continue for observe/warn.
+    a block) for block/redact/escalate, log-and-continue for observe/warn.
+    A direct ``escalate`` action has no suspension primitive at a synchronous
+    seam, so it fails closed exactly like ``block`` (FAR-1694 S5).
 
     Non-blocking (observe/warn) guardrails are deliberately NOT checked: they
     are advisory, and their existing behaviour — a recorded failed result,
@@ -576,7 +578,7 @@ def _validate_guarding_regex_pattern(check_def: CheckDefinition, pattern: Any) -
     repetition number that is too large (e.g. ``a{999999999999}``) — also a
     pattern that cannot compile.
     """
-    if _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT):
+    if _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE):
         return
     if not isinstance(pattern, str):
         raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection pattern must be a string (got {type(pattern).__name__})")
@@ -598,12 +600,13 @@ def _validate_guardrail_definition(check_def: CheckDefinition) -> GuardrailConfi
         if not isinstance(effective_config.get("schema"), dict):
             raise GuardrailConfigError(f"Guardrail {check_def.name!r} json_schema detection requires a 'schema' dict (got config {check_def.config!r})")
     elif not effective_config.get("pattern") or not effective_config.get("field"):
-        # Fail-closed at validation: a block/redact guardrail whose detector
-        # cannot run (missing pattern/field) must not silently pass through.
+        # Fail-closed at validation: a block/redact/escalate guardrail whose
+        # detector cannot run (missing pattern/field) must not silently pass
+        # through.
         raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection requires non-empty 'pattern' and 'field' (got config {check_def.config!r})")
     else:
         # FAR-1700: a present-but-uncompilable pattern is the same
-        # "detector cannot run" failure — fail closed for block/redact.
+        # "detector cannot run" failure — fail closed for block/redact/escalate.
         _validate_guarding_regex_pattern(check_def, effective_config.get("pattern"))
     return GuardrailConfig.from_check_config(check_def.config)
 
@@ -912,7 +915,7 @@ def _apply_redaction_phase(
         except (GuardrailConfigError, GuardrailMisroutedError, ValidationError):
             # A malformed guardrail already failed at the evaluation stage
             # (mechanism error handled by the caller: fail-closed for
-            # block/redact, log-and-continue for observe/warn). Re-validating
+            # block/redact/escalate, log-and-continue for observe/warn). Re-validating
             # here must NOT re-raise and kill the whole pass — skip the
             # redaction phase for it so the caller's decided outcome stands.
             # ValidationError covers the shape-level failures (a bad
@@ -1346,9 +1349,9 @@ async def _run_detection_loop(
     """Run every guardrail detection under its budget.
 
     A mechanism error (timeout / malformed config / misrouting) fails CLOSED
-    for block/redact guardrails (recorded as a block); observe/warn — and any
-    guardrail in detection-only replay mode — records an errored result so it
-    stays observable (never silently dropped).
+    for block/redact/escalate guardrails (recorded as a block); observe/warn —
+    and any guardrail in detection-only replay mode — records an errored
+    result so it stays observable (never silently dropped).
     """
     results: list[CheckResult] = []
     evaluated_defs: list[CheckDefinition] = []
@@ -1370,7 +1373,7 @@ async def _run_detection_loop(
             raise
         except Exception as exc:
             # Mechanism error (timeout, malformed config, misrouting). Fail
-            # closed for block/redact; log-and-continue for observe/warn.
+            # closed for block/redact/escalate; log-and-continue for observe/warn.
             # In detection_only mode the mechanism error is ALWAYS recorded as
             # an errored result — never dropped — so the replay keeps the
             # evidence of what happened (guardrail_summary errored bucket).
@@ -1409,23 +1412,23 @@ async def run_interception_pass_async(
     * **Per-guardrail hard timeout** — each detection runs in a worker thread
       under ``asyncio.wait_for`` (default
       :data:`DEFAULT_GUARDRAIL_TIMEOUT_SECONDS`, configurable per-row). A
-      timeout is a mechanism error: fail CLOSED for block/redact guardrails
-      (recorded as a block), log-and-continue for observe/warn (recorded as a
+      timeout is a mechanism error: fail CLOSED for block/redact/escalate
+      guardrails (recorded as a block), log-and-continue for observe/warn (recorded as a
       failed result so it stays observable).
     * **Bounded payload** — a payload over ``max_payload_bytes`` (ReDoS
-      amplification guard) fails closed for block/redact and log-and-continues
-      for observe/warn. NEVER a raw payload in any log line.
+      amplification guard) fails closed for block/redact/escalate and
+      log-and-continues for observe/warn. NEVER a raw payload in any log line.
     * **Skipped guardrails** — *skipped* entries (e.g. a soft-deleted pinned
       guardrail, item 10) are carried on the outcome; the seam audits + alerts.
     * **Detection-only replays** (``detection_only=True``, item 10) never act,
       but a mechanism error is ALWAYS recorded as an errored result — even for
-      block/redact guardrails. The replay must preserve the evidence of what
+      block/redact/escalate guardrails. The replay must preserve the evidence of what
       happened (including errors) for the guardrail_summary errored bucket;
       it is never silently dropped.
 
     A detection that raises (malformed config, misrouting) is handled the same
-    way as a timeout: fail-closed for block/redact, log-and-continue for
-    observe/warn — except in detection-only mode, where a guarding guardrail's
+    way as a timeout: fail-closed for block/redact/escalate, log-and-continue
+    for observe/warn — except in detection-only mode, where a guarding guardrail's
     mechanism error is recorded (not dropped) so the replay keeps the evidence.
 
     *seam* names the caller's interception point and is carried verbatim in a
@@ -1517,12 +1520,13 @@ def non_conformant_blocking_guardrails(
     definitions: Sequence[CheckDefinition],
     registered: dict[str, bool | None],
 ) -> list[tuple[CheckDefinition, ConformanceDerivation]]:
-    """Block-action guardrails whose conformance claim is NOT satisfied.
+    """Block/escalate-action guardrails whose conformance claim is NOT satisfied.
 
     *registered* maps a capability to True (confirmed present) / False
-    (confirmed absent) / None (unreadable). Fail-closed: a block-action
-    guardrail with ``required_capabilities`` whose derivation is ``absent`` OR
-    ``unknown`` is non-conformant. observe/warn guardrails never participate.
+    (confirmed absent) / None (unreadable). Fail-closed: a block-action or
+    escalate-action guardrail with ``required_capabilities`` whose derivation
+    is ``absent`` OR ``unknown`` is non-conformant. observe/warn guardrails
+    never participate.
 
     FAR-1615: *registered* comes from NON-CONNECTOR surfaces (profile
     ``capabilities_json``), so its keys are reduced to the BARE vocabulary
@@ -1534,7 +1538,7 @@ def non_conformant_blocking_guardrails(
     canonical_registered = _bare_registered_capability_map(registered)
     out: list[tuple[CheckDefinition, ConformanceDerivation]] = []
     for check_def in definitions:
-        if check_def.is_muted or _resolve_action(check_def) != GuardrailAction.BLOCK:
+        if check_def.is_muted or _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
             continue
         required = check_def.config.get("required_capabilities") or []
         if not required:
