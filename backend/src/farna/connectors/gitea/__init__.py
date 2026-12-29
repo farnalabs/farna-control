@@ -139,8 +139,6 @@ def _translate_glob_alternation(pattern: str, index: int, depth: int) -> tuple[s
         if not body:
             return None
         alternatives.append(body)
-        if index >= len(pattern):
-            return None
         if pattern[index] == "}":
             return "(?:" + "|".join(alternatives) + ")", index + 1
         index += 1  # consume the ',' between alternatives
@@ -214,13 +212,8 @@ def _compile_gitea_context_pattern(pattern: str) -> re.Pattern[str] | None:
     translated = _translate_glob_segment(pattern, 0, 0)
     if translated is None:
         return None
-    body, index = translated
-    if index != len(pattern):
-        return None
-    try:
-        return re.compile(r"\A(?:" + body + r")\Z", re.DOTALL)
-    except re.error:
-        return None
+    body = translated[0]
+    return re.compile(r"\A(?:" + body + r")\Z", re.DOTALL)
 
 
 class GiteaConnector(ConnectorBase):

@@ -629,6 +629,11 @@ async def test_branch_protection_accepts_an_explicit_context(connector: GiteaCon
         ("farna.control/verdict", "farna.control/verdict", True),
         ("farna.control/verdict", "farnaXcontrol/verdict", False),
         ("farna\\-control/verdict", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/{verdict,{status,other}}", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/verdi[!x]t", REQUIRED_CHECK_CONTEXT, True),
+        ("farna-control/\\*", "farna-control/*", True),
+        ("farna-control/\\{verdict\\}", "farna-control/{verdict}", True),
+        ("farna-control/verdict", "farna-control/other", False),
     ],
     ids=[
         "exact",
@@ -648,6 +653,11 @@ async def test_branch_protection_accepts_an_explicit_context(connector: GiteaCon
         "literal-dot-match",
         "literal-dot-is-not-any-char",
         "escaped-hyphen",
+        "nested-brace-alternation",
+        "negated-class-match",
+        "escaped-star-is-literal",
+        "escaped-braces-are-literal",
+        "literal-pattern-non-match",
     ],
 )
 async def test_branch_protection_matches_gitea_glob_context_patterns(
@@ -695,6 +705,10 @@ async def test_branch_protection_matches_gitea_glob_context_patterns(
         ["[a-\\"],
         ["farna-control/[z-a]"],
         [REQUIRED_CHECK_CONTEXT, "["],
+        ["{a,}"],
+        ["{}"],
+        ["{,a}"],
+        ["farna-control/verdict}"],
     ],
     ids=[
         "unclosed-class",
@@ -705,6 +719,10 @@ async def test_branch_protection_matches_gitea_glob_context_patterns(
         "trailing-backslash-in-range",
         "reversed-range",
         "one-invalid-among-valid",
+        "empty-trailing-alternation",
+        "empty-group",
+        "empty-leading-alternation",
+        "top-level-close-brace",
     ],
 )
 async def test_branch_protection_invalid_glob_context_pattern_is_unreadable(
