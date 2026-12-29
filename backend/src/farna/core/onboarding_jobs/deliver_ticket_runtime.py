@@ -317,6 +317,43 @@ def _usable_backend(backend: Any, pipeline_owner_team_id: uuid.UUID | None) -> b
     )
 
 
+def _declared_agent_id(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
+    for node in graph_json.get("nodes", []) or []:
+        if not isinstance(node, Mapping):
+            continue
+        raw_agent = node.get("agent_id")
+        if not isinstance(raw_agent, str):
+            continue
+        try:
+            return uuid.UUID(raw_agent)
+        except ValueError:
+            continue
+    return None
+
+
+async def _declared_backend_id(
+    session: Any,
+    *,
+    org_id: uuid.UUID,
+    agent_id: uuid.UUID,
+    pipeline_owner_team_id: uuid.UUID | None,
+) -> uuid.UUID | None:
+    agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
+    if agent is None or agent.model_backend_id is None:
+        return None
+    declared = (
+        await session.execute(
+            select(ModelBackend).where(
+                ModelBackend.organisation_id == org_id,
+                ModelBackend.id == agent.model_backend_id,
+            )
+        )
+    ).scalar_one_or_none()
+    if declared is not None and _usable_backend(declared, pipeline_owner_team_id):
+        return declared.id
+    return None
+
+
 async def _resolve_backend_id(
     *,
     org_id: uuid.UUID,
@@ -324,32 +361,17 @@ async def _resolve_backend_id(
     graph_json: Mapping[str, Any],
     pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    agent_id: uuid.UUID | None = None
-    for node in graph_json.get("nodes", []) or []:
-        if not isinstance(node, Mapping):
-            continue
-        raw_agent = node.get("agent_id")
-        if isinstance(raw_agent, str):
-            try:
-                agent_id = uuid.UUID(raw_agent)
-            except ValueError:
-                agent_id = None
-            if agent_id is not None:
-                break
+    agent_id = _declared_agent_id(graph_json)
     async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         if agent_id is not None:
-            agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
-            if agent is not None and agent.model_backend_id is not None:
-                declared = (
-                    await session.execute(
-                        select(ModelBackend).where(
-                            ModelBackend.organisation_id == org_id,
-                            ModelBackend.id == agent.model_backend_id,
-                        )
-                    )
-                ).scalar_one_or_none()
-                if declared is not None and _usable_backend(declared, pipeline_owner_team_id):
-                    return declared.id
+            declared_id = await _declared_backend_id(
+                session,
+                org_id=org_id,
+                agent_id=agent_id,
+                pipeline_owner_team_id=pipeline_owner_team_id,
+            )
+            if declared_id is not None:
+                return declared_id
         rows = (
             (
                 await session.execute(
@@ -572,6 +594,17 @@ def _unified_diff(path: str, before: str, after: str) -> str:
     )
 
 
+def _read_context_file(path: Path, relative: str) -> str | None:
+    if path.is_symlink() or _sensitive_context_file(relative):
+        return None
+    if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
+        return None
+    raw = path.read_bytes()
+    if b"\x00" in raw:
+        return None
+    return raw.decode("utf-8", errors="replace")
+
+
 def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     files: list[tuple[str, str]] = []
     total = 0
@@ -582,14 +615,9 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
                 return files
             path = Path(current_dir) / filename
             relative = path.relative_to(root).as_posix()
-            if path.is_symlink() or _sensitive_context_file(relative):
+            text = _read_context_file(path, relative)
+            if text is None:
                 continue
-            if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
-                continue
-            raw = path.read_bytes()
-            if b"\x00" in raw:
-                continue
-            text = raw.decode("utf-8", errors="replace")
             if total + len(text) > _MAX_CONTEXT_TOTAL_BYTES and files:
                 return files
             total += len(text)

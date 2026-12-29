@@ -1434,6 +1434,50 @@ async def _persist_collection_row(
         await set_rls_org(session, org_id)
 
 
+def _append_workflow_pin_entities(
+    content: dict[str, Any],
+    *,
+    agents: list[dict[str, Any]],
+    graph_nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    schemas: list[dict[str, Any]],
+    redacted_credentials: list[dict[str, Any]],
+) -> None:
+    workflow_content = content.get("bundle") or content
+    pipeline_info = workflow_content.get("pipeline", {})
+    graph_nodes.extend(pipeline_info.get("graph_nodes_json", []))
+    edges.extend(workflow_content.get("edges", []))
+    agents.extend(workflow_content.get("agents", []))
+    schemas.extend(workflow_content.get("schemas", []))
+    # FAR-1181: the embedded workflow bundle may carry the export's
+    # credential-redaction record (a v1 export STRIPS node credentials
+    # and records what it removed). The record is the only thing that
+    # lets ``materialize_import`` warn the operator which keys to
+    # re-provision — dropping it here would install the stripped nodes
+    # silently. Merge every embedded pin's record so a multi-workflow
+    # collection warns about all of them.
+    embedded_redactions = workflow_content.get("redacted_credentials")
+    if isinstance(embedded_redactions, list):
+        redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+
+
+def _apply_pipeline_template_pin(
+    pin: LibraryPrimitive,
+    content: dict[str, Any],
+    *,
+    pipeline_config: dict[str, Any],
+    agents: list[dict[str, Any]],
+    graph_nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    schema_ids_by_slug: dict[str, str],
+    connector_requirements: list[dict[str, Any]],
+) -> None:
+    pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
+    raw_requirements = content.get("connector_requirements")
+    if isinstance(raw_requirements, list):
+        connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
+
+
 def _build_bundle_from_pins(
     resolved_pins: list[LibraryPrimitive],
 ) -> dict[str, Any]:
@@ -1473,27 +1517,25 @@ def _build_bundle_from_pins(
         if ptype == "schema":
             schemas.append(_schema_bundle_entry(pin))
         elif ptype == "workflow":
-            workflow_content = content.get("bundle") or content
-            pipeline_info = workflow_content.get("pipeline", {})
-            graph_nodes.extend(pipeline_info.get("graph_nodes_json", []))
-            edges.extend(workflow_content.get("edges", []))
-            agents.extend(workflow_content.get("agents", []))
-            schemas.extend(workflow_content.get("schemas", []))
-            # FAR-1181: the embedded workflow bundle may carry the export's
-            # credential-redaction record (a v1 export STRIPS node credentials
-            # and records what it removed). The record is the only thing that
-            # lets ``materialize_import`` warn the operator which keys to
-            # re-provision — dropping it here would install the stripped nodes
-            # silently. Merge every embedded pin's record so a multi-workflow
-            # collection warns about all of them.
-            embedded_redactions = workflow_content.get("redacted_credentials")
-            if isinstance(embedded_redactions, list):
-                redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+            _append_workflow_pin_entities(
+                content,
+                agents=agents,
+                graph_nodes=graph_nodes,
+                edges=edges,
+                schemas=schemas,
+                redacted_credentials=redacted_credentials,
+            )
         elif ptype == "pipeline_template":
-            pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
-            raw_requirements = content.get("connector_requirements")
-            if isinstance(raw_requirements, list):
-                connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
+            _apply_pipeline_template_pin(
+                pin,
+                content,
+                pipeline_config=pipeline_config,
+                agents=agents,
+                graph_nodes=graph_nodes,
+                edges=edges,
+                schema_ids_by_slug=schema_ids_by_slug,
+                connector_requirements=connector_requirements,
+            )
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
         elif ptype == "check":
@@ -2332,6 +2374,33 @@ def _map_pin_entity_ids(
     return out
 
 
+def _add_connector_entry(seen: dict[str, dict[str, Any]], ctid: str, group: Any) -> None:
+    if not ctid or ctid in seen:
+        return
+    entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
+    if isinstance(group, str) and group:
+        entry["alternative_group"] = group
+    seen[ctid] = entry
+
+
+def _collect_requirement_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
+    for requirement in bundle.get("connector_requirements", []) or []:
+        if not isinstance(requirement, dict) or requirement.get("optional") is True:
+            continue
+        _add_connector_entry(seen, str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
+
+
+def _collect_agent_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
+    for agent in bundle.get("agents", []) or []:
+        if not isinstance(agent, dict):
+            continue
+        for ref in agent.get("connector_type_refs", []) or []:
+            if isinstance(ref, dict) and ref.get("optional") is True:
+                continue
+            group = ref.get("alternative_group") if isinstance(ref, dict) else None
+            _add_connector_entry(seen, connector_ref_type_id(ref), group)
+
+
 def _build_connector_checklist(
     bundle: dict[str, Any],
 ) -> list[dict[str, Any]]:
@@ -2345,26 +2414,8 @@ def _build_connector_checklist(
     per alternative group is met).
     """
     seen: dict[str, dict[str, Any]] = {}
-
-    def _add(ctid: str, group: Any) -> None:
-        if not ctid or ctid in seen:
-            return
-        entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
-        if isinstance(group, str) and group:
-            entry["alternative_group"] = group
-        seen[ctid] = entry
-
-    for requirement in bundle.get("connector_requirements", []) or []:
-        if not isinstance(requirement, dict) or requirement.get("optional") is True:
-            continue
-        _add(str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
-    for agent in bundle.get("agents", []) or []:
-        if not isinstance(agent, dict):
-            continue
-        for ref in agent.get("connector_type_refs", []) or []:
-            if isinstance(ref, dict) and ref.get("optional") is True:
-                continue
-            _add(connector_ref_type_id(ref), ref.get("alternative_group") if isinstance(ref, dict) else None)
+    _collect_requirement_connectors(seen, bundle)
+    _collect_agent_connectors(seen, bundle)
     return list(seen.values())
 
 

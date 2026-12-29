@@ -386,6 +386,28 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     }
   }
 
+  function buildConnectConfig(): Record<string, unknown> {
+    const config: Record<string, unknown> = {}
+    if (showBaseUrl.value && baseUrl.value.trim()) config.base_url = baseUrl.value.trim()
+    if (showOrganization.value) config.organization = organization.value.trim()
+    return config
+  }
+
+  async function discardStaleConnectResult(
+    data: ConnectOutcome['data'],
+    error: unknown,
+    updatingId: string | null,
+    providerId: CodeSourceProviderId,
+  ): Promise<void> {
+    if (!error && data?.id && !updatingId) {
+      await discardSupersededCreatedConnector(data.id, providerId, {
+        id: data.id,
+        name: data.name,
+        connectorTypeId: data.connector_type_id,
+      })
+    }
+  }
+
   async function connectNew(): Promise<void> {
     if (!canConnect.value) return
     const requestId = ++requestToken
@@ -398,20 +420,12 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     connectionError.value = null
     connectedConnector.value = null
     descriptor.value = null
-    const config: Record<string, unknown> = {}
-    if (showBaseUrl.value && baseUrl.value.trim()) config.base_url = baseUrl.value.trim()
-    if (showOrganization.value) config.organization = organization.value.trim()
+    const config = buildConnectConfig()
     const updatingId = pendingCreatedConnectors.get(providerId) ?? null
     try {
       const { data, error, response } = await submitNewConnector(providerId, credential, config, updatingId)
       if (requestId !== requestToken) {
-        if (!error && data?.id && !updatingId) {
-          await discardSupersededCreatedConnector(data.id, providerId, {
-            id: data.id,
-            name: data.name,
-            connectorTypeId: data.connector_type_id,
-          })
-        }
+        await discardStaleConnectResult(data, error, updatingId, providerId)
         return
       }
       if (error || !data) {

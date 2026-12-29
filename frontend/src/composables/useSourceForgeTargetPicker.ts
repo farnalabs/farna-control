@@ -221,6 +221,40 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     if (usesPullRequest.value) void loadPullRequests()
   }
 
+  function enterManualBranch(defaultBranch: string | null | undefined): void {
+    branchManual.value = true
+    manualSelectedRef.value = defaultBranch ?? ''
+    selectedRef.value = ''
+  }
+
+  function applyBranchDefault(names: readonly string[], defaultBranch: string | null | undefined): void {
+    if (defaultBranch && names.includes(defaultBranch)) {
+      branchManual.value = false
+      selectedRef.value = defaultBranch
+      return
+    }
+    if (defaultBranch) {
+      branchManual.value = true
+      manualSelectedRef.value = defaultBranch
+      selectedRef.value = ''
+      return
+    }
+    branchManual.value = false
+    selectedRef.value = names[0]
+  }
+
+  function applyExistingRefOrManual(
+    existingRef: string,
+    names: readonly string[],
+    defaultBranch: string | null | undefined,
+  ): void {
+    if (existingRef) {
+      applyRefSelection(existingRef, names)
+      return
+    }
+    enterManualBranch(defaultBranch)
+  }
+
   async function loadBranches(): Promise<void> {
     const selected = selectedRepository.value
     if (!selected) return
@@ -245,13 +279,7 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
       const existingRef = currentPickedRef()
       if (error || !data) {
         branchError.value = classifySourceError(error, response?.status, 'list')
-        if (existingRef) {
-          applyRefSelection(existingRef, [])
-        } else {
-          branchManual.value = true
-          manualSelectedRef.value = selected.defaultBranch ?? ''
-          selectedRef.value = ''
-        }
+        applyExistingRefOrManual(existingRef, [], selected.defaultBranch)
         return
       }
       branches.value = data.items ?? []
@@ -262,22 +290,10 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
         return
       }
       if (names.length === 0) {
-        branchManual.value = true
-        manualSelectedRef.value = selected.defaultBranch ?? ''
-        selectedRef.value = ''
+        enterManualBranch(selected.defaultBranch)
         return
       }
-      if (selected.defaultBranch && names.includes(selected.defaultBranch)) {
-        branchManual.value = false
-        selectedRef.value = selected.defaultBranch
-      } else if (selected.defaultBranch) {
-        branchManual.value = true
-        manualSelectedRef.value = selected.defaultBranch
-        selectedRef.value = ''
-      } else {
-        branchManual.value = false
-        selectedRef.value = names[0]
-      }
+      applyBranchDefault(names, selected.defaultBranch)
     } catch (error: unknown) {
       if (token !== branchesToken) return
       branchError.value = classifySourceError(error, undefined, 'list')
