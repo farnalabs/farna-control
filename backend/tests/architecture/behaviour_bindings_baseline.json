@@ -337,10 +337,6 @@
       "entry": "docs/product-map/configure/guardrails.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "guardrails-02": {
-      "entry": "docs/product-map/configure/guardrails.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "guardrails-03": {
       "entry": "docs/product-map/configure/guardrails.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1374,12 +1370,12 @@
     "environments-16": "555083655ba4549a",
     "evals-01": "218807a633576a58",
     "evals-02": "18f09b7f089423b9",
-    "evals-03": "678dc00fbf31a1c0",
-    "evals-04": "71ce216753148e01",
+    "evals-03": "3ce9ecdbfd7a839c",
+    "evals-04": "c0f71477f42c0790",
     "evals-05": "40d84ffbfc735000",
     "evals-06": "80be35f1ae8d29ce",
     "evals-07": "50931ab10947f838",
-    "evals-08": "714662ac1e857229",
+    "evals-08": "27eea89037dd1c66",
     "evals-09": "0b598df9e9069bf1",
     "evals-10": "9bf359690540f80b",
     "evals-11": "50c880a860b7a001",
@@ -1444,7 +1440,7 @@
     "governance-stack-10": "0a283927d0541916",
     "governance-stack-11": "86f4c7bea614adc4",
     "guardrails-01": "ad0fbb3c794fa906",
-    "guardrails-02": "5fe3a58ecd6e2a25",
+    "guardrails-02": "2f645fc02a7c1668",
     "guardrails-03": "302cfa972404c55d",
     "guardrails-04": "51690a797e98ae19",
     "guardrails-05": "cf2168ade5f771ab",
@@ -1461,6 +1457,8 @@
     "guardrails-16": "9ba63c3ca743ed94",
     "guardrails-17": "e03c00d097dc2d9a",
     "guardrails-18": "89564cba8107a7c3",
+    "guardrails-19": "7e90ac16ad2fbbd1",
+    "guardrails-20": "590e028c2501dee2",
     "health-checks-01": "ce02ac428f9e4543",
     "health-checks-02": "6e1adeb6d6f2f8b9",
     "health-checks-03": "228cfc57fe59298f",
@@ -1516,6 +1514,7 @@
     "hitl-gates-27": "f95a1bcc8d6bcba9",
     "hitl-gates-28": "8c38837f33f70b00",
     "hitl-gates-29": "79d080eee732880c",
+    "hitl-gates-30": "45401d910ff2bba0",
     "homebrew-cask-01": "f092b2fd34c6a7da",
     "homebrew-cask-02": "b244cdd358ac7731",
     "homebrew-cask-03": "3347ba01d135f920",

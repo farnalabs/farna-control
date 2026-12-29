@@ -15,12 +15,21 @@ code:
   - backend/src/farna/db/crud/hitl_review_config.py
   - backend/src/farna/core/run_context/autonomy.py
   - backend/src/farna/db/models/hitl_claim.py
+  - backend/src/farna/core/guardrails/loop_intercept.py
+  - backend/src/farna/core/check_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/executor_parts/hitl.py
+  - backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py
   - frontend/src/views/SettingsHitlReviewView.vue
   - frontend/src/components/HitlBriefing.vue
 unit-tests:
   - backend/tests/unit/hitl_manager/test_hitl_manager.py
   - backend/tests/unit/pipeline_engine/test_hitl_reject_terminate.py
   - backend/tests/unit/pipeline_engine/test_executor.py
+  - backend/tests/unit/core/guardrails/test_loop_interception_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py
+  - backend/tests/unit/core/check_engine/test_policy_gate_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py
   - backend/tests/integration/test_hitl_resume_roundtrip.py
   - backend/tests/unit/hitl_manager/test_output_delivery_audit.py
   - backend/tests/unit/hitl_manager/test_overdue_warning.py
@@ -380,6 +389,27 @@ capacity projection is never exceeded.
       (`test_rate_limit_hitl_review` aggregate/throttle cases,
       `test_middleware_internals`)
       <!-- behaviour: hitl-gates-29 | tests: none -->
+- [x] Escalation reviews (FAR-1694) use the existing HITL pause rather than a
+      new run status: an in-loop guardrail escalation (a `sandbox_agent`
+      `before`-direction `escalate` verdict) and a policy-gate escalation
+      (gate-node or post-node `escalate` check) each record a `HitlClaim` and
+      park the run in `awaiting_human` with a summary-only interrupt payload
+      (tool / guardrail / direction / reason / args hash, or policy gate /
+      check / node), holding no pipeline capacity slot (`awaiting_human` is
+      outside `PIPELINE_CAPACITY_STATUSES`). Approving the escalation records
+      the decision and resumes with a one-shot capability exemption for the
+      guardrail + tool or policy gate + check (the gate-node re-check skips
+      and the in-loop node restarts in a fresh sandbox); rejecting fails
+      closed as `check_failed` / `check.blocked`; an undecided gate expires
+      through the standard review-window deadline and the run is cancelled at
+      it (`hitl_timeout`). The escalation review id is not topology-derived
+      (`guardrail_escalation_*`, `policy_gate_escalation_node_*`,
+      `policy_gate_escalation_post_*`), so no edge/node `hitl_review_config`
+      resolves for it (`human_only`, `required_team_id` and `on_reject` do not
+      apply; a rejection always fails closed). Claim-token, pending-queue,
+      review-window and `hitl_awaiting` notification rules apply through the
+      normal gate row (`backend/src/farna/core/pipeline_engine/executor_parts/hitl.py`)
+      <!-- behaviour: hitl-gates-30 | tests: backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_host_recorded_escalation_suspends_node, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_approved_escalation_resumes_with_exemption, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_rejected_escalation_fails_closed_without_sandbox, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_failed_escalate_check_suspends_gate_node, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_resume_records_exemption_and_fires_the_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_resume_fails_closed, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_chain_end_suspends_post_node_escalation, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_returns_exemption_state_update, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_terminalises_and_records -->
 
 ## Known Gaps
 
