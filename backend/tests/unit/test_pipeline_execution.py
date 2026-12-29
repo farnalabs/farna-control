@@ -1772,6 +1772,8 @@ class TestSaqWorkerSettings:
         #   legacy-shape agent-return rows in the system worker.
         # + demo_daily_refresh — daily refresh of the configured demo org's
         #   rolling sample window (disabled unless the demo flag is set).
+        # + autonomy_shadow_sweep (FAR-1176) — hourly shadow evaluation of the
+        #   autonomy-gating signals (shadow-only, no state change).
         cron_names = {c.function.__name__ for c in settings["cron_jobs"]}
         assert cron_names == {
             "analytics_facts_maintenance",
@@ -1802,6 +1804,7 @@ class TestSaqWorkerSettings:
             "key_lifecycle_automation",
             "run_kill_switch_drill",
             "legacy_agent_return_sweep",
+            "autonomy_shadow_sweep",
         }
         assert settings["after_process"] is not None
 
