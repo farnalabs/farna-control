@@ -522,6 +522,28 @@ def test_rerun_deployment_drain_returns_typed_409(client: TestClient) -> None:
     assert "Deployment drain" in resp.json()["detail"]
 
 
+def test_rerun_work_item_refs_cap_exceeded_returns_422(client: TestClient) -> None:
+    from farna.db.crud.run import WorkItemRefsCapExceededError
+
+    source_run = _make_source_run()
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 422
+    assert "supplied 3" in resp.json()["detail"]
+    assert "cap is 2" in resp.json()["detail"]
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------

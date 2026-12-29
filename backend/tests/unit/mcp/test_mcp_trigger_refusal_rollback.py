@@ -265,6 +265,26 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
         assert snapshots == 0
         assert pins == 0
 
+    async def test_work_item_refs_cap_exceeded_returns_structured_error_without_committing(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        create_run = AsyncMock(side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3))
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+
+        assert result["error"] == "work_item_refs_cap_exceeded"
+        assert result["limit"] == 2
+        assert result["submitted"] == 3
+        assert "supplied 3" in result["detail"]
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0
+
 
 async def test_mcp_session_warns_and_still_yields_when_user_context_is_invalid(
     sqlite_factory: async_sessionmaker[AsyncSession],

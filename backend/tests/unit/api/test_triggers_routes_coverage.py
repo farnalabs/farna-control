@@ -1509,6 +1509,35 @@ def test_test_trigger_non_runnable_pipeline_mapping(
     assert state in resp.json()["detail"]
 
 
+def test_test_trigger_work_item_refs_cap_exceeded_returns_422_without_run(
+    client: tuple[TestClient, AsyncMock],
+) -> None:
+    from farna.db.crud.run import WorkItemRefsCapExceededError
+    from farna.db.models.run import Run
+
+    http, session = client
+    session.execute = AsyncMock(return_value=_trigger_result([_make_trigger(trigger_type="manual")]))
+    ctxs = list(_happy_patches())
+    ctxs.append(patch(f"{_PREFIX}create_snapshot_from_live_graph", new=AsyncMock(return_value=MagicMock())))
+    ctxs.append(
+        patch(
+            f"{_PREFIX}create_run",
+            new=AsyncMock(side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3)),
+        )
+    )
+    for c in ctxs:
+        c.__enter__()
+    try:
+        resp = http.post(f"/api/v1/triggers/{_TRIGGER_ID}/test", json={})
+    finally:
+        for c in reversed(ctxs):
+            c.__exit__(None, None, None)
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "Too many work_item_refs: supplied 3, the cap is 2"
+    assert not any(isinstance(call.args[0], Run) for call in session.add.call_args_list)
+
+
 def test_test_trigger_snapshot_mismatch_returns_409(
     client: tuple[TestClient, AsyncMock],
 ) -> None:

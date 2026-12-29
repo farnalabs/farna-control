@@ -64,12 +64,12 @@ _WORK_ITEM_NAMESPACE = uuid.UUID("b2f3d4a6-0b1c-4f00-9c1e-8c9f2a1b4d6e")
 # Provenance vocabulary (FAR-794 slice 2a). ``caller`` = an authenticated
 # API/MCP param; ``derived`` = engine extraction from a webhook/cron payload;
 # ``agent`` = a node's own emission (or a workflow's advisory self-report
-# claim, normalised at the parser). The legacy ``reported`` value is NO LONGER
-# accepted: every read/write path validates against ``_VALID_SOURCES``, and
-# stored rows were rewritten to ``agent`` by migration 0222. A snapshot or
-# replay payload still carrying ``source: reported`` is rejected/dropped by
-# the validator.
+# claim, normalised at the parser). The legacy ``reported`` alias is accepted
+# on every read/intake path and normalised to ``agent`` by
+# :func:`normalise_ref_source` so stored data stays in the closed vocabulary;
+# migration 0408 rewrote the stored rows.
 _VALID_SOURCES: frozenset[str] = frozenset({"caller", "derived", "agent"})
+_LEGACY_SOURCE_ALIASES: dict[str, str] = {"reported": "agent"}
 _VALID_STATUSES: frozenset[str] = frozenset({"done", "attempted"})
 
 # Provenance rank: ``agent < derived < caller``. Journey provenance only ever
@@ -184,6 +184,22 @@ def canonicalise_ref_pair(raw: Any) -> tuple[str, str] | None:
     return kind, ref
 
 
+def normalise_ref_source(source: Any) -> Any:
+    """Map a legacy ref ``source`` alias to the persisted vocabulary value."""
+    if source == "reported":
+        return _LEGACY_SOURCE_ALIASES["reported"]
+    return source
+
+
+def normalise_ref_entry(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return *entry* with any legacy ``source`` alias normalised; an unchanged entry is returned as-is."""
+    raw_source = entry.get("source")
+    normalised = normalise_ref_source(raw_source)
+    if normalised == raw_source:
+        return entry
+    return {**entry, "source": normalised}
+
+
 def validate_ref_entry(
     entry: Any,
     *,
@@ -202,7 +218,7 @@ def validate_ref_entry(
 
     * *allowed_sources* — the source vocabulary this call accepts. Defaults to
       the full persisted vocabulary (``caller``/``derived``/``agent``); the
-      legacy ``reported`` value is invalid on every path.
+      legacy ``reported`` alias is normalised to ``agent`` before validation.
     * *force_source* — ENGINE-ASSIGNED provenance: when set, the wire
       ``source`` value is ignored entirely (never trusted) and every returned
       entry carries *force_source*. No vocabulary error is raised for the wire
@@ -214,7 +230,7 @@ def validate_ref_entry(
     ref = entry.get("ref")
     if ref is None or not str(ref).strip():
         raise ValueError("work-item ref entry 'ref' is required")
-    source = entry.get("source", "derived")
+    source = normalise_ref_source(entry.get("source", "derived"))
     if force_source is not None:
         if force_source not in _VALID_SOURCES:
             raise ValueError(f"force_source must be one of {sorted(_VALID_SOURCES)}, got {force_source!r}")
