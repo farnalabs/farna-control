@@ -217,8 +217,8 @@ IdP cycle — not full RFC 7643/7644 coverage. Explicit non-goals remain
 unsupported and are not claimed as covered: bulk (`/Bulk`), sorting
 (`sortBy` / `sortOrder`), ETag / `meta.version` / conditional requests,
 `/Me`, POST `/.search` (search is supported only through `GET` with `filter`),
-`changePassword`, and per-tenant tokens (one shared boot-configured bearer
-targets one organisation). See `conformance-matrix.md` for the full list. The self-test
+`changePassword`, and per-tenant tokens (the static bearer and every
+[OAuth client](oauth-client-credentials.md) target one organisation). See `conformance-matrix.md` for the full list. The self-test
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that every
 `ERROR`, `DEVIATION` and `CRITICAL` outcome is classified unexpected and makes
 the report not ok.

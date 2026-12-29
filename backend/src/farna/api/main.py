@@ -73,6 +73,7 @@ from farna.api.routes.admin_rate_limits import router as admin_rate_limits_route
 from farna.api.routes.admin_rotation import router as admin_rotation_router
 from farna.api.routes.admin_run_retention import router as admin_run_retention_router
 from farna.api.routes.admin_runtime_config import router as admin_runtime_config_router
+from farna.api.routes.admin_scim_clients import router as admin_scim_clients_router
 from farna.api.routes.admin_scim_sync import router as admin_scim_sync_router
 from farna.api.routes.admin_sso import router as admin_sso_router
 from farna.api.routes.admin_system_audit import router as admin_system_audit_router
@@ -146,6 +147,7 @@ from farna.api.routes.runs import router as runs_router
 from farna.api.routes.schema_folders import router as schema_folders_router
 from farna.api.routes.schemas import router as schemas_router
 from farna.api.routes.scim import router as scim_router
+from farna.api.routes.scim_oauth import router as scim_oauth_router
 from farna.api.routes.service_accounts import router as service_accounts_router
 from farna.api.routes.setup import router as setup_router
 from farna.api.routes.slack import router as slack_router
@@ -1585,6 +1587,7 @@ app.include_router(admin_license_router)
 app.include_router(admin_rate_limits_router)
 app.include_router(admin_runtime_config_router)
 app.include_router(admin_sso_router)
+app.include_router(admin_scim_clients_router)
 app.include_router(admin_system_audit_router)
 app.include_router(admin_system_config_router)
 app.include_router(admin_tiers_router)
@@ -1703,6 +1706,9 @@ if _settings.scim_enabled:
     # the SCIM error document.
     install_scim_error_rendering(scim_router.routes)
     app.include_router(scim_router)
+    # FAR-3657: the OAuth client-credentials token endpoint. Its own router
+    # because it answers in the RFC 6749 error shape, not the SCIM one.
+    app.include_router(scim_oauth_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)
 app.include_router(environment_profiles_router)

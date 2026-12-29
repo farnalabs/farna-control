@@ -9,6 +9,7 @@ the failed-auth lockout.
 
 import asyncio
 import hashlib
+import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -26,6 +27,7 @@ from farna.api.middleware.rate_limiter import (
     _scim_token_key,
     _ScimFailureTracker,
 )
+from farna.auth.scim_oauth import mint_access_token
 from farna.core.rate_limiter import RateLimiterRegistry
 from farna.settings import Settings
 from tests.unit.scim.helpers import assert_scim_error
@@ -645,3 +647,76 @@ class TestScimRequestHelpers:
 
     def test_client_ip_falls_back_to_unknown(self) -> None:
         assert _request_client_ip(self._request(client=None, headers=[])) == "unknown"
+
+
+class TestScimOauthAccessTokens:
+    def test_access_token_is_bucketed_by_client_and_bypasses_the_lockout(self) -> None:
+        token = mint_access_token(client_id="scim_abc", organisation_id=uuid.uuid4(), generation=1, secret_key=_settings().secret_key)
+        registry = _FakeRegistry()
+        tracker = _FakeFailureTracker(locked={"ip:testclient"}, global_locked=True)
+        with TestClient(_make_app(registry=registry, failure_tracker=tracker)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(token))
+        assert resp.status_code == 200
+        assert registry.checked == ["scim:client:scim_abc"]
+
+    def test_forged_access_token_is_treated_as_an_unknown_credential(self) -> None:
+        token = mint_access_token(client_id="scim_abc", organisation_id=uuid.uuid4(), generation=1, secret_key="b" * 32)
+        tracker = _FakeFailureTracker(global_locked=True)
+        with TestClient(_make_app(failure_tracker=tracker)) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(token))
+        assert resp.status_code == 429
+
+
+def _make_token_app(registry: _FakeRegistry, tracker: _FakeFailureTracker) -> FastAPI:
+    app = FastAPI()
+
+    @app.post("/scim/oauth/token")
+    async def token(request: Request, outcome: int = 200, proven: bool = False) -> dict[str, bool]:
+        if proven and await request.state.scim_client_budget("scim_abc") is not None:
+            raise HTTPException(status_code=429)
+        if outcome >= 400:
+            raise HTTPException(status_code=outcome)
+        return {"ok": True}
+
+    app.add_middleware(ScimRateLimitMiddleware, settings=_settings(), registry=registry, failure_tracker=tracker)
+    return app
+
+
+class TestScimOauthTokenEndpoint:
+    def _post(self, registry: _FakeRegistry, tracker: _FakeFailureTracker, query: str) -> int:
+        with TestClient(_make_token_app(registry, tracker)) as client:
+            return client.post(f"/scim/oauth/token?{query}").status_code
+
+    def test_a_proven_client_spends_only_its_own_budget(self) -> None:
+        registry = _FakeRegistry(denied={"scim:ip:testclient"})
+        tracker = _FakeFailureTracker(locked={"ip:testclient"}, global_locked=True)
+        assert self._post(registry, tracker, "proven=true") == 200
+        assert registry.checked == ["scim:issue:scim_abc"]
+
+    def test_a_proven_client_over_its_budget_is_throttled(self) -> None:
+        registry = _FakeRegistry(denied={"scim:issue:scim_abc"})
+        assert self._post(registry, _FakeFailureTracker(), "proven=true") == 429
+
+    def test_success_without_a_client_is_passed_through(self) -> None:
+        registry = _FakeRegistry()
+        assert self._post(registry, _FakeFailureTracker(), "outcome=200") == 200
+        assert not registry.checked
+
+    def test_a_refused_secret_is_counted_against_the_source_ip(self) -> None:
+        tracker = _FakeFailureTracker()
+        assert self._post(_FakeRegistry(), tracker, "outcome=401") == 401
+        assert tracker.failures == ["ip:testclient"]
+        assert tracker.global_failures == 1
+
+    def test_a_malformed_request_is_not_counted_as_a_guess(self) -> None:
+        tracker = _FakeFailureTracker()
+        assert self._post(_FakeRegistry(), tracker, "outcome=400") == 400
+        assert not tracker.failures
+
+    @pytest.mark.parametrize("tracker", [_FakeFailureTracker(locked={"ip:testclient"}), _FakeFailureTracker(global_locked=True)], ids=["ip", "global"])
+    def test_refusals_are_locked_out(self, tracker: _FakeFailureTracker) -> None:
+        assert self._post(_FakeRegistry(), tracker, "outcome=401") == 429
+
+    def test_refusals_share_the_source_ip_ceiling(self) -> None:
+        registry = _FakeRegistry(denied={"scim:ip:testclient"})
+        assert self._post(registry, _FakeFailureTracker(), "outcome=401") == 429

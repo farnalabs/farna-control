@@ -389,6 +389,7 @@ async def test_dependency_rethrows_cancellation_at_yield() -> None:
 def _mini_system_client(
     *,
     fail_closed: bool = False,
+    success_event_inline: bool = False,
     publish_org: bool = True,
     promote_actor_source: bool = False,
     handler_raises: bool = False,
@@ -414,6 +415,7 @@ def _mini_system_client(
                     "session",
                     actor_source="unauthenticated",
                     fail_closed=fail_closed,
+                    success_event_inline=success_event_inline,
                 )
             )
         ],
@@ -487,6 +489,31 @@ def test_audited_system_skips_and_logs_when_no_org_was_published(
     append.assert_not_called()
     messages = [record.getMessage() for record in caplog.records]
     assert "audit_coverage.login_attempted.no_org_context" in messages
+
+
+def test_audited_system_suppresses_the_success_event_when_recorded_inline() -> None:
+    """success_event_inline=True leaves a successful handler to its own audit."""
+    client, _ = _mini_system_client(success_event_inline=True)
+    append = AsyncMock()
+    with patch("farna.core.audit_coverage.append_audit_event", new=append):
+        resp = client.post("/system")
+
+    assert resp.status_code == 200, resp.text
+    append.assert_not_called()
+
+
+def test_audited_system_still_records_an_uncaught_error_when_success_is_inline() -> None:
+    """An unexpected handler crash is still audited with success_event_inline."""
+    client, _ = _mini_system_client(success_event_inline=True, handler_raises=True)
+    append = AsyncMock()
+    with (
+        patch("farna.core.audit_coverage.append_audit_event", new=append),
+        pytest.raises(RuntimeError, match="handler exploded"),
+    ):
+        client.post("/system")
+
+    assert append.call_count == 1
+    assert append.call_args.kwargs["payload_json"]["outcome"] == "error"
 
 
 def test_audited_system_fail_closed_reraises_an_append_failure() -> None:
