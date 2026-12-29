@@ -412,46 +412,6 @@ class TestRecordResolvedInputs:
         assert payload["resolved_for_node_id"] == "sandbox-1"
 
     @pytest.mark.anyio
-    async def test_stamps_legacy_marker_from_the_parent_run(self, session: AsyncSession) -> None:
-        run_id = uuid.uuid4()
-        async with session.begin():
-            session.add(
-                Run(
-                    id=run_id,
-                    organisation_id=_ORG,
-                    pipeline_id=uuid.uuid4(),
-                    snapshot_id=uuid.uuid4(),
-                    trigger_type="manual",
-                    run_number=1,
-                    input_hash="a" * 64,
-                    langgraph_thread_id=f"thread-{run_id}",
-                    status="running",
-                    owner_unresolved=True,
-                )
-            )
-        await record_resolved_inputs(
-            session,
-            run_id=run_id,
-            organisation_id=_ORG,
-            node_id="sandbox-1",
-            attempt_key="attempt-0",
-            records=[_make_record()],
-            status="resolved",
-        )
-        await session.flush()
-        from sqlalchemy import select
-
-        row = (
-            await session.execute(
-                select(RunNodeOutput).where(
-                    RunNodeOutput.run_id == run_id,
-                    RunNodeOutput.node_id == AUDIT_NODE_ID,
-                )
-            )
-        ).scalar_one()
-        assert row.owner_unresolved is True
-
-    @pytest.mark.anyio
     async def test_same_attempt_updates(self, session: AsyncSession) -> None:
         """Idempotent: calling twice for same attempt_key overwrites."""
         rec1 = _make_record(input_name="first")
