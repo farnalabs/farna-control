@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "1edca2955b02dc1f8b57171d957ffd744e4c514f",
+  "batch_head_sha": "5347ef0a08da5c510a6debeb4da77894b2d138c4",
   "batch_id": "1798542035-4ac3b843",
   "branch": "batch/1798542035-4ac3b843",
   "checkpointed_at": "2026-12-29T11:00:48Z",
@@ -108,13 +108,7 @@
       ],
       "number": 4901,
       "title": "feat(FAR-2922): release-scoped signed evidence pack with sign-off policy and index rows"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3613-budget-reservation",
       "head_sha": "ecc8444d06f6cb01bf7bc97eac3e4fa5fb9d1989",
@@ -128,7 +122,13 @@
       ],
       "number": 4915,
       "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3707-mcp-digest",
       "head_sha": "55405f8819d830c67eebff3893931632cfeb2602",
@@ -255,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T12:12:19Z",
+  "updated_at": "2026-12-29T12:19:47Z",
   "version": 1
 }
