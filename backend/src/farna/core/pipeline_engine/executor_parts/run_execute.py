@@ -591,8 +591,6 @@ class RunExecuteMixin(_ExecutorHost):
             if escalation_terminal is not None:
                 final_status, error_code, error_detail = escalation_terminal
                 return final_status, error_code, error_detail, None
-            granted_exemptions = escalation_state_update.get(POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY)
-            self._policy_gate_escalation_exemptions = list(granted_exemptions) if isinstance(granted_exemptions, list) else []
             # The scope open MUST sit inside this try: a checkpointer-connection
             # failure (a transient Postgres blip in ``__aenter__``, an invalid
             # conn string) must be terminalized through the same failure path as
@@ -618,6 +616,16 @@ class RunExecuteMixin(_ExecutorHost):
                         **escalation_state_update,
                     },
                 )
+                # Read the exemptions back from the checkpoint rather than
+                # overwriting them with this resume's update: prior exemptions
+                # must survive ordinary resumes and sequential approvals now
+                # that the reducer concatenates the key.
+                snapshot = compiled.aget_state(config)
+                if isawaitable(snapshot):
+                    snapshot = await snapshot
+                values = getattr(snapshot, "values", None)
+                stored_exemptions = values.get(POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY) if isinstance(values, dict) else None
+                self._policy_gate_escalation_exemptions = list(stored_exemptions) if isinstance(stored_exemptions, list) else []
                 final_status, error_code, error_detail, node_token_usage = await self._stream_graph(
                     compiled,
                     None,

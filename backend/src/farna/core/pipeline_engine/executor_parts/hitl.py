@@ -53,6 +53,12 @@ from farna.core.check_engine.policy_gate_escalation import (
     is_post_node_policy_gate_escalation_review_id,
     policy_gate_escalation_exemption,
 )
+from farna.core.guardrails.loop_intercept import (
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
+    is_guardrail_escalation_review_id,
+)
+from farna.core.pipeline_engine import escalation_claims
 from farna.core.pipeline_engine.policy_gate_escalation import record_policy_gate_escalation_resolution
 from farna.db.crud.hitl_review_config import is_escalation_review_id
 
@@ -79,10 +85,12 @@ def _stamp_escalation_gate_config(
     not topology-derived, so the snapshot/live resolver returns no config and
     the fire-time stamp is the only config the human_only resolver reads. Stamp
     an explicit ``human_only: True`` when the config carries none (preserving
-    any explicitly supplied value). A policy-gate escalation also stamps its
-    resume context onto the claim — a post-node escalation fires outside a
-    LangGraph node (the node does not re-execute on resume); the gate-node path
-    carries the pending state stamp too.
+    any explicitly supplied value). Each escalation family also stamps its
+    pending context onto the claim's ``gate_config_json`` at fire time —
+    policy-gate escalations under ``policy_gate_escalation`` and in-loop
+    guardrail escalations under ``guardrail_escalation`` — because LangGraph
+    discards in-place state mutations made before ``interrupt()``. Resume
+    reads the context back from this durable claim row.
     """
     if not (is_escalation_review_id(review_id) or isinstance(escalation, dict)):
         return gate_config
@@ -91,6 +99,8 @@ def _stamp_escalation_gate_config(
         stamped["human_only"] = True
     if isinstance(escalation, dict) and escalation.get("kind") == POLICY_GATE_ESCALATION_KIND:
         stamped[POLICY_GATE_ESCALATION_CONFIG_KEY] = escalation
+    elif isinstance(escalation, dict) and (escalation.get("kind") == GUARDRAIL_ESCALATION_KIND or is_guardrail_escalation_review_id(review_id)):
+        stamped[GUARDRAIL_ESCALATION_CONFIG_KEY] = escalation
     return stamped
 
 
@@ -118,9 +128,10 @@ async def resolve_post_node_policy_gate_escalation(
     """
     if not isinstance(resume_data, dict):
         return None, {}
-    review_id = resume_data.get("review_id")
-    if not is_post_node_policy_gate_escalation_review_id(review_id):
+    review_id_raw = resume_data.get("review_id")
+    if not is_post_node_policy_gate_escalation_review_id(review_id_raw):
         return None, {}
+    review_id = str(review_id_raw)
     action = resume_data.get("action")
     if action not in _POST_NODE_ESCALATION_ACTIONS:
         _log.warning(
@@ -128,33 +139,12 @@ async def resolve_post_node_policy_gate_escalation(
             extra={"review_id": review_id, "action": action},
         )
         return _post_node_escalation_terminal("policy gate escalation resume decision is not recognised; failing closed"), {}
-    gate_config: Any = None
-    try:
-        from sqlalchemy import select as sa_select
-
-        from farna.db.models.hitl_claim import HitlClaim
-
-        async with session_factory() as session, session.begin():
-            await _ref("set_rls_org")(session, org_id)
-            await _ref("set_rls_execution_context")(session)
-            gate_config = (
-                await session.execute(
-                    sa_select(HitlClaim.gate_config_json).where(
-                        HitlClaim.run_id == run_id,
-                        HitlClaim.review_id == review_id,
-                        HitlClaim.organisation_id == org_id,
-                    )
-                )
-            ).scalar_one_or_none()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        _log.warning(
-            "policy_gate.post_node_escalation_lookup_failed",
-            extra={"review_id": review_id, "run_id": str(run_id)},
-            exc_info=True,
-        )
-        return _post_node_escalation_terminal("policy gate escalation record lookup failed; failing closed"), {}
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_id=review_id,
+    )
     escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
     if escalation is None or escalation.review_id != review_id:
         _log.warning(

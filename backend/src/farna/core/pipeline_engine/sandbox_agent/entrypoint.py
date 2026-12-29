@@ -31,15 +31,19 @@ from farna.core.capability_scope import filter_run_context_scope
 from farna.core.egress_broker import EgressTokenMintDeniedError
 from farna.core.guardrails import GuardrailBlockedError
 from farna.core.guardrails.loop_intercept import (
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
     EscalationExemption,
     HostEscalation,
     LoopEscalationRequiredError,
     LoopInterceptConfig,
     escalation_review_description,
     escalation_summary,
+    is_guardrail_escalation_review_id,
     make_escalation_review_id,
 )
 from farna.core.parameter_validation import guard_resolved_parameters
+from farna.core.pipeline_engine import escalation_claims
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
@@ -567,8 +571,6 @@ async def _handle_conformance_block(
     # path can verify the decision was made for THIS block (the HITL API
     # stamps the decision with the claim row's gate id — the guardrail gate
     # id the interrupt was created with).
-    # Mutations before ``interrupt()`` are persisted by the checkpointer
-    # (same pattern as ``_hitl_review`` / ``_manual_node``).
     state["_conformance_blocked_node"] = node_id
     state["_conformance_blocked_gate"] = str(result.review_id)
     interrupt(
@@ -630,9 +632,8 @@ async def _append_conformance_audit(
 # FAR-1694 S3/S4 — mid-loop guardrail escalation (suspend + resume)
 # ---------------------------------------------------------------------------
 
-_ESCALATION_BLOCKED_NODE_KEY = "_escalation_blocked_node"
-_ESCALATION_BLOCKED_GATE_KEY = "_escalation_blocked_gate"
-_ESCALATION_PENDING_KEY = "_escalation_pending"
+_GUARDRAIL_ESCALATION_APPROVED_ACTIONS = ("approved", "deliver_manual")
+_GUARDRAIL_ESCALATION_DECISION_KEY = "_hitl_decision"
 
 
 def _escalation_pending_entry(
@@ -641,8 +642,9 @@ def _escalation_pending_entry(
     escalation: HostEscalation,
     run_id: Any,
 ) -> dict[str, Any]:
-    """The summary-only escalation context stamped into state before interrupt."""
+    """The summary-only escalation context carried in the interrupt payload."""
     return {
+        "kind": GUARDRAIL_ESCALATION_KIND,
         "review_id": review_id,
         "run_id": str(run_id) if run_id is not None else "",
         "node_id": node_id,
@@ -670,13 +672,15 @@ def _escalation_interrupt_payload(node_id: str, pending: dict[str, Any]) -> dict
 
     Uses the fields the executor's interrupt machinery already routes into the
     HITL briefing: ``description`` and ``subject`` (reviewer-facing text,
-    summary-only) plus the structured ``escalation`` context for evidence.
+    summary-only) plus the full structured ``escalation`` pending summary,
+    which the executor stamps onto the claim's ``gate_config_json`` at fire
+    time.
     """
     escalation = _escalation_from_pending(pending)
     return {
         "review_id": str(pending.get("review_id") or ""),
         "node_id": node_id,
-        "escalation": escalation.to_payload(),
+        "escalation": dict(pending),
         "description": escalation_review_description(escalation),
         "subject": escalation_summary(escalation),
     }
@@ -712,14 +716,17 @@ async def _suspend_for_escalation(
     org_id: Any,
     run_id: Any,
 ) -> None:
-    """Stamp the pending escalation into state, audit it, and raise interrupt()."""
+    """Audit the escalation and raise LangGraph interrupt().
+
+    ``state`` is intentionally not mutated: LangGraph discards in-place state
+    mutations made before ``interrupt()``. The pending context rides in the
+    interrupt payload's ``escalation`` member, which the executor stamps onto
+    the claim's ``gate_config_json`` at fire time.
+    """
     from farna.core.audit_logger.labels import SYSTEM_ACTOR
 
     review_id = make_escalation_review_id(node_id)
     pending = _escalation_pending_entry(node_id, review_id, escalation, run_id)
-    state[_ESCALATION_BLOCKED_NODE_KEY] = node_id
-    state[_ESCALATION_BLOCKED_GATE_KEY] = review_id
-    state[_ESCALATION_PENDING_KEY] = pending
     await _persist_escalation_audit(
         session_factory,
         org_id=org_id,
@@ -736,45 +743,56 @@ async def _suspend_for_escalation(
     interrupt(_escalation_interrupt_payload(node_id, pending))
 
 
-async def _reinterrupt_escalation(
-    state: dict[str, Any],
-    node_id: str,
-    pending: dict[str, Any],
-    *,
-    session_factory: Callable[..., Any] | None,
-    org_id: Any,
-    run_id: Any,
-) -> EscalationExemption | None:
-    """Re-park the node until a decision stamped for THIS gate arrives."""
-    replay = interrupt(_escalation_interrupt_payload(node_id, pending))
-    if not isinstance(replay, dict):
-        raise GuardrailBlockedError("in_loop_escalation", "escalation resume value was not a decision; failing closed")
-    state["_hitl_decision"] = replay
-    return await _resolve_escalation_resume(
-        state,
-        node_id,
-        session_factory=session_factory,
-        org_id=org_id,
-        run_id=run_id,
+def _escalation_context_missing_error(node_id: str, review_id: str) -> GuardrailBlockedError:
+    """The fail-closed error for missing/malformed durable escalation context."""
+    _log.error(
+        "guardrail.escalation_context_missing",
+        extra={"node_id": node_id, "review_id": review_id},
+    )
+    return GuardrailBlockedError(
+        "in_loop_escalation",
+        "escalation claim context is missing or malformed; failing closed",
     )
 
 
-def _require_pending_escalation(state: dict[str, Any], node_id: str) -> tuple[dict[str, Any], str]:
-    """The pending escalation context + review id, or fail closed when corrupt."""
-    pending = state.get(_ESCALATION_PENDING_KEY)
-    review_id = state.get(_ESCALATION_BLOCKED_GATE_KEY)
-    if not isinstance(pending, dict) or not isinstance(review_id, str) or not review_id:
-        _log.error("guardrail.escalation_state_corrupt", extra={"node_id": node_id})
-        raise GuardrailBlockedError("in_loop_escalation", "escalation state is missing its pending context; failing closed")
-    return pending, review_id
+def _pending_escalation_fields_valid(pending: dict[str, Any]) -> bool:
+    """True when the pending escalation carries every required summary field."""
+    for key in ("tool", "direction", "guardrail", "reason", "args_sha256"):
+        if not isinstance(pending.get(key), str):
+            return False
+    return bool(pending.get("tool")) and bool(pending.get("guardrail"))
 
 
-def _escalation_decision_view(state: dict[str, Any]) -> tuple[Any, Any]:
-    """The resumed decision's (action, review_id), or (None, None) when absent/non-dict."""
-    decision = state.get("_hitl_decision")
-    if not isinstance(decision, dict):
-        return None, None
-    return decision.get("action"), decision.get("review_id")
+def _pending_escalation_for_node(
+    gate_config: dict[str, Any] | None,
+    *,
+    review_id: str,
+    node_id: str,
+) -> dict[str, Any] | None:
+    """Validate the claim-stamped pending context for *review_id*.
+
+    Returns None when the pending context belongs to a different node (stale
+    decision on a downstream node); raises ``GuardrailBlockedError`` when the
+    context is missing or malformed.
+    """
+    pending = gate_config.get(GUARDRAIL_ESCALATION_CONFIG_KEY) if isinstance(gate_config, dict) else None
+    if not isinstance(pending, dict):
+        raise _escalation_context_missing_error(node_id, review_id)
+    pending_review = pending.get("review_id")
+    pending_node = pending.get("node_id")
+    if not isinstance(pending_review, str) or pending_review != review_id:
+        raise _escalation_context_missing_error(node_id, review_id)
+    if not isinstance(pending_node, str) or not pending_node:
+        raise _escalation_context_missing_error(node_id, review_id)
+    if pending_node != node_id:
+        _log.warning(
+            "guardrail.escalation_foreign_node_ignored",
+            extra={"node_id": node_id, "pending_node_id": pending_node},
+        )
+        return None
+    if not _pending_escalation_fields_valid(pending):
+        raise _escalation_context_missing_error(node_id, review_id)
+    return pending
 
 
 def _escalation_rejected_error(pending: dict[str, Any]) -> GuardrailBlockedError:
@@ -788,7 +806,6 @@ def _escalation_rejected_error(pending: dict[str, Any]) -> GuardrailBlockedError
 
 
 async def _grant_escalation_exemption(
-    state: dict[str, Any],
     node_id: str,
     pending: dict[str, Any],
     review_id: str,
@@ -797,7 +814,7 @@ async def _grant_escalation_exemption(
     org_id: Any,
     run_id: Any,
 ) -> EscalationExemption:
-    """Clear the one-shot markers, audit the granted exemption, and return it."""
+    """Audit the granted exemption and return it (never mutates caller state)."""
     approved_run_id = str(run_id) if run_id is not None else str(pending.get("run_id") or "")
     exemption = EscalationExemption(
         review_id=review_id,
@@ -806,9 +823,6 @@ async def _grant_escalation_exemption(
         tool_name=str(pending.get("tool") or ""),
         args_sha256=str(pending.get("args_sha256") or ""),
     )
-    state[_ESCALATION_BLOCKED_NODE_KEY] = None
-    state[_ESCALATION_BLOCKED_GATE_KEY] = None
-    state[_ESCALATION_PENDING_KEY] = None
     from farna.core.audit_logger.labels import SYSTEM_ACTOR
 
     await _persist_escalation_audit(
@@ -834,56 +848,83 @@ async def _resolve_escalation_resume(
     org_id: Any = None,
     run_id: Any = None,
 ) -> EscalationExemption | None:
-    """Resolve a stamped in-loop escalation when the node re-executes (one-shot exemption).
+    """Resolve an in-loop guardrail escalation decision on resume.
 
-    Returns ``None`` when this node has no pending escalation. On a stamped
-    approval it clears the one-shot markers and returns the capability
-    exemption to inject into the loop-intercept server; on rejection it fails
-    closed (``GuardrailBlockedError`` -> terminal ``check_failed`` /
-    ``check.blocked``); a foreign/unknown/missing decision re-interrupts (the
-    run keeps waiting for a decision for THIS gate).
+    The resume decision identifies the escalation review; the pending context
+    is read from the durable claim's ``gate_config_json`` (never graph-state
+    markers, which LangGraph discards before ``interrupt()``). Returns None
+    when the decision is absent or belongs to an ordinary gate (normal first
+    execution), or when the pending context belongs to a different node.
+    Approval returns the one-shot capability exemption; rejection fails closed
+    (``GuardrailBlockedError``); a missing or malformed claim context fails
+    closed; a foreign or unknown decision re-interrupts until a decision for
+    this escalation arrives.
     """
-    if state.get(_ESCALATION_BLOCKED_NODE_KEY) != node_id:
+    decision = state.get(_GUARDRAIL_ESCALATION_DECISION_KEY)
+    if not isinstance(decision, dict):
         return None
-    pending, review_id = _require_pending_escalation(state, node_id)
-    action, stamped_gate = _escalation_decision_view(state)
-    if stamped_gate != review_id:
-        _log.warning(
-            "guardrail.escalation_foreign_decision_ignored",
-            extra={"node_id": node_id, "decision_review_id": stamped_gate},
-        )
-        return await _reinterrupt_escalation(
-            state,
-            node_id,
-            pending,
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=run_id,
-        )
-    if action == "rejected":
-        raise _escalation_rejected_error(pending)
-    if action != "approved":
-        _log.warning(
-            "guardrail.escalation_unknown_decision_ignored",
-            extra={"node_id": node_id, "action": action},
-        )
-        return await _reinterrupt_escalation(
-            state,
-            node_id,
-            pending,
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=run_id,
-        )
-    return await _grant_escalation_exemption(
-        state,
-        node_id,
-        pending,
-        review_id,
-        session_factory=session_factory,
-        org_id=org_id,
-        run_id=run_id,
+    review_id = decision.get("review_id")
+    if not is_guardrail_escalation_review_id(review_id):
+        return None
+    review_key = cast("str", review_id)
+    effective_run_id = run_id if run_id is not None else state.get("_run_id")
+    effective_org_id = org_id if org_id is not None else state.get("_org_id")
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=effective_run_id,
+        org_id=effective_org_id,
+        review_id=review_key,
     )
+    pending = _pending_escalation_for_node(gate_config, review_id=review_key, node_id=node_id)
+    if pending is None:
+        return None
+    payload = _escalation_interrupt_payload(node_id, pending)
+    current: dict[str, Any] = decision
+    while True:
+        action = current.get("action")
+        stamped_review_id = current.get("review_id")
+        if stamped_review_id != review_key:
+            _log.warning(
+                "guardrail.escalation_foreign_decision_ignored",
+                extra={"node_id": node_id, "decision_review_id": stamped_review_id},
+            )
+        elif action in _GUARDRAIL_ESCALATION_APPROVED_ACTIONS:
+            return await _grant_escalation_exemption(
+                node_id,
+                pending,
+                review_key,
+                session_factory=session_factory,
+                org_id=effective_org_id,
+                run_id=effective_run_id,
+            )
+        elif action == "rejected":
+            raise _escalation_rejected_error(pending)
+        else:
+            _log.warning(
+                "guardrail.escalation_unknown_decision_ignored",
+                extra={"node_id": node_id, "action": action},
+            )
+        replay = interrupt(payload)
+        if not isinstance(replay, dict):
+            raise GuardrailBlockedError("in_loop_escalation", "escalation resume value was not a decision; failing closed")
+        current = replay
+
+
+def _clear_consumed_escalation_decision(result: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """Clear a consumed guardrail escalation approval from a returned state update.
+
+    The decision is cleared only when it is an approved guardrail escalation
+    decision, so downstream nodes and loops cannot reuse the approval for a
+    second exemption. Ordinary gate decisions and rejections pass through.
+    """
+    decision = state.get(_GUARDRAIL_ESCALATION_DECISION_KEY)
+    if not isinstance(decision, dict):
+        return result
+    if not is_guardrail_escalation_review_id(decision.get("review_id")):
+        return result
+    if decision.get("action") not in _GUARDRAIL_ESCALATION_APPROVED_ACTIONS:
+        return result
+    return {**result, _GUARDRAIL_ESCALATION_DECISION_KEY: None}
 
 
 def _resolve_node_run_overrides(
@@ -1463,10 +1504,11 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # them either. ``_otel_trace`` stays here — the failure handler below
     # records the sandbox.agent.output span event.
 
-    # FAR-1694 S4: resolve a stamped in-loop escalation BEFORE any sandbox
-    # work. Approval yields a one-shot capability exemption injected into this
-    # execution's loop-intercept server; rejection fails closed; a foreign or
-    # missing decision re-interrupts (keeps the run waiting for THIS gate).
+    # FAR-1694 S4: resolve an in-loop escalation decision BEFORE any sandbox
+    # work, reading its pending context from the durable claim. Approval yields
+    # a one-shot capability exemption injected into this execution's
+    # loop-intercept server; rejection and missing/malformed claim context fail
+    # closed.
     _escalation_exemption = await _resolve_escalation_resume(
         state,
         node_id,
@@ -1923,9 +1965,10 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
         raise
     except LoopEscalationRequiredError as _escalation_required:
         # FAR-1694 S3: the callback server recorded an in-loop escalate
-        # verdict. Stamp the pending gate + audit, then raise LangGraph
-        # interrupt() to park the run in awaiting_human. The finally below
-        # still tears down the sandbox/bridge before the interrupt propagates.
+        # verdict. Audit and raise LangGraph interrupt() with the pending
+        # context in the payload so the executor stamps it onto the claim in
+        # awaiting_human. The finally below still tears down the sandbox/bridge
+        # before the interrupt propagates.
         await _suspend_for_escalation(
             state,
             node_id,
@@ -2823,7 +2866,8 @@ def make_sandbox_agent_fn(
                     }
                 ]
             }
-        return await _sandbox_agent_impl(state, config=config)
+        result = await _sandbox_agent_impl(state, config=config)
+        return _clear_consumed_escalation_decision(result, state)
 
     _sandbox_agent.__name__ = f"sandbox_agent_{node_id}"
     return _sandbox_agent

@@ -20,10 +20,13 @@ from __future__ import annotations
 
 import uuid
 from types import SimpleNamespace
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.errors import GraphInterrupt
+from langgraph.graph import StateGraph
 from langgraph.types import Interrupt
 from tests.unit.pipeline_engine.conftest import FakeFileIOProvider, install_fake_dispatch
 
@@ -31,11 +34,14 @@ from farna.core.guardrails import GuardrailBlockedError
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_MARKER,
     ESCALATION_HONESTY_BOUNDARY,
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
     HostEscalation,
     LoopEscalationRequiredError,
 )
 from farna.core.pipeline_engine.executor_parts import run_shape
 from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
+from farna.core.pipeline_engine.graph_cache import _pipeline_state_reducer
 from farna.core.pipeline_engine.hitl_context import build_hitl_review_context
 from farna.core.pipeline_engine.sandbox_agent import entrypoint as sandbox_entrypoint
 from farna.core.pipeline_engine.sandbox_agent import execution as sandbox_execution
@@ -61,17 +67,28 @@ def _host_escalation() -> HostEscalation:
     )
 
 
-def _pending(review_id: str = "guardrail_escalation_n1_abc123") -> dict:
+def _pending(review_id: str = "guardrail_escalation_n1_abc123", *, node_id: str = "n1") -> dict:
     return {
+        "kind": GUARDRAIL_ESCALATION_KIND,
         "review_id": review_id,
         "run_id": _RUN_ID,
-        "node_id": "n1",
+        "node_id": node_id,
         "tool": "git push",
         "direction": "before",
         "guardrail": "esc-token",
         "reason": "human approval required",
         "args_sha256": "hash-evidence",
     }
+
+
+def _claim_config(pending: dict | None) -> dict | None:
+    return {GUARDRAIL_ESCALATION_CONFIG_KEY: pending} if pending is not None else None
+
+
+def _install_claim_loader(monkeypatch: pytest.MonkeyPatch, gate_config: dict | None) -> AsyncMock:
+    loader = AsyncMock(return_value=gate_config)
+    monkeypatch.setattr(sandbox_entrypoint.escalation_claims, "load_escalation_gate_config", loader)
+    return loader
 
 
 def _node_def() -> dict:
@@ -174,15 +191,21 @@ async def test_host_recorded_escalation_suspends_node(monkeypatch: pytest.Monkey
     review_id = payload["review_id"]
     assert review_id.startswith("guardrail_escalation_n1_")
     assert payload["node_id"] == "n1"
-    assert payload["escalation"] == _host_escalation().to_payload()
+    escalation = payload["escalation"]
+    assert escalation["kind"] == GUARDRAIL_ESCALATION_KIND
+    assert escalation["review_id"] == review_id
+    assert escalation["node_id"] == "n1"
+    assert escalation["run_id"] == _RUN_ID
+    assert escalation["tool"] == "git push"
+    assert escalation["direction"] == "before"
+    assert escalation["guardrail"] == "esc-token"
+    assert escalation["reason"] == "human approval required"
+    assert escalation["args_sha256"] == "hash-evidence"
     assert payload["subject"] == sandbox_entrypoint.escalation_summary(_host_escalation())
     assert ESCALATION_HONESTY_BOUNDARY in payload["description"]
-    assert state["_escalation_blocked_node"] == "n1"
-    assert state["_escalation_blocked_gate"] == review_id
-    pending = state["_escalation_pending"]
-    assert pending["tool"] == "git push"
-    assert pending["guardrail"] == "esc-token"
-    assert pending["run_id"] == _RUN_ID
+    assert "_escalation_blocked_node" not in state
+    assert "_escalation_blocked_gate" not in state
+    assert "_escalation_pending" not in state
     # The sandbox and bridge are torn down while the run is parked.
     assert server.closed is True
     assert "destroy_by_ref" in dispatch.events
@@ -199,7 +222,7 @@ async def test_suspension_with_mocked_interrupt_never_falls_through(monkeypatch:
     with pytest.raises(LoopEscalationRequiredError):
         await sandbox_entrypoint.make_sandbox_agent_fn(_node_def())(state)
 
-    assert state["_escalation_blocked_node"] == "n1"
+    assert "_escalation_pending" not in state
 
 
 async def test_approved_escalation_resumes_with_exemption(monkeypatch: pytest.MonkeyPatch, fake_file_io: FakeFileIOProvider) -> None:
@@ -208,12 +231,8 @@ async def test_approved_escalation_resumes_with_exemption(monkeypatch: pytest.Mo
     fake_file_io.files["/home/user/output.json"] = _COMPLETED_OUTPUT.encode()
     install_fake_dispatch(monkeypatch, ref="sbx-esc-resume", exit_code=0)
     review_id = "guardrail_escalation_n1_abc123"
-    state = _run_state(
-        _escalation_blocked_node="n1",
-        _escalation_blocked_gate=review_id,
-        _escalation_pending=_pending(review_id),
-        _hitl_decision={"action": "approved", "review_id": review_id},
-    )
+    loader = _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    state = _run_state(_hitl_decision={"action": "approved", "review_id": review_id})
 
     result = await sandbox_entrypoint.make_sandbox_agent_fn(_node_def())(state)
 
@@ -226,6 +245,7 @@ async def test_approved_escalation_resumes_with_exemption(monkeypatch: pytest.Mo
     assert evidence["args_sha256"] == "hash-evidence"
     assert evidence["scope"] == "capability_exemption_for_run"
     assert evidence["honesty_boundary"] == ESCALATION_HONESTY_BOUNDARY
+    assert result["_hitl_decision"] is None
     exemptions = server.kwargs["exemptions"]
     assert len(exemptions) == 1
     exemption = exemptions[0]
@@ -234,20 +254,15 @@ async def test_approved_escalation_resumes_with_exemption(monkeypatch: pytest.Mo
     assert exemption.guardrail == "esc-token"
     assert exemption.tool_name == "git push"
     assert server.kwargs["run_id"] == _RUN_ID
-    assert state["_escalation_blocked_node"] is None
-    assert state["_escalation_blocked_gate"] is None
-    assert state["_escalation_pending"] is None
+    assert loader.await_args.kwargs["review_id"] == review_id
+    assert state["_hitl_decision"]["review_id"] == review_id
 
 
 async def test_rejected_escalation_fails_closed_without_sandbox(monkeypatch: pytest.MonkeyPatch, fake_file_io: FakeFileIOProvider) -> None:
     dispatch = install_fake_dispatch(monkeypatch, ref="sbx-esc-reject", exit_code=0)
     review_id = "guardrail_escalation_n1_abc123"
-    state = _run_state(
-        _escalation_blocked_node="n1",
-        _escalation_blocked_gate=review_id,
-        _escalation_pending=_pending(review_id),
-        _hitl_decision={"action": "rejected", "review_id": review_id, "reason": "no"},
-    )
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    state = _run_state(_hitl_decision={"action": "rejected", "review_id": review_id, "reason": "no"})
 
     with pytest.raises(GuardrailBlockedError) as excinfo:
         await sandbox_entrypoint.make_sandbox_agent_fn(_node_def())(state)
@@ -262,122 +277,195 @@ async def test_rejected_escalation_fails_closed_without_sandbox(monkeypatch: pyt
 # ---------------------------------------------------------------------------
 
 
-async def test_resume_without_marker_returns_none() -> None:
+async def test_resume_without_decision_returns_none() -> None:
     assert await sandbox_entrypoint._resolve_escalation_resume({}, "n1") is None
 
 
-async def test_resume_corrupt_state_fails_closed() -> None:
-    state = {"_escalation_blocked_node": "n1", "_escalation_pending": None, "_escalation_blocked_gate": None}
-    with pytest.raises(GuardrailBlockedError) as excinfo:
-        await sandbox_entrypoint._resolve_escalation_resume(state, "n1")
-    assert "missing its pending context" in str(excinfo.value)
+async def test_resume_non_dict_decision_returns_none() -> None:
+    assert await sandbox_entrypoint._resolve_escalation_resume({"_hitl_decision": ["approved", "r"]}, "n1") is None
 
 
-async def test_resume_foreign_decision_reinterrupts_then_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_resume_ordinary_gate_decision_returns_none() -> None:
+    state = {"_hitl_decision": {"action": "approved", "review_id": "hitl_review_a_b"}}
+    assert await sandbox_entrypoint._resolve_escalation_resume(state, "n1") is None
+
+
+async def test_resume_missing_claim_context_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     review_id = "guardrail_escalation_n1_abc123"
-    state = {
-        "_escalation_blocked_node": "n1",
-        "_escalation_blocked_gate": review_id,
-        "_escalation_pending": _pending(review_id),
-        "_hitl_decision": {"action": "approved", "review_id": "other-gate"},
-    }
-    interrupt = MagicMock(return_value={"action": "approved", "review_id": review_id})
-    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
-    audit = AsyncMock()
-    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", audit)
-
-    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID)
-
-    assert exemption is not None
-    assert exemption.review_id == review_id
-    assert exemption.run_id == _RUN_ID
-    assert interrupt.call_count == 1
-    assert interrupt.call_args.args[0]["review_id"] == review_id
-    assert state["_hitl_decision"]["review_id"] == review_id
-    audit.assert_awaited_once()
-    assert audit.await_args.kwargs["event_type"] == "guardrail.loop_escalation_exemption_granted"
-
-
-async def test_resume_unknown_action_reinterrupts_then_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
-    review_id = "guardrail_escalation_n1_abc123"
-    state = {
-        "_escalation_blocked_node": "n1",
-        "_escalation_blocked_gate": review_id,
-        "_escalation_pending": _pending(review_id),
-        "_hitl_decision": {"action": "deliver_manual", "review_id": review_id},
-    }
-    interrupt = MagicMock(return_value={"action": "approved", "review_id": review_id})
-    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
-    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
-
-    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID)
-
-    assert exemption is not None
-    assert interrupt.call_count == 1
-    assert exemption.review_id == review_id
-
-
-async def test_resume_non_dict_replay_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
-    review_id = "guardrail_escalation_n1_abc123"
-    state = {
-        "_escalation_blocked_node": "n1",
-        "_escalation_blocked_gate": review_id,
-        "_escalation_pending": _pending(review_id),
-        "_hitl_decision": {"action": "approved", "review_id": "other-gate"},
-    }
-    monkeypatch.setattr(sandbox_entrypoint, "interrupt", MagicMock(return_value=None))
+    state = {"_hitl_decision": {"action": "approved", "review_id": review_id}}
+    loader = _install_claim_loader(monkeypatch, None)
 
     with pytest.raises(GuardrailBlockedError) as excinfo:
-        await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID)
-    assert "not a decision" in str(excinfo.value)
+        await sandbox_entrypoint._resolve_escalation_resume(
+            state,
+            "n1",
+            session_factory=None,
+            org_id=_ORG_ID,
+            run_id=_RUN_ID,
+        )
+
+    assert excinfo.value.check_name == "in_loop_escalation"
+    assert "missing or malformed" in str(excinfo.value)
+    assert loader.await_args.kwargs["org_id"] == _ORG_ID
+    assert loader.await_args.kwargs["run_id"] == _RUN_ID
 
 
-async def test_resume_non_dict_decision_reinterrupts(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A malformed non-dict ``_hitl_decision`` is treated as absent (None, None)
-    and re-interrupts rather than being accepted as a decision."""
+async def test_resume_uses_state_run_and_org_when_not_passed(monkeypatch: pytest.MonkeyPatch) -> None:
     review_id = "guardrail_escalation_n1_abc123"
     state = {
-        "_escalation_blocked_node": "n1",
-        "_escalation_blocked_gate": review_id,
-        "_escalation_pending": _pending(review_id),
-        "_hitl_decision": ["approved", review_id],
-    }
-    interrupt = MagicMock(return_value={"action": "approved", "review_id": review_id})
-    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
-    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
-
-    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID)
-
-    assert exemption is not None
-    assert exemption.review_id == review_id
-    assert interrupt.call_count == 1
-    assert interrupt.call_args.args[0]["review_id"] == review_id
-    assert state["_hitl_decision"]["review_id"] == review_id
-
-
-async def test_resume_approval_without_explicit_run_id_uses_pending_run(monkeypatch: pytest.MonkeyPatch) -> None:
-    review_id = "guardrail_escalation_n1_abc123"
-    state = {
-        "_escalation_blocked_node": "n1",
-        "_escalation_blocked_gate": review_id,
-        "_escalation_pending": _pending(review_id),
+        "_run_id": _RUN_ID,
+        "_org_id": _ORG_ID,
         "_hitl_decision": {"action": "approved", "review_id": review_id},
     }
-    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+    loader = _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    audit = AsyncMock()
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", audit)
 
     exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1")
 
     assert exemption is not None
     assert exemption.run_id == _RUN_ID
-    assert state["_escalation_pending"] is None
+    assert loader.await_args.kwargs["run_id"] == _RUN_ID
+    assert loader.await_args.kwargs["org_id"] == _ORG_ID
+    assert state["_hitl_decision"]["review_id"] == review_id
+    assert audit.await_args.kwargs["event_type"] == "guardrail.loop_escalation_exemption_granted"
 
 
-async def test_suspend_for_escalation_stamps_state_audits_and_interrupts(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("action", ["approved", "deliver_manual"])
+async def test_resume_approval_actions_grant_exemption(monkeypatch: pytest.MonkeyPatch, action: str) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    decision = {"action": action, "review_id": review_id}
+    state = {"_hitl_decision": decision}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    audit = AsyncMock()
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", audit)
+
+    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID)
+
+    assert exemption is not None
+    assert exemption.review_id == review_id
+    assert exemption.run_id == _RUN_ID
+    assert exemption.guardrail == "esc-token"
+    assert exemption.tool_name == "git push"
+    assert audit.await_args.kwargs["event_type"] == "guardrail.loop_escalation_exemption_granted"
+    assert state["_hitl_decision"] is decision
+
+
+async def test_resume_rejected_decision_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {"_hitl_decision": {"action": "rejected", "review_id": review_id}}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+
+    with pytest.raises(GuardrailBlockedError) as excinfo:
+        await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID)
+
+    assert excinfo.value.check_name == "esc-token"
+    assert "rejected by the human reviewer" in str(excinfo.value)
+
+
+async def test_resume_unknown_action_reinterrupts_then_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {"_hitl_decision": {"action": "manual_output", "review_id": review_id}}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    interrupt = MagicMock(return_value={"action": "approved", "review_id": review_id})
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+
+    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID)
+
+    assert exemption is not None
+    assert exemption.review_id == review_id
+    assert interrupt.call_count == 1
+    assert interrupt.call_args.args[0]["review_id"] == review_id
+
+
+async def test_resume_foreign_replay_reinterrupts_then_resolves(monkeypatch: pytest.MonkeyPatch) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {"_hitl_decision": {"action": "manual_output", "review_id": review_id}}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    interrupt = MagicMock(
+        side_effect=[
+            {"action": "approved", "review_id": "other-gate"},
+            {"action": "approved", "review_id": review_id},
+        ]
+    )
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+
+    exemption = await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID)
+
+    assert exemption is not None
+    assert exemption.review_id == review_id
+    assert interrupt.call_count == 2
+
+
+async def test_resume_non_dict_replay_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {"_hitl_decision": {"action": "manual_output", "review_id": review_id}}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id)))
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", MagicMock(return_value=None))
+
+    with pytest.raises(GuardrailBlockedError) as excinfo:
+        await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID)
+
+    assert "not a decision" in str(excinfo.value)
+
+
+async def test_resume_pending_for_other_node_returns_none(monkeypatch: pytest.MonkeyPatch) -> None:
+    review_id = "guardrail_escalation_n1_abc123"
+    state = {"_hitl_decision": {"action": "approved", "review_id": review_id}}
+    _install_claim_loader(monkeypatch, _claim_config(_pending(review_id, node_id="n2")))
+
+    assert await sandbox_entrypoint._resolve_escalation_resume(state, "n1", run_id=_RUN_ID, org_id=_ORG_ID) is None
+
+
+@pytest.mark.parametrize(
+    "gate_config",
+    [
+        None,
+        {},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: "not-a-dict"},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "review_id": "other"}},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "node_id": 3}},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "node_id": ""}},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "tool": 7}},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "tool": ""}},
+        {GUARDRAIL_ESCALATION_CONFIG_KEY: {**_pending("review-1"), "guardrail": ""}},
+    ],
+    ids=[
+        "none-config",
+        "empty-config",
+        "pending-not-dict",
+        "review-mismatch",
+        "node-not-str",
+        "node-empty",
+        "tool-not-str",
+        "tool-empty",
+        "guardrail-empty",
+    ],
+)
+def test_pending_escalation_for_node_rejects_invalid_context(gate_config: dict | None) -> None:
+    with pytest.raises(GuardrailBlockedError) as excinfo:
+        sandbox_entrypoint._pending_escalation_for_node(gate_config, review_id="review-1", node_id="n1")
+    assert "missing or malformed" in str(excinfo.value)
+
+
+def test_pending_escalation_for_node_ignores_other_node() -> None:
+    config = _claim_config(_pending("review-1", node_id="n2"))
+    assert sandbox_entrypoint._pending_escalation_for_node(config, review_id="review-1", node_id="n1") is None
+
+
+def test_pending_escalation_fields_valid() -> None:
+    assert sandbox_entrypoint._pending_escalation_fields_valid(_pending("r1")) is True
+    assert sandbox_entrypoint._pending_escalation_fields_valid({**_pending("r1"), "reason": None}) is False
+
+
+async def test_suspend_for_escalation_audits_and_interrupts_without_state_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
     audit = AsyncMock()
     monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", audit)
     interrupt = MagicMock()
     monkeypatch.setattr(sandbox_entrypoint, "interrupt", interrupt)
-    state: dict = {}
+    state: dict = {"_hitl_decision": "keep"}
 
     await sandbox_entrypoint._suspend_for_escalation(
         state,
@@ -388,18 +476,19 @@ async def test_suspend_for_escalation_stamps_state_audits_and_interrupts(monkeyp
         run_id=_RUN_ID,
     )
 
-    assert state["_escalation_blocked_node"] == "n1"
-    review_id = state["_escalation_blocked_gate"]
-    assert review_id.startswith("guardrail_escalation_n1_")
-    assert state["_escalation_pending"]["args_sha256"] == "hash-evidence"
+    assert state == {"_hitl_decision": "keep"}
     audit.assert_awaited_once()
     audit_payload = audit.await_args.kwargs["payload"]
     assert audit.await_args.kwargs["event_type"] == "guardrail.loop_escalation_suspended"
-    assert audit_payload["review_id"] == review_id
-    assert audit_payload["tool"] == "git push"
     interrupt.assert_called_once()
     payload = interrupt.call_args.args[0]
-    assert payload["review_id"] == review_id
+    review_id = payload["review_id"]
+    assert review_id.startswith("guardrail_escalation_n1_")
+    assert audit_payload["review_id"] == review_id
+    assert audit_payload["tool"] == "git push"
+    assert payload["escalation"]["kind"] == GUARDRAIL_ESCALATION_KIND
+    assert payload["escalation"]["review_id"] == review_id
+    assert payload["escalation"]["args_sha256"] == "hash-evidence"
     assert payload["description"].startswith("In-loop guardrail escalation")
     assert payload["subject"].startswith("tool='git push'")
 
@@ -407,9 +496,147 @@ async def test_suspend_for_escalation_stamps_state_audits_and_interrupts(monkeyp
 def test_escalation_payload_tolerates_minimal_pending_entry() -> None:
     payload = sandbox_entrypoint._escalation_interrupt_payload("n1", {"review_id": "r1"})
     assert payload["review_id"] == "r1"
-    assert payload["escalation"]["direction"] == "before"
-    assert not payload["escalation"]["tool"]
+    assert payload["escalation"] == {"review_id": "r1"}
     assert "unavailable" in payload["description"]
+
+
+def test_clear_consumed_escalation_decision_branches() -> None:
+    result = {"artifacts": [{"node_id": "n1"}]}
+    assert sandbox_entrypoint._clear_consumed_escalation_decision(result, {}) is result
+    assert sandbox_entrypoint._clear_consumed_escalation_decision(result, {"_hitl_decision": "not-a-dict"}) is result
+    ordinary = {"_hitl_decision": {"action": "approved", "review_id": "hitl_review_a_b"}}
+    assert sandbox_entrypoint._clear_consumed_escalation_decision(result, ordinary) is result
+    rejected = {"_hitl_decision": {"action": "rejected", "review_id": "guardrail_escalation_n1_abc123"}}
+    assert sandbox_entrypoint._clear_consumed_escalation_decision(result, rejected) is result
+    approved = {"_hitl_decision": {"action": "approved", "review_id": "guardrail_escalation_n1_abc123"}}
+    cleared = sandbox_entrypoint._clear_consumed_escalation_decision(result, approved)
+    assert cleared["_hitl_decision"] is None
+    assert cleared["artifacts"] == result["artifacts"]
+
+
+def test_clear_consumed_escalation_decision_accepts_deliver_manual() -> None:
+    result = {"artifacts": []}
+    state = {"_hitl_decision": {"action": "deliver_manual", "review_id": "guardrail_escalation_n1_abc123"}}
+    cleared = sandbox_entrypoint._clear_consumed_escalation_decision(result, state)
+    assert cleared["_hitl_decision"] is None
+
+
+# ---------------------------------------------------------------------------
+# Real LangGraph round-trip (interrupt parks; resume resolves from claim)
+# ---------------------------------------------------------------------------
+
+_STATE_SCHEMA: type[Any] = Annotated[dict[str, Any], _pipeline_state_reducer]
+
+
+async def _escalation_roundtrip_node(state: dict[str, Any]) -> dict[str, Any]:
+    exemption = await sandbox_entrypoint._resolve_escalation_resume(
+        state,
+        "n1",
+        session_factory=None,
+        org_id=_ORG_ID,
+        run_id=_RUN_ID,
+    )
+    if exemption is not None:
+        return sandbox_entrypoint._clear_consumed_escalation_decision(
+            {"artifacts": [{"node_id": "n1", "review_id": exemption.review_id}]},
+            state,
+        )
+    await sandbox_entrypoint._suspend_for_escalation(
+        state,
+        "n1",
+        _host_escalation(),
+        session_factory=None,
+        org_id=_ORG_ID,
+        run_id=_RUN_ID,
+    )
+    return {"artifacts": []}
+
+
+def _compile_escalation_graph() -> Any:
+    graph: StateGraph[Any] = StateGraph(_STATE_SCHEMA)
+    graph.add_node("n1", _escalation_roundtrip_node)
+    graph.set_entry_point("n1")
+    graph.add_edge("n1", "__end__")
+    return graph.compile(checkpointer=InMemorySaver())
+
+
+async def _drain_events(compiled: Any, config: dict[str, Any]) -> None:
+    async for _event in compiled.astream_events(None, config, version="v2"):
+        pass
+
+
+async def test_real_graph_in_loop_escalation_approval_roundtrip(monkeypatch: pytest.MonkeyPatch) -> None:
+    audit = AsyncMock()
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", audit)
+    loader = _install_claim_loader(monkeypatch, None)
+    compiled = _compile_escalation_graph()
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+
+    first = await compiled.ainvoke({"_hitl_decision": None}, config)
+    interrupts = first.get("__interrupt__") or ()
+    assert len(interrupts) == 1
+    payload = interrupts[0].value
+    review_id = payload["review_id"]
+    pending = payload["escalation"]
+    assert pending["kind"] == GUARDRAIL_ESCALATION_KIND
+    assert pending["node_id"] == "n1"
+    assert pending["tool"] == "git push"
+
+    loader.return_value = _claim_config(pending)
+    await compiled.aupdate_state(
+        config,
+        {"_hitl_decision": {"action": "approved", "review_id": review_id}},
+    )
+    await _drain_events(compiled, config)
+
+    snapshot = await compiled.aget_state(config)
+    values = snapshot.values
+    assert values["_hitl_decision"] is None
+    assert values["artifacts"][0]["review_id"] == review_id
+    assert audit.await_count == 2
+
+
+async def test_real_graph_in_loop_escalation_rejection_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+    loader = _install_claim_loader(monkeypatch, None)
+    compiled = _compile_escalation_graph()
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+
+    first = await compiled.ainvoke({"_hitl_decision": None}, config)
+    payload = first["__interrupt__"][0].value
+    review_id = payload["review_id"]
+    loader.return_value = _claim_config(payload["escalation"])
+    await compiled.aupdate_state(
+        config,
+        {"_hitl_decision": {"action": "rejected", "review_id": review_id}},
+    )
+
+    with pytest.raises(GuardrailBlockedError) as excinfo:
+        await _drain_events(compiled, config)
+
+    assert excinfo.value.check_name == "esc-token"
+
+
+async def test_real_graph_in_loop_escalation_missing_claim_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An expired/cancelled escalation claim yields no durable pending context;
+    resume fails closed instead of re-interrupting under a fresh review id."""
+    monkeypatch.setattr(sandbox_entrypoint, "_persist_escalation_audit", AsyncMock())
+    _install_claim_loader(monkeypatch, None)
+    compiled = _compile_escalation_graph()
+    config = {"configurable": {"thread_id": str(uuid.uuid4())}}
+
+    first = await compiled.ainvoke({"_hitl_decision": None}, config)
+    review_id = first["__interrupt__"][0].value["review_id"]
+    await compiled.aupdate_state(
+        config,
+        {"_hitl_decision": {"action": "approved", "review_id": review_id}},
+    )
+
+    with pytest.raises(GuardrailBlockedError) as excinfo:
+        await _drain_events(compiled, config)
+
+    assert excinfo.value.check_name == "in_loop_escalation"
+    assert "missing or malformed" in str(excinfo.value)
 
 
 # ---------------------------------------------------------------------------

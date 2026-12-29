@@ -26,6 +26,8 @@ from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.guardrails import loop_intercept as li
 from farna.core.guardrails.loop_intercept import (
     ESCALATION_HONESTY_BOUNDARY,
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
     EscalationExemption,
     HostEscalation,
     LoopEscalationRequiredError,
@@ -33,6 +35,7 @@ from farna.core.guardrails.loop_intercept import (
     LoopInterceptConfig,
     escalation_review_description,
     escalation_summary,
+    is_guardrail_escalation_review_id,
     make_escalation_review_id,
     run_loop_interception,
     tool_args_sha256,
@@ -458,6 +461,17 @@ def test_review_id_is_unique_and_not_topology_shaped():
     from farna.db.crud.hitl_review_config import parse_hitl_review_id
 
     assert parse_hitl_review_id(first) is None
+
+
+def test_guardrail_escalation_constants_and_review_id_predicate():
+    assert GUARDRAIL_ESCALATION_KIND == "guardrail_loop"
+    assert GUARDRAIL_ESCALATION_CONFIG_KEY == "guardrail_escalation"
+    generated = make_escalation_review_id("node-1")
+    assert is_guardrail_escalation_review_id(generated) is True
+    assert is_guardrail_escalation_review_id("hitl_review_a_b") is False
+    assert is_guardrail_escalation_review_id("policy_gate_escalation_node_n1_x") is False
+    assert is_guardrail_escalation_review_id(None) is False
+    assert is_guardrail_escalation_review_id(123) is False
 
 
 def test_tool_args_sha256_handles_unserialisable_args():

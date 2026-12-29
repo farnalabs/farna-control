@@ -10,12 +10,14 @@ mechanism, not two.
 Two suspension stages exist:
 
 * ``gate_node`` — a check evaluated by the HITL gate node
-  (``node_hitl.make_hitl_review_fn``). The node re-executes on resume, so the
-  pending escalation is stamped into LangGraph state.
+  (``node_hitl.make_hitl_review_fn``). The node re-executes on resume, but
+  LangGraph discards in-place state mutations made before ``interrupt()``, so
+  the pending escalation context is stamped onto the claim's
+  ``gate_config_json`` and read back from the durable claim on resume.
 * ``post_node`` — a standalone post-node check evaluated by the executor's
   stream handler (outside any LangGraph node). The node is not re-executed, so
-  the escalation context is stamped onto the claim's ``gate_config_json`` and
-  resolved on the resume path.
+  the escalation context is likewise stamped onto the claim's
+  ``gate_config_json`` and resolved on the resume path.
 
 This module is pure (no DB, no executor imports) so both the check engine and
 the executor mixins can import it without a cycle.
@@ -39,14 +41,13 @@ ESCALATION_STAGE_POST_NODE = "post_node"
 ESCALATION_ORIGIN_POLICY_GATE = "policy_gate"
 ESCALATION_ORIGIN_HUMAN_GATE = "human_gate"
 
-#: State key carrying the pending gate-node escalation stamp (set before
-#: ``interrupt()``, cleared on resolution).
-POLICY_GATE_ESCALATION_PENDING_STATE_KEY = "_policy_gate_escalation_pending"
 #: State key carrying the list of one-shot run-scoped exemptions granted by an
 #: approved escalation (evidence dicts, see :meth:`PolicyGateEscalationExemption.evidence`).
+#: Concatenated by ``graph_cache._pipeline_state_reducer`` so sequential
+#: approvals append rather than clobber earlier exemptions.
 POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY = "_policy_gate_escalation_exemptions"
-#: ``gate_config_json`` member carrying the post-node escalation context so the
-#: resume path can reconstruct it from the claim row.
+#: ``gate_config_json`` member carrying the escalation context so the resume
+#: path can reconstruct it from the durable claim row.
 POLICY_GATE_ESCALATION_CONFIG_KEY = "policy_gate_escalation"
 
 _GATE_NODE_REVIEW_ID_PREFIX = "policy_gate_escalation_node_"
@@ -85,6 +86,11 @@ def make_policy_gate_escalation_review_id(node_id: str, stage: str = ESCALATION_
     """
     safe_node = "".join(ch if (ch.isalnum() or ch in "-_") else "_" for ch in str(node_id or "node"))[:60].strip("_") or "node"
     return f"{_stage_prefix(stage)}{safe_node}_{uuid.uuid4().hex[:12]}"
+
+
+def is_gate_node_policy_gate_escalation_review_id(review_id: object) -> bool:
+    """True when *review_id* names a gate-node policy-gate escalation gate."""
+    return isinstance(review_id, str) and review_id.startswith(_GATE_NODE_REVIEW_ID_PREFIX)
 
 
 def is_post_node_policy_gate_escalation_review_id(review_id: object) -> bool:
@@ -130,8 +136,8 @@ class PolicyGateEscalation:
     """Summary-only context for one policy-gate escalation gate.
 
     Carries identity and a summary reason — never raw node output. Persisted
-    in the gate-node pending state stamp and (for post-node escalations) in the
-    claim's ``gate_config_json`` so the resume path can reconstruct it.
+    in the claim's ``gate_config_json`` at fire time so the resume path can
+    reconstruct it without relying on graph-state mutations before ``interrupt()``.
     """
 
     review_id: str
@@ -146,7 +152,7 @@ class PolicyGateEscalation:
     reason: str = ""
 
     def to_payload(self) -> dict[str, Any]:
-        """The dictionary persisted as pending state / gate_config stamp / interrupt context."""
+        """The dictionary persisted as the gate_config escalation stamp / interrupt context."""
         return {
             "kind": POLICY_GATE_ESCALATION_KIND,
             "review_id": self.review_id,

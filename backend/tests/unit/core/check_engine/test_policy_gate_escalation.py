@@ -31,6 +31,7 @@ from farna.core.check_engine.policy_gate_escalation import (
     build_policy_gate_escalation,
     escalation_exemption_evidence,
     find_matching_escalation_exemption,
+    is_gate_node_policy_gate_escalation_review_id,
     is_post_node_policy_gate_escalation_review_id,
     make_policy_gate_escalation_review_id,
     policy_gate_escalation_description,
@@ -109,10 +110,16 @@ class TestReviewId:
 
         assert gate.startswith("policy_gate_escalation_node_n1_")
         assert post.startswith("policy_gate_escalation_post_n1_")
+        assert is_gate_node_policy_gate_escalation_review_id(gate) is True
+        assert is_gate_node_policy_gate_escalation_review_id(post) is False
         assert is_post_node_policy_gate_escalation_review_id(gate) is False
         assert is_post_node_policy_gate_escalation_review_id(post) is True
 
     def test_non_escalation_review_ids_are_rejected(self) -> None:
+        assert is_gate_node_policy_gate_escalation_review_id("hitl_review_a_b") is False
+        assert is_gate_node_policy_gate_escalation_review_id("guardrail_escalation_n1_x") is False
+        assert is_gate_node_policy_gate_escalation_review_id(None) is False
+        assert is_gate_node_policy_gate_escalation_review_id(123) is False
         assert is_post_node_policy_gate_escalation_review_id("hitl_review_a_b") is False
         assert is_post_node_policy_gate_escalation_review_id(None) is False
         assert is_post_node_policy_gate_escalation_review_id(123) is False

@@ -306,9 +306,9 @@ class LoopEscalationRequiredError(Exception):
     """Raised by the sandbox execution path to suspend the node for a human.
 
     Carries the host-recorded :class:`HostEscalation`. The node entrypoint
-    stamps the pending escalation into state and raises LangGraph
-    ``interrupt()``, routing the run to ``awaiting_human`` through the existing
-    HITL machinery.
+    raises LangGraph ``interrupt()`` with the summary-only escalation context,
+    routing the run to ``awaiting_human`` through the existing HITL machinery;
+    the context is persisted on the claim's ``gate_config_json`` at fire time.
     """
 
     def __init__(self, escalation: HostEscalation) -> None:
@@ -318,6 +318,12 @@ class LoopEscalationRequiredError(Exception):
 
 #: Stated on the review, the node record and the audit trail (FAR-1694 D4).
 ESCALATION_HONESTY_BOUNDARY = "The human approved a capability exemption for this run (this guardrail and tool), not one exact call: the node restarts in a fresh sandbox and the resumed agent loop may never re-issue the original call."
+
+#: Claim ``gate_config_json`` member carrying the pending in-loop escalation context.
+GUARDRAIL_ESCALATION_CONFIG_KEY = "guardrail_escalation"
+#: Kind discriminant stamped into the pending escalation context.
+GUARDRAIL_ESCALATION_KIND = "guardrail_loop"
+_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX = "guardrail_escalation_"
 
 
 def make_escalation_review_id(node_id: str) -> str:
@@ -329,7 +335,12 @@ def make_escalation_review_id(node_id: str) -> str:
     a run can raise a second gate after an approved resume.
     """
     safe_node = str(node_id or "node")[:80]
-    return f"guardrail_escalation_{safe_node}_{uuid.uuid4().hex[:12]}"
+    return f"{_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX}{safe_node}_{uuid.uuid4().hex[:12]}"
+
+
+def is_guardrail_escalation_review_id(review_id: object) -> bool:
+    """True when *review_id* names an in-loop guardrail escalation gate."""
+    return isinstance(review_id, str) and review_id.startswith(_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX)
 
 
 def tool_args_sha256(args: Any) -> str:
@@ -1370,6 +1381,8 @@ __all__ = [
     "DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS",
     "DEFAULT_LOOP_INTERCEPT_PATTERNS",
     "ESCALATION_HONESTY_BOUNDARY",
+    "GUARDRAIL_ESCALATION_CONFIG_KEY",
+    "GUARDRAIL_ESCALATION_KIND",
     "MAX_LOOP_INTERCEPT_ARGS_BYTES",
     "BridgeEscalation",
     "EscalationExemption",
@@ -1383,6 +1396,7 @@ __all__ = [
     "bridge_client_source",
     "escalation_review_description",
     "escalation_summary",
+    "is_guardrail_escalation_review_id",
     "load_loop_intercept_guardrails",
     "make_escalation_review_id",
     "parse_bridge_escalation_marker",

@@ -43,11 +43,12 @@ from farna.core.check_engine.policy_gate_escalation import (
     ESCALATION_ORIGIN_HUMAN_GATE,
     ESCALATION_ORIGIN_POLICY_GATE,
     ESCALATION_STAGE_GATE_NODE,
+    POLICY_GATE_ESCALATION_CONFIG_KEY,
     POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
-    POLICY_GATE_ESCALATION_PENDING_STATE_KEY,
     PolicyGateEscalation,
     PolicyGateEscalationRequiredError,
     build_policy_gate_escalation,
+    is_gate_node_policy_gate_escalation_review_id,
     make_policy_gate_escalation_review_id,
     policy_gate_escalation_exemption,
     policy_gate_escalation_interrupt_payload,
@@ -57,6 +58,7 @@ from farna.core.node_output_split import (
     SPLITTABLE_NODE_TYPES,
     resolve_node_contract_output,
 )
+from farna.core.pipeline_engine import escalation_claims
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
@@ -1355,15 +1357,16 @@ def _suspend_gate_node_escalation(
     state: dict[str, Any],
     escalation: PolicyGateEscalation,
 ) -> None:
-    """Stamp the pending escalation into state and raise the LangGraph interrupt.
+    """Log the suspension and raise the LangGraph interrupt.
 
-    The state mutation before ``interrupt()`` is the established persistence
-    pattern (mirrors ``_hitl_reviews``); the node re-executes on resume and
-    resolves the pending stamp first. If ``interrupt()`` returns without
-    raising (a mocked runtime), fail closed rather than continuing past a
-    required escalation.
+    ``state`` is intentionally not mutated: LangGraph discards in-place state
+    mutations made before ``interrupt()``. The pending context is persisted on
+    the claim's ``gate_config_json`` at fire time (``_create_interrupt_gate_row``
+    stamps the interrupt payload's ``escalation`` dict) and read back from the
+    durable claim on resume. If ``interrupt()`` returns without raising (a
+    mocked runtime), fail closed rather than continuing past a required
+    escalation.
     """
-    state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] = escalation.to_payload()
     _log.info(
         "policy_gate.escalation_suspended",
         extra={
@@ -1389,29 +1392,45 @@ async def _resolve_pending_gate_node_escalation(
     session_factory: Any,
     org_id: Any,
 ) -> dict[str, Any] | None:
-    """Consume a pending gate-node policy-gate escalation on resume.
+    """Resolve a gate-node policy-gate escalation decision on resume.
 
-    Returns None when no escalation is pending. Otherwise returns
+    Pending context is read from the claim's ``gate_config_json`` at fire time,
+    not from graph state (LangGraph discards in-place state mutations made
+    before ``interrupt()``). Returns None when the resume decision is not a
+    gate-node policy-gate escalation. Otherwise returns
     ``{"origin", "escalation", "decision", "exemption"}`` after recording the
-    human's decision. Approval clears the pending stamp, grounds the decision
-    on Evidence + audit, and (for a check escalation) appends a one-shot
-    exemption to state; rejection clears the stamp, grounds the decision and
-    fails closed with ``CheckBlockedError``. A foreign or unknown decision
-    re-interrupts until a decision stamped for THIS escalation arrives; an
-    interrupt that returns without raising fails closed.
+    human's decision on Evidence + audit. Rejection fails closed with
+    ``CheckBlockedError``; an approved check escalation returns its one-shot
+    exemption evidence for the caller's state update. A missing, malformed or
+    mismatched claim context fails closed without re-interrupting. An unknown
+    or foreign decision re-interrupts; a non-dict interrupt replay fails closed.
     """
-    pending_raw = state.get(POLICY_GATE_ESCALATION_PENDING_STATE_KEY)
-    if pending_raw is None:
+    decision = state.get(_STATE_HITL_DECISION_KEY)
+    if not isinstance(decision, dict):
         return None
-    escalation = PolicyGateEscalation.from_mapping(pending_raw)
-    if escalation is None:
-        _log.error("policy_gate.escalation_state_corrupt", extra={_REVIEW_ID_KEY: gate_review_id})
-        raise CheckBlockedError("policy_gate_escalation", "policy gate escalation state is corrupt; failing closed")
+    review_id = decision.get(_REVIEW_ID_KEY)
+    if not is_gate_node_policy_gate_escalation_review_id(review_id):
+        return None
+    review_key = cast("str", review_id)
+    run_id = state.get(_STATE_RUN_ID_KEY)
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_id=review_key,
+    )
+    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
+    if escalation is None or escalation.review_id != review_key or escalation.stage != ESCALATION_STAGE_GATE_NODE:
+        _log.error(
+            "policy_gate.escalation_record_missing",
+            extra={_REVIEW_ID_KEY: review_key, "gate_review_id": gate_review_id},
+        )
+        raise CheckBlockedError("policy_gate_escalation", "policy gate escalation record is missing or malformed; failing closed")
     payload = policy_gate_escalation_interrupt_payload(escalation)
+    current: dict[str, Any] = decision
     while True:
-        decision = state.get(_STATE_HITL_DECISION_KEY)
-        action = decision.get(_ACTION_KEY) if isinstance(decision, dict) else None
-        stamped_gate = decision.get(_REVIEW_ID_KEY) if isinstance(decision, dict) else None
+        action = current.get(_ACTION_KEY)
+        stamped_gate = current.get(_REVIEW_ID_KEY)
         if stamped_gate == escalation.review_id and action in _HUMAN_DECISION_ACTIONS:
             break
         _log.warning(
@@ -1428,14 +1447,12 @@ async def _resolve_pending_gate_node_escalation(
                 escalation.check_name or "policy_gate_escalation",
                 "policy gate escalation resume value was not a decision; failing closed",
             )
-        state[_STATE_HITL_DECISION_KEY] = replay
+        current = replay
     approved = action != _REJECTED
-    state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] = None
-    state[_STATE_HITL_DECISION_KEY] = None
     await record_policy_gate_escalation_resolution(
         session_factory,
         org_id=org_id,
-        run_id=state.get(_STATE_RUN_ID_KEY),
+        run_id=run_id,
         escalation=escalation,
         approved=approved,
     )
@@ -1447,13 +1464,10 @@ async def _resolve_pending_gate_node_escalation(
     exemption_evidence: dict[str, str] | None = None
     if escalation.origin != ESCALATION_ORIGIN_HUMAN_GATE:
         exemption_evidence = policy_gate_escalation_exemption(escalation).evidence()
-        stored = approved_escalations_from_state(state)
-        stored.append(exemption_evidence)
-        state[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY] = stored
     return {
         "origin": escalation.origin,
         "escalation": escalation,
-        "decision": decision,
+        "decision": current,
         "exemption": exemption_evidence,
     }
 
@@ -1518,19 +1532,27 @@ def make_hitl_review_fn(
         if escalation_result is not None and escalation_result["origin"] == ESCALATION_ORIGIN_HUMAN_GATE:
             # A rejected human-mode escalate gate was routed to a second human
             # review; approval proceeds as an approved gate, rejection fails
-            # closed inside the resolver.
-            return _hitl_review_approve_reject_result(
+            # closed inside the resolver. Clear the consumed decision in the
+            # returned state update.
+            approval = _hitl_review_approve_reject_result(
                 review_id,
                 escalation_result["decision"],
                 False,
                 hitl_review_config.get("reject_disposition"),
             )
-        granted_exemption = escalation_result is not None and escalation_result["exemption"] is not None
+            return {**approval, _STATE_HITL_DECISION_KEY: None}
+        granted_evidence: dict[str, str] | None = escalation_result["exemption"] if escalation_result is not None else None
 
         def _attach_exemptions(result: dict[str, Any]) -> dict[str, Any]:
-            if granted_exemption:
-                result[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY] = approved_escalations_from_state(state)
-            return result
+            if granted_evidence is None:
+                return result
+            return {
+                **result,
+                # Only the newly granted entry: the key is concatenated by the
+                # graph reducer, so this appends to any prior exemptions.
+                POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [granted_evidence],
+                _STATE_HITL_DECISION_KEY: None,
+            }
 
         # --- Resume check — always first so condition/checks aren't re-evaluated. ---
         resumed, resume_result = await _hitl_review_resume_result(
@@ -1581,6 +1603,9 @@ def make_hitl_review_fn(
             return _attach_exemptions(condition_skip)
 
         # --- Check-before-interrupt (Section 8.17) — run node-scoped checks. ---
+        approved_escalations = approved_escalations_from_state(state)
+        if granted_evidence is not None:
+            approved_escalations.append(granted_evidence)
         try:
             check_results_by_name = await _run_gate_checks(
                 state,
@@ -1589,7 +1614,7 @@ def make_hitl_review_fn(
                 review_id,
                 session_factory,
                 org_id,
-                approved_escalations=approved_escalations_from_state(state),
+                approved_escalations=approved_escalations,
             )
         except PolicyGateEscalationRequiredError as exc:
             _suspend_gate_node_escalation(
@@ -1672,7 +1697,6 @@ def make_hitl_review_fn(
         # unresolvable value yields None).
         resolved_subject, resolved_subject_parent, resolved_subject_leaf_key = _resolve_hitl_subject(subject_path, state, review_id)
 
-        # State mutations before the interrupt are persisted by the checkpointer.
         decision = interrupt(
             {
                 _REVIEW_ID_KEY: review_id,
