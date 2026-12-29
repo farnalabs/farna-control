@@ -3119,3 +3119,81 @@ def test_summary_reports_coverage_from_the_job_result_and_never_empties_failed_j
         if COVERAGE_ADVISORY_VAR in env_blob or COVERAGE_ADVISORY_VAR in run:
             violations.append("  the summary still consults the advisory variable - advisory belongs in the coverage job, not the summary")
     assert not violations, "merge-validate.yml summary can empty failed_jobs or hide a coverage failure (FAR-3314):\n" + "\n".join(violations)
+
+
+# --- FAR-3675: workflow trigger-trim job conditions are pinned ---------------
+#
+# FAR-3675 narrowed several workflow triggers to cut runner spend. Each trim is a
+# job-level `if:` whose arms are load-bearing: dropping an arm either skips a PR
+# that genuinely needs the gate or re-admits the no-op event the trim removes.
+# These tests pin the exact conditions so a later edit cannot silently drop one.
+
+
+def test_prove_the_fix_job_condition_pins_body_and_base_arms() -> None:
+    """A body edit OR a base retarget must run the gate; a title-only edit skips."""
+    workflow = _load_yaml(WORKFLOWS / "prove-the-fix.yml")
+    job = (workflow.get("jobs") or {}).get("prove-the-fix")
+    assert isinstance(job, dict), "prove-the-fix.yml: `prove-the-fix` job missing"
+    expected = "github.event_name != 'pull_request' || github.event.action != 'edited' || github.event.changes.body != null || github.event.changes.base != null"
+    assert _one_line(job.get("if")) == expected, f"prove-the-fix.yml job `if:` drifted: the body-edit and base-retarget arms must both run the gate (a title-only edit may skip). got {_one_line(job.get('if'))!r}"
+
+
+def test_duplicate_delivery_guard_job_condition_pins_title_and_base_arms() -> None:
+    """A title edit OR a base retarget must run the guard; a body-only edit skips."""
+    workflow = _load_yaml(WORKFLOWS / "duplicate-delivery-guard.yml")
+    job = (workflow.get("jobs") or {}).get("duplicate-delivery")
+    assert isinstance(job, dict), "duplicate-delivery-guard.yml: `duplicate-delivery` job missing"
+    expected = "github.event.action != 'edited' || github.event.changes.title != null || github.event.changes.base != null"
+    assert _one_line(job.get("if")) == expected, f"duplicate-delivery-guard.yml job `if:` drifted: the title-edit and base-retarget arms must both run the guard (a body-only edit may skip). got {_one_line(job.get('if'))!r}"
+
+
+def test_changelog_classify_job_condition_allows_only_the_consumed_labels() -> None:
+    """Only the labels the workflow consumes may start a runner.
+
+    The path-derived managed labels (``db: migrations``, ``risk: high``,
+    ``area: *``) are human-facing only; this workflow's own label sync adds and
+    removes them, so including them would re-enter the workflow for a second
+    full run. ``changelog:*`` and ``fast-lane:test-infra`` are the only consumed
+    labels, and opened/synchronize/reopened must always run.
+    """
+    workflow = _load_yaml(WORKFLOWS / "changelog-classify.yml")
+    job = (workflow.get("jobs") or {}).get("changelog-classify")
+    assert isinstance(job, dict), "changelog-classify.yml: `changelog-classify` job missing"
+    condition = _one_line(job.get("if"))
+    violations: list[str] = []
+    if "github.event_name == 'pull_request'" not in condition:
+        violations.append("  missing the `github.event_name == 'pull_request'` guard")
+    if "github.event.action != 'labeled' && github.event.action != 'unlabeled'" not in condition:
+        violations.append("  opened/synchronize/reopened no longer bypass the label gate - the classification would not run")
+    if "startsWith(github.event.label.name || '', 'changelog:')" not in condition:
+        violations.append("  missing the `changelog:*` label arm - a changelog label would not re-run the gate")
+    name_arms = set(re.findall(r"github\.event\.label\.name == '([^']*)'", condition))
+    if name_arms != {"fast-lane:test-infra"}:
+        violations.append(f"  exact label allowlist is {sorted(name_arms)!r}, expected only {{'fast-lane:test-infra'}} (managed path-derived labels must be excluded)")
+    assert not violations, "changelog-classify.yml job `if:` no longer allows exactly the consumed labels (FAR-3675):\n" + "\n".join(violations)
+
+
+def test_windows_import_smoke_pins_its_narrowed_pr_path_surface() -> None:
+    """The Windows import smoke PR filter is the actual import/test surface, not backend/**."""
+    workflow = _load_yaml(WORKFLOWS / "windows-import-smoke.yml")
+    pull_request = _on_block(workflow).get("pull_request")
+    assert isinstance(pull_request, dict), "windows-import-smoke.yml must trigger on pull_request"
+    expected = [
+        "backend/src/**",
+        "backend/pyproject.toml",
+        "backend/uv.lock",
+        "backend/tests/__init__.py",
+        "backend/tests/_transport_strict.py",
+        "backend/tests/conftest.py",
+        "backend/tests/quarantine_plugin.py",
+        "backend/tests/helpers/**",
+        "backend/tests/unit/__init__.py",
+        "backend/tests/unit/_e2b_sandbox_bridge.py",
+        "backend/tests/unit/conftest.py",
+        "backend/tests/unit/launcher/__init__.py",
+        "backend/tests/unit/launcher/conftest.py",
+        "backend/tests/unit/launcher/test_launcher_shared.py",
+        "backend/tests/unit/launcher/test_supervisor_windows_supervision.py",
+        ".github/workflows/windows-import-smoke.yml",
+    ]
+    assert pull_request.get("paths") == expected, f"windows-import-smoke.yml pull_request.paths drifted from the pinned import/test surface (FAR-3675): {pull_request.get('paths')!r}"

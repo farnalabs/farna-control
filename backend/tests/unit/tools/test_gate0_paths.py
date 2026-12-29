@@ -52,6 +52,15 @@ def test_gate0_covers_bundled_boot_critical_modules() -> None:
     patterns = _load_patterns()
     critical = [
         "backend/src/farna/db/url_utils.py",
+        # FAR-3675: the launcher boot/upgrade path imports these db modules at
+        # runtime (bootstrap/upgrade/doctor), so narrowing the db filter to
+        # import-time modules only would drop them from Gate 0 coverage.
+        "backend/src/farna/db/bootstrap.py",
+        "backend/src/farna/db/bootstrap_role.py",
+        "backend/src/farna/db/health_checks.py",
+        "backend/src/farna/db/plain_dump.py",
+        "backend/src/farna/db/rls.py",
+        "backend/src/farna/db/models/organisation.py",
         "backend/src/farna/settings.py",
         "backend/src/farna/api/main.py",
         "backend/src/farna/launcher/service.py",
