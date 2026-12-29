@@ -786,7 +786,7 @@ def _register_workspace_input_dests_for_provider(provider: "RuntimeProvider | No
         try:
             canonical = canonicalise_managed_input_dest(dest)
         except InvalidManagedInputDestError as exc:
-            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory: {exc.detail}") from None
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
         mapper(provider, provider_ref, canonical)
 
 
