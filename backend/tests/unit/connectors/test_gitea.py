@@ -5,6 +5,7 @@ import pytest
 import respx
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorType
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 
 TOKEN = "gitea_test_token"
@@ -164,3 +165,67 @@ async def test_query_repos_list_with_non_dict_entries(connector):
     result = await connector.query(ConnectorQuery(resource="repos"))
     assert len(result.records) == 1
     assert result.records[0]["name"] == "repo-a"
+
+
+@respx.mock
+async def test_gitea_health_timeout_uses_gitea_label():
+    respx.get(f"{_API}/user").mock(side_effect=httpx.ReadTimeout("timeout"))
+    result = await GiteaConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail == "Gitea API timeout"
+
+
+@respx.mock
+async def test_forgejo_health_failure_uses_forgejo_label_not_gitea():
+    respx.get(f"{_API}/user").mock(side_effect=httpx.ReadTimeout("timeout"))
+    result = await ForgejoConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail == "Forgejo API timeout"
+    assert "Gitea" not in result.detail
+
+
+@respx.mock
+async def test_forgejo_health_connection_error_uses_forgejo_label():
+    respx.get(f"{_API}/user").mock(side_effect=httpx.ConnectError("refused"))
+    result = await ForgejoConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail == "Forgejo API connection error"
+    assert "Gitea" not in result.detail
+
+
+@respx.mock
+async def test_forgejo_health_http_status_error_uses_forgejo_label():
+    request = httpx.Request("GET", f"{_API}/user")
+    response = httpx.Response(500, text="boom")
+    respx.get(f"{_API}/user").mock(side_effect=httpx.HTTPStatusError("boom", request=request, response=response))
+    result = await ForgejoConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail.startswith("Forgejo API HTTP 500")
+    assert "Gitea" not in result.detail
+
+
+@respx.mock
+async def test_forgejo_health_500_response_does_not_say_gitea():
+    respx.get(f"{_API}/user").mock(return_value=httpx.Response(500, text="boom"))
+    result = await ForgejoConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert "Gitea" not in result.detail
+
+
+@respx.mock
+async def test_gitea_health_reports_all_scopes_missing_on_401():
+    respx.get(f"{_API}/user").mock(return_value=httpx.Response(200, json={"login": "admin"}))
+    respx.get(f"{_API}/repos").mock(return_value=httpx.Response(401, json={"message": "unauthorized"}))
+    result = await GiteaConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail == "Missing scopes: read:repository, read:user, write:repository. Required: read:repository, read:user, write:repository"
+
+
+@respx.mock
+async def test_forgejo_health_reports_repository_scope_missing_on_403():
+    respx.get(f"{_API}/user").mock(return_value=httpx.Response(200, json={"login": "admin"}))
+    respx.get(f"{_API}/repos").mock(return_value=httpx.Response(403, json={"message": "forbidden"}))
+    result = await ForgejoConnector(token=TOKEN).health_check()
+    assert result.ok is False
+    assert result.detail.startswith("Missing scopes: read:user, write:repository.")
+    assert "read:repository" not in result.detail.split("Required:")[0]

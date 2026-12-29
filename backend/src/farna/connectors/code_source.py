@@ -30,6 +30,7 @@ class CodeSourceProvider(StrEnum):
     GITHUB = "github"
     GITLAB = "gitlab"
     GITEA = "gitea"
+    FORGEJO = "forgejo"
     BITBUCKET = "bitbucket"
     AZURE_REPOS = "azure_repos"
     LOCAL = "local"
@@ -73,6 +74,7 @@ CODE_SOURCE_CAPABILITIES: dict[CodeSourceProvider, frozenset[CodeSourceCapabilit
     CodeSourceProvider.GITHUB: _ALL_FORGE_CAPABILITIES,
     CodeSourceProvider.GITLAB: _ALL_FORGE_CAPABILITIES,
     CodeSourceProvider.GITEA: _ALL_FORGE_CAPABILITIES,
+    CodeSourceProvider.FORGEJO: _ALL_FORGE_CAPABILITIES,
     CodeSourceProvider.BITBUCKET: _ALL_FORGE_CAPABILITIES,
     CodeSourceProvider.AZURE_REPOS: frozenset(
         {
@@ -101,6 +103,7 @@ _CONNECTOR_PROVIDER: dict[ConnectorType, CodeSourceProvider] = {
     ConnectorType.GITHUB: CodeSourceProvider.GITHUB,
     ConnectorType.GITLAB: CodeSourceProvider.GITLAB,
     ConnectorType.GITEA: CodeSourceProvider.GITEA,
+    ConnectorType.FORGEJO: CodeSourceProvider.FORGEJO,
     ConnectorType.BITBUCKET: CodeSourceProvider.BITBUCKET,
     ConnectorType.AZURE_REPOS: CodeSourceProvider.AZURE_REPOS,
     ConnectorType.FILESYSTEM: CodeSourceProvider.LOCAL,
@@ -111,6 +114,7 @@ _LIST_RESOURCES: dict[str, dict[CodeSourceProvider, str]] = {
         CodeSourceProvider.GITHUB: "repos",
         CodeSourceProvider.GITLAB: "projects",
         CodeSourceProvider.GITEA: "repos",
+        CodeSourceProvider.FORGEJO: "repos",
         CodeSourceProvider.BITBUCKET: "repos",
         CodeSourceProvider.AZURE_REPOS: "repos",
     },
@@ -118,6 +122,7 @@ _LIST_RESOURCES: dict[str, dict[CodeSourceProvider, str]] = {
         CodeSourceProvider.GITHUB: "branches",
         CodeSourceProvider.GITLAB: "branches",
         CodeSourceProvider.GITEA: "branches",
+        CodeSourceProvider.FORGEJO: "branches",
         CodeSourceProvider.BITBUCKET: "branches",
         CodeSourceProvider.AZURE_REPOS: "branches",
     },
@@ -125,6 +130,7 @@ _LIST_RESOURCES: dict[str, dict[CodeSourceProvider, str]] = {
         CodeSourceProvider.GITHUB: "pulls",
         CodeSourceProvider.GITLAB: "merge_requests",
         CodeSourceProvider.GITEA: "pulls",
+        CodeSourceProvider.FORGEJO: "pulls",
         CodeSourceProvider.BITBUCKET: "pulls",
         CodeSourceProvider.AZURE_REPOS: "pulls",
     },
@@ -134,6 +140,7 @@ _OPEN_STATE = {
     CodeSourceProvider.GITHUB: "open",
     CodeSourceProvider.GITLAB: "opened",
     CodeSourceProvider.GITEA: "open",
+    CodeSourceProvider.FORGEJO: "open",
     CodeSourceProvider.BITBUCKET: "OPEN",
     CodeSourceProvider.AZURE_REPOS: "active",
 }
@@ -499,7 +506,7 @@ class CodeSourceAdapter:
     def _repository_filters(self, repository: str | None = None, owner: str | None = None) -> dict[str, Any]:
         own, repo = self._location(repository, owner)
         match self.provider:
-            case CodeSourceProvider.GITHUB | CodeSourceProvider.GITEA:
+            case CodeSourceProvider.GITHUB | CodeSourceProvider.GITEA | CodeSourceProvider.FORGEJO:
                 return {"repo": f"{own}/{repo}"}
             case CodeSourceProvider.GITLAB:
                 return {"project": f"{own}/{repo}" if own else repo}
@@ -641,7 +648,7 @@ class CodeSourceAdapter:
                 return await self._write("create_pull_request", "pr", {**filters, "title": title, "head": safe_source, "base": safe_target, "body": description})
             case CodeSourceProvider.GITLAB:
                 return await self._write("create_pull_request", "merge_request", {**filters, "title": title, "source_branch": safe_source, "target_branch": safe_target, "description": description})
-            case CodeSourceProvider.GITEA:
+            case CodeSourceProvider.GITEA | CodeSourceProvider.FORGEJO:
                 return await self._write("create_pull_request", "pull", {**filters, "title": title, "head": safe_source, "base": safe_target, "body": description})
             case _:
                 return await self._write("create_pull_request", "pull", {**filters, "title": title, "source_branch": safe_source, "target_branch": safe_target, "description": description})
@@ -660,11 +667,11 @@ class CodeSourceAdapter:
             if decision_key not in {"approve", "request_changes"}:
                 raise CodeSourceValidationError("gitlab review decision must be one of approve, request_changes")
             return await self._write("post_pull_request_review", "mr_review", {**filters, "iid": safe_number, "decision": decision_key, "body": body})
-        if self.provider is CodeSourceProvider.GITEA:
+        if self.provider is CodeSourceProvider.GITEA or self.provider is CodeSourceProvider.FORGEJO:
             events = {"approve": "APPROVED", "request_changes": "REQUEST_CHANGES", "comment": "COMMENT"}
             event = events.get(decision_key)
             if event is None:
-                raise CodeSourceValidationError("gitea review decision must be one of approve, request_changes, comment")
+                raise CodeSourceValidationError(f"{self.provider.value} review decision must be one of approve, request_changes, comment")
             return await self._write("post_pull_request_review", "review", {**filters, "pull_number": safe_number, "index": safe_number, "event": event, "body": body})
         if self.provider is CodeSourceProvider.BITBUCKET:
             if decision_key not in {"approve", "request_changes", "comment"}:

@@ -619,6 +619,36 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     assert resp.json()["detail"] == "Rate limit exceeded for this pipeline"
 
 
+def test_trigger_run_work_item_refs_cap_exceeded_returns_422(client: TestClient) -> None:
+    from farna.db.crud.run import WorkItemRefsCapExceededError
+
+    pipeline = _make_pipeline()
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "input_payload": {"k": "v"},
+                "work_item_refs": [{"kind": "linear", "ref": "FAR-1"}],
+            },
+        )
+
+    assert resp.status_code == 422
+    assert "supplied 3" in resp.json()["detail"]
+    assert "cap is 2" in resp.json()["detail"]
+
+
 def test_trigger_run_model_class_not_served_surfaces_named_problem_code(client: TestClient) -> None:
     """A mint-time unserved model-class refusal reaches REST with its named code."""
     from farna.core.model_class_registry import ModelClassNotServedError

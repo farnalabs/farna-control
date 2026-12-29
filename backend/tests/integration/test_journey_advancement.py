@@ -30,7 +30,7 @@ import pytest_asyncio
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
-from farna.core.lifecycle_map.advancement import advance_journeys
+from farna.core.lifecycle_map.advancement import advance_journeys, upsert_ref_provenances
 from farna.db.lifecycle_refs import canonical_work_item_id
 from farna.db.models.journey import Journey
 from farna.db.rls import set_rls_org
@@ -75,6 +75,8 @@ async def _seed_journey(
     latest_terminal_run_id: uuid.UUID,
     latest_status: str | None = "complete",
     updated_at: datetime,
+    provenance: str = "derived",
+    first_seen_source: str | None = None,
 ) -> Journey:
     journey = Journey(
         organisation_id=organisation_id,
@@ -85,12 +87,29 @@ async def _seed_journey(
         latest_terminal_run_id=latest_terminal_run_id,
         latest_status=latest_status,
         latest_provenance="derived",
+        provenance=provenance,
+        first_seen_source=first_seen_source,
         created_at=_T0,
         updated_at=updated_at,
     )
     session.add(journey)
     await session.flush()
     return journey
+
+
+async def _upsert_provenance(
+    session: AsyncSession,
+    organisation_id: uuid.UUID,
+    *,
+    source: str,
+    include_agent: bool = False,
+) -> tuple[int, int, int]:
+    return await upsert_ref_provenances(
+        session,
+        organisation_id,
+        [{"kind": "pr", "ref": "#123", "source": source}],
+        include_agent=include_agent,
+    )
 
 
 async def _read_journey(session: AsyncSession, organisation_id: uuid.UUID) -> Journey | None:
@@ -191,6 +210,67 @@ async def test_newer_evidence_overwrites(app_role_rls_session: AsyncSession, tes
     assert journey.latest_terminal_run_id == newer_run
     assert journey.latest_status == "failed"
     assert journey.updated_at == _T3
+
+
+async def test_callers_after_derived_upgrade_provenance_and_keep_first_seen_source(app_role_rls_session: AsyncSession, test_org: uuid.UUID) -> None:
+    considered, agent_minted, agent_suppressed = await _upsert_provenance(app_role_rls_session, test_org, source="derived")
+    assert (considered, agent_minted, agent_suppressed) == (1, 0, 0)
+    await app_role_rls_session.flush()
+    journey = await _read_journey(app_role_rls_session, test_org)
+    assert journey is not None
+    assert journey.provenance == "derived"
+    assert journey.first_seen_source == "derived"
+
+    considered, agent_minted, agent_suppressed = await _upsert_provenance(app_role_rls_session, test_org, source="caller")
+    assert (considered, agent_minted, agent_suppressed) == (1, 0, 0)
+    await app_role_rls_session.flush()
+    journey = await _read_journey(app_role_rls_session, test_org)
+    assert journey is not None
+    assert journey.provenance == "caller"
+    assert journey.first_seen_source == "derived"
+
+
+async def test_derived_after_caller_does_not_downgrade(app_role_rls_session: AsyncSession, test_org: uuid.UUID) -> None:
+    await _seed_journey(
+        app_role_rls_session,
+        test_org,
+        latest_terminal_run_id=uuid.uuid4(),
+        updated_at=_T2,
+        provenance="caller",
+        first_seen_source="caller",
+    )
+
+    considered, agent_minted, agent_suppressed = await _upsert_provenance(app_role_rls_session, test_org, source="derived")
+    assert (considered, agent_minted, agent_suppressed) == (1, 0, 0)
+    await app_role_rls_session.flush()
+    journey = await _read_journey(app_role_rls_session, test_org)
+    assert journey is not None
+    assert journey.provenance == "caller"
+    assert journey.first_seen_source == "caller"
+
+
+async def test_agent_never_downgrades_a_stronger_source(app_role_rls_session: AsyncSession, test_org: uuid.UUID) -> None:
+    await _seed_journey(
+        app_role_rls_session,
+        test_org,
+        latest_terminal_run_id=uuid.uuid4(),
+        updated_at=_T2,
+        provenance="caller",
+        first_seen_source="caller",
+    )
+
+    considered, agent_minted, agent_suppressed = await _upsert_provenance(
+        app_role_rls_session,
+        test_org,
+        source="agent",
+        include_agent=True,
+    )
+    assert (considered, agent_minted, agent_suppressed) == (1, 0, 0)
+    await app_role_rls_session.flush()
+    journey = await _read_journey(app_role_rls_session, test_org)
+    assert journey is not None
+    assert journey.provenance == "caller"
+    assert journey.first_seen_source == "caller"
 
 
 async def test_journey_row_is_rls_scoped_to_the_calling_org(app_role_rls_session: AsyncSession, test_org: uuid.UUID) -> None:

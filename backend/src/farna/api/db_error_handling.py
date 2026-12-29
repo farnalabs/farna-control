@@ -26,6 +26,7 @@ from farna.core.exceptions import (
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
+from farna.db.crud.run import WorkItemRefsCapExceededError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
@@ -265,6 +266,20 @@ def snapshot_mismatch_http(exc: SnapshotPipelineMismatchError) -> HTTPException:
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
 
 
+def work_item_refs_cap_http(exc: WorkItemRefsCapExceededError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail)
+
+
+def _handle_work_item_refs_cap(exc: WorkItemRefsCapExceededError, log_prefix: str) -> NoReturn:
+    _log.warning(
+        "%s.work_item_refs_cap_exceeded limit=%s submitted=%s",
+        log_prefix,
+        exc.limit,
+        exc.submitted,
+    )
+    raise work_item_refs_cap_http(exc) from None
+
+
 def _handle_snapshot_mismatch(exc: SnapshotPipelineMismatchError, log_prefix: str) -> NoReturn:
     _log.warning("%s.snapshot_pipeline_mismatch pipeline=%s", log_prefix, exc.pipeline_id)
     raise snapshot_mismatch_http(exc) from None
@@ -390,6 +405,7 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (UnboundSlotError, _handle_unbound_slot),
     (BindingRefusedError, _handle_binding_refused),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
+    (WorkItemRefsCapExceededError, _handle_work_item_refs_cap),
     (SnapshotPipelineMismatchError, _handle_snapshot_mismatch),
     (DeploymentDrainError, _handle_deployment_drain),
     (TriggersPausedError, _handle_triggers_paused),
