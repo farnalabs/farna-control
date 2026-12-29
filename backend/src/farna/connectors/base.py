@@ -268,6 +268,7 @@ class ConnectorType(StrEnum):
     BITBUCKET = "bitbucket"
     CI_RUNNER = "ci-runner"
     GITEA = "gitea"
+    FORGEJO = "forgejo"
     GITLAB = "gitlab"
     AZURE_REPOS = "azure_repos"
     JIRA = "jira"
@@ -336,7 +337,7 @@ class ConnectorType(StrEnum):
                         Capability.LIST_RUNS,
                     },
                 )
-            case ConnectorType.GITEA:
+            case ConnectorType.GITEA | ConnectorType.FORGEJO:
                 return frozenset({Capability.READ, Capability.WRITE, Capability.GIT_PUSH, Capability.CREATE_PR})
             case ConnectorType.GITLAB:
                 return frozenset(

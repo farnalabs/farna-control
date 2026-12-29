@@ -1822,6 +1822,23 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
+        # failed SCIM request, so the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/rejected-writes",
+        "method": "get",
+        "operation_id": "list_scim_rejected_writes_api_v1_admin_scim_rejected_writes_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
+    },
 )
 
 
@@ -1890,7 +1907,30 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "advisories": [],
 }
 
+_SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000051",
+    "resource_type": "Group",
+    "kind": "resource",
+    "resource_id": "00000000-0000-0000-0000-000000000052",
+    "resource_name": "Platform",
+    "user_name": None,
+    "external_id": None,
+    "display_name": None,
+    "method": "PATCH",
+    "status_code": 400,
+    "scim_type": "invalidValue",
+    "detail": "Invalid member value",
+    "failure_count": 1,
+    "revision": 1,
+    "first_failed_at": "2026-01-02T03:04:05Z",
+    "last_failed_at": "2026-01-02T03:04:05Z",
+    "acknowledged_at": None,
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
+    "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
+    "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
     # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
     # the sample carries every required ``ReadinessResponse`` key.
     "/healthz/ready": {

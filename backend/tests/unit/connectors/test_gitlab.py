@@ -7,7 +7,7 @@ import pytest
 import respx
 
 from farna.connectors.base import ConnectorPayload, ConnectorQuery, ConnectorType
-from farna.connectors.gitlab import GitLabConnector
+from farna.connectors.gitlab import GitLabConnector, _parse_scope_field
 
 TOKEN = "glpat_test_token"
 _API = "https://gitlab.com/api/v4"
@@ -923,6 +923,15 @@ async def test_write_mr_approval_request_requires_users(connector):
 async def test_write_mr_approval_request_missing_project(connector):
     with pytest.raises(ValueError, match="Missing required filter"):
         await connector.write(ConnectorPayload(resource="mr_approval_request", data={"iid": "7", "user_ids": [1]}))
+
+
+def test_parse_scope_field_handles_null_non_collection_and_mixed_entries():
+    assert not _parse_scope_field(None)
+    assert not _parse_scope_field(123)
+    assert not _parse_scope_field({"scope": "api"})
+    assert _parse_scope_field("api read_api") == frozenset({"api", "read_api"})
+    assert _parse_scope_field(["api", "", 5]) == frozenset({"api"})
+    assert _parse_scope_field(("read_api", "write_repository")) == frozenset({"read_api", "write_repository"})
 
 
 @respx.mock
