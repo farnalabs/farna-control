@@ -575,6 +575,17 @@ async def create_team_endpoint(
             detail="An unexpected error occurred while creating the team.",
         ) from None
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed team create into a 500.
+    response = TeamResponse(
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        account_id=str(team.account_id),
+        created_at=team.created_at.isoformat() if team.created_at else "",
+    )
+
     from farna.core.audit_logger import append_audit_event
 
     try:
@@ -594,17 +605,11 @@ async def create_team_endpoint(
     except Exception:
         _log.warning(
             "create_team audit event failed — team was created",
-            extra={"org_id": str(current_user.organisation_id), "team_id": str(team.id)},
+            extra={"org_id": str(current_user.organisation_id), "team_id": response.id},
             exc_info=True,
         )
 
-    return TeamResponse(
-        id=str(team.id),
-        name=team.name,
-        description=team.description,
-        account_id=str(team.account_id),
-        created_at=team.created_at.isoformat() if team.created_at else "",
-    )
+    return response
 
 
 @router.get("/{team_id}")
@@ -719,6 +724,18 @@ async def update_team_endpoint(
     if team is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_TEAM_NOT_FOUND)
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed team update into a 500.
+    response = TeamResponse(
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        account_id=str(team.account_id),
+        created_at=team.created_at.isoformat() if team.created_at else "",
+        scim_managed=scim_locked,
+    )
+
     from farna.core.audit_logger import append_audit_event
 
     try:
@@ -742,14 +759,7 @@ async def update_team_endpoint(
             exc_info=True,
         )
 
-    return TeamResponse(
-        id=str(team.id),
-        name=team.name,
-        description=team.description,
-        account_id=str(team.account_id),
-        created_at=team.created_at.isoformat() if team.created_at else "",
-        scim_managed=scim_locked,
-    )
+    return response
 
 
 @router.delete(
@@ -1057,6 +1067,17 @@ async def add_member_endpoint(
             detail="An unexpected error occurred while adding the member.",
         ) from None
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed member add into a 500.
+    response = MembershipResponse(
+        id=str(membership.id),
+        team_id=str(membership.team_id),
+        user_id=str(membership.account_id),
+        role=membership.role,
+        created_at=membership.created_at.isoformat() if membership.created_at else "",
+    )
+
     from farna.core.audit_logger import append_audit_event
 
     try:
@@ -1084,13 +1105,7 @@ async def add_member_endpoint(
             exc_info=True,
         )
 
-    return MembershipResponse(
-        id=str(membership.id),
-        team_id=str(membership.team_id),
-        user_id=str(membership.account_id),
-        role=membership.role,
-        created_at=membership.created_at.isoformat() if membership.created_at else "",
-    )
+    return response
 
 
 @router.delete(
@@ -1260,6 +1275,17 @@ async def change_member_role_endpoint(
             detail="An unexpected error occurred while changing the member role.",
         ) from None
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed member role change into a 500.
+    response = MembershipResponse(
+        id=str(membership.id),
+        team_id=str(membership.team_id),
+        user_id=str(membership.account_id),
+        role=membership.role,
+        created_at=membership.created_at.isoformat() if membership.created_at else "",
+    )
+
     from farna.core.audit_logger import append_audit_event
 
     try:
@@ -1288,10 +1314,4 @@ async def change_member_role_endpoint(
             exc_info=True,
         )
 
-    return MembershipResponse(
-        id=str(membership.id),
-        team_id=str(membership.team_id),
-        user_id=str(membership.account_id),
-        role=membership.role,
-        created_at=membership.created_at.isoformat() if membership.created_at else "",
-    )
+    return response

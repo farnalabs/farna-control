@@ -17,6 +17,7 @@ import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
@@ -345,6 +346,44 @@ def test_a_managed_team_description_stays_editable(client: TestClient, database:
     database.manage()
 
     response = client.patch(_TEAM_URL, json={"name": "Platform", "description": "Owns CI"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scim_managed"] is True
+    assert database.team().description == "Owns CI"
+
+
+def test_a_managed_team_description_stays_editable_via_the_admin_route(client: TestClient, database: _Database) -> None:
+    database.manage()
+
+    response = client.put(_ADMIN_TEAM_URL, json={"description": "Owns CI"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scim_managed"] is True
+    assert database.team().description == "Owns CI"
+
+
+def test_a_failed_admin_team_audit_append_still_returns_the_updated_team(
+    client: TestClient,
+    database: _Database,
+) -> None:
+    database.manage()
+
+    with patch("farna.api.routes.admin.append_audit_event", new=AsyncMock(side_effect=SQLAlchemyError("audit down"))):
+        response = client.put(_ADMIN_TEAM_URL, json={"description": "Owns CI"})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["scim_managed"] is True
+    assert database.team().description == "Owns CI"
+
+
+def test_a_failed_team_audit_append_still_returns_the_updated_team(
+    client: TestClient,
+    database: _Database,
+) -> None:
+    database.manage()
+
+    with patch("farna.core.audit_logger.append_audit_event", new=AsyncMock(side_effect=SQLAlchemyError("audit down"))):
+        response = client.patch(_TEAM_URL, json={"description": "Owns CI"})
 
     assert response.status_code == 200, response.text
     assert response.json()["scim_managed"] is True

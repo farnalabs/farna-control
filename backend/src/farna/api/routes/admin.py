@@ -1185,6 +1185,17 @@ async def admin_create_team(
         logger.exception("admin_create_team unexpected error", extra={"org_id": str(current_user.organisation_id)})
         _raise_unexpected("An unexpected error occurred while creating the team.")
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed team create into a 500.
+    response = AdminCreateTeamResponse(
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        account_id=str(team.account_id),
+        created_at=team.created_at.isoformat(),
+    )
+
     await _append_team_audit_event(
         session,
         current_user,
@@ -1198,13 +1209,7 @@ async def admin_create_team(
         ),
     )
 
-    return AdminCreateTeamResponse(
-        id=str(team.id),
-        name=team.name,
-        description=team.description,
-        account_id=str(team.account_id),
-        created_at=team.created_at.isoformat(),
-    )
+    return response
 
 
 # ── Org Profile ───────────────────────────────────────────────
@@ -2603,6 +2608,11 @@ async def _update_team_or_raise(
                 )
         else:
             team = await crud_update_team(session, team_id, updates)
+        if team is not None:
+            # ``updated_at`` carries a server-side onupdate and is expired on
+            # flush; reload it inside the open transaction so the route can
+            # build its response after this transaction has committed.
+            await session.refresh(team)
     return team, scim_locked
 
 
@@ -2652,6 +2662,19 @@ async def admin_update_team(
     if team is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_TEAM_NOT_FOUND)
 
+    # Snapshot the response before the best-effort audit transaction: a failed
+    # audit write rolls back and expires the ORM instance, and reading it then
+    # would turn an already-committed team update into a 500.
+    response = AdminTeamItem(
+        id=str(team.id),
+        name=team.name,
+        description=team.description,
+        account_id=str(team.account_id),
+        created_at=team.created_at.isoformat(),
+        updated_at=team.updated_at.isoformat() if isinstance(team.updated_at, datetime) else "",
+        scim_managed=scim_locked,
+    )
+
     await _append_team_audit_event(
         session,
         current_user,
@@ -2665,15 +2688,7 @@ async def admin_update_team(
         ),
     )
 
-    return AdminTeamItem(
-        id=str(team.id),
-        name=team.name,
-        description=team.description,
-        account_id=str(team.account_id),
-        created_at=team.created_at.isoformat(),
-        updated_at=team.updated_at.isoformat() if isinstance(team.updated_at, datetime) else "",
-        scim_managed=scim_locked,
-    )
+    return response
 
 
 class BulkReassignResponse(BaseModel):

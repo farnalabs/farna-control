@@ -796,6 +796,7 @@ class TestRemoveMemberPrivilegeGuard:
         with (
             patch("farna.api.routes.teams._require_team_operator_caller", new=AsyncMock(return_value=caller)),
             patch("farna.api.routes.teams._load_team_membership", new=AsyncMock(return_value=target)),
+            patch("farna.api.routes.teams.get_team", new=AsyncMock(return_value=None)),
             patch("farna.api.routes.teams.remove_team_member", new=AsyncMock(return_value=True)) as mock_remove,
         ):
             removed = await _remove_member_checked(AsyncMock(), _operator_principal(), _TEAM_ID, _MEMBERSHIP_ID)
