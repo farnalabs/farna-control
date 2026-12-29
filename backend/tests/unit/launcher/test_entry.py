@@ -515,7 +515,7 @@ def _install_degrade_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         def wait(self, timeout: float | None = None) -> int:
             return 7
 
-    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: DyingProc())
+    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env, cwd=None: DyingProc())
 
     def fake_initdb(pgdata: Path, *, password: str, bin_dir: Path | None = None, **kwargs: object) -> Path:
         pgdata.mkdir(parents=True, exist_ok=True)
@@ -632,6 +632,7 @@ def _seed_upgrade_marker(
     return install_root, data_dir, marker, previous.resolve()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: Path) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
     launcher = _assert_upgrade_marker_allows_start(data_dir)
@@ -645,6 +646,7 @@ def test_uncommitted_upgrade_marker_falls_back_once_and_refuses_again(tmp_path: 
         _assert_upgrade_marker_allows_start(data_dir)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_check_only_upgrade_marker_gate_is_read_only(tmp_path: Path) -> None:
     """Systemd ExecStartPre must not consume the one-shot fallback."""
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
@@ -670,6 +672,7 @@ def test_in_flight_upgrade_boot_passes_gate_without_fallback(tmp_path: Path, mon
     assert payload["fallback_used"] is False
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_upgrade_boot_flag_does_not_bypass_gate_for_another_release(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
     monkeypatch.setattr(entry_module, "__file__", str(install_root / "versions" / "0.9.0" / "backend" / "src" / "farna" / "launcher" / "entry.py"))
@@ -700,6 +703,7 @@ def test_run_start_forwards_upgrade_boot_to_marker_gate(tmp_path: Path, monkeypa
     assert calls == [{"upgrade_boot": True}]
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap and re-exec")
 def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> None:
     """The one-shot fallback runs the previous release, not the already-imported new one."""
     import subprocess
@@ -874,6 +878,7 @@ def test_upgrade_marker_gate_refuses_previous_release_without_a_launcher(tmp_pat
     assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "intent"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap and re-exec")
 def test_run_start_reexecs_previous_release_for_a_fallback_marker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, marker, previous = _seed_upgrade_marker(tmp_path)
     calls: list[tuple[Path, dict[str, Any]]] = []
@@ -942,6 +947,7 @@ def test_check_only_upgrade_marker_gate_refuses_fallback_without_mutating(tmp_pa
     assert json.loads(marker.read_text(encoding="utf-8"))["state"] == "fallback"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_uncommitted_marker_uses_recorded_install_root_over_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path)
     monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(tmp_path / "somewhere-else"))
@@ -1026,12 +1032,14 @@ def test_upgrade_marker_gate_refuses_fallback_used_flag(tmp_path: Path) -> None:
         _assert_upgrade_marker_allows_start(data_dir)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_upgrade_marker_gate_uses_explicit_install_root_argument(tmp_path: Path) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     _assert_upgrade_marker_allows_start(data_dir, install_root=install_root)
     assert (install_root / "current").resolve() == previous
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_unrecorded_marker_root_falls_back_to_the_default_install_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     monkeypatch.setattr("farna.launcher.upgrade.default_install_root", lambda: install_root)
@@ -1039,6 +1047,7 @@ def test_unrecorded_marker_root_falls_back_to_the_default_install_root(tmp_path:
     assert (install_root / "current").resolve() == previous
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX symlink swap seam")
 def test_unrecorded_marker_root_falls_back_to_running_bundle_location(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     install_root, data_dir, _marker, previous = _seed_upgrade_marker(tmp_path, record_install_root=False)
     monkeypatch.setattr(
@@ -1108,6 +1117,9 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
             registered[spec.name] = spec
 
         def start(self, start_monitor: bool = True) -> None:
+            pass
+
+        def start_monitor(self) -> None:
             pass
 
         def shutdown(self) -> None:
@@ -1306,7 +1318,7 @@ def test_verify_bundled_binaries_names_the_missing_ones(tmp_path: Path) -> None:
 def test_verify_bundled_binaries_passes_when_all_present(tmp_path: Path) -> None:
     from farna.launcher.initdb import _binary
 
-    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli"):
+    for name in entry_module.REQUIRED_BUNDLED_BINARIES:
         Path(_binary(tmp_path, name)).write_text("", encoding="utf-8")
     assert entry_module._verify_bundled_binaries(tmp_path) is None
 

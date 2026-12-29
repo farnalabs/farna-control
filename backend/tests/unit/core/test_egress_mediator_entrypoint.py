@@ -37,12 +37,13 @@ def test_prepare_mediator_env_keeps_an_already_supplied_token_key() -> None:
     env = entrypoint_module.prepare_mediator_env(
         {
             EGRESS_TOKEN_KEY_ENV: "supplied-derived-key",
+            EGRESS_TOKEN_KEY_OLD_ENV: "supplied-old-derived-key",
             "FERNET_KEY": "ignored-master-key",
         }
     )
 
     assert env[EGRESS_TOKEN_KEY_ENV] == "supplied-derived-key"
-    assert EGRESS_TOKEN_KEY_OLD_ENV not in env
+    assert env[EGRESS_TOKEN_KEY_OLD_ENV] == "supplied-old-derived-key"
     assert "FERNET_KEY" not in env
 
 

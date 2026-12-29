@@ -2358,3 +2358,66 @@ async def test_run_bundled_runner_node_mediated_refuses_loop_intercept(patch_nod
     probe.assert_not_awaited()
     bridge.assert_not_awaited()
     reset_default_egress_broker()
+
+
+def test_mediated_egress_would_apply_requires_a_profile() -> None:
+    route = SimpleNamespace(profile=None)
+
+    assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
+
+
+def test_mediated_egress_would_apply_rejects_unmediated_tier(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    route = SimpleNamespace(profile=SimpleNamespace(network_policy="outbound"), provider_type="local_docker")
+
+    assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
+
+
+def test_mediated_egress_would_apply_fails_closed_on_resolve_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.pipeline_engine import egress as egress_module
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+
+    def _explode(**_kwargs: object) -> object:
+        raise RuntimeError("bad policy")
+
+    monkeypatch.setattr(egress_module, "resolve_egress", _explode)
+    route = SimpleNamespace(profile=SimpleNamespace(network_policy="outbound"), provider_type="local_docker")
+
+    assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
+
+
+def test_mediated_egress_would_apply_rejects_refused_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.pipeline_engine import egress as egress_module
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr(
+        egress_module,
+        "resolve_egress",
+        lambda **_kwargs: SimpleNamespace(refusal="refused", policy="outbound"),
+    )
+    route = SimpleNamespace(profile=SimpleNamespace(network_policy="outbound"), provider_type="local_docker")
+
+    assert runner_dispatch._mediated_egress_would_apply(route, {}) is False
+
+
+def test_mediated_egress_would_apply_accepts_mediated_policy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core.pipeline_engine import egress as egress_module
+
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    monkeypatch.setattr(
+        egress_module,
+        "resolve_egress",
+        lambda **_kwargs: SimpleNamespace(refusal=None, policy="outbound"),
+    )
+    monkeypatch.setattr(egress_module, "spec_egress_for_canonical", lambda _policy: "outbound")
+    route = SimpleNamespace(profile=SimpleNamespace(network_policy="outbound"), provider_type="local_docker")
+
+    assert runner_dispatch._mediated_egress_would_apply(route, {}) is True
+
+
+def test_refuse_mediated_loop_intercept_ignores_an_unmediated_route() -> None:
+    loop_intercept = SimpleNamespace(enabled=True)
+    route = SimpleNamespace(profile=None)
+
+    assert runner_dispatch._refuse_mediated_loop_intercept(loop_intercept, route, {}, "node-1") is None
