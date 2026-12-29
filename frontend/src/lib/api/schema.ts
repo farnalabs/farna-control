@@ -5654,6 +5654,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/authored-values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Run Authored Values Endpoint
+         * @description Return the run-frozen authored parameter values a check can read.
+         *
+         *     ADR 055 §6 requires the instruction given to an agent to be one authored
+         *     value used twice — given to the agent and read by the check — captured for
+         *     the run so a check can never test a list the agent never received. The
+         *     values are read ONLY from the run's frozen ``PipelineSnapshot``
+         *     (``parameter_bindings_json`` or the frozen graph's ``_resolved_parameters``),
+         *     never from the live pipeline or live parameter sets, and are masked for
+         *     credential-shaped keys/values exactly like a graph read.
+         *
+         *     Org-scoped and team-clamped like every sibling run-detail read: the run is
+         *     loaded through ``_load_run_in_scope`` (``get_run`` + the shared ADR 070 §4
+         *     clamp) behind ``set_rls_org``, so a missing or out-of-scope run answers 404.
+         *     The gate is the viewer-level ``run.status`` permission
+         *     (``require_permission_any_credential`` so JWT and org API-key callers both
+         *     work), the same key the run detail and the other run child reads use.
+         */
+        get: operations["get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/work-items/enrichment": {
         parameters: {
             query?: never;
@@ -24450,6 +24485,58 @@ export interface components {
             total: number;
         };
         /**
+         * RunAuthoredValueNode
+         * @description One node's run-frozen resolved parameter values (ADR 055 §6, FAR-1397).
+         */
+        RunAuthoredValueNode: {
+            /** Agent Id */
+            agent_id?: string | null;
+            /** Parameter Schema Id */
+            parameter_schema_id?: string | null;
+            /** Parameter Set Id */
+            parameter_set_id?: string | null;
+            /** Resolved Values */
+            resolved_values?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * RunAuthoredValuesResponse
+         * @description The authored values a run froze into its immutable snapshot.
+         *
+         *     ``provenance`` is always ``"run_snapshot"``: the values are read from the
+         *     run's ``PipelineSnapshot`` (``parameter_bindings_json``, or the frozen graph
+         *     nodes' ``_resolved_parameters`` for legacy snapshots), never from the live
+         *     pipeline or live parameter sets, so editing a parameter set after the run
+         *     cannot change this response.
+         */
+        RunAuthoredValuesResponse: {
+            /**
+             * Run Id
+             * Format: uuid
+             */
+            run_id: string;
+            /**
+             * Pipeline Id
+             * Format: uuid
+             */
+            pipeline_id: string;
+            /** Snapshot Id */
+            snapshot_id?: string | null;
+            /** Snapshot Version */
+            snapshot_version?: number | null;
+            /**
+             * Provenance
+             * @default run_snapshot
+             * @constant
+             */
+            provenance: "run_snapshot";
+            /** Nodes */
+            nodes?: {
+                [key: string]: components["schemas"]["RunAuthoredValueNode"];
+            };
+        };
+        /**
          * RunCheckListResponse
          * @description Paginated check-result list for a run.
          */
@@ -25804,6 +25891,10 @@ export interface components {
             prompt_pins_json?: {
                 [key: string]: unknown;
             }[] | null;
+            /** Parameter Bindings Json */
+            parameter_bindings_json?: {
+                [key: string]: unknown;
+            } | null;
             /** Model Backend Pins Json */
             model_backend_pins_json?: {
                 [key: string]: unknown;
@@ -41321,6 +41412,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RunIOResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RunAuthoredValuesResponse"];
                 };
             };
             /** @description Validation Error */

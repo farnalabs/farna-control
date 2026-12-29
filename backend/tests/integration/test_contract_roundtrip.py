@@ -1082,9 +1082,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_notification_rules_api_v1_errors_notification_rules_get",
     },
     {
-        "path": "/api/v1/errors/{error_id}/events",
+        "path": "/api/v1/runs/{run_id}/attempts",
         "method": "get",
-        "operation_id": "list_error_events_api_v1_errors__error_id__events_get",
+        "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
+        "seed": "run_attempt",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/authored-values",
+        "method": "get",
+        "operation_id": "get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get",
+        "seed": "run",
     },
     # FAR-3009 bounded the last caller-controlled ``offset`` on
     # ``GET /admin/run-retention/candidates``; the handler change demands a case.
@@ -2927,6 +2934,21 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "/api/v1/runs/{run_id}/authored-values": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a2",
+        "snapshot_id": "00000000-0000-0000-0000-0000000000a3",
+        "snapshot_version": 1,
+        "provenance": "run_snapshot",
+        "nodes": {
+            "00000000-0000-0000-0000-0000000000a4": {
+                "agent_id": "00000000-0000-0000-0000-0000000000a5",
+                "parameter_schema_id": "00000000-0000-0000-0000-0000000000a6",
+                "parameter_set_id": "00000000-0000-0000-0000-0000000000a7",
+                "resolved_values": {"allowed_files": ["README.md"]},
+            }
+        },
     },
     "/api/v1/runs/{run_id}/agent-activity": {
         "run_id": "00000000-0000-0000-0000-0000000000a1",
@@ -6603,6 +6625,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["items"][0]["attempt_index"] == 0
         assert body["items"][0]["terminal_reason"] == "stall"
         assert body["items"][0]["error_code"] == "agent.stall"
+
+    if sample["path"] == "/api/v1/runs/{run_id}/authored-values":
+        assert body["provenance"] == "run_snapshot"
+        assert body["snapshot_id"]
+        assert body["snapshot_version"] >= 1
+        assert isinstance(body["nodes"], dict)
 
     if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
         # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only

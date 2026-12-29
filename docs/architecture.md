@@ -469,6 +469,27 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    (`check_port_change_breaking`) flags port changes that would drop/alter data
    read by a downstream edge.
 
+   **Run-frozen authored parameter values (FAR-1397).** At snapshot mint each
+   node's resolved parameter values are frozen twice on the immutable snapshot:
+   baked onto the frozen graph node as `_resolved_parameters` and recorded in
+   `pipeline_snapshots.parameter_bindings_json`. A check reads the authored
+   values the agent received through one reader
+   (`core/run_authored_values.py`) exposed as
+   `GET /api/v1/runs/{run_id}/authored-values` (viewer `run.status`, JWT or org
+   API key, same org/team scope clamp as run detail), the MCP tool
+   `get_run_authored_values` (`run.status`), and the snapshot detail read model
+   (masked `parameter_bindings_json`; historic snapshot graphs strip
+   `_resolved_parameters`). Every read returns explicit `run_snapshot`
+   provenance and reads ONLY from the run's snapshot (bindings primary, frozen
+   graph fallback for legacy snapshots), never from the live pipeline or live
+   parameter set; credential-shaped keys and values are masked. The composed
+   prompt is deliberately not stored (it embeds resolved values, run input,
+   prior outputs and potentially credentials) - the frozen authored values are
+   the instruction record and `prompt/reveal` reconstructs the prompt from the
+   frozen configuration. `prompt_pins_json` continues to record the
+   snapshot-minted template digest (and `bundle_digest` for versioned agents);
+   it is not re-verified on read.
+
 3. **Compile** – PipelineExecutor loads the snapshot, compiles the `StateGraph`, and caches it by `(pipeline_id, snapshot_id)`.
 
 4. **Execute** – Each node:

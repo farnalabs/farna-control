@@ -126,6 +126,7 @@ from farna.core.reports.quality_report import (
     generate_quality_report,
 )
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES
+from farna.core.run_authored_values import mask_parameter_bindings_json
 from farna.core.run_context.autonomy import (
     AutonomyLevel,
     autonomy_change_payload,
@@ -6383,6 +6384,11 @@ class SnapshotDetailResponse(SnapshotResponse):
     connector_bindings_json: list[dict[str, Any]] | None = None
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
+    # FAR-1397: the run-frozen authored parameter values captured at snapshot
+    # mint (``parameter_bindings_json``), exposed on the snapshot read model so
+    # a check can read the instruction an agent received. Masked on read
+    # exactly like the graph masker masks ``parameter_overrides``.
+    parameter_bindings_json: dict[str, Any] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
     environment_profile_pins_json: dict[str, Any] | None = None
     agent_pins_json: dict[str, Any] | None = None
@@ -6491,7 +6497,11 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
     For the historic (read-only) snapshot view, sensitive fields must not be
     present at all — not even masked. This strips ``env_vars``,
     ``context_files``, ``composite_parameter_values``, and ``parameter_overrides``
-    from every node. Non-dict payloads are returned unchanged.
+    from every node, plus the resolved-parameter copy baked by the snapshot
+    resolver (``_resolved_parameters``, FAR-1397): its values can carry a
+    ``parameter_overrides`` secret, and the snapshot response exposes the same
+    frozen values through the masked ``parameter_bindings_json`` field.
+    Non-dict payloads are returned unchanged.
     """
     if not isinstance(graph_json, dict):
         return graph_json
@@ -6505,7 +6515,7 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
 def _strip_node_secrets(node: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of *node* with all credential-bearing fields removed."""
     stripped = dict(node)
-    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides"):
+    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides", "_resolved_parameters"):
         stripped.pop(field, None)
     return stripped
 
@@ -6527,6 +6537,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         connector_bindings_json=s.connector_bindings_json,
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
+        parameter_bindings_json=mask_parameter_bindings_json(getattr(s, "parameter_bindings_json", None)),
         model_backend_pins_json=s.model_backend_pins_json,
         environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
         agent_pins_json=getattr(s, "agent_pins_json", None),

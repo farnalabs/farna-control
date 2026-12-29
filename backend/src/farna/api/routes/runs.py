@@ -103,6 +103,7 @@ from farna.core.pipeline_engine.recovery import (
 )
 from farna.core.pipeline_engine.workspace_input_audit import AUDIT_NODE_ID
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.core.run_authored_values import build_run_authored_values, mask_run_authored_values
 from farna.core.run_field_provenance import RunAgentProvenance, agent_pins_malformed, build_run_agent_provenance, build_run_field_provenance, canonicalize_run_error_code
 from farna.core.run_log_correlation import RunLogEntry, correlate_run_logs
 from farna.core.run_not_proven import build_run_not_proven
@@ -176,6 +177,7 @@ _CODE_RUNS_GET_RUN_NODE_OUTPUT = "runs.get_run_node_output"
 _CODE_RUNS_RECOVER_RUN_NODE = "runs.recover_run_node"
 _CODE_RUNS_DIFF_NODE_OUTPUT = "runs.diff_node_output"
 _CODE_RUNS_LIST_RUN_ATTEMPTS = "runs.list_run_attempts"
+_CODE_RUNS_GET_RUN_AUTHORED_VALUES = "runs.get_run_authored_values"
 _CODE_RUN_STATUS = "run.status"
 
 
@@ -2760,6 +2762,81 @@ async def get_run_io_endpoint(
 
     node_labels = _build_node_labels(snapshot.graph_json if snapshot else None)
     return _build_run_io_response(run, node_labels, blobs)
+
+
+class RunAuthoredValueNode(BaseModel):
+    """One node's run-frozen resolved parameter values (ADR 055 §6, FAR-1397)."""
+
+    agent_id: str | None = None
+    parameter_schema_id: str | None = None
+    parameter_set_id: str | None = None
+    resolved_values: dict[str, Any] = Field(default_factory=dict)
+
+
+class RunAuthoredValuesResponse(BaseModel):
+    """The authored values a run froze into its immutable snapshot.
+
+    ``provenance`` is always ``"run_snapshot"``: the values are read from the
+    run's ``PipelineSnapshot`` (``parameter_bindings_json``, or the frozen graph
+    nodes' ``_resolved_parameters`` for legacy snapshots), never from the live
+    pipeline or live parameter sets, so editing a parameter set after the run
+    cannot change this response.
+    """
+
+    run_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    snapshot_id: uuid.UUID | None = None
+    snapshot_version: int | None = None
+    provenance: Literal["run_snapshot"] = "run_snapshot"
+    nodes: dict[str, RunAuthoredValueNode] = Field(default_factory=dict)
+
+
+@router.get("/{run_id}/authored-values")
+@handle_db_errors(_CODE_RUNS_GET_RUN_AUTHORED_VALUES)
+async def get_run_authored_values_endpoint(
+    run_id: uuid.UUID,
+    session: AsyncSession = Depends(get_db_session),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_RUN_STATUS),
+) -> RunAuthoredValuesResponse:
+    """Return the run-frozen authored parameter values a check can read.
+
+    ADR 055 §6 requires the instruction given to an agent to be one authored
+    value used twice — given to the agent and read by the check — captured for
+    the run so a check can never test a list the agent never received. The
+    values are read ONLY from the run's frozen ``PipelineSnapshot``
+    (``parameter_bindings_json`` or the frozen graph's ``_resolved_parameters``),
+    never from the live pipeline or live parameter sets, and are masked for
+    credential-shaped keys/values exactly like a graph read.
+
+    Org-scoped and team-clamped like every sibling run-detail read: the run is
+    loaded through ``_load_run_in_scope`` (``get_run`` + the shared ADR 070 §4
+    clamp) behind ``set_rls_org``, so a missing or out-of-scope run answers 404.
+    The gate is the viewer-level ``run.status`` permission
+    (``require_permission_any_credential`` so JWT and org API-key callers both
+    work), the same key the run detail and the other run child reads use.
+    """
+    async with session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        await set_rls_user_context(session, principal.account_id, principal.org_role)
+        run = await _load_run_in_scope(session, principal, run_id)
+        if run is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
+        snapshot = await _load_snapshot_for_run(session, run)
+    if snapshot is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Snapshot {run.snapshot_id} not found for run",
+        )
+
+    view = mask_run_authored_values(build_run_authored_values(snapshot))
+    return RunAuthoredValuesResponse(
+        run_id=run.id,
+        pipeline_id=run.pipeline_id,
+        snapshot_id=getattr(snapshot, "id", None),
+        snapshot_version=view["snapshot_version"],
+        provenance=view["provenance"],
+        nodes={node_id: RunAuthoredValueNode(**node) for node_id, node in view["nodes"].items()},
+    )
 
 
 class WorkItemEnrichmentItem(BaseModel):

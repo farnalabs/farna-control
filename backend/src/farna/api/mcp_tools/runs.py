@@ -94,6 +94,7 @@ from farna.core.governance_posture import (
     serialize_governance_posture,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.run_authored_values import build_run_authored_values, mask_run_authored_values
 from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
@@ -895,6 +896,73 @@ async def _get_run_checks_impl(run_id: str) -> dict[str, Any]:
     }
 
 
+@mcp.tool(
+    description=(
+        "Get the run-frozen authored parameter values (FAR-1397, ADR 055 §6): the authored "
+        "instruction each node received, read from the run's immutable snapshot "
+        "(parameter_bindings_json; legacy snapshots fall back to the frozen graph nodes' "
+        "_resolved_parameters). Values carry provenance 'run_snapshot' and are masked for "
+        "credential-shaped keys/values; editing a live parameter set after the run cannot "
+        "change them."
+    ),
+)
+@_RETRY_DB
+async def get_run_authored_values(run_id: str) -> dict[str, Any]:
+    try:
+        return await _get_run_authored_values_impl(run_id)
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("get_run_authored_values failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("get_run_authored_values failed")
+        return _tool_exception_error("Failed to get run authored values", exc, "mcp.get_run_authored_values")
+
+
+async def _get_run_authored_values_impl(run_id: str) -> dict[str, Any]:
+    if not await validate_current_auth():
+        return _tool_auth_error(_MSG_TOKEN_REVOKED)
+    _check_agent_tool_scope("get_run_authored_values")
+
+    org_id = _ctx_org_id_val()
+    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    if rid_err:
+        return rid_err
+    assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
+
+    async with _session(org_id) as s:
+        run = await get_run(s, rid, organisation_id=org_id)  # defence-in-depth org predicate (FAR-328)
+        if run is None:
+            return {"error": "run_not_found", "run_id": run_id}
+        if _team_scoped_key_mismatch(await _run_owner_team_id(s, run)):
+            return _team_scope_error("run", run_id)
+        snapshot = await s.get(
+            PipelineSnapshot,
+            run.snapshot_id,
+            options=[
+                load_only(
+                    PipelineSnapshot.id,
+                    PipelineSnapshot.organisation_id,
+                    PipelineSnapshot.snapshot_version,
+                    PipelineSnapshot.parameter_bindings_json,
+                    PipelineSnapshot.graph_json,
+                )
+            ],
+        )
+    if snapshot is None or snapshot.organisation_id != org_id:
+        return {"error": "snapshot_not_found", "run_id": run_id}
+    view = mask_run_authored_values(build_run_authored_values(snapshot))
+    return {
+        "run_id": run_id,
+        "pipeline_id": str(run.pipeline_id),
+        "snapshot_id": view["snapshot_id"],
+        "snapshot_version": view["snapshot_version"],
+        "provenance": view["provenance"],
+        "nodes": view["nodes"],
+    }
+
+
 # Mirrors the REST ``max_length=255`` on the check-definition name field so an
 # oversized MCP-supplied name surfaces as ``invalid_name`` rather than a generic
 # constraint conflict.
@@ -1108,6 +1176,7 @@ async def resource_run(run_id: str) -> str:
 # `mcp_server`, which re-exports THIS module's original through PEP 562.
 _cancel_run_impl = patchable_local("_cancel_run_impl", _cancel_run_impl)
 _create_manual_run = patchable_local("_create_manual_run", _create_manual_run)
+_get_run_authored_values_impl = patchable_local("_get_run_authored_values_impl", _get_run_authored_values_impl)
 _get_run_checks_impl = patchable_local("_get_run_checks_impl", _get_run_checks_impl)
 _get_run_output_impl = patchable_local("_get_run_output_impl", _get_run_output_impl)
 _list_runs_impl = patchable_local("_list_runs_impl", _list_runs_impl)

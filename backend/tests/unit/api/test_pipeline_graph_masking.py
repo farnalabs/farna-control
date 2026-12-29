@@ -864,6 +864,69 @@ def test_snapshot_detail_strips_credential_fields_entirely(client: TestClient) -
     assert node["position"] == {"x": 0, "y": 0}
 
 
+def test_snapshot_detail_strips_resolved_parameters_and_exposes_masked_bindings(client: TestClient) -> None:
+    snapshot_id = uuid.uuid4()
+    snapshot = SimpleNamespace(
+        id=snapshot_id,
+        pipeline_id=_PIPELINE_ID,
+        snapshot_version=1,
+        tag=None,
+        notes=None,
+        created_at=_NOW,
+        account_id=_USER_ID,
+        version_kind="edit",
+        created_kind="edit",
+        draft=False,
+        channel="none",
+        graph_json={
+            "nodes": [
+                {
+                    "id": "n1",
+                    "node_type": "agent",
+                    "_resolved_parameters": {"allowed_files": ["a.py"], "api_key": _STRIPE_SECRET},
+                }
+            ],
+            "edges": [],
+        },
+        parameter_bindings_json={
+            "n1": {
+                "agent_id": "a1",
+                "parameter_schema_id": "s1",
+                "parameter_set_id": "p1",
+                "resolved_values": {
+                    "allowed_files": ["a.py"],
+                    "api_key": "opaque",
+                    "notes": f"deploy with {_GHP_SECRET}",
+                },
+            }
+        },
+        connector_bindings_json=[],
+        schema_pins_json=[],
+        prompt_pins_json=[],
+        model_backend_pins_json=[],
+        default_autonomy_level="manual_approval",
+        max_autonomy_level=None,
+        run_context_defaults={},
+    )
+
+    with (
+        patch("farna.api.routes.pipelines.get_snapshot_detail", return_value=snapshot),
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.get(f"/api/v1/pipelines/{_PIPELINE_ID}/snapshots/{snapshot_id}")
+
+    assert resp.status_code == 200
+    node = resp.json()["graph_json"]["nodes"][0]
+    assert "_resolved_parameters" not in node
+    bindings = resp.json()["parameter_bindings_json"]
+    resolved = bindings["n1"]["resolved_values"]
+    assert resolved["allowed_files"] == ["a.py"]
+    assert resolved["api_key"] == SENSITIVE_VALUE_MASK
+    assert _GHP_SECRET not in resolved["notes"]
+    assert bindings["n1"]["parameter_set_id"] == "p1"
+
+
 def test_sanitized_snapshot_graph_passes_through_non_dict_and_malformed_nodes() -> None:
     """FAR-2456: the historic sanitiser tolerates non-dict graphs, non-list nodes
     and non-dict node entries instead of crashing on them."""
@@ -1007,12 +1070,20 @@ async def test_mcp_snapshot_detail_masks_node_credentials() -> None:
         "context_files": {"/tmp/creds.txt": f"token={_STRIPE_SECRET}"},
         "composite_parameter_values": {"cfg": {"api_key": _STRIPE_SECRET}},
         "parameter_overrides": {"nested": {"password": "hunter2-secret"}},
+        "_resolved_parameters": {"allowed_files": ["a.py"], "api_key": _STRIPE_SECRET},
     }
     snapshot = SimpleNamespace(
         id=uuid.uuid4(),
         snapshot_version=2,
         graph_json={"nodes": [node], "edges": []},
         connector_bindings_json=[],
+        parameter_bindings_json={
+            "n1": {
+                "agent_id": "a1",
+                "parameter_set_id": "p1",
+                "resolved_values": {"allowed_files": ["a.py"], "api_key": "opaque", "notes": f"token {_GHP_SECRET}"},
+            }
+        },
     )
 
     result = await _call_mcp_snapshot_resource(snapshot)
@@ -1020,6 +1091,8 @@ async def test_mcp_snapshot_detail_masks_node_credentials() -> None:
     assert _GHP_SECRET not in result
     assert _STRIPE_SECRET not in result
     assert "hunter2-secret" not in result
+    assert "allowed_files" in result
+    assert json.dumps(SENSITIVE_VALUE_MASK)[1:-1] in result
     # Masking preserves the node context itself — non-secret values still render.
     assert "APP_URL" in result
     assert "https://example.com" in result

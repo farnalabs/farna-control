@@ -471,6 +471,13 @@ def _mask_context_files(contexts: dict[str, Any]) -> dict[str, Any]:
     return {key: mask_secret_values_in_text(value) if isinstance(value, str) else value for key, value in contexts.items()}
 
 
+#: The snapshot resolver's baked resolved-parameter copy. It is not a
+#: writable graph field (never accepted on a write), but a snapshot graph node
+#: carries it and its values can include a ``parameter_overrides`` secret, so
+#: every read of a graph node masks it with the same deep-config masker.
+_RESOLVED_PARAMETERS_KEY = "_resolved_parameters"
+
+
 def _masked_node_fields(node: dict[str, Any]) -> dict[str, Any]:
     """Build the masked copy of *node* (raises only if a shipped masker raises)."""
     masked = dict(node)
@@ -484,6 +491,11 @@ def _masked_node_fields(node: dict[str, Any]) -> dict[str, Any]:
         values = node.get(field)
         if isinstance(values, dict):
             masked[field] = mask_config_json(values)
+    if _RESOLVED_PARAMETERS_KEY in node:
+        resolved = node[_RESOLVED_PARAMETERS_KEY]
+        # Fail closed: the resolver always writes a dict, so any other shape is
+        # corrupt and must not leak through the read path unmasked.
+        masked[_RESOLVED_PARAMETERS_KEY] = mask_config_json(resolved) if isinstance(resolved, dict) else SENSITIVE_VALUE_MASK
     return masked
 
 
@@ -494,6 +506,8 @@ def _scrub_node_secrets(node: dict[str, Any]) -> dict[str, Any]:
         values = node.get(field)
         if isinstance(values, dict):
             scrubbed[field] = {key: SENSITIVE_VALUE_MASK for key, value in values.items() if isinstance(key, str)}
+    if _RESOLVED_PARAMETERS_KEY in node:
+        scrubbed[_RESOLVED_PARAMETERS_KEY] = SENSITIVE_VALUE_MASK
     return scrubbed
 
 
@@ -511,6 +525,9 @@ def mask_pipeline_graph_node(node: dict[str, Any]) -> dict[str, Any]:
     - Deep dicts (``composite_parameter_values``, ``parameter_overrides``) use
       the shipped :func:`mask_config_json` (key tier at every nesting depth,
       plus value tier).
+    - A snapshot node's baked ``_resolved_parameters`` read-only copy is masked
+      with the same :func:`mask_config_json`, so a resolved value originating
+      from ``parameter_overrides`` never reads back in plaintext.
 
     Fail-closed: if any masker raises, the node's secret-bearing fields are
     scrubbed wholesale (every value replaced with ``SENSITIVE_VALUE_MASK``)
