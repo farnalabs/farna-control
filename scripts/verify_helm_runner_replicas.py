@@ -85,6 +85,16 @@ _EGRESS_MEDIATION_ENV_LINE = '    FARNA_CONTROL_EGRESS_MEDIATION: "unmediated"'
 _ROLLOUT_TIMEOUT_240S = "--timeout=240s"
 _LOG_TAIL_100 = "--tail=100"
 _NODEPORT_SERVICE_TYPE = "  type: NodePort\n"
+_OPT_NEWKEY = "-newkey"
+_OPT_NODES = "-nodes"
+_OPT_KEYOUT = "-keyout"
+_OPT_SHA256 = "-sha256"
+_OPT_ADDEXT = "-addext"
+_OPT_NAME = "--name"
+_OPT_PLATFORM = "--platform"
+_COMPONENT_SAQ_RUNNER = "saq-runner"
+_OPT_PREFIX = "--prefix"
+_SVC_SOCKET_PROXY = "socket-proxy"
 
 
 def _kind_listen_address(raw: Any) -> str:
@@ -377,33 +387,33 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             "openssl",
             "req",
             "-x509",
-            "-newkey",
+            _OPT_NEWKEY,
             RSA_KEY_SIZE,
-            "-nodes",
-            "-keyout",
+            _OPT_NODES,
+            _OPT_KEYOUT,
             str(ca_key),
             "-out",
             str(ca_cert),
             "-days",
             TLS_CERT_DAYS,
-            "-sha256",
+            _OPT_SHA256,
             "-subj",
             "/CN=farna-helm-runner-proof-ca",
-            "-addext",
+            _OPT_ADDEXT,
             "basicConstraints=critical,CA:TRUE",
-            "-addext",
+            _OPT_ADDEXT,
             "keyUsage=critical,keyCertSign,cRLSign",
-            "-addext",
+            _OPT_ADDEXT,
             "subjectKeyIdentifier=hash",
         ],
         [
             "openssl",
             "req",
             "-new",
-            "-newkey",
+            _OPT_NEWKEY,
             RSA_KEY_SIZE,
-            "-nodes",
-            "-keyout",
+            _OPT_NODES,
+            _OPT_KEYOUT,
             str(server_key),
             "-out",
             str(server_csr),
@@ -425,7 +435,7 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             str(server_cert),
             "-days",
             TLS_CERT_DAYS,
-            "-sha256",
+            _OPT_SHA256,
             "-extfile",
             str(server_ext),
         ],
@@ -433,10 +443,10 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             "openssl",
             "req",
             "-new",
-            "-newkey",
+            _OPT_NEWKEY,
             RSA_KEY_SIZE,
-            "-nodes",
-            "-keyout",
+            _OPT_NODES,
+            _OPT_KEYOUT,
             str(client_key),
             "-out",
             str(client_csr),
@@ -458,7 +468,7 @@ def tls_cert_commands(cert_dir: Path) -> list[list[str]]:
             str(client_cert),
             "-days",
             TLS_CERT_DAYS,
-            "-sha256",
+            _OPT_SHA256,
             "-extfile",
             str(client_ext),
         ],
@@ -984,7 +994,7 @@ class RunnerReplicaHarness:
                 try:
                     self.command(
                         "kind-create-cluster",
-                        ["kind", "create", "cluster", "--name", self.cluster, "--config", str(config_file), "--wait", "180s"],
+                        ["kind", "create", "cluster", _OPT_NAME, self.cluster, "--config", str(config_file), "--wait", "180s"],
                         timeout=300,
                     )
                 except (HarnessError, OSError) as exc:
@@ -1015,7 +1025,7 @@ class RunnerReplicaHarness:
                 [
                     "docker",
                     "build",
-                    "--platform",
+                    _OPT_PLATFORM,
                     _PLATFORM,
                     "--provenance=false",
                     "--sbom=false",
@@ -1032,7 +1042,7 @@ class RunnerReplicaHarness:
                 [
                     "docker",
                     "build",
-                    "--platform",
+                    _OPT_PLATFORM,
                     _PLATFORM,
                     "--provenance=false",
                     "--sbom=false",
@@ -1044,8 +1054,8 @@ class RunnerReplicaHarness:
                 ],
                 timeout=1200,
             )
-            self.command("kind-load-backend", ["kind", "load", "docker-image", backend_ref, "--name", self.cluster], timeout=600)
-            self.command("kind-load-frontend", ["kind", "load", "docker-image", frontend_ref, "--name", self.cluster], timeout=600)
+            self.command("kind-load-backend", ["kind", "load", "docker-image", backend_ref, _OPT_NAME, self.cluster], timeout=600)
+            self.command("kind-load-frontend", ["kind", "load", "docker-image", frontend_ref, _OPT_NAME, self.cluster], timeout=600)
             self.command("docker-pull-postgres", ["docker", "pull", POSTGRES_IMAGE], timeout=600)
             self.command("docker-pull-redis", ["docker", "pull", REDIS_IMAGE], timeout=600)
             self.command("docker-pull-dind", ["docker", "pull", DIND_PULL_REF], timeout=900)
@@ -1058,10 +1068,10 @@ class RunnerReplicaHarness:
             try:
                 self.command(
                     "docker-save-deps",
-                    ["docker", "image", "save", "--platform", _PLATFORM, "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE, DIND_LOCAL_REF, SOCKET_PROXY_LOCAL_REF],
+                    ["docker", "image", "save", _OPT_PLATFORM, _PLATFORM, "-o", str(archive), POSTGRES_IMAGE, REDIS_IMAGE, DIND_LOCAL_REF, SOCKET_PROXY_LOCAL_REF],
                     timeout=900,
                 )
-                self.command("kind-load-deps", ["kind", "load", "image-archive", str(archive), "--name", self.cluster], timeout=900)
+                self.command("kind-load-deps", ["kind", "load", "image-archive", str(archive), _OPT_NAME, self.cluster], timeout=900)
             finally:
                 with contextlib.suppress(OSError):
                     archive.unlink()
@@ -1199,7 +1209,7 @@ class RunnerReplicaHarness:
         return sorted(pods, key=lambda pod: pod["name"])
 
     def runner_pods(self) -> list[dict[str, Any]]:
-        pods = self._component_pods("saq-runner", 2)
+        pods = self._component_pods(_COMPONENT_SAQ_RUNNER, 2)
         nodes = sorted({pod["node"] for pod in pods})
         if len(nodes) != 2:
             raise HarnessError(f"expected two saq-runner pods on distinct nodes, got {pods}")
@@ -1280,7 +1290,7 @@ class RunnerReplicaHarness:
         return evidence
 
     def tls_workload_evidence(self, backend_pod: str, runner_pods: list[str], system_pod: str) -> list[dict[str, Any]]:
-        workloads = [("backend", backend_pod), *[("saq-runner", pod) for pod in runner_pods], ("saq-system", system_pod)]
+        workloads = [("backend", backend_pod), *[(_COMPONENT_SAQ_RUNNER, pod) for pod in runner_pods], ("saq-system", system_pod)]
         evidence: list[dict[str, Any]] = []
         for component, pod_name in workloads:
             raw = self.kube_text(
@@ -1395,7 +1405,7 @@ class RunnerReplicaHarness:
             inject_proc = self.run_in_pod(
                 "inject-orphan-container",
                 runner_pod,
-                "saq-runner",
+                _COMPONENT_SAQ_RUNNER,
                 ["orphan-inject", json.dumps(inject_payload)],
                 timeout=180,
             )
@@ -1430,10 +1440,10 @@ class RunnerReplicaHarness:
             ("pods", ["-n", APP_NAMESPACE, "get", "pods", "-o", "wide"]),
             ("pods-dind", ["-n", DIND_NAMESPACE, "get", "pods", "-o", "wide"]),
             ("events", ["get", "events", "-A", "--sort-by=.lastTimestamp"]),
-            ("saq-runner-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-runner", "--tail=200", "--prefix"]),
-            ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", _LOG_TAIL_100, "--prefix"]),
-            ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", _LOG_TAIL_100, "--prefix"]),
-            ("docker-engine-logs", ["-n", DIND_NAMESPACE, "logs", "-l", "app=docker-engine", "--all-containers=true", _LOG_TAIL_100, "--prefix"]),
+            ("saq-runner-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-runner", "--tail=200", _OPT_PREFIX]),
+            ("saq-system-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=saq-system", _LOG_TAIL_100, _OPT_PREFIX]),
+            ("backend-logs", ["-n", APP_NAMESPACE, "logs", "-l", "app.kubernetes.io/component=backend", _LOG_TAIL_100, _OPT_PREFIX]),
+            ("docker-engine-logs", ["-n", DIND_NAMESPACE, "logs", "-l", "app=docker-engine", "--all-containers=true", _LOG_TAIL_100, _OPT_PREFIX]),
         ]
         parts: list[str] = []
         for name, args in commands:
@@ -1451,7 +1461,7 @@ class RunnerReplicaHarness:
         if not self.cluster_owned:
             return "not-created"
         with self.phase("teardown"):
-            result = self.command("kind-delete-cluster", ["kind", "delete", "cluster", "--name", self.cluster], timeout=240, expected=(0, 1))
+            result = self.command("kind-delete-cluster", ["kind", "delete", "cluster", _OPT_NAME, self.cluster], timeout=240, expected=(0, 1))
             if self.cluster in _list_kind_clusters():
                 stderr = result.stderr.decode("utf-8", errors="replace").strip()
                 raise HarnessError(f"kind cluster {self.cluster} still exists after deletion (exit {result.returncode}): {stderr}")
@@ -1466,7 +1476,7 @@ def _write_evidence(evidence_dir: Path, matrix: dict[str, Any], harness: RunnerR
     (evidence_dir / "commands.jsonl").write_text("\n".join(json.dumps(step, sort_keys=True) for step in harness.steps) + "\n", encoding="utf-8")
     lines = [
         f"cluster: {harness.cluster}",
-        f"mode: {matrix.get('mode', 'socket-proxy')}",
+        f"mode: {matrix.get('mode', _SVC_SOCKET_PROXY)}",
         f"passed: {matrix.get('passed', False)}",
         f"elapsed_seconds: {matrix.get('elapsed_seconds')}",
         f"teardown: {matrix.get('teardown')}",
@@ -1661,7 +1671,7 @@ def _run(args: argparse.Namespace) -> int:
     preflight_cluster_name(cluster)
     evidence_dir = args.evidence_dir.resolve()
     evidence_dir.mkdir(parents=True, exist_ok=True)
-    mode = getattr(args, "mode", "socket-proxy")
+    mode = getattr(args, "mode", _SVC_SOCKET_PROXY)
     tls_mode = mode == "tls"
     harness = RunnerReplicaHarness(cluster=cluster, context=f"kind-{cluster}", timeout=args.timeout, keep=args.keep)
     started = time.monotonic()
@@ -1692,8 +1702,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--evidence-dir", type=Path, default=Path(tempfile.gettempdir()) / "helm-runner-replicas-evidence")
     parser.add_argument(
         "--mode",
-        choices=("socket-proxy", "tls", "distinct-engines", "separate-hosts"),
-        default="socket-proxy",
+        choices=(_SVC_SOCKET_PROXY, "tls", "distinct-engines", "separate-hosts"),
+        default=_SVC_SOCKET_PROXY,
         help="Docker endpoint topology: filtered socket proxy (includes crash orphan proof), TLS-only remote engine, two distinct filtered socket-proxy engines across two runner releases, or two releases on two explicit SSH hosts",
     )
     parser.add_argument("--timeout", type=int, default=300, help="default per-command timeout in seconds")
