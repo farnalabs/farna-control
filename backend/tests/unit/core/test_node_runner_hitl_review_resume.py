@@ -29,6 +29,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import farna.core.pipeline_engine.node_runner as nr
+from farna.core.hitl_manager.revision import compute_gate_revision
 from farna.core.provenance import PROVENANCE_ATTESTED, PROVENANCE_KEY, PROVENANCE_REPORTED
 
 _REVIEW_ID = "gate_a_b"
@@ -666,20 +667,28 @@ async def test_grounding_skips_an_unrecognised_human_action(
     append_mock.assert_not_called()
 
 
-# --- FAR-2837: a decision is bound to the revision it was given for ---------
+# --- FAR-2837 / FAR-3694: a decision is bound to the composite revision -----
 #
 # The gate row records the revision it was raised for (hitl_claims.revision =
-# the run's input_hash at fire time). On resume the decision is re-validated
-# against the run's CURRENT input_hash: an approval (approved / deliver_manual)
-# for a revision the run has since left is STALE — it must not be honoured, and
-# the run requires a fresh human decision. A rejection is a refusal, never an
-# unsafe authorisation, so it is honoured regardless.
+# the composite digest of the run's input_hash and its frozen snapshot_id). On
+# resume the decision is re-validated against the run's CURRENT composite
+# revision: an approval (approved / deliver_manual) for a revision — or a
+# governance snapshot — the run has since left is STALE — it must not be
+# honoured, and the run requires a fresh human decision. A rejection is a
+# refusal, never an unsafe authorisation, so it is honoured regardless.
 
 _RUN_ID = uuid.uuid4()
+_INPUT_HASH_A = "a" * 64
+_INPUT_HASH_B = "b" * 64
+_SNAPSHOT_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_SNAPSHOT_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
+_REV_A = compute_gate_revision(_INPUT_HASH_A, _SNAPSHOT_A)
+_REV_B = compute_gate_revision(_INPUT_HASH_B, _SNAPSHOT_A)
+_REV_SNAPSHOT_B = compute_gate_revision(_INPUT_HASH_A, _SNAPSHOT_B)
 
 
-def _revision_session(*, approved_revision: str | None, current_revision: str | None) -> MagicMock:
-    """A session double answering claim-revision then run-hash reads.
+def _revision_session(*, approved_revision: str | None, run_row: tuple[str | None, uuid.UUID | None] | None) -> MagicMock:
+    """A session double answering claim-revision then run-row reads.
 
     Dispatches on statement shape (``hitl_claims`` vs ``runs``) so the order of
     the helper's two reads is not itself load-bearing.
@@ -693,7 +702,7 @@ def _revision_session(*, approved_revision: str | None, current_revision: str | 
     claim_result = MagicMock()
     claim_result.scalar_one_or_none.return_value = approved_revision
     run_result = MagicMock()
-    run_result.scalar_one_or_none.return_value = current_revision
+    run_result.one_or_none.return_value = run_row
 
     async def _execute(stmt: Any) -> Any:
         if "hitl_claims" in str(stmt):
@@ -725,30 +734,43 @@ async def _resume_with_revision(
 
 
 async def test_approval_resumes_when_revision_is_unchanged() -> None:
-    """An approval whose bound revision still matches the run's current
-    revision is honoured — the normal approve->resume path is unaffected."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    """An approval whose bound composite revision still matches the run's
+    current revision is honoured — the normal approve->resume path is
+    unaffected."""
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_A))
     resumed, result = await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
     assert resumed is True
     assert result is not None
     assert result["artifacts"][0]["result"] == "approved"
 
 
-async def test_approval_is_stale_when_revision_changed() -> None:
-    """THE FAR-2837 ACCEPTANCE TEST: approve a revision, change the revision,
-    then the approval is stale and the run requires a fresh human decision."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-2")
+async def test_approval_is_stale_when_input_hash_changed() -> None:
+    """THE FAR-2837 ACCEPTANCE TEST: approve a revision, change the input
+    hash, then the approval is stale and the run requires a fresh human
+    decision."""
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_B, _SNAPSHOT_A))
     with pytest.raises(nr.ApprovalRevisionStaleError) as excinfo:
         await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
     assert excinfo.value.review_id == _REVIEW_ID
-    assert excinfo.value.approved_revision == "rev-1"
-    assert excinfo.value.current_revision == "rev-2"
+    assert excinfo.value.approved_revision == _REV_A
+    assert excinfo.value.current_revision == _REV_B
 
 
-async def test_deliver_manual_is_stale_when_revision_changed() -> None:
+async def test_approval_is_stale_when_snapshot_changed() -> None:
+    """THE FAR-3694 ACCEPTANCE TEST: the same input hash under a different
+    governance snapshot is a different revision, so the approval is stale."""
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_B))
+    with pytest.raises(nr.ApprovalRevisionStaleError) as excinfo:
+        await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
+    assert excinfo.value.approved_revision == _REV_A
+    assert excinfo.value.current_revision == _REV_SNAPSHOT_B
+    assert excinfo.value.approved_revision != excinfo.value.current_revision
+
+
+async def test_deliver_manual_is_stale_when_snapshot_changed() -> None:
     """``deliver_manual`` also lets the run proceed on the reviewed artefact, so
-    a stale revision binds it exactly as an approval does."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-2")
+    a stale snapshot revision binds it exactly as an approval does."""
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_B))
     with pytest.raises(nr.ApprovalRevisionStaleError):
         await _resume_with_revision(
             {"action": "deliver_manual", "review_id": _REVIEW_ID, "output": {"a": 1}},
@@ -759,7 +781,7 @@ async def test_deliver_manual_is_stale_when_revision_changed() -> None:
 async def test_rejection_is_honoured_even_when_revision_changed() -> None:
     """A rejection never authorises progress — refusing it on a moved revision
     would be wrong — so it is honoured and the revision check is never run."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-2")
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_B))
     factory_calls = 0
     original = session.execute
 
@@ -781,7 +803,7 @@ async def test_legacy_gate_with_null_revision_skips_revalidation() -> None:
     """A gate that fired before the revision column existed carries NULL — that
     means "cannot validate", never "stale" — so the approval is still honoured
     (an in-flight gate is not retro-invalidated by the deploy)."""
-    session = _revision_session(approved_revision=None, current_revision="rev-2")
+    session = _revision_session(approved_revision=None, run_row=(_INPUT_HASH_A, _SNAPSHOT_B))
     resumed, result = await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
     assert resumed is True
     assert result is not None
@@ -790,7 +812,7 @@ async def test_legacy_gate_with_null_revision_skips_revalidation() -> None:
 async def test_stale_approval_logs_a_warning(caplog: pytest.LogCaptureFixture) -> None:
     """The stale refusal is LOUD: ``hitl_review.stale_approval_rejected`` names
     the gate, run and both revisions (never payload content)."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-2")
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_B))
     with (
         caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.node_runner"),
         pytest.raises(nr.ApprovalRevisionStaleError),
@@ -799,15 +821,15 @@ async def test_stale_approval_logs_a_warning(caplog: pytest.LogCaptureFixture) -
     records = [r for r in caplog.records if r.getMessage() == "hitl_review.stale_approval_rejected"]
     assert len(records) == 1
     assert records[0].review_id == _REVIEW_ID
-    assert records[0].approved_revision == "rev-1"
-    assert records[0].current_revision == "rev-2"
+    assert records[0].approved_revision == _REV_A
+    assert records[0].current_revision == _REV_SNAPSHOT_B
 
 
 async def test_revision_read_failure_fails_open(caplog: pytest.LogCaptureFixture) -> None:
     """A failure READING the revision (a transient DB blip) fails OPEN with a
     warning — the human's decision already committed and must not be
     retro-failed by the check itself."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_A))
 
     async def _boom(_stmt: Any) -> Any:
         raise RuntimeError("db blip")
@@ -823,7 +845,7 @@ async def test_revision_read_failure_fails_open(caplog: pytest.LogCaptureFixture
 async def test_validate_approved_revision_skips_when_run_id_missing() -> None:
     """No run id in state means the revision check cannot run - it returns
     without touching the database (never fabricates staleness)."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_A))
     execute = AsyncMock(side_effect=AssertionError("must not touch the DB"))
     session.execute = execute
 
@@ -840,7 +862,7 @@ async def test_validate_approved_revision_skips_when_run_id_missing() -> None:
 
 async def test_validate_approved_revision_reraises_cancellation() -> None:
     """Cancellation is never swallowed by the revision check's fail-open guard."""
-    session = _revision_session(approved_revision="rev-1", current_revision="rev-1")
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, _SNAPSHOT_A))
     session.execute = AsyncMock(side_effect=asyncio.CancelledError())
 
     with (
@@ -857,14 +879,24 @@ async def test_validate_approved_revision_reraises_cancellation() -> None:
         )
 
 
-async def test_approval_honoured_when_run_has_no_input_hash() -> None:
-    """A run row with no input_hash means the check cannot validate - NULL
-    means "cannot validate", never "stale" - so the approval is honoured."""
-    session = _revision_session(approved_revision="rev-1", current_revision=None)
-    resumed, result = await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
-    assert resumed is True
-    assert result is not None
-    assert result["artifacts"][0]["result"] == "approved"
+async def test_approval_is_stale_when_run_row_is_missing() -> None:
+    """A missing run row leaves the current revision unresolvable — that is
+    STALE, never a silent equality."""
+    session = _revision_session(approved_revision=_REV_A, run_row=None)
+    with pytest.raises(nr.ApprovalRevisionStaleError) as excinfo:
+        await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
+    assert excinfo.value.approved_revision == _REV_A
+    assert excinfo.value.current_revision is None
+
+
+async def test_approval_is_stale_when_run_snapshot_is_missing() -> None:
+    """A run with no snapshot_id yields no composite revision — STALE, never
+    an input-hash-only comparison that silently matches."""
+    session = _revision_session(approved_revision=_REV_A, run_row=(_INPUT_HASH_A, None))
+    with pytest.raises(nr.ApprovalRevisionStaleError) as excinfo:
+        await _resume_with_revision({"action": "approved", "review_id": _REVIEW_ID}, session)
+    assert excinfo.value.approved_revision == _REV_A
+    assert excinfo.value.current_revision is None
 
 
 async def test_ground_one_human_gate_evidence_returns_when_policy_gate_id_is_none() -> None:

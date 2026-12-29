@@ -31,6 +31,7 @@ from farna.core.hitl_manager.gate_coalescing import (
     _coalesce_lock_key,
     evaluate_gate_coalescing,
 )
+from farna.core.hitl_manager.revision import compute_gate_revision
 from farna.db.models.hitl_claim import HitlClaim
 
 ORG_ID = uuid.UUID("18348064-eca3-4aa7-be96-8f6c9123efd0")
@@ -43,6 +44,8 @@ GATE = "hitl_review_review_publish"
 KEY = "github:farnalabs/modulo:pr:42"
 HASH_A = "a" * 64
 HASH_B = "b" * 64
+SNAPSHOT_A = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+SNAPSHOT_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
 _SUPERSEDE_REASON_MARKER = "superseded_by_newer_payload"
 
 
@@ -63,6 +66,7 @@ def _open_claim() -> MagicMock:
     claim.decision = None
     claim.account_id = None
     claim.created_at = datetime.now(UTC)
+    claim.revision = compute_gate_revision(HASH_A, SNAPSHOT_A)
     return claim
 
 
@@ -96,7 +100,7 @@ class _CoalesceSession:
         self,
         *,
         run_row: tuple[Any, ...] | None,
-        candidates: list[tuple[MagicMock, str, dict[str, Any] | None]],
+        candidates: list[tuple[MagicMock, dict[str, Any] | None]],
         supersede_rowcount: int = 1,
         dialect: str = "sqlite",
     ) -> None:
@@ -144,8 +148,8 @@ class _CoalesceSession:
         return result
 
 
-def _run_row(payload: dict[str, Any] | None, input_hash: str) -> tuple[dict[str, Any] | None, str]:
-    return (payload, input_hash)
+def _run_row(payload: dict[str, Any] | None, input_hash: str, snapshot_id: uuid.UUID | None = SNAPSHOT_A) -> tuple[dict[str, Any] | None, str, uuid.UUID | None]:
+    return (payload, input_hash, snapshot_id)
 
 
 def _bound_values(stmt: Any) -> set[str]:
@@ -176,7 +180,7 @@ class TestEvaluateGateCoalescing:
         other_key = "github:farnalabs/modulo:pr:43"
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload(key=other_key))],
+            candidates=[(_open_claim(), _payload(key=other_key))],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
@@ -188,7 +192,7 @@ class TestEvaluateGateCoalescing:
         decides, the duplicate run is skipped (executor terminalises it)."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "reuse"
@@ -210,7 +214,7 @@ class TestEvaluateGateCoalescing:
         }
         session_reuse = _CoalesceSession(
             run_row=_run_row(stamped, HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_reuse = await evaluate_gate_coalescing(session_reuse, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_reuse == "reuse"
@@ -219,7 +223,7 @@ class TestEvaluateGateCoalescing:
 
         session_supersede = _CoalesceSession(
             run_row=_run_row(stamped, HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_supersede = await evaluate_gate_coalescing(session_supersede, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_supersede == "raise"
@@ -240,7 +244,7 @@ class TestEvaluateGateCoalescing:
         new run raises fresh."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
@@ -276,7 +280,7 @@ class TestEvaluateGateCoalescing:
         old_claim.revision = "sha-abc"
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(old_claim, HASH_A, _payload())],
+            candidates=[(old_claim, _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
@@ -306,7 +310,7 @@ class TestEvaluateGateCoalescing:
         audit.side_effect = RuntimeError("evidence append down")
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         with pytest.raises(RuntimeError, match="evidence append down"):
             await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
@@ -320,7 +324,7 @@ class TestEvaluateGateCoalescing:
         supersede (no decide, no un-park) and the new run still raises."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
             supersede_rowcount=0,
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
@@ -389,7 +393,7 @@ class TestCandidateScanIsolation:
         ``raise`` (the new run raises its own gate)."""
         session_a = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_open_claim(), HASH_A, _payload())],
+            candidates=[(_open_claim(), _payload())],
         )
         outcome_a = await evaluate_gate_coalescing(session_a, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome_a == "reuse"
@@ -449,7 +453,7 @@ class TestServerSideKeyFilter:
         sql = str(session.statements[2])
         assert "jsonb_extract_path_text" in sql
         # input_payload appears ONLY in the server-side filter — the SELECT
-        # hauls (claim, input_hash) pairs, never payloads.
+        # hauls claims, never payloads.
         assert sql.count("input_payload") == 1
 
     async def test_non_postgres_hauls_payloads_for_client_side_match(self) -> None:
@@ -510,7 +514,7 @@ class TestClaimedGateCoalescing:
         NOT raise a second gate — the held gate decides (reuse)."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_A),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "reuse"
@@ -526,7 +530,7 @@ class TestClaimedGateCoalescing:
         parked run un-parked, and the new run raises fresh."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
@@ -559,7 +563,7 @@ class TestClaimedGateCoalescing:
         skips the supersede — the live decision is never clobbered."""
         session = _CoalesceSession(
             run_row=_run_row(_payload(), HASH_B),
-            candidates=[(_claimed_claim(), HASH_A, _payload())],
+            candidates=[(_claimed_claim(), _payload())],
             supersede_rowcount=0,
         )
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
@@ -567,3 +571,51 @@ class TestClaimedGateCoalescing:
         # Only the guarded close-out attempt ran; the un-park never fired.
         assert len(session.statements) == 3
         audit.assert_not_awaited()
+
+
+class TestCrossSnapshotRevisionBinding:
+    """FAR-3694: the coalescing revision binds the run's frozen snapshot too.
+
+    Same input hash but a different governance snapshot must NOT reuse the
+    existing gate's approval; a missing/NULL revision never compares equal.
+    """
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_same_input_hash_different_snapshot_does_not_reuse(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        old_claim.revision = compute_gate_revision(HASH_A, SNAPSHOT_A)
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, SNAPSHOT_B),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 4
+        assert audit.await_args_list[0].kwargs["event_type"] == "hitl.gate_decided"
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_claim_without_bound_revision_never_reuses(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        old_claim.revision = None
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, SNAPSHOT_A),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 4
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
+
+    @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)
+    async def test_missing_snapshot_never_reuses(self, audit: AsyncMock) -> None:
+        old_claim = _open_claim()
+        old_claim.revision = compute_gate_revision(HASH_A, SNAPSHOT_A)
+        session = _CoalesceSession(
+            run_row=_run_row(_payload(), HASH_A, None),
+            candidates=[(old_claim, _payload())],
+        )
+        outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
+        assert outcome == "raise"
+        assert len(session.statements) == 4
+        assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
