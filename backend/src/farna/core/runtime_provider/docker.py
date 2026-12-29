@@ -430,7 +430,7 @@ class DockerRuntimeProvider(RuntimeProvider):
             try:
                 canonical_source = validate_docker_host_workspace_path(host_workspace_path) if host_workspace_daemon_mapped else str(validate_host_workspace_path(host_workspace_path))
             except WorkspacePathValidationError as exc:
-                raise RuntimeProviderError(f"Refused host workspace for the Docker runner: {exc.code}") from None
+                raise RuntimeProviderError(f"Refused host run directory for the Docker runner: {exc.code}") from None
             mode = "ro" if host_workspace_read_only else "rw"
             host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(canonical_source)}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
             # FAR-3546: the shared host workspace folder is group-writable
@@ -829,7 +829,7 @@ class DockerRuntimeProvider(RuntimeProvider):
         try:
             canonical = canonicalise_managed_input_dest(dest)
         except InvalidManagedInputDestError as exc:
-            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory: {exc.detail}") from None
         if provider_ref not in self._host_workspaces:
             return canonical
         relative = canonical[len(CONTROL_HOME) + 1 :]

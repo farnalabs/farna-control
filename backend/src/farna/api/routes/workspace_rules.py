@@ -1,6 +1,6 @@
-"""Read-only Workspace rules surface (RULES-01/02/03).
+"""Read-only Instance rules surface (RULES-01/02/03).
 
-The Workspace rules surface serves the read-only compiled rule artefact and
+The Instance rules surface serves the read-only compiled rule artefact and
 its repository source, names the drift state between them and labels projected
 files and hook outputs as reported detection-only data. The compiled artefact
 is never editable in the product: only GET routes are registered here, so a
@@ -103,7 +103,7 @@ class WorkspaceRulesProvenance(BaseModel):
 
 
 class WorkspaceRulesResponse(BaseModel):
-    """The read-only Workspace rules state with drift, source and provenance."""
+    """The read-only Instance rules state with drift, source and provenance."""
 
     stack_tuple: str
     repository_source: WorkspaceRuleRepositorySource | None = None

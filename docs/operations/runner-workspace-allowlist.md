@@ -26,7 +26,7 @@ it; an existing folder is never recreated, emptied or overwritten on upgrade.
 
 On first allowlist read for an organisation that has never had a run directory
 block, the backend automatically adds the default folder to the
-organisation allowlist (deterministic id, labelled "Default workspace"), so it
+organisation allowlist (deterministic id, labelled "Default run directory"), so it
 is selectable out of the box. Removing every entry persists (the block exists
 with an empty object), so an explicit removal is not silently undone.
 
@@ -277,7 +277,7 @@ Every addition and every dispatch re-validates the path:
   is not mounted by the bind itself; the sandbox file-I/O path resolver
   (`_resolve_workspace_path` for the local runner) resolves each path through
   the shared `validate_path_within_root` containment predicate against its own
-  logical root (the host workspace or the private control directory) and
+  logical root (the host run directory or the private control directory) and
   rejects an escaping symlink. The local runner's control-directory cleanup
   removes only the private per-run directory (mode `0700`), refuses any path
   that overlaps the selected host folder, and unlinks — never follows — a
@@ -310,7 +310,7 @@ text. A refusal raised before a run/node exists (the unsupported-provider
 `workspace_selection_unsupported` refusal at route resolution, and the
 environment-profile sandbox test endpoint) writes the same path-free
 `runner_workspace_mount_refused` event with the profile id and outcome code but
-without run/node ids. A dispatch with no workspace selection writes neither
+without run/node ids. A dispatch with no run directory selection writes neither
 event. The allowlist management response is the only place a resolved path is
 returned.
 

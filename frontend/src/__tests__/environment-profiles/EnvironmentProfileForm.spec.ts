@@ -45,7 +45,7 @@ import { ApiError } from '../../lib/api/apiError'
 
 const WORKSPACE_FOLDER = {
   id: '11111111-1111-1111-1111-111111111111',
-  name: 'Default workspace',
+  name: 'Default run directory',
   read_only: false,
   is_default: true,
   exists_on_disk: true,
@@ -868,7 +868,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     expect(apiGetMock).toHaveBeenCalledTimes(1)
     expect(apiGetMock).toHaveBeenCalledWith('/api/v1/runners/workspaces/capability')
     expect(wrapper.find('[data-testid="workspace-folder-selector"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Default workspace')
+    expect(wrapper.text()).toContain('Default run directory')
     expect(wrapper.text()).toContain('Project folder')
   })
 
@@ -894,7 +894,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
 
     expect(apiGetMock).toHaveBeenCalledTimes(2)
     expect(wrapper.find('[data-testid="workspace-folder-load-error"]').exists()).toBe(false)
-    expect(wrapper.text()).toContain('Default workspace')
+    expect(wrapper.text()).toContain('Default run directory')
   })
 
   it('renders the empty-list state when no folders are allowlisted', async () => {
@@ -949,7 +949,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
         workspace_folder_id: WORKSPACE_FOLDER.id,
       },
     })
-    expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Default workspace')
+    expect(wrapper.find('[data-testid="workspace-folder-selected"]').text()).toContain('Default run directory')
 
     await wrapper.find('form').trigger('submit')
     await flush()

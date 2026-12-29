@@ -298,7 +298,7 @@ def test_parse_bounds_oversized_allowlist_and_keeps_default_first() -> None:
     default_id = uuid.uuid4()
     block = {
         str(default_id): {
-            "name": "Default workspace",
+            "name": "Default run directory",
             "path": "/srv/default",
             "read_only": False,
             "is_default": True,

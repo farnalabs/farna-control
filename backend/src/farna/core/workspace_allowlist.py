@@ -63,7 +63,7 @@ RUNNER_WORKSPACE_FOLDERS_KEY = "runner_workspace_folders"
 #: response, dispatch-time resolution and mount fan-out; enforced atomically
 #: under the organisation row lock on add.
 MAX_RUNNER_WORKSPACE_FOLDERS = 20
-_DEFAULT_FOLDER_NAME = "Default workspace"
+_DEFAULT_FOLDER_NAME = "Default run directory"
 
 
 class WorkspaceFolderAlreadyAllowedError(ValueError):
@@ -80,7 +80,7 @@ class WorkspaceFolderLimitError(ValueError):
 
     def __init__(self, limit: int = MAX_RUNNER_WORKSPACE_FOLDERS) -> None:
         self.limit = limit
-        super().__init__(f"workspace_folder_limit_reached: at most {limit} workspace folders may be allowlisted per organisation; remove one before adding another.")
+        super().__init__(f"workspace_folder_limit_reached: at most {limit} run directories may be allowlisted per organisation; remove one before adding another.")
 
 
 @dataclass(frozen=True)

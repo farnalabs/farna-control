@@ -3284,7 +3284,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "folders": [
             {
                 "id": "00000000-0000-0000-0000-0000000000e1",
-                "name": "Default workspace",
+                "name": "Default run directory",
                 "path": "/home/runner/.farna-control/workspace",
                 "read_only": False,
                 "is_default": True,
@@ -3303,7 +3303,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "folders": [
                 {
                     "id": "00000000-0000-0000-0000-0000000000e1",
-                    "name": "Default workspace",
+                    "name": "Default run directory",
                     "read_only": False,
                     "is_default": True,
                 }
@@ -3330,7 +3330,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "folders": [
             {
                 "id": "00000000-0000-0000-0000-0000000000e1",
-                "name": "Default workspace",
+                "name": "Default run directory",
                 "read_only": False,
                 "is_default": True,
             }

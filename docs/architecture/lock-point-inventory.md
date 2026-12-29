@@ -118,7 +118,7 @@ hit; the raw `file:line` set is exactly reproducible from command (1).
 > kwarg = **63** SQLAlchemy call sites, **65** total row-lock sites. See §10.
 
 > **FAR-3546 addition.** `core/workspace_allowlist.py::_lock_org_settings` (C31) is a
-> new category-C site added with the runner workspace allowlist — one additional
+> new category-C site added with the runner run directory allowlist — one additional
 > `.with_for_update(` call site, bringing the merged tree to 69 `.with_for_update(` +
 > 4 kwarg = 73 SQLAlchemy call sites (75 total row-lock sites with the 2 raw SQL).
 
@@ -667,7 +667,7 @@ listed in §3. The current merged branch-tip totals are **69** `.with_for_update
   `for_update=True`, and neither public wrapper (`get_existing_pipeline_names`,
   `get_existing_agent_names`) passes it, so the lock is never taken today. Enabling either
   path must sweep it in the same change; the FAR-1825 guard fails if that happens
-  silently. C31 (`_lock_org_settings`, FAR-3546) is the runner workspace allowlist
+  silently. C31 (`_lock_org_settings`, FAR-3546) is the runner run directory allowlist
   seed/add/remove RMW: no request caller issues `set_mutation_row_lock_timeout` yet, so
   the org-row lock is **unbounded** and bounding it is a follow-up.
 
@@ -786,7 +786,7 @@ SQLAlchemy call sites (+2 raw SQL = 74 row-lock sites).
 ### FAR-3546 addition – C31 `_lock_org_settings`
 
 FAR-3546 adds one unbounded category-C row lock: `core/workspace_allowlist.py::_lock_org_settings`
-takes `SELECT … FOR UPDATE` on the organisation row, serialising runner workspace allowlist
+takes `SELECT … FOR UPDATE` on the organisation row, serialising runner run directory allowlist
 seed/add/remove read-modify-write on `settings_json`. No request caller issues
 `set_mutation_row_lock_timeout` yet. With this site, §3 category-C total is **28** SQLAlchemy
 row-lock sites; measured merged branch-tip totals are 69 `.with_for_update(` + 4

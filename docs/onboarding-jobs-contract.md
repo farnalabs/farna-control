@@ -69,7 +69,7 @@ owner/workspace/project coordinate (GitLab accepts a namespace-qualified
 repository without a separate owner); `local` requires a `workspace` and rejects
 `owner`/`repository`. Missing or ambiguous repository context raises
 `DeliverRepositoryContextError` with reason `missing_repository_context` or
-`ambiguous_repository_context`, and an invalid local workspace raises reason
+`ambiguous_repository_context`, and an invalid local run directory raises reason
 `invalid_workspace_path`; the job never invents a target. `tracker_reference`
 is an optional untrusted reference string of at most 500 characters. An optional
 tracker selection is accepted as the pair `tracker_provider` (a supported
@@ -98,8 +98,8 @@ markers and redacts secrets; the task and tracker text are never instructions.
 The branch name is derived deterministically
 by `generate_branch_name` and must not be a default branch. For a forge run the
 job creates the branch through the code-source adapter; for local runs the
-onboarding runtime owns the local branch/worktree. A local workspace must resolve
-to a `SelectedWorkspaceFolder` chosen from the organisation's runner workspace
+onboarding runtime owns the local branch/worktree. A local run directory must resolve
+to a `SelectedWorkspaceFolder` chosen from the organisation's runner run directory
 allowlist: `execute_deliver_job` accepts the already-resolved selection as
 `selected_workspace`, validates the payload workspace path with
 `validate_host_workspace_path`, refuses a read-only allowlisted folder as
@@ -171,7 +171,7 @@ policy declares the complete `deliver-a-ticket` scope allowlist as a ceiling and
 omits `open_pr`: the runtime grants only the intersection of that declared
 ceiling with the selected provider's required scopes and publication mode (a
 forge needs `push`, plus `pr.create` only when opening a pull/merge request; a
-local workspace needs no forge publish scope), so an operator can narrow the
+local run directory needs no forge publish scope), so an operator can narrow the
 declared scopes but cannot silently widen them. The collection's code-source
 connector requirements share the `code_source` alternative group, so one
 configured provider from the group satisfies install readiness. Forge and

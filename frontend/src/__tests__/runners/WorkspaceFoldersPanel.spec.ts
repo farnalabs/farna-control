@@ -19,7 +19,7 @@ import WorkspaceFoldersPanel from '../../components/runners/WorkspaceFoldersPane
 
 const FOLDER = {
   id: '11111111-1111-1111-1111-111111111111',
-  name: 'Default workspace',
+  name: 'Default run directory',
   path: '/home/dev/.farna-control/workspace',
   read_only: false,
   is_default: true,
@@ -83,7 +83,7 @@ describe('WorkspaceFoldersPanel', () => {
     expect(api.GET).toHaveBeenCalledWith('/api/v1/runners/workspaces')
     const summary = wrapper.find('[data-testid="runner-workspace-capability"]')
     expect(summary.text()).toContain('ready')
-    expect(summary.text()).toContain('Default workspace (allowlisted)')
+    expect(summary.text()).toContain('Default run directory (allowlisted)')
     expect(summary.text()).not.toContain('/home/dev/.farna-control/workspace')
     expect(wrapper.findAll('[data-testid="runner-workspace-row"]')).toHaveLength(1)
     expect(wrapper.find('[data-testid="runner-workspace-path"]').text()).toBe(FOLDER.path)
@@ -121,7 +121,7 @@ describe('WorkspaceFoldersPanel', () => {
     await flushPromises()
 
     expect(wrapper.find('[data-testid="runner-workspace-capability"]').text()).toContain(
-      'Default workspace (allowlisted, missing on disk)',
+      'Default run directory (allowlisted, missing on disk)',
     )
   })
 
