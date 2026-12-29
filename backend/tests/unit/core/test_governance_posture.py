@@ -736,6 +736,17 @@ def test_egress_posture_malformed_frozen_mediation_is_unavailable() -> None:
     assert record.reason == "The run's binding snapshot carries a malformed frozen egress mediation decision for an egress posture."
 
 
+def test_egress_posture_non_string_frozen_mediation_fields_are_unavailable() -> None:
+    snapshot = _binding_snapshot(profile={"provider_type": "local_docker", "network_policy": "outbound"})
+    snapshot["slots"][1]["binding_config"]["egress_mediation"] = {"mode": 42, "network": None}
+
+    posture = build_governance_posture(_run(), binding_snapshot=snapshot)
+
+    record = _by_field(posture)[FIELD_EGRESS_POSTURE]
+    assert record.provenance_class is ProvenanceClass.UNAVAILABLE
+    assert record.reason == "The run's binding snapshot carries a malformed frozen egress mediation decision for an egress posture."
+
+
 def test_egress_posture_uses_far_1690_typed_enum_for_restrictive_profile() -> None:
     profile = {"provider_type": "e2b", "network_policy": "none"}
     posture = build_governance_posture(_run(), binding_snapshot=_binding_snapshot(profile=profile))

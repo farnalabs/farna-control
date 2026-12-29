@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+import runpy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -42,6 +44,22 @@ def test_prepare_mediator_env_keeps_an_already_supplied_token_key() -> None:
     assert env[EGRESS_TOKEN_KEY_ENV] == "supplied-derived-key"
     assert EGRESS_TOKEN_KEY_OLD_ENV not in env
     assert "FERNET_KEY" not in env
+
+
+def test_prepare_mediator_env_without_any_keys_strips_nothing_extra() -> None:
+    env = entrypoint_module.prepare_mediator_env({"PATH": "/usr/bin"})
+
+    assert env == {"PATH": "/usr/bin"}
+
+
+def test_module_main_runs_the_wrapper(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _execve(_executable: str, _argv: list[str], _env: dict[str, str]) -> None:
+        raise RuntimeError("module main")
+
+    monkeypatch.setattr(os, "execve", _execve)
+
+    with pytest.raises(RuntimeError, match="module main"):
+        runpy.run_path(str(Path(entrypoint_module.__file__)), run_name="__main__")
 
 
 def test_main_execs_the_mediator_without_the_master_key(monkeypatch: pytest.MonkeyPatch) -> None:
