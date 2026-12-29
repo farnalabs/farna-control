@@ -61,6 +61,7 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.demo import DEMO_ORG_ROLE, DEMO_ORG_SLUG, demo_login_config
 from farna.core.principals import is_service_account
 from farna.core.rate_limiter import AuthRateLimiter
+from farna.core.scim_managed import user_is_scim_locked
 from farna.db.crud.account import (
     create_account,
     get_account_by_email,
@@ -1229,6 +1230,16 @@ async def _ensure_invite_membership(
     elif membership.deactivated_at is not None:
         if getattr(account, "is_system_admin", False) is True:
             _log.warning("auth.accept_invite.system_admin_refused", extra={"account_id": str(account.id)})
+            await _reject_invitation(limiter, ip)
+        # an outstanding invitation must not undo a SCIM deactivation.
+        if await user_is_scim_locked(
+            session,
+            get_settings(),
+            org_id=invitation.organisation_id,
+            account=account,
+            membership=membership,
+        ):
+            _log.warning("auth.accept_invite.scim_managed_refused", extra={"account_id": str(account.id)})
             await _reject_invitation(limiter, ip)
         await reactivate_membership(session, membership, invitation.org_role)
 

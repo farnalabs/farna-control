@@ -13190,6 +13190,11 @@ export interface components {
              * @default
              */
             updated_at: string;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** AdminTeamListResponse */
         AdminTeamListResponse: {
@@ -21652,6 +21657,11 @@ export interface components {
             is_active: boolean;
             /** Deactivated At */
             deactivated_at?: string | null;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** OrgMemberListResponse */
         OrgMemberListResponse: {
@@ -27872,6 +27882,11 @@ export interface components {
             account_id: string;
             /** Created At */
             created_at: string;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
         };
         /** TelemetryStatusResponse */
         TelemetryStatusResponse: {
@@ -28477,6 +28492,11 @@ export interface components {
             is_active: boolean;
             /** Is System Admin */
             is_system_admin: boolean;
+            /**
+             * Scim Managed
+             * @default false
+             */
+            scim_managed: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */

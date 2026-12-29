@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, OrgScoped
@@ -51,6 +51,8 @@ class OrgMembership(OrgScoped):
     joined_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.current_timestamp(), nullable=False)
     deactivated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     scim_deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # SCIM has written this membership (see farna.core.scim_managed).
+    scim_managed: Mapped[bool | None] = mapped_column(Boolean, nullable=True, default=False, server_default=text("false"))
     scim_external_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # FAR-3227: SCIM User attributes are membership-scoped (a SCIM User resource
     # is the org membership, not the account-global identity). Scalar columns for

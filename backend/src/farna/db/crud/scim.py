@@ -281,6 +281,7 @@ async def scim_set_user_attributes(
         if field == "unassigned":
             value = normalize_unassigned_markers(value) or None
         setattr(membership, column, value)
+    membership.scim_managed = True
     await session.flush()
     # Populate the server-generated updated_at (onupdate) while the request
     # transaction is open so the response meta build never lazy-loads on an
@@ -491,6 +492,7 @@ async def scim_create_user(
         if not active:
             membership.deactivated_at = datetime.now(UTC)
         membership.scim_external_id = external_id
+        membership.scim_managed = True
         await session.flush()
         return existing
 
@@ -513,6 +515,7 @@ async def scim_create_user(
         role=org_role,
     )
     membership.scim_external_id = external_id
+    membership.scim_managed = True
     if not active:
         membership.deactivated_at = datetime.now(UTC)
     await session.flush()
@@ -551,6 +554,7 @@ async def scim_revive_user(
     membership.deactivated_at = None if active else datetime.now(UTC)
     membership.scim_deleted_at = None
     membership.scim_external_id = external_id
+    membership.scim_managed = True
     await session.flush()
     await session.refresh(account)
     return account
@@ -594,9 +598,24 @@ async def scim_set_user_external_id(
             OrgMembership.account_id == account_id,
             OrgMembership.organisation_id == org_id,
         )
-        .values(scim_external_id=external_id)
+        .values(scim_external_id=external_id, scim_managed=True)
     )
     await session.flush()
+
+
+async def scim_mark_user_managed(session: AsyncSession, *, org_id: uuid.UUID, account_id: uuid.UUID) -> None:
+    """Record that SCIM manages this membership.
+
+    For writes that touch only the account row (a userName or displayName PATCH).
+    """
+    await session.execute(
+        sa_update(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .values(scim_managed=True)
+    )
 
 
 async def scim_get_user(
@@ -757,6 +776,7 @@ async def scim_update_user(
         if membership.deactivated_at is not None:
             await reactivate_membership(session, membership, membership.role)
         membership.scim_deleted_at = None
+        membership.scim_managed = True
     await session.flush()
     # Populate the server-generated columns (``updated_at`` is ``onupdate``)
     # while the transaction is open. Without this a backend that does not
@@ -809,7 +829,7 @@ async def scim_deactivate_user(
             OrgMembership.account_id == user_id,
             OrgMembership.organisation_id == org_id,
         )
-        .values(scim_deleted_at=None)
+        .values(scim_deleted_at=None, scim_managed=True)
     )
     await session.refresh(account)
     return account
@@ -848,7 +868,7 @@ async def scim_delete_user_by_id(
             OrgMembership.account_id == user_id,
             OrgMembership.organisation_id == org_id,
         )
-        .values(scim_deleted_at=func.current_timestamp())
+        .values(scim_deleted_at=func.current_timestamp(), scim_managed=True)
     )
     return True
 
@@ -930,10 +950,11 @@ async def scim_create_group(
     )
     if external_id is not None:
         team.scim_external_id = external_id
-        await session.flush()
-        # Populate the onupdate ``updated_at`` while the request transaction is
-        # open (the response build runs on an autobegin-disabled session).
-        await session.refresh(team)
+    team.scim_managed = True
+    await session.flush()
+    # Populate the onupdate ``updated_at`` while the request transaction is
+    # open (the response build runs on an autobegin-disabled session).
+    await session.refresh(team)
     return team
 
 
@@ -965,6 +986,7 @@ async def scim_update_group(
         updates["scim_external_id"] = external_id
     if not updates:
         return team
+    updates["scim_managed"] = True
     updated = await update_team(session, team.id, updates)
     if updated is not None:
         # Populate server-generated onupdate columns (e.g. updated_at) while the
@@ -972,6 +994,13 @@ async def scim_update_group(
         # on an autobegin-disabled AsyncSession.
         await session.refresh(updated)
     return updated
+
+
+async def scim_mark_group_managed(session: AsyncSession, team: Team) -> None:
+    """Record that SCIM manages this team, e.g. after a members-only PATCH."""
+    team.scim_managed = True
+    await session.flush()
+    await session.refresh(team)
 
 
 async def scim_delete_group_by_id(session: AsyncSession, team_id: uuid.UUID) -> bool:

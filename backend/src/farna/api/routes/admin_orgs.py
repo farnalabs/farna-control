@@ -38,6 +38,12 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.feature_flags import license_claims_org, resolve_effective_license
 from farna.core.license import REASON_MALFORMED, LicenseValidation, refresh_persisted_system_license
 from farna.core.principals import is_service_account
+from farna.core.scim_managed import (
+    SCIM_MANAGED_USER_DETAIL,
+    is_scim_marked_user,
+    scim_marks_shown,
+    user_is_scim_locked,
+)
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
 from farna.db.crud.account import create_account, get_account_by_email
 from farna.db.crud.last_admin_guard import (
@@ -172,7 +178,7 @@ def _list_org_item(org: Organisation, member_count: int) -> "ListOrgItem":
     )
 
 
-def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
+def _member_item(membership: Any, account: Any, *, scim_enforced: bool = False) -> "OrgMemberItem":
     return OrgMemberItem(
         account_id=str(account.id),
         email=account.email,
@@ -180,7 +186,20 @@ def _member_item(membership: Any, account: Any) -> "OrgMemberItem":
         role=membership.role,
         is_active=bool(account.active) and membership.deactivated_at is None,
         deactivated_at=membership.deactivated_at.isoformat() if membership.deactivated_at is not None else None,
+        scim_managed=scim_enforced and is_scim_marked_user(account, membership),
     )
+
+
+async def _refuse_scim_managed_member(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account: Any,
+    membership: Any,
+) -> None:
+    """Refuse removing or restoring a SCIM-managed member by hand."""
+    if await user_is_scim_locked(session, settings, org_id=org_id, account=account, membership=membership):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_USER_DETAIL)
 
 
 # --- Org-scoped org fetch (set RLS, then load, 404 if absent) ---
@@ -708,6 +727,7 @@ class OrgMemberItem(BaseModel):
     role: str
     is_active: bool
     deactivated_at: str | None = None
+    scim_managed: bool = False
 
 
 class OrgMemberListResponse(BaseModel):
@@ -742,6 +762,7 @@ async def admin_list_org_members(
     session: AsyncSession = Depends(get_db_session),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
+    settings: Settings = Depends(get_settings),
 ) -> OrgMemberListResponse:
     validate_page(page)
     if org_id in RESERVED_ORG_IDS:
@@ -755,7 +776,13 @@ async def admin_list_org_members(
                 limit=page_size,
                 offset=(page - 1) * page_size,
             )
-            items = [_member_item(membership, account) for membership, account in rows]
+            scim_enforced = await scim_marks_shown(
+                session,
+                settings,
+                org_id,
+                any_marked=any(is_scim_marked_user(account, membership) for membership, account in rows),
+            )
+            items = [_member_item(membership, account, scim_enforced=scim_enforced) for membership, account in rows]
     except ProgrammingError as exc:
         _raise_programming_error(_CODE_ADMIN_ORGS_ADMIN_LIST_ORG_MEMBERS, MSG_FEATURE_NOT_AVAILABLE, exc)
     except SQLAlchemyError as exc:
@@ -779,6 +806,7 @@ async def admin_update_org_member(
     req: UpdateOrgMemberRoleRequest,
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> OrgMemberItem:
     _validate_org_role(req.role)
     if org_id in RESERVED_ORG_IDS:
@@ -802,7 +830,8 @@ async def admin_update_org_member(
             )
             await set_org_membership_role(session, org_id=org_id, account_id=account_id, role=req.role)
             membership.role = req.role
-            return _member_item(membership, account)
+            scim_enforced = await scim_marks_shown(session, settings, org_id, any_marked=is_scim_marked_user(account, membership))
+            return _member_item(membership, account, scim_enforced=scim_enforced)
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)
     except ProgrammingError as exc:
@@ -827,6 +856,7 @@ async def admin_delete_org_member(
     account_id: uuid.UUID,
     current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> None:
     if org_id in RESERVED_ORG_IDS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
@@ -845,6 +875,7 @@ async def admin_delete_org_member(
             if membership.deactivated_at is not None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
+            await _refuse_scim_managed_member(session, settings, org_id, account, membership)
             await assert_not_last_admin(
                 session,
                 org_id=org_id,
@@ -886,6 +917,7 @@ async def admin_restore_org_member(
     account_id: uuid.UUID,
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> OrgMemberItem:
     if org_id in RESERVED_ORG_IDS:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_ORGANISATION_NOT_FOUND)
@@ -897,6 +929,7 @@ async def admin_restore_org_member(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
             _reject_non_human_member(account)
+            await _refuse_scim_managed_member(session, settings, org_id, account, membership)
             await clear_org_membership_tombstone(session, org_id=org_id, account_id=account_id)
             membership.deactivated_at = None
             return _member_item(membership, account)

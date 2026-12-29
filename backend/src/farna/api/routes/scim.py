@@ -149,6 +149,8 @@ from farna.db.crud.scim import (
     scim_list_groups,
     scim_list_users,
     scim_load_user_profile,
+    scim_mark_group_managed,
+    scim_mark_user_managed,
     scim_membership_is_deleted,
     scim_refresh_user_timestamps,
     scim_remove_group_member,
@@ -2180,6 +2182,7 @@ async def patch_user(
                 )
             else:
                 await session.flush()
+            await scim_mark_user_managed(session, org_id=principal.organisation_id, account_id=account.id)
             if outcome.external_id_changed:
                 await scim_set_user_external_id(
                     session,
@@ -2881,7 +2884,9 @@ async def patch_group(
             )
             # A membership change advances the group's updated_at directly (the
             # membership rows are a separate table), so refresh the identity map
-            # before rendering meta.lastModified.
+            # before rendering meta.lastModified. Marking the group SCIM-managed
+            # flushes and refreshes before this explicit refresh as well.
+            await scim_mark_group_managed(session, group)
             await session.refresh(group)
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)

@@ -4459,6 +4459,10 @@ elements:
       - testid: admin-users-add-user
         type: button
         dynamic_testid: false
+      - testid: admin-users-scim-managed-badge
+        type: element
+        dynamic_testid: false
+        description: Badge on a user whose status and identity are managed by SCIM
       - testid: admin-users-system-admin-badge
         type: element
         dynamic_testid: false
@@ -9158,6 +9162,10 @@ elements:
       - testid: settings-teams-add-member-cancel
         type: button
         dynamic_testid: false
+      - testid: settings-teams-scim-managed-hint
+        type: element
+        dynamic_testid: false
+        description: Note explaining which changes to a SCIM-managed team are made in the identity provider
       - testid: settings-teams-add-member
         type: button
         dynamic_testid: false

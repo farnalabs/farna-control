@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import uuid
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field, field_validator
@@ -28,6 +28,12 @@ from farna.auth.team_rbac import (
     team_role_level,
 )
 from farna.core.audit_coverage import audited
+from farna.core.scim_managed import (
+    SCIM_MANAGED_TEAM_DETAIL,
+    is_scim_marked_team,
+    scim_marks_shown,
+    team_is_scim_locked,
+)
 from farna.db.crud import account as _account_crud
 from farna.db.crud.org_membership import get_membership_by_account_and_org
 from farna.db.crud.team import (
@@ -53,6 +59,7 @@ from farna.db.crud.team_membership import (
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.settings import get_settings
 
 _CODE_TEAM_LIST = "team.list"
 _MSG_MEMBERSHIP_NOT_FOUND = "Membership not found"
@@ -144,6 +151,11 @@ async def _load_team_membership(session: AsyncSession, team_id: uuid.UUID, membe
     return membership
 
 
+def _refuse_scim_managed_team() -> NoReturn:
+    """Refuse a hand edit of what the identity provider owns on a team."""
+    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_DETAIL)
+
+
 async def _apply_team_update(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -197,6 +209,10 @@ async def _add_team_member_checked(
                 detail=f"Cannot grant role '{role}' above your own team role '{caller_membership.role}'",
             )
 
+    team = await get_team(session, team_id)
+    if team is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=team):
+        _refuse_scim_managed_team()
+
     target_account = await _account_crud.get_account_by_id(session, user_id)
     target_membership = await get_membership_by_account_and_org(session, user_id, current_user.organisation_id)
     if target_account is None or target_membership is None:
@@ -242,6 +258,10 @@ async def _remove_member_checked(
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail=(f"Cannot remove member with role '{membership.role}' — your role is '{caller_membership.role}'"),
             )
+
+    team = await get_team(session, team_id)
+    if team is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=team):
+        _refuse_scim_managed_team()
 
     if membership.role == "operator":
         await _assert_not_last_operator(session, team_id, membership_id)
@@ -328,6 +348,7 @@ class TeamResponse(BaseModel):
     description: str | None
     account_id: str
     created_at: str
+    scim_managed: bool = False
 
 
 class TeamReassignResponse(BaseModel):
@@ -447,6 +468,12 @@ async def list_teams_endpoint(
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
             result = await list_teams(session, org_id=current_user.organisation_id, page=page, page_size=page_size)
+            scim_enforced = await scim_marks_shown(
+                session,
+                get_settings(),
+                current_user.organisation_id,
+                any_marked=any(is_scim_marked_team(t) for t in result.items),
+            )
     except IntegrityError as exc:
         _log.exception(_CODE_TEAMS_LIST_TEAMS_ENDPOINT)
         raise HTTPException(
@@ -481,6 +508,7 @@ async def list_teams_endpoint(
                 description=t.description,
                 account_id=str(t.account_id),
                 created_at=t.created_at.isoformat() if t.created_at else "",
+                scim_managed=scim_enforced and is_scim_marked_team(t),
             )
             for t in result.items
         ],
@@ -591,6 +619,7 @@ async def get_team_endpoint(
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
             team = await get_team(session, team_id)
+            scim_managed = team is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=team)
     except IntegrityError as exc:
         _log.exception(_CODE_TEAMS_GET_TEAM_ENDPOINT)
         raise HTTPException(
@@ -628,6 +657,7 @@ async def get_team_endpoint(
         description=team.description,
         account_id=str(team.account_id),
         created_at=team.created_at.isoformat() if team.created_at else "",
+        scim_managed=scim_managed,
     )
 
 
@@ -647,6 +677,10 @@ async def update_team_endpoint(
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
+            current = await get_team(session, team_id)
+            scim_locked = current is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=current)
+            if current is not None and scim_locked and "name" in updates and updates["name"] != current.name:
+                _refuse_scim_managed_team()
             team = await _apply_team_update(
                 session,
                 current_user.organisation_id,
@@ -714,6 +748,7 @@ async def update_team_endpoint(
         description=team.description,
         account_id=str(team.account_id),
         created_at=team.created_at.isoformat() if team.created_at else "",
+        scim_managed=scim_locked,
     )
 
 
@@ -744,6 +779,10 @@ async def delete_team_endpoint(
             from farna.db.models.library_primitive import LibraryPrimitive
             from farna.db.models.model_backend import ModelBackend
             from farna.db.models.pipeline import Pipeline
+
+            current = await get_team(session, team_id)
+            if current is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=current):
+                _refuse_scim_managed_team()
 
             resource_checks: list[tuple[str, int]] = []
             for model_cls, label in [

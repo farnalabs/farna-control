@@ -76,7 +76,16 @@
           <template v-for="member in members" :key="member.account_id">
             <tr :data-testid="`admin-system-orgs-member-${member.account_id}`">
               <td class="table-cell">{{ member.email || '—' }}</td>
-              <td class="table-cell">{{ member.display_name }}</td>
+              <td class="table-cell">
+                {{ member.display_name }}
+                <span
+                  v-if="member.scim_managed"
+                  class="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                  :data-testid="`admin-system-orgs-member-scim-managed-${member.account_id}`"
+                >
+                  {{ $t('views.AdminSystemOrgsView.member_scim_managed') }}
+                </span>
+              </td>
               <td class="table-cell">
                 <AppSelect
                   :aria-label="`${$t('views.AdminSystemOrgsView.col_member_role')} — ${member.display_name}`"
@@ -110,7 +119,7 @@
                   v-if="!member.deactivated_at"
                   variant="danger-text"
                   size="sm"
-                  :disabled="isBusy(member.account_id)"
+                  :disabled="isBusy(member.account_id) || member.scim_managed"
                   :data-testid="`admin-system-orgs-member-remove-${member.account_id}`"
                   @click="askRemove(member)"
                 >
@@ -121,6 +130,7 @@
                   variant="secondary"
                   size="sm"
                   :loading="isBusy(member.account_id)"
+                  :disabled="member.scim_managed"
                   :data-testid="`admin-system-orgs-member-restore-${member.account_id}`"
                   @click="restoreMember(member)"
                 >

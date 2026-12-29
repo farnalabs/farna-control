@@ -75,7 +75,16 @@
                   aria-hidden="true"
                 />
                 <div class="min-w-0">
-                  <p class="break-words font-medium">{{ team.name }}</p>
+                  <p class="break-words font-medium">
+                    {{ team.name }}
+                    <span
+                      v-if="team.scim_managed"
+                      class="ml-2 inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                      :data-testid="'settings-teams-scim-managed-badge-' + team.id"
+                    >
+                      {{ $t('views.SettingsTeamsView.scim_managed_badge') }}
+                    </span>
+                  </p>
                   <p class="break-words text-sm text-muted-foreground">{{ team.description || '—' }}</p>
                 </div>
               </template>
@@ -113,6 +122,10 @@
                 <div v-if="deleteError" class="mt-2 text-sm text-destructive-text">{{ deleteError }}</div>
               </div>
             </div>
+
+            <p v-if="team.scim_managed" class="mb-3 text-sm text-muted-foreground" data-testid="settings-teams-scim-managed-hint">
+              {{ $t('views.SettingsTeamsView.scim_managed_hint') }}
+            </p>
 
             <h3 class="mb-3 text-sm font-semibold text-muted-foreground uppercase tracking-wider">{{ $t('views.SettingsTeamsView.members') }}</h3>
 
@@ -165,7 +178,7 @@
 </Select>
                     </td>
                     <td class="table-cell-numeric">
-                      <TableActions :actions="memberActions(team.id, member)" />
+                      <TableActions :actions="memberActions(team, member)" />
                     </td>
                   </tr>
                   <tr v-if="removeConfirmMemberId === member.id" class="bg-destructive/5">
@@ -223,7 +236,7 @@
               </Button>
             </div>
 
-            <Button v-else variant="link" class="mt-3 gap-1" data-testid="settings-teams-add-member" @click="addMemberTeamId = team.id">
+            <Button v-else variant="link" class="mt-3 gap-1" data-testid="settings-teams-add-member" :disabled="team.scim_managed" @click="addMemberTeamId = team.id">
               <Plus class="h-4 w-4" aria-hidden="true" />
               {{ $t('views.SettingsTeamsView.add_member') }}
             </Button>
@@ -572,23 +585,26 @@ function teamActions(team: AdminTeamItem) {
       key: 'rename',
       label: t('views.SettingsTeamsView.rename'),
       onClick: () => startRename(team),
+      disabled: team.scim_managed,
     },
     {
       key: 'delete',
       label: t('views.SettingsTeamsView.delete'),
       onClick: () => confirmDelete(team),
       danger: true,
+      disabled: team.scim_managed,
     },
   ]
 }
 
-function memberActions(_teamId: string, member: MembershipResponse) {
+function memberActions(team: AdminTeamItem, member: MembershipResponse) {
   return [
     {
       key: 'remove',
       label: t('views.SettingsTeamsView.remove'),
       onClick: () => { removeConfirmMemberId.value = member.id },
       danger: true,
+      disabled: team.scim_managed,
     },
   ]
 }

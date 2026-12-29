@@ -77,6 +77,14 @@
                     >
                       {{ $t('views.AdminUsersView.system_admin_badge') }}
                     </span>
+                    <span
+                      v-if="u.scim_managed"
+                      class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
+                      :title="$t('views.AdminUsersView.scim_managed_hint')"
+                      data-testid="admin-users-scim-managed-badge"
+                    >
+                      {{ $t('views.AdminUsersView.scim_managed_badge') }}
+                    </span>
                   </div>
                   <span class="block text-xs text-muted-foreground">{{ u.email }}</span>
                 </div>
@@ -451,6 +459,7 @@ interface UserItem {
   org_role: string
   is_active: boolean
   is_system_admin: boolean
+  scim_managed?: boolean
   auth_provider: string
   created_at: string
   last_login: string | null
@@ -777,7 +786,7 @@ function rowActions(u: UserItem) {
       key: 'deactivate',
       label: t('views.AdminUsersView.deactivate'),
       onClick: () => deactivate(u),
-      disabled: actionLoading.value[u.id],
+      disabled: u.scim_managed || actionLoading.value[u.id],
       danger: true,
     })
   } else {
@@ -785,7 +794,7 @@ function rowActions(u: UserItem) {
       key: 'reactivate',
       label: t('views.AdminUsersView.reactivate'),
       onClick: () => reactivate(u),
-      disabled: actionLoading.value[u.id],
+      disabled: u.scim_managed || actionLoading.value[u.id],
     })
   }
   return actions
