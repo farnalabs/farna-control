@@ -1505,6 +1505,23 @@ async def legacy_agent_return_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
     return stats
 
 
+async def autonomy_shadow_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — periodic shadow evaluation of earned-autonomy signals (ADR 062 S2).
+
+    ADR 062 S2: computes the four autonomy-gating signals per pipeline (each
+    gated on the default-off ``autonomy_gating`` flag inside the evaluator) and
+    appends the shadow evidence events; it changes NO autonomy state. Runs the
+    cross-org sweep on the system session factory; one pipeline's failure never
+    aborts the tick. ``unique=True`` on the cron keeps multi-replica HA from
+    double-sweeping a slot.
+    """
+    from farna.core.run_context.autonomy_signals import sweep_autonomy_shadow_evaluations
+
+    stats = await sweep_autonomy_shadow_evaluations(_make_system_session_factory())
+    _log.info("saq.autonomy_shadow_sweep", extra=stats)
+    return stats
+
+
 async def claim_expiry(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — expire stale HITL claims (SAQ SOLE writer/notifier, F1)."""
     from farna.core.hitl_manager.expiry_job import expire_stale_claims
@@ -3202,6 +3219,7 @@ def _system_functions() -> list[Any]:
         memory_monitor_cron,
         run_kill_switch_drill,
         legacy_agent_return_sweep,
+        autonomy_shadow_sweep,
     ]
 
 
@@ -3593,6 +3611,21 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         CronJob(
             legacy_agent_return_sweep,
             cron=_CRON_DAILY_0230,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        # autonomy_shadow_sweep: hourly (ADR 062 S2) — per-pipeline
+        # shadow evaluation of the four autonomy-gating signals (rolling-window
+        # evidence; shadow-only, no state change). One pipeline's failure never
+        # aborts the tick, and the evaluator is gated on the default-off
+        # autonomy_gating flag per org. unique=True so overlapping multi-machine
+        # ticks cannot double-append a shadow event for the same slot.
+        CronJob(
+            autonomy_shadow_sweep,
+            cron=_CRON_HOURLY,
             unique=True,
             timeout=300,
             heartbeat=30,

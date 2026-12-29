@@ -20,6 +20,7 @@ unit-tests:
   - backend/tests/unit/pipeline_engine/test_node_runner_residual.py
   - backend/tests/unit/test_guardrail_compensation.py
   - backend/tests/unit/test_guardrail_correction.py
+  - backend/tests/unit/test_guardrail_config_autonomy_policy.py
   - backend/tests/unit/test_guardrails_kill_switch.py
   - backend/tests/unit/db/test_guardrail_override_e2e.py
   - backend/tests/integration/test_guardrail_loop_intercept.py
@@ -206,6 +207,16 @@ compensation, and single-node self-correction. Built on the check engine
       unredacted persist
       (`backend/src/farna/core/guardrails/redaction_mode.py`)
       <!-- behaviour: guardrails-17 | tests: none -->
+- [x] The applied guardrail config-as-code YAML carries an optional
+      `autonomy_policy` block (ADR 062, FAR-1176): rolling/baseline window
+      days, the four signal thresholds, the per-signal sample minimums, a
+      cooldown and hysteresis gate count; it is validated/normalised, dumped
+      in round-trip, excluded from the content hash while default (so
+      pre-existing pins do not read as drift) and included once non-default,
+      diffed as its own `autonomy_policy` change, pinned into the applied
+      snapshot and restored by the drift-check hash so a pinned policy is not
+      reported as drift
+      <!-- behaviour: guardrails-18 | tests: backend/tests/unit/test_guardrail_config_autonomy_policy.py::test_autonomy_policy_is_part_of_the_pinned_snapshot_round_trip -->
 
 ## Known Gaps
 
