@@ -17,6 +17,7 @@ from farna.cli.apply.plan import KIND_AGENT, KIND_BACKEND, KIND_PIPELINE, KIND_S
 from tests.unit.cli._http_mock import respx
 from tests.unit.cli.test_apply_executor import PAGE_SIZE
 from tests.unit.cli.test_apply_executor import _mock_current as _base_mock
+from tests.unit.cli.test_apply_pipeline import _mock_workspaces
 
 _BASE = "https://api.test"
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
@@ -1192,6 +1193,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_agent_and_profile_refs(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/environment-profiles", params=_LIST_PARAMS).respond(json={"items": [{"id": _PROFILE_ID, "name": "profile"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
@@ -1219,6 +1221,7 @@ entities:
           model_class: builder
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1241,6 +1244,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_agent_version_rejected_with_explicit_preflight_error(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         pipeline_post = respx.post(f"{_BASE}/api/v1/pipelines").respond(status_code=201, json={"id": "00000000-0000-0000-0000-000000000999"})
@@ -1249,6 +1253,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1803,6 +1808,7 @@ entities:
 
     @respx.mock
     def test_pipeline_agent_refs_live_slug_and_name(self) -> None:
+        _mock_workspaces()
         _mock_core(
             agents=[{**_agent_row(slug="live-agent", name="Live Agent"), "slug": "live-agent", "name": "Live Agent"}],
             agent_versions={_AGENT_ID: [_version_row(status="published")]},
@@ -1815,6 +1821,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1834,6 +1841,7 @@ entities:
 
     @respx.mock
     def test_pipeline_agent_version_preflight_rejection_covers_all_forms(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[_agent_row(agent_id=_PARENT_AGENT_ID, slug="live-agent", name="Live Agent")], agent_versions={_PARENT_AGENT_ID: [_version_row(version_id=_PARENT_VERSION_ID, status="published")]}, schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
@@ -1841,6 +1849,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1859,6 +1868,7 @@ entities:
 
     @respx.mock
     def test_pipeline_declared_agent_blocked_upstream(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
@@ -1879,6 +1889,7 @@ entities:
           model_class: builder
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1895,6 +1906,7 @@ entities:
 
     @respx.mock
     def test_pipeline_agent_version_inline_also_rejected(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[_agent_row(kind="inline_llm")], agent_versions={_AGENT_ID: [_version_row(status="draft", kind="inline_llm", harness=None, model_class=None)]}, schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
@@ -1902,6 +1914,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1919,6 +1932,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_profile_missing_and_fetch_error(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/environment-profiles", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
@@ -1927,6 +1941,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1946,6 +1961,7 @@ entities:
 
     @respx.mock
     def test_pipeline_node_profile_fetch_failure_blocks(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[], backends=[])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         respx.get(f"{_BASE}/api/v1/environment-profiles", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "profiles down"})
@@ -1954,6 +1970,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -1987,6 +2004,7 @@ entities:
 
     @respx.mock
     def test_pipeline_live_version_by_name_and_slug_with_mcp_invalid_row(self) -> None:
+        _mock_workspaces()
         _mock_core(
             agents=[_agent_row(slug="live-agent", name="Live Agent")],
             agent_versions={_AGENT_ID: [_version_row(status="published")]},
@@ -2018,6 +2036,7 @@ entities:
             - name: docs-mcp
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -2246,6 +2265,7 @@ entities:
 
     @respx.mock
     def test_pipeline_references_new_declared_agent_by_name(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         config = """
@@ -2266,6 +2286,7 @@ entities:
           model_class: builder
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -2551,6 +2572,7 @@ entities:
 
     @respx.mock
     def test_rename_updates_name_map_for_pipeline_reference(self) -> None:
+        _mock_workspaces()
         _mock_core(
             agents=[_agent_row(name="Old")],
             schemas=[_schema_row()],
@@ -2579,6 +2601,7 @@ entities:
           model_class: builder
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:
@@ -2597,6 +2620,7 @@ entities:
 
     @respx.mock
     def test_failed_created_agent_not_resolvable_by_pipeline(self) -> None:
+        _mock_workspaces()
         _mock_core(agents=[], schemas=[_schema_row()], backends=[_backend_row()])
         respx.get(f"{_BASE}/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
         pipeline_post = respx.post(f"{_BASE}/api/v1/pipelines").respond(status_code=201, json={"id": "00000000-0000-0000-0000-000000000999"})
@@ -2627,6 +2651,7 @@ entities:
           model_class: builder
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample
       graph:
         nodes:

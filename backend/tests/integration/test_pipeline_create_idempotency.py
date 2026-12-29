@@ -33,11 +33,19 @@ from farna.auth.jwt import create_access_token
 from farna.db.crud.pipeline import (
     PIPELINE_CREATE_IDEMPOTENCY_TTL,
     clear_pipeline_idempotency_key,
-    create_pipeline,
     get_pipeline_by_idempotency_key,
     pipeline_idempotency_entry_expired,
 )
+from farna.db.crud.pipeline import create_pipeline as _create_pipeline
+from farna.db.crud.workspace import ensure_default_workspace
 from tests.integration._workspace import default_workspace_id
+
+
+async def create_pipeline(session: AsyncSession, *, org_id: uuid.UUID, **kwargs):
+    """Create a pipeline in the org's explicitly resolved Default workspace."""
+    workspace = await ensure_default_workspace(session, org_id=org_id)
+    return await _create_pipeline(session, org_id=org_id, workspace_id=workspace.id, **kwargs)
+
 
 pytestmark = pytest.mark.integration
 

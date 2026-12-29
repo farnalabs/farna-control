@@ -28,6 +28,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -45,6 +46,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
 """
@@ -56,6 +58,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       stdout_retention_config: {mode: tail, max_bytes: 1000}
@@ -66,6 +69,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -107,15 +111,24 @@ _MASKED_SECRET_GRAPH = {
 }
 
 _AGENT_ID = "00000000-0000-0000-0000-0000000000ff"
+_WORKSPACE_ID = "00000000-0000-0000-0000-0000000000a0"
+_WORKSPACE_NAME = "Default"
 _AGENT_LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 _BACKENDS_LIST_PARAMS = {**_LIST_PARAMS, "include_in_dev": "true"}
+
+
+def _mock_workspaces(*, workspaces: list[dict] | None = None) -> respx.Route:
+    """Mock GET /api/v1/workspaces for explicit pipeline workspace resolution."""
+    items = workspaces if workspaces is not None else [{"id": _WORKSPACE_ID, "name": _WORKSPACE_NAME}]
+    return respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(json={"items": items, "total": len(items), "page": 1, "page_size": 100})
 
 
 def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sample pipeline") -> dict:
     return {
         "id": pipeline_id,
         "organisation_id": str(uuid.uuid4()),
+        "workspace_id": _WORKSPACE_ID,
         "name": name,
         "description": description,
         "visibility": "org",
@@ -160,6 +173,7 @@ def _mock_current_with_pipelines(
 ) -> dict[str, respx.Route]:
     """List/create mocks for pipeline tests; returns the mutation routes."""
     _mock_current([], [])
+    _mock_workspaces()
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
     routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
@@ -300,9 +314,11 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: plain
+      workspace: Default
       description: Plain
       max_concurrent_runs: 3
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -383,6 +399,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: buggy
+      workspace: Default
       graph:
         nodes:
           - id: 00000000-0000-0000-0000-0000000000b1
@@ -472,6 +489,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -506,6 +524,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -534,6 +553,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -564,6 +584,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -626,6 +647,7 @@ def _mock_pipeline_apply_routes(
     agent_id: str = _AGENT_ID,
     graphs: dict[str, dict] | None = None,
     writes: bool = False,
+    workspaces: list[dict] | None = None,
 ) -> dict[str, respx.Route]:
     """Register ONLY the routes a pipeline-only apply actually calls.
 
@@ -639,6 +661,7 @@ def _mock_pipeline_apply_routes(
     """
     respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
     respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    _mock_workspaces(workspaces=workspaces)
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
     routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
@@ -915,6 +938,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -981,6 +1005,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
   triggers:
@@ -1037,6 +1062,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       max_autonomy_level: fully_autonomous
@@ -1068,6 +1094,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       max_autonomy_level: null
@@ -1175,6 +1202,7 @@ class TestStdoutRetentionConfigPayloads:
 
         entity = PipelineEntity.model_validate(
             {
+                "workspace": "Default",
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
@@ -1183,7 +1211,7 @@ class TestStdoutRetentionConfigPayloads:
         )
         # Live row: same managed top-level fields, no stored retention config.
         current_row = _pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa")
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         # Run the real apply and capture what the payload builder actually sent.
@@ -1202,7 +1230,7 @@ class TestStdoutRetentionConfigPayloads:
         # stays absent, and this second plan would still report 'updated'.
         stored = dict(current_row)
         stored.update(sent)
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
 
@@ -1211,6 +1239,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       hitl_review_window_seconds: 3600
@@ -1274,6 +1303,7 @@ class TestHitlReviewWindowPayloads:
 
         entity = PipelineEntity.model_validate(
             {
+                "workspace": "Default",
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
@@ -1281,7 +1311,7 @@ class TestHitlReviewWindowPayloads:
             }
         )
         current_row = _pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa")
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_current_with_pipelines([dict(current_row)])
@@ -1301,7 +1331,7 @@ class TestHitlReviewWindowPayloads:
         # second plan would still report 'updated'.
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
     @respx.mock
@@ -1311,10 +1341,10 @@ class TestHitlReviewWindowPayloads:
         from farna.cli.apply.models import PipelineEntity
         from farna.cli.apply.plan import plan_entity
 
-        entity = PipelineEntity.model_validate({"name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         current_row["hitl_review_window_seconds"] = 7200
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_current_with_pipelines([current_row])
@@ -1330,7 +1360,7 @@ class TestHitlReviewWindowPayloads:
 
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
 
@@ -1339,6 +1369,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       queue_timeout_seconds: 3600
@@ -1403,6 +1434,7 @@ class TestQueueTimeoutPayloads:
 
         entity = PipelineEntity.model_validate(
             {
+                "workspace": "Default",
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
@@ -1410,7 +1442,7 @@ class TestQueueTimeoutPayloads:
             }
         )
         current_row = _pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa")
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_current_with_pipelines([dict(current_row)])
@@ -1430,7 +1462,7 @@ class TestQueueTimeoutPayloads:
         # second plan would still report 'updated'.
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
     @respx.mock
@@ -1441,10 +1473,10 @@ class TestQueueTimeoutPayloads:
         from farna.cli.apply.models import PipelineEntity
         from farna.cli.apply.plan import plan_entity
 
-        entity = PipelineEntity.model_validate({"name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
+        entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         current_row["queue_timeout_seconds"] = 7200
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_current_with_pipelines([current_row])
@@ -1460,7 +1492,7 @@ class TestQueueTimeoutPayloads:
 
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
 
@@ -1469,6 +1501,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       node_timeout_seconds: 600
@@ -1539,6 +1572,7 @@ class TestRuntimeLimitPayloads:
 
         entity = PipelineEntity.model_validate(
             {
+                "workspace": "Default",
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
@@ -1549,7 +1583,7 @@ class TestRuntimeLimitPayloads:
         current_row = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         current_row["node_timeout_seconds"] = 1800
         current_row["max_duration_seconds"] = 21600
-        first = plan_entity("pipeline", "sample", entity.managed_view(), current_row)
+        first = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), current_row)
         assert first.status == "updated"
 
         routes = _mock_current_with_pipelines([dict(current_row)])
@@ -1565,7 +1599,7 @@ class TestRuntimeLimitPayloads:
 
         stored = dict(current_row)
         stored.update(update.model_dump(exclude_unset=True))
-        second = plan_entity("pipeline", "sample", entity.managed_view(), stored)
+        second = plan_entity("pipeline", "sample", entity.managed_view(workspace_id=_WORKSPACE_ID), stored)
         assert second.status == "unchanged"
 
     @respx.mock
@@ -1627,10 +1661,10 @@ class TestRuntimeLimitPayloads:
 
         for field in ("node_timeout_seconds", "max_duration_seconds"):
             with pytest.raises(ValidationError):
-                PipelineEntity.model_validate({"name": "sample", field: 0})
+                PipelineEntity.model_validate({"workspace": "Default", "name": "sample", field: 0})
             with pytest.raises(ValidationError):
                 PipelineCreate.model_validate({"name": "sample", field: 0})
-        assert PipelineEntity.model_validate({"name": "sample", "node_timeout_seconds": 1}).node_timeout_seconds == 1
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "node_timeout_seconds": 1}).node_timeout_seconds == 1
         assert PipelineCreate.model_validate({"name": "sample", "max_duration_seconds": 1}).max_duration_seconds == 1
 
     def test_yaml_boolean_limit_fails_to_load(self) -> None:
@@ -1645,6 +1679,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       max_duration_seconds: on
 """
             )
@@ -1735,7 +1770,7 @@ class TestFailureIsolation:
     """Failure-injection: one pipeline failing must not abort the others."""
 
     def _two_pipeline_config_text(self) -> str:
-        return "api_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: first\n      description: First\n    - name: second\n      description: Second\n"
+        return "api_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: first\n      workspace: Default\n      description: First\n    - name: second\n      workspace: Default\n      description: Second\n"
 
     @respx.mock
     def test_post_400_isolates_entity(self) -> None:
@@ -1807,7 +1842,7 @@ class TestFailureIsolation:
             return httpx.Response(200, json=second)
 
         routes["pipeline_patch"].mock(side_effect=_patch_by_id)
-        config = parse_apply_documents("api_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: first\n      description: Updated first\n    - name: second\n      description: Updated second\n")
+        config = parse_apply_documents("api_version: farna.dev/v1\nentities:\n  pipelines:\n    - name: first\n      workspace: Default\n      description: Updated first\n    - name: second\n      workspace: Default\n      description: Updated second\n")
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
             report = executor.run(config, dry_run=False)
@@ -1906,6 +1941,7 @@ entities:
       api_key: ${env:SK}
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
 """
         )
@@ -1915,3 +1951,113 @@ entities:
         created_kinds = [e["kind"] for e in report["created"] if e["name"] in ("alpha", "openai", "sample")]
         assert created_kinds == ["schema", "model_backend", "pipeline"]
         assert not report["failed"]
+
+
+_RELEASE_WORKSPACE_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def _workspace_config(workspace: str) -> str:
+    return f"""
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      workspace: {workspace}
+      description: Sample pipeline
+      max_concurrent_runs: 3
+"""
+
+
+class TestPipelineWorkspaceDeclaration:
+    """FAR-3746 / ADR 077 §10: pipeline apply requires an explicit workspace."""
+
+    @respx.mock
+    def test_create_payload_sends_resolved_workspace_id_from_name(self) -> None:
+        routes = _mock_pipeline_apply_routes([], writes=True)
+        config = parse_apply_documents(_workspace_config("Default"))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        assert routes["pipelines_post"].call_count == 1
+        payload = json.loads(routes["pipelines_post"].calls.last.request.content)
+        assert payload["workspace_id"] == _WORKSPACE_ID
+        PipelineCreate.model_validate(payload)
+
+    @respx.mock
+    def test_create_resolves_a_non_default_workspace_name(self) -> None:
+        routes = _mock_pipeline_apply_routes(
+            [],
+            writes=True,
+            workspaces=[{"id": _RELEASE_WORKSPACE_ID, "name": "Release"}],
+        )
+        config = parse_apply_documents(_workspace_config("Release"))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        payload = json.loads(routes["pipelines_post"].calls.last.request.content)
+        assert payload["workspace_id"] == _RELEASE_WORKSPACE_ID
+
+    @respx.mock
+    def test_unresolved_workspace_blocks_before_create(self) -> None:
+        routes = _mock_pipeline_apply_routes([], writes=True)
+        config = parse_apply_documents(_workspace_config("Missing"))
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "does not resolve to a workspace" in blocked[0]["reason"]
+        assert routes["pipelines_post"].call_count == 0
+
+    @respx.mock
+    def test_declared_workspace_mismatch_blocks_existing_pipeline(self) -> None:
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        existing["workspace_id"] = _RELEASE_WORKSPACE_ID
+        routes = _mock_pipeline_apply_routes([existing], writes=True)
+        config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "cannot move a pipeline between workspaces" in blocked[0]["reason"]
+        assert routes["pipeline_patch"].call_count == 0
+
+    def test_resolve_workspace_id_accepts_case_insensitive_name_and_uuid(self) -> None:
+        from farna.cli.apply.models import PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        current_entities = {
+            "workspace_ids_by_name": {"default": _WORKSPACE_ID},
+            "workspace_ids_by_id": {_WORKSPACE_ID: _WORKSPACE_ID},
+        }
+        by_name = PipelineEntity.model_validate({"name": "sample", "workspace": "DEFAULT"})
+        by_uuid = PipelineEntity.model_validate({"name": "sample", "workspace": _WORKSPACE_ID.upper()})
+        assert resolve_workspace_id(by_name, current_entities) == _WORKSPACE_ID
+        assert resolve_workspace_id(by_uuid, current_entities) == _WORKSPACE_ID
+
+    def test_resolve_workspace_id_surfaces_fetch_error(self) -> None:
+        from farna.cli.apply.models import ApplyEntityResolutionError, PipelineEntity
+        from farna.cli.apply.pipeline_apply import resolve_workspace_id
+
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default"})
+        with pytest.raises(ApplyEntityResolutionError, match="cannot resolve workspace"):
+            resolve_workspace_id(entity, {"workspaces_error": "GET /workspaces failed with HTTP 500"})
+
+    @respx.mock
+    def test_workspace_fetch_failure_blocks_pipeline_plan(self) -> None:
+        respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
+        respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "workspace lookup down"})
+        config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=True)
+        blocked = [e for e in report["blocked"] if e["name"] == "sample"]
+        assert len(blocked) == 1
+        assert "cannot resolve workspace" in blocked[0]["reason"]
+        assert "500" in blocked[0]["reason"]

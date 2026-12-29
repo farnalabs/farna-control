@@ -709,6 +709,7 @@ entities:
         temperature: 0.5
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -752,6 +753,7 @@ def _mock_new_kind_lists(empty_state: bool) -> None:
             {
                 "id": _GOLDEN_PIPELINE_ID,
                 "organisation_id": str(uuid.uuid4()),
+                "workspace_id": "00000000-0000-0000-0000-0000000000a0",
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
@@ -761,6 +763,7 @@ def _mock_new_kind_lists(empty_state: bool) -> None:
         ]
     )
     respx.get("https://api.test/api/v1/pipelines", params={"page": "1", "page_size": "100"}).respond(json={"items": pipelines_payload, "total": len(pipelines_payload), "page": 1, "page_size": 100})
+    respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
     respx.get("https://api.test/api/v1/agents", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": _GOLDEN_AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
     triggers_payload = (
         []

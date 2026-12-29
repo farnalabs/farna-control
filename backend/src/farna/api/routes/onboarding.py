@@ -27,6 +27,7 @@ from farna.core.repository_probe import RepositoryProbeResult, probe_repository_
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -289,12 +290,19 @@ async def seed_examples(
         )
         agent_id = agent.id
 
+        workspace = await ensure_default_workspace(
+            session,
+            org_id=principal.organisation_id,
+            created_by=principal.account_id,
+        )
         pipeline = await create_pipeline(
             session,
             org_id=principal.organisation_id,
             name="Truth Classifier Pipeline",
             account_id=principal.account_id,
             description="Classifies statements using the Truth Classifier agent.",
+            workspace_id=workspace.id,
+            org_role=principal.org_role,
         )
 
         node_id = uuid.uuid4()
@@ -358,12 +366,19 @@ async def create_starter_pipeline(
             description="Auto-generated schema for the SDLC starter pipeline.",
         )
 
+        workspace = await ensure_default_workspace(
+            session,
+            org_id=principal.organisation_id,
+            created_by=principal.account_id,
+        )
         pipeline = await create_pipeline(
             session,
             org_id=principal.organisation_id,
             name="SDLC Starter Pipeline",
             account_id=principal.account_id,
             description=("A starter pipeline mapping your SDLC workflow. Customise each stage to match your team's process."),
+            workspace_id=workspace.id,
+            org_role=principal.org_role,
         )
 
         schema_id = schema.id

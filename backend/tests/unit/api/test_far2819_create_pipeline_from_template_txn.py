@@ -32,6 +32,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.db.models.base import Base
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
+from farna.db.models.workspace import Workspace
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a2")
@@ -69,7 +70,7 @@ async def session() -> AsyncGenerator[AsyncSession, None]:
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
                 sync_conn,
-                tables=[Pipeline.__table__, PipelineEdge.__table__],
+                tables=[Pipeline.__table__, PipelineEdge.__table__, Workspace.__table__],
             )
         )
     # autobegin=False matches the app DI default: the route's

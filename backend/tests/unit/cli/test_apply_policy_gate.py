@@ -53,6 +53,7 @@ NODE_ID = "00000000-0000-0000-0000-0000000000a1"
 CHECK_ID = "660e8400-e29b-41d4-a716-446655440001"
 AGENT_ID = "00000000-0000-0000-0000-0000000000ff"
 PIPELINE_ID = "00000000-0000-0000-0000-0000000000aa"
+_WORKSPACE_ID = "00000000-0000-0000-0000-0000000000a0"
 _LIST_PARAMS = {"page": "1", "page_size": str(PAGE_SIZE)}
 
 _GATE_BLOCK = f"""
@@ -60,6 +61,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -79,6 +81,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3
       graph:
@@ -104,7 +107,7 @@ def _entity(*, gate: dict[str, str] | None) -> PipelineEntity:
     }
     if gate is not None:
         node["policy_gate"] = gate
-    return PipelineEntity.model_validate({"name": "sample", "graph": {"nodes": [node], "edges": []}})
+    return PipelineEntity.model_validate({"name": "sample", "workspace": "Default", "graph": {"nodes": [node], "edges": []}})
 
 
 def _desired_graph(*, gate: dict[str, str] | None) -> dict:
@@ -267,6 +270,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       graph:
         nodes:
           - id: "{NODE_ID}"
@@ -316,7 +320,7 @@ class TestPlanDrift:
 
     def test_graphless_config_ignores_policy_gates(self) -> None:
         """Criterion 8: a graph-less config does not manage nodes."""
-        entity = PipelineEntity.model_validate({"name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default", "description": "Sample pipeline", "max_concurrent_runs": 3})
         view = entity.managed_view()
         current = {
             "description": "Sample pipeline",
@@ -458,7 +462,7 @@ def _apply_one(entity: PipelineEntity, *, current_graph: dict | None) -> tuple[_
     """Run ``_apply_one_pipeline`` for an existing pipeline at the module boundary."""
     executor = _RecordingExecutor()
     report: dict = {"created": [], "updated": [], "unchanged": [], "blocked": [], "failed": []}
-    current_pipelines = {"sample": {"id": PIPELINE_ID, "graph": current_graph}}
+    current_pipelines = {"sample": {"id": PIPELINE_ID, "workspace_id": _WORKSPACE_ID, "graph": current_graph}}
     pipeline_id = pipeline_apply._apply_one_pipeline(
         executor,
         entity,
@@ -466,7 +470,10 @@ def _apply_one(entity: PipelineEntity, *, current_graph: dict | None) -> tuple[_
         report=report,
         agents={"worker": AGENT_ID},
         current_pipelines=current_pipelines,
-        current_entities={},
+        current_entities={
+            "workspace_ids_by_name": {"default": _WORKSPACE_ID},
+            "workspace_ids_by_id": {_WORKSPACE_ID: _WORKSPACE_ID},
+        },
         refresh_secrets=False,
         git_resolver=None,
     )
@@ -492,7 +499,7 @@ class TestPipelineApplyGraphGuard:
         supplied populated current side as removals and reports gate changes
         that were never persisted.
         """
-        entity = PipelineEntity.model_validate({"name": "sample", "description": "Sample pipeline", "max_concurrent_runs": 3})
+        entity = PipelineEntity.model_validate({"name": "sample", "workspace": "Default", "description": "Sample pipeline", "max_concurrent_runs": 3})
         executor, report, pipeline_id = _apply_one(entity, current_graph=_current_graph(gate=_gate("block")))
         assert not report.get("gate_changes")
         assert pipeline_id == PIPELINE_ID
@@ -512,6 +519,7 @@ def _pipeline_item(name: str, pipeline_id: str) -> dict:
     return {
         "id": pipeline_id,
         "organisation_id": str(uuid.uuid4()),
+        "workspace_id": "00000000-0000-0000-0000-0000000000a0",
         "name": name,
         "description": "Sample pipeline",
         "visibility": "org",
@@ -554,6 +562,7 @@ def _mock_current(
     from tests.unit.cli.test_apply_executor import _mock_current as _mock_base
 
     _mock_base([], [])
+    respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": PAGE_SIZE})
     respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
@@ -628,6 +637,7 @@ class TestApplyReport:
         }
         respx.get("https://api.test/api/v1/agents", params=_LIST_PARAMS).respond(json={"items": [{"id": AGENT_ID, "name": "worker"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
         respx.get("https://api.test/api/v1/checks", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": PAGE_SIZE})
+        respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": PAGE_SIZE})
         config = parse_apply_documents(_GATE_BLOCK)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)

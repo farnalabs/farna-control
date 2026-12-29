@@ -43,7 +43,7 @@ from farna.db.crud.pipeline_owner import ACCOUNTABILITY_OWNER_FIELDS, validate_a
 from farna.db.crud.pipeline_snapshot import create_snapshot_edit
 from farna.db.crud.run import count_active_runs_for_pipeline, get_dialect_name
 from farna.db.crud.team_scope import team_scope_clause
-from farna.db.crud.workspace import ensure_default_workspace, require_workspace_open
+from farna.db.crud.workspace import WORKSPACE_REQUIRED_CODE, require_workspace_open
 from farna.db.models.check import Check
 from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_edge import PipelineEdge
@@ -367,17 +367,21 @@ async def create_pipeline(
             visibility=visibility,
             owner_team_id=owner_team_id,
         )
-    if workspace_id is not None:
-        await require_workspace_open(
-            session,
-            workspace_id=workspace_id,
-            org_id=org_id,
-            account_id=account_id,
-            org_role=options.get("org_role"),
+    # ADR 077 §10: an explicit workspace_id is REQUIRED on create.
+    # There is no hidden active-workspace default — an omitted value is the
+    # same validation error the REST and MCP create surfaces return.
+    if workspace_id is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail={"error": WORKSPACE_REQUIRED_CODE, "detail": "workspace_id is required"},
         )
-    else:
-        default_workspace = await ensure_default_workspace(session, org_id=org_id, created_by=account_id)
-        workspace_id = default_workspace.id
+    await require_workspace_open(
+        session,
+        workspace_id=workspace_id,
+        org_id=org_id,
+        account_id=account_id,
+        org_role=options.get("org_role"),
+    )
     pipeline = Pipeline(
         organisation_id=org_id,
         name=name,

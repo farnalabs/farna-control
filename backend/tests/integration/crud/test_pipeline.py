@@ -12,7 +12,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.pipeline import (
     GraphWriteActor,
     clone_pipeline,
-    create_pipeline,
     get_pipeline,
     get_pipeline_graph,
     list_pipelines,
@@ -21,9 +20,17 @@ from farna.db.crud.pipeline import (
     soft_delete_pipeline,
     update_pipeline,
 )
+from farna.db.crud.pipeline import create_pipeline as _create_pipeline
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.rls import set_rls_org, set_rls_user_context
 
 pytestmark = pytest.mark.integration
+
+
+async def create_pipeline(session: AsyncSession, *, org_id: uuid.UUID, **kwargs):
+    """Create a pipeline in the org's explicitly resolved Default workspace."""
+    workspace = await ensure_default_workspace(session, org_id=org_id)
+    return await _create_pipeline(session, org_id=org_id, workspace_id=workspace.id, **kwargs)
 
 
 async def _seed_nodes(

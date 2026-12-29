@@ -489,6 +489,8 @@ def test_create_pipeline_from_template_returns_201(client: TestClient) -> None:
     call_kwargs = create_mock.await_args.kwargs
     assert call_kwargs["org_id"] == _ORG_ID
     assert call_kwargs["account_id"] == _USER_ID
+    # FAR-3746 / ADR 077 §10: the route resolves and passes an explicit workspace.
+    assert isinstance(call_kwargs["workspace_id"], uuid.UUID)
     assert call_kwargs["name"] == "PR Review Pipeline"
     assert call_kwargs["description"] == "My custom PR pipeline"
     assert call_kwargs["run_context_defaults"]["library_source_id"] == str(primitive_id)
@@ -1339,6 +1341,7 @@ async def test_create_pipeline_from_simplest_workflow_binds_a_real_agent() -> No
     from farna.db.models.library_primitive import LibraryPrimitive
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.pipeline_edge import PipelineEdge
+    from farna.db.models.workspace import Workspace
 
     builtin_workflow = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000071")]
     builtin_agent = _BUILTIN_BY_ID[uuid.UUID("00000000-0000-0000-0000-000000000065")]
@@ -1356,6 +1359,7 @@ async def test_create_pipeline_from_simplest_workflow_binds_a_real_agent() -> No
                         PipelineEdge.__table__,
                         Agent.__table__,
                         LibraryPrimitive.__table__,
+                        Workspace.__table__,
                     ],
                 )
             )
