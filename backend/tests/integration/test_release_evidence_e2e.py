@@ -1,18 +1,24 @@
-"""End-to-end: a real release range produces a manifest that verifies offline (FAR-2936).
+"""End-to-end: a real release range produces a pack that verifies offline (FAR-2936, FAR-2922).
 
 This is the composed-system proof. It runs against a real Docker Postgres
 (testcontainers, the existing integration harness), seeds the product records a
 release covers (runs with work-item refs, check results, seam-scoped guardrail
 coverage, and a licence-gate waiver), creates a real git repository with a tag
 pair, and drives the REAL ``farna-control release-evidence build`` command in a
-separate process so the manifest is assembled from the real rows and signed with
-a real Ed25519 key.
+separate process so the pack is assembled from the real rows and signed with a
+real Ed25519 key.
 
-It then proves the offline boundary the hard way: the exported manifest and its
+It proves segregation of duties end to end: an author sign-off under the default
+``refuse_author`` policy exits non-zero and records a refusal; under the
+server-configured ``second_approver`` policy an independent second approver lets
+the author sign off, and the pack records both the policy and the prior refusal
+in its sign-off history.
+
+It then proves the offline boundary the hard way: the exported zip pack and its
 published public key are handed to a *separate process* running
 ``farna-control release-evidence verify`` with a scrubbed environment (no
 ``DATABASE_URL``, no ``SECRET_KEY``, no signing-key variable, no Farna service
-running). That process exits 0 and prints ``VALID``. Finally the manifest is
+running). That process exits 0 and prints ``VALID``. Finally the pack is
 tampered and the same offline command must reject it.
 """
 
@@ -23,12 +29,13 @@ import os
 import subprocess
 import sys
 import uuid
+import zipfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.api.routes import audit as audit_route
@@ -45,9 +52,11 @@ from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.licence_gate import LicenceGateWaiver
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 
@@ -85,6 +94,7 @@ def _credential_snapshot_records() -> list[dict[str, object]]:
 async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
+    approver_account_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     run_1 = uuid.uuid4()
@@ -96,7 +106,15 @@ async def _seed(db_engine: AsyncEngine) -> dict[str, uuid.UUID]:
     factory = async_sessionmaker(db_engine, expire_on_commit=False)
     async with factory() as session, session.begin():
         session.add(Organisation(id=org_id, name="Release Evidence Org", slug=f"release-{org_id.hex[:8]}"))
-        session.add(Account(id=account_id, email=f"release-{account_id.hex[:8]}@example.com", display_name="Release Signer", kind="human", auth_provider="local", active=True))
+        session.add(Account(id=account_id, email="release-signer@example.com", display_name="Release Signer", kind="human", auth_provider="local", active=True))
+        session.add(Account(id=approver_account_id, email="approver@example.com", display_name="Independent Approver", kind="human", auth_provider="local", active=True))
+        await session.flush()
+        session.add_all(
+            [
+                OrgMembership(organisation_id=org_id, account_id=account_id, role="admin"),
+                OrgMembership(organisation_id=org_id, account_id=approver_account_id, role="admin"),
+            ]
+        )
         await session.flush()
         session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Release Pipeline", account_id=account_id))
         await session.flush()
@@ -264,6 +282,26 @@ def _run_cli(args: list[str], *, env: dict[str, str], cwd: Path) -> subprocess.C
     return subprocess.run([str(_cli()), *args], check=False, capture_output=True, text=True, env=env, cwd=str(cwd), timeout=180)  # noqa: S603 - trusted venv console script
 
 
+_BUILD_ARGS = [
+    "release-evidence",
+    "build",
+    "--from-ref",
+    "v1.0.0",
+    "--to-ref",
+    "v1.1.0",
+    "--signer",
+    "Release Signer",
+    "--signer-email",
+    "release-signer@example.com",
+    "--created-at",
+    _BASE_TIME.isoformat(),
+]
+
+
+def _build_args(repo: Path, org_id: uuid.UUID, output: Path) -> list[str]:
+    return [*_BUILD_ARGS, "--repo", str(repo), "--organisation-id", str(org_id), "--output", str(output)]
+
+
 @pytest.mark.asyncio
 async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     db_url: str,
@@ -273,34 +311,28 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     seeded = await _seed(db_engine)
     repo = _make_repo(tmp_path)
     private_pem, _public_pem = generate_keypair()
-    output = tmp_path / "release-evidence.json"
+    output = tmp_path / "release-evidence.zip"
 
+    # 0. Segregation of duties: the author sign-off is refused under the
+    # default policy, exits non-zero, writes no pack and records the refusal.
+    refused = _run_cli(_build_args(repo, seeded["org_id"], output), env=_service_env(db_url, private_pem), cwd=tmp_path)
+    assert refused.returncode == 1, refused.stdout + refused.stderr
+    assert "sign-off refused (signer_is_author)" in refused.stdout + refused.stderr
+    assert not output.exists()
+
+    # 1. Under the server-configured second_approver policy an independent
+    # second approver lets the author sign off and writes the signed pack.
     built = _run_cli(
-        [
-            "release-evidence",
-            "build",
-            "--repo",
-            str(repo),
-            "--from-ref",
-            "v1.0.0",
-            "--to-ref",
-            "v1.1.0",
-            "--organisation-id",
-            str(seeded["org_id"]),
-            "--signer",
-            "Release Signer",
-            "--signer-email",
-            "release-signer@example.com",
-            "--created-at",
-            _BASE_TIME.isoformat(),
-            "--output",
-            str(output),
-        ],
-        env=_service_env(db_url, private_pem),
+        [*_build_args(repo, seeded["org_id"], output), "--second-approver", "Independent Approver", "--second-approver-email", "approver@example.com"],
+        env={**_service_env(db_url, private_pem), "FARNA_CONTROL_RELEASE_SIGNOFF_POLICY": "second_approver"},
         cwd=tmp_path,
     )
     assert built.returncode == 0, built.stdout + built.stderr
-    envelope = json.loads(output.read_text(encoding="utf-8"))
+    assert output.exists()
+    with zipfile.ZipFile(output) as archive:
+        members = {name: archive.read(name) for name in archive.namelist()}
+    assert {"pack.json", "release-evidence.json", "audit-events.ndjson"} <= set(members)
+    envelope = json.loads(members["release-evidence.json"])
     manifest = envelope["manifest"]
 
     # The real range and tickets.
@@ -322,6 +354,7 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     with patch.object(audit_route, "_audit_session_factory", return_value=app_factory):
         extra_files = await audit_route._build_run_record_extra_files(MagicMock(), seeded["org_id"], seeded["run_1"])
     record_bytes = extra_files[RUN_RECORD_FILE]
+    assert members[f"runs/{seeded['run_1']}/{RUN_RECORD_FILE}"] == record_bytes
     assert _RAW_AUTHORIZATION.encode() not in record_bytes
     assert _RAW_API_KEY.encode() not in record_bytes
     signed_record = json.loads(record_bytes)
@@ -346,6 +379,9 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     manifest_text = json.dumps(envelope)
     assert _RAW_AUTHORIZATION not in manifest_text
     assert _RAW_API_KEY not in manifest_text
+    for content in members.values():
+        assert _RAW_AUTHORIZATION.encode() not in content
+        assert _RAW_API_KEY.encode() not in content
     run_2_ref = next(run for run in manifest["runs"] if run["run_id"] == str(seeded["run_2"]))
     assert run_2_ref["record_sha256"] == expected_run_2_digest
     # Negative evidence: real check outcomes, a skipped check and the waiver.
@@ -358,22 +394,47 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     waivers = manifest["negative_evidence"]["waivers"]
     assert waivers[0]["owner_identity"] == "release-signer@example.com"
     assert waivers[0]["expired"] is False
-    # The sign-off records authorship.
+    # The sign-off records authorship, the policy, the second approver and the
+    # prior refused decision in its history.
     assert manifest["signoff"]["authored_in_window"] is True
     assert manifest["signoff"]["authored_refs"]
+    assert manifest["signoff"]["policy"] == "second_approver"
+    assert manifest["signoff"]["identity_assurance"] == "operator_declared"
+    assert manifest["signoff"]["second_approver"]["identity"] == "Independent Approver"
+    assert manifest["signoff"]["second_approver"]["emails"] == ["approver@example.com"]
+    history = manifest["negative_evidence"]["signoff_history"]
+    assert history[-1]["outcome"] == "refused"
+    assert history[-1]["reason_code"] == "signer_is_author"
+    # Both decisions are stored; the signed row carries the exact pack bytes.
+    async with session_factory() as session:
+        stored = (await session.execute(select(ReleaseEvidenceRecord.outcome, ReleaseEvidenceRecord.pack_zip).where(ReleaseEvidenceRecord.organisation_id == seeded["org_id"]))).all()
+    outcomes = {row.outcome for row in stored}
+    signed_pack = next(row.pack_zip for row in stored if row.outcome == "signed")
+    assert outcomes == {"refused", "signed"}
+    assert signed_pack == output.read_bytes()
 
-    # 2. Verify offline: manifest + published key only, no Farna service running.
+    # 2. Verify offline: pack + published key only, no Farna service running.
     key_path = tmp_path / "verification-key.pem"
     key_path.write_text(public_key_pem_from_private(private_pem), encoding="utf-8")
     verified = _run_cli(["release-evidence", "verify", str(output), "--public-key", str(key_path)], env=_offline_env(tmp_path), cwd=tmp_path)
     assert verified.returncode == 0, verified.stdout + verified.stderr
     assert verified.stdout.splitlines()[0] == "VALID"
+    # The contained manifest verifies on its own too.
+    extracted = tmp_path / "release-evidence.json"
+    extracted.write_bytes(members["release-evidence.json"])
+    manifest_verified = _run_cli(["release-evidence", "verify", str(extracted), "--public-key", str(key_path)], env=_offline_env(tmp_path), cwd=tmp_path)
+    assert manifest_verified.returncode == 0, manifest_verified.stdout + manifest_verified.stderr
+    assert manifest_verified.stdout.splitlines()[0] == "VALID"
 
-    # 3. Tamper the manifest — the offline verifier must fail.
-    tampered = json.loads(output.read_text(encoding="utf-8"))
-    tampered["manifest"]["release"]["tickets"] = ["FAR-999"]
-    tampered_path = tmp_path / "tampered-release-evidence.json"
-    tampered_path.write_text(json.dumps(tampered), encoding="utf-8")
+    # 3. Tamper the release pack — the offline verifier must fail.
+    tampered = dict(members)
+    tampered_envelope = json.loads(tampered["release-evidence.json"])
+    tampered_envelope["manifest"]["release"]["tickets"] = ["FAR-999"]
+    tampered["release-evidence.json"] = json.dumps(tampered_envelope).encode()
+    tampered_path = tmp_path / "tampered-release-evidence.zip"
+    with zipfile.ZipFile(tampered_path, "w") as archive:
+        for name, content in tampered.items():
+            archive.writestr(name, content)
     rejected = _run_cli(["release-evidence", "verify", str(tampered_path), "--public-key", str(key_path)], env=_offline_env(tmp_path), cwd=tmp_path)
     assert rejected.returncode == 1
     assert rejected.stdout.splitlines()[0] == "INVALID"
