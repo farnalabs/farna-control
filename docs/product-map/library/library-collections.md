@@ -59,11 +59,13 @@ organisation can install, update and remove a shipped collection.
       <!-- behaviour: library-collections-03 | tests: backend/tests/integration/test_library_collection_lifecycle.py::test_reinstall_same_version_idempotent, backend/tests/unit/api/test_library_collection.py::test_install_returns_already_installed_for_the_same_version -->
 - [x] `compute_runnable` (the thin boolean view over `compute_readiness`) is a
       pure read-time check: `True` only when the install is live (not
-      soft-deleted), every `connector_checklist` entry is `configured+bound`,
-      every install-scoped review tier is bound to a model backend (when a
-      mapping step was recorded), and - only when the installed pipeline graph
-      actually uses a model - the org has at least one active model backend;
-      `False` otherwise (`core/library_service/runnability.py`)
+      soft-deleted), every ungrouped `connector_checklist` entry is
+      `configured+bound` with at least one member of each alternative group
+      configured, every install-scoped review tier is bound to a model backend
+      (when a mapping step was recorded), and - only when the installed
+      pipeline graph or its `onboarding_job` policy uses a model - the org has
+      at least one active model backend; `False` otherwise
+      (`core/library_service/runnability.py`)
       <!-- behaviour: library-collections-04 | tests: backend/tests/unit/library_service/test_runnability.py::test_live_install_with_model_backend_is_runnable, backend/tests/unit/library_service/test_runnability.py::test_unconfigured_connector_is_not_runnable, backend/tests/unit/library_service/test_runnability.py::test_no_model_backend_is_not_runnable, backend/tests/unit/library_service/test_runnability.py::test_soft_deleted_install_is_not_runnable -->
 - [x] Registry-sourced collections restrict agent
       tool/connector access until an operator explicitly grants access via
@@ -71,9 +73,12 @@ organisation can install, update and remove a shipped collection.
       non-registry (`source=local`) collections skip the gate and agents are
       immediately usable (`core/library_service/grant.py`)
       <!-- behaviour: library-collections-05 | tests: backend/tests/unit/api/test_library_collection.py::test_grant_registry_sourced, backend/tests/unit/api/test_library_collection.py::test_grant_already_granted, backend/tests/unit/api/test_library_collection.py::test_grant_not_registry_sourced, backend/tests/unit/pipeline_engine/test_registry_gate.py::test_resolve_scope_gates_registry_not_granted_install, backend/tests/unit/pipeline_engine/test_registry_gate.py::test_resolve_scope_keeps_non_registry_install_connectors, backend/tests/integration/test_library_collection_lifecycle.py::test_grant_registry_collection_agents -->
-- [x] Each unique `connector_type_id` referenced by any agent in the collection
-      gets a `connector_checklist` entry with `status=pending`; the runnability
-      check verifies all entries are `configured+bound`
+- [x] Each unique `connector_type_id` from the collection's explicit
+      `connector_requirements` or any materialized agent's
+      `connector_type_refs` gets a `connector_checklist` entry with
+      `status=pending`; optional entries are skipped, alternative groups are
+      satisfied by one configured+bound member, and the runnability check
+      verifies the remaining entries are `configured+bound`
       (`core/library_service/install.py`)
       <!-- behaviour: library-collections-06 | tests: backend/tests/unit/core/library_service/test_install_coverage.py::test_dedupes_by_type, backend/tests/unit/library_service/test_runnability.py::test_unconfigured_connector_is_not_runnable -->
 - [x] The install/uninstall/grant REST contract (`/api/v1/libraries/collections`):

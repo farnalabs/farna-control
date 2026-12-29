@@ -8,11 +8,14 @@ runnable when:
 
 1. The install itself is live (a soft-deleted / missing install is retired
    history and never runnable).
-2. All connector requirements in the ``connector_checklist`` are
-   ``'configured+bound'`` (every required connector type has an active
-   instance in the org).
-3. IF any node in the installed bundle's pipeline graph uses a model, the org
-   has at least one model backend configured.
+2. All connector requirements in the ``connector_checklist`` are met: every
+   ungrouped connector type is ``'configured+bound'`` and each alternative
+   group has at least one ``'configured+bound'`` member (so one configured
+   code-source provider satisfies its group).
+3. IF any node in the installed bundle's pipeline graph uses a model, or its
+   pipeline config declares an ``onboarding_job`` policy (a manual onboarding
+   placeholder whose runtime calls a model directly), the org has at least one
+   model backend configured.
 4. IF the install recorded a tier → backend mapping step (an entry that ships
    the risk-tiered review content, FAR-2958), every review tier on that install
    is bound to a backend. A partial mapping is not ready and the requirement
@@ -48,6 +51,7 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -189,14 +193,29 @@ def _graph_uses_model(nodes: object) -> bool:
     return any(_node_uses_model(node) for node in nodes)
 
 
+def _pipeline_config_uses_model(config_json: object) -> bool:
+    """Return True when a pipeline config declares a model-backed onboarding job.
+
+    The Deliver a Ticket onboarding runtime runs a model directly from a manual
+    placeholder node (no agent or sandbox_agent node in the graph), so the
+    onboarding_job policy is the authoritative signal that the pipeline needs a
+    model backend even though its node graph alone is model-free.
+    """
+    if not isinstance(config_json, Mapping):
+        return False
+    policy = config_json.get("onboarding_job")
+    return isinstance(policy, Mapping)
+
+
 async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bool:
-    """Return True when any node of this install's pipelines uses a model.
+    """Return True when any installed pipeline's graph or config uses a model.
 
     The installed pipelines are the ``collection_install_entity`` child rows
     with ``entity_type == 'pipeline'`` — the single source of truth for "what
     this install wrote" since the parent's duplicate ``installed_entities``
     JSON column was dropped (FAR-1754) — joined to ``Pipeline`` for its
-    ``graph_nodes_json``.
+    ``graph_nodes_json`` and ``config_json`` (an onboarding-job policy is a
+    model requirement even when its manual placeholder node is model-free).
 
     Runs on the CALLER's session and issues no commit, so it stays inside the
     org-RLS transaction the install response already opened: the entity rows and
@@ -208,7 +227,7 @@ async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bo
     must not invent a requirement from one.
     """
     stmt = (
-        select(Pipeline.graph_nodes_json)
+        select(Pipeline.graph_nodes_json, Pipeline.config_json)
         .join(
             CollectionInstallEntity,
             CollectionInstallEntity.entity_id == Pipeline.id,
@@ -218,8 +237,8 @@ async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bo
             CollectionInstallEntity.entity_type == "pipeline",
         )
     )
-    graphs = (await session.execute(stmt)).scalars().all()
-    return any(_graph_uses_model(graph) for graph in graphs)
+    rows = (await session.execute(stmt)).all()
+    return any(_graph_uses_model(graph) or _pipeline_config_uses_model(config) for graph, config in rows)
 
 
 async def _org_has_model_backend(session: AsyncSession, org_id: uuid.UUID) -> bool:
@@ -267,16 +286,34 @@ def _unmet_connector_requirements(
     knows which connector to bind.
     """
     unmet: list[ReadinessRequirement] = []
+    pending_groups: dict[str, list[str]] = {}
+    met_groups: set[str] = set()
     for entry in connector_checklist or []:
         if not isinstance(entry, dict):
             continue
+        connector_type_id = str(entry.get("connector_type_id") or "unknown")
+        group = entry.get("alternative_group")
+        if isinstance(group, str) and group:
+            if entry.get("status") == "configured+bound":
+                met_groups.add(group)
+            else:
+                pending_groups.setdefault(group, []).append(connector_type_id)
+            continue
         if entry.get("status") == "configured+bound":
             continue
-        connector_type_id = str(entry.get("connector_type_id") or "unknown")
         unmet.append(
             ReadinessRequirement(
                 code=CODE_CONNECTOR_UNBOUND,
                 detail=f"Connector '{connector_type_id}' is not configured and bound in this organisation",
+            )
+        )
+    for group, connector_types in pending_groups.items():
+        if group in met_groups:
+            continue
+        unmet.append(
+            ReadinessRequirement(
+                code=CODE_CONNECTOR_UNBOUND,
+                detail=f"One connector from alternative group '{group}' must be configured and bound in this organisation ({', '.join(connector_types)})",
             )
         )
     return unmet

@@ -1461,6 +1461,8 @@ def _build_bundle_from_pins(
     edges: list[dict[str, Any]] = []
     redacted_credentials: list[dict[str, Any]] = []
     triggers: list[dict[str, Any]] = []
+    pipeline_config: dict[str, Any] = {}
+    connector_requirements: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
@@ -1488,7 +1490,10 @@ def _build_bundle_from_pins(
             if isinstance(embedded_redactions, list):
                 redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
         elif ptype == "pipeline_template":
-            _append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug)
+            pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
+            raw_requirements = content.get("connector_requirements")
+            if isinstance(raw_requirements, list):
+                connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
         elif ptype == "check":
@@ -1507,6 +1512,8 @@ def _build_bundle_from_pins(
         edges=edges,
         redacted_credentials=redacted_credentials,
         triggers=triggers,
+        config_json=pipeline_config,
+        connector_requirements=connector_requirements,
     )
 
 
@@ -1527,6 +1534,8 @@ def _assemble_bundle(
     edges: list[dict[str, Any]],
     redacted_credentials: list[dict[str, Any]],
     triggers: list[dict[str, Any]] | None = None,
+    config_json: dict[str, Any] | None = None,
+    connector_requirements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -1553,6 +1562,7 @@ def _assemble_bundle(
             # install — the installed pipeline inherits the org/instance default.
             "hitl_review_window_seconds": None,
             "retry_policy": {},
+            "config_json": dict(config_json or {}),
         },
         "agents": agents,
         "schemas": schemas,
@@ -1561,6 +1571,7 @@ def _assemble_bundle(
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
         "triggers": list(triggers or []),
+        "connector_requirements": list(connector_requirements or []),
     }
 
 
@@ -1838,7 +1849,7 @@ def _append_pipeline_template_pin(
     graph_nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
-) -> None:
+) -> dict[str, Any]:
     """Contribute a ``pipeline_template`` pin to the bundle.
 
     The template's embedded agents become bundle agent entries (with fresh
@@ -1857,6 +1868,16 @@ def _append_pipeline_template_pin(
     export_agent_ids = _append_template_agents(template_agents, agents, schema_ids_by_slug)
     node_id_map = _append_template_nodes(template_nodes, graph_nodes, export_agent_ids, schema_ids_by_slug)
     _append_template_edges(template_edges, edges, node_id_map)
+    return _template_pipeline_config(pin, content)
+
+
+def _template_pipeline_config(pin: LibraryPrimitive, content: dict[str, Any]) -> dict[str, Any]:
+    raw_config = content.get("config_json")
+    if raw_config is None:
+        return {}
+    if not isinstance(raw_config, dict):
+        raise CollectionInstallError(f"Pipeline template '{pin.name}' declares a non-object 'config_json'")
+    return dict(raw_config)
 
 
 def _append_template_agents(
@@ -2314,29 +2335,36 @@ def _map_pin_entity_ids(
 def _build_connector_checklist(
     bundle: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Build the connector requirement checklist from the bundle's agents.
+    """Build the connector requirement checklist from the assembled bundle.
 
-    The checklist is derived from the ASSEMBLED bundle, not the resolved pins:
-    a ``pipeline_template`` embeds its agents, and a legacy ``workflow`` builds
-    them from the primitives its nodes reference, so pin-level scanning would
-    miss both and report a template/workflow with unbound connectors as
-    runnable. Every agent the bundle will materialise carries its
-    ``connector_type_refs``, so this is the single complete source.
-
-    Each unique connector_type_id gets an entry with ``status='pending'``. The
-    runnability check on read verifies all entries are ``'configured+bound'``.
+    Requirements come from the bundle's explicit ``connector_requirements``
+    (for model-backed onboarding templates whose placeholder node carries no
+    agent) plus every materialised agent's ``connector_type_refs``. Each unique
+    connector_type_id gets an entry with ``status='pending'``; the runnability
+    check on read verifies all entries are ``'configured+bound'`` (or one entry
+    per alternative group is met).
     """
     seen: dict[str, dict[str, Any]] = {}
+
+    def _add(ctid: str, group: Any) -> None:
+        if not ctid or ctid in seen:
+            return
+        entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
+        if isinstance(group, str) and group:
+            entry["alternative_group"] = group
+        seen[ctid] = entry
+
+    for requirement in bundle.get("connector_requirements", []) or []:
+        if not isinstance(requirement, dict) or requirement.get("optional") is True:
+            continue
+        _add(str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
     for agent in bundle.get("agents", []) or []:
         if not isinstance(agent, dict):
             continue
         for ref in agent.get("connector_type_refs", []) or []:
-            ctid = connector_ref_type_id(ref)
-            if ctid and ctid not in seen:
-                seen[ctid] = {
-                    "connector_type_id": ctid,
-                    "status": "pending",
-                }
+            if isinstance(ref, dict) and ref.get("optional") is True:
+                continue
+            _add(connector_ref_type_id(ref), ref.get("alternative_group") if isinstance(ref, dict) else None)
     return list(seen.values())
 
 

@@ -7,6 +7,7 @@ import pytest
 from farna.core.onboarding_jobs import (
     BranchSafetyError,
     assert_changed_paths_in_scope,
+    assert_changed_paths_not_forbidden,
     assert_clean_start,
     assert_no_merge_capability,
     assert_not_default_branch,
@@ -88,6 +89,32 @@ def test_clean_start_and_changed_path_scope() -> None:
     for bad in ("docs/readme.md", "../src/app.py", "/src/app.py", "C:src/app.py", ""):
         with pytest.raises(BranchSafetyError):
             assert_changed_paths_in_scope([bad], ["src"])
+
+
+@pytest.mark.parametrize(
+    "bad_path",
+    [
+        ".github/workflows/ci.yml",
+        "./.github/workflows/ci.yml",
+        ".github/./workflows/ci.yml",
+        ".github//workflows/ci.yml",
+        ".git/config",
+        ".git/./config",
+        "Jenkinsfile",
+        "sub/.gitlab-ci.yaml",
+        "renovate.json",
+        ".woodpecker.yml",
+        ".github/dependabot.yaml",
+        "docs/CODEOWNERS",
+        ".gitattributes",
+    ],
+    ids=["workflow", "leading-dot-slash", "inner-dot-segment", "double-slash", "git-config", "git-dot-segment", "jenkinsfile", "nested-gitlab", "renovate", "woodpecker", "dependabot", "nested-codeowners", "gitattributes"],
+)
+def test_forbidden_workflow_and_git_paths_guard_normalises_inner_segments(bad_path: str) -> None:
+    with pytest.raises(BranchSafetyError, match="protected"):
+        assert_changed_paths_not_forbidden([bad_path])
+    assert_changed_paths_not_forbidden(["src/app.py"])
+    assert_changed_paths_not_forbidden(["src/example.github/workflows.txt"])
 
 
 def test_no_merge_and_preserve_on_failure() -> None:
