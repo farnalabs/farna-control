@@ -45,7 +45,7 @@ def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     assert migration.revision == "0408_runs_reconcile_candidate_page_index"
     assert migration.down_revision == "0407_runs_family_child_owner_unresolved"
-    assert assert_single_linear_head(script_directory()) == migration.revision
+    assert assert_single_linear_head(script_directory()) == "0409_account_sso_provider_key"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 
