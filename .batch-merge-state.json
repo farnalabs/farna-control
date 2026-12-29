@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "188db1ed83f4b4d491e62effb9788b8cc6f0e673",
+  "batch_head_sha": "1b0ba2d279cbe17865e30d02807b96dc8e0eb9d6",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -327,13 +327,7 @@
       ],
       "number": 4947,
       "title": "feat(FAR-3657): OAuth 2.0 client credentials for SCIM"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3718-filesystem-network-paths",
       "head_sha": "df460551fb7a9cf8f6ca4e0af659dd6e489315e0",
@@ -356,7 +350,13 @@
       ],
       "number": 4949,
       "title": "fix(FAR-3719): allow trigger snapshot pins to be removed in the UI"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3683-runs-list-legibility",
       "head_sha": "e497b401154beec33b69bff22691700dc812e58f",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T23:54:11Z",
+  "updated_at": "2026-12-29T23:55:28Z",
   "version": 1
 }
