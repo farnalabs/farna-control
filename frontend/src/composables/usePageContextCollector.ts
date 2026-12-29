@@ -246,13 +246,15 @@ function isExcludedElement(element: Element): boolean {
 
 function readDomDraft(element: Element): DomCollectedDraft | null {
   if (isExcludedElement(element)) return null
-  const field = element.getAttribute('data-assistant-field')?.trim() ?? ''
+  const rawField = element.getAttribute('data-assistant-field')
+  if (!rawField) return null
+  const field = rawField.trim()
   if (!field) return null
   const tag = element.tagName.toLowerCase()
   let rawValue = ''
   if (tag === 'input') {
     const input = element as HTMLInputElement
-    if (!SAFE_INPUT_TYPES.has(input.type || 'text')) return null
+    if (!SAFE_INPUT_TYPES.has(input.type)) return null
     rawValue = input.value
   } else if (tag === 'textarea') {
     rawValue = (element as HTMLTextAreaElement).value
@@ -263,17 +265,18 @@ function readDomDraft(element: Element): DomCollectedDraft | null {
   }
   const descriptor = [
     field,
-    element.getAttribute('name') ?? '',
-    element.getAttribute('id') ?? '',
-    element.getAttribute('aria-label') ?? '',
+    element.getAttribute('name'),
+    element.getAttribute('id'),
+    element.getAttribute('aria-label'),
   ].join(' ')
   const autocomplete = (element.getAttribute('autocomplete') ?? '').toLowerCase()
   if (SENSITIVE_AUTOCOMPLETE_TOKENS.some(token => autocomplete.includes(token))) return null
   if (isSensitivePageContextEntry(descriptor, rawValue)) return null
+  const rawEntity = element.getAttribute('data-assistant-entity')
   return {
     field,
     value: rawValue,
-    entity: element.getAttribute('data-assistant-entity')?.trim() ?? '',
+    entity: rawEntity ? rawEntity.trim() : '',
     dirty: element.getAttribute('data-assistant-dirty') === 'true',
   }
 }
@@ -286,16 +289,20 @@ export function collectOptInDomState(root: ParentNode | null | undefined): {
     return { visible: [], drafts: [] }
   }
   const visible: Array<{ field: string; value: string }> = []
-  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="visible"][data-assistant-field]'))) {
+  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="visible"]'))) {
     if (isExcludedElement(element)) continue
-    const field = element.getAttribute('data-assistant-field')?.trim() ?? ''
+    const rawField = element.getAttribute('data-assistant-field')
+    if (!rawField) continue
+    const field = rawField.trim()
     if (!field) continue
-    const value = (element.textContent ?? '').trim()
+    const rawText = element.textContent
+    if (!rawText) continue
+    const value = rawText.trim()
     if (!value) continue
     visible.push({ field, value })
   }
   const drafts: DomCollectedDraft[] = []
-  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="draft"][data-assistant-field]'))) {
+  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="draft"]'))) {
     const draft = readDomDraft(element)
     if (draft) drafts.push(draft)
   }

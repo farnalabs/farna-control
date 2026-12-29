@@ -243,7 +243,7 @@ watch(
       entities: [...ctx.entities],
       visible: [...ctx.visible],
       typed: [...ctx.typed],
-      dirty: ctx.dirty.map(entry => ({ ...entry })),
+      dirty: [...ctx.dirty],
     });
   },
   { immediate: true },

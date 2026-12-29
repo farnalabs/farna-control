@@ -70,7 +70,7 @@ class PageContextDirtyEntry(BaseModel):
 class AssistantPageContext(BaseModel):
     """Typed, bounded page-context payload sent with every assistant message."""
 
-    schema_version: int = Field(..., ge=1, le=PAGE_CONTEXT_SCHEMA_VERSION)
+    schema_version: int = Field(..., ge=1)
     route: str = Field(default="", max_length=MAX_ROUTE_LENGTH)
     params: dict[str, str] = Field(default_factory=dict)
     entities: list[str] = Field(default_factory=list)

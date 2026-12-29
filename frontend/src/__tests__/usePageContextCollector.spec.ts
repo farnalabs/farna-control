@@ -152,6 +152,18 @@ describe('page context collector helpers', () => {
     expect(smallPayload.route).toBe('pipeline-editor')
   })
 
+  it('flags truncation for visible, typed and dirty entries', () => {
+    const payload = boundPageContextPayload(baseContext({
+      visible: [{ field: 'visible-name', value: longValue('v ', 600), provenance: 'browser_observed' }],
+      typed: [{ field: 'typed-name', value: longValue('t ', 600), provenance: 'user_typed' }],
+      dirty: [{ entity: 'pipeline:p1', field: 'dirty-name', value: longValue('d ', 600) }],
+    }))
+    expect(payload.truncated).toBe(true)
+    expect(payload.visible[0].value.endsWith('…[truncated]')).toBe(true)
+    expect(payload.typed[0].value.endsWith('…[truncated]')).toBe(true)
+    expect(payload.dirty[0].value.endsWith('…[truncated]')).toBe(true)
+  })
+
   it('registry setters filter sensitive data and support clearing', () => {
     const store = useAssistantPageContextStore()
     store.setVisibleField('status', 'Running')
@@ -186,6 +198,8 @@ describe('page context collector helpers', () => {
       <span data-assistant-context="visible" data-assistant-field="status">Ignored duplicate</span>
       <span data-assistant-context="visible" data-assistant-field="count">12 items</span>
       <span data-assistant-context="visible" data-assistant-field="empty">   </span>
+      <span data-assistant-context="visible" data-assistant-field="blank"></span>
+      <span data-assistant-context="visible" data-assistant-field="   ">Whitespace field</span>
       <span data-assistant-context="visible">No field</span>
       <div data-assistant-context="off"><span data-assistant-context="visible" data-assistant-field="hidden">Hidden</span></div>
       <div data-sensitive><span data-assistant-context="visible" data-assistant-field="sensitive">Secret</span></div>
@@ -322,6 +336,11 @@ describe('page context collector helpers', () => {
     noField.setAttribute('data-assistant-context', 'draft')
     noField.value = 'No field'
 
+    const whitespaceField = document.createElement('input')
+    whitespaceField.setAttribute('data-assistant-context', 'draft')
+    whitespaceField.setAttribute('data-assistant-field', '   ')
+    whitespaceField.value = 'Whitespace field'
+
     const excluded = document.createElement('div')
     excluded.setAttribute('data-assistant-context', 'off')
     const excludedInput = document.createElement('input')
@@ -330,7 +349,7 @@ describe('page context collector helpers', () => {
     excludedInput.value = 'hidden'
     excluded.appendChild(excludedInput)
 
-    container.append(text, password, checkbox, otp, sensitiveName, masked, textarea, select, unsupported, noField, excluded)
+    container.append(text, password, checkbox, otp, sensitiveName, masked, textarea, select, unsupported, noField, whitespaceField, excluded)
 
     const result = collectOptInDomState(container)
     expect(result.drafts).toEqual([
