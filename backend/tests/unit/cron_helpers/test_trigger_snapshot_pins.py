@@ -24,7 +24,7 @@ _SNAPSHOT_FACTORY = "farna.db.crud.pipeline_snapshot.create_snapshot_from_live_g
 
 
 @contextmanager
-def _polling_fire(config: dict[str, Any]) -> Iterator[SimpleNamespace]:
+def _polling_fire(config: dict[str, Any], *, pin_row: Any = "found") -> Iterator[SimpleNamespace]:
     trigger = _make_trigger(config_json=config)
     connector_instance = SimpleNamespace(id=uuid.uuid4(), connector_type_id="github", config_json={})
     conn_result = MagicMock()
@@ -37,8 +37,11 @@ def _polling_fire(config: dict[str, Any]) -> Iterator[SimpleNamespace]:
     run = SimpleNamespace(id=uuid.uuid4())
     snapshot = SimpleNamespace(id=uuid.uuid4())
 
+    pin_result = MagicMock()
+    pin_result.scalar_one_or_none.return_value = pin_row
+
     with (
-        _tick_scope([_lock_result(True), _trigger_result(trigger), conn_result, MagicMock()], redis=False),
+        _tick_scope([_lock_result(True), _trigger_result(trigger), conn_result, pin_result, MagicMock()], redis=False),
         patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
         patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
         patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
@@ -85,6 +88,28 @@ class TestPollingSnapshotPin:
         ctx.create_run.assert_not_awaited()
         assert ctx.log_event.await_args.kwargs["result"] == "no_pipeline"
         assert "not-a-uuid" in ctx.log_event.await_args.kwargs["error_detail"]
+
+    @pytest.mark.asyncio
+    async def test_polling_pin_to_a_missing_snapshot_is_refused_with_an_event(self) -> None:
+        pinned = uuid.uuid4()
+        with _polling_fire({"snapshot_id": str(pinned)}, pin_row=None) as ctx:
+            result = await ctx.fire()
+
+        assert result == {"status": "skipped", "reason": "pinned_snapshot_missing"}
+        ctx.make_snapshot.assert_not_awaited()
+        ctx.create_run.assert_not_awaited()
+        assert ctx.log_event.await_args.kwargs["result"] == "no_pipeline"
+        assert str(pinned) in ctx.log_event.await_args.kwargs["error_detail"]
+
+    @pytest.mark.asyncio
+    async def test_polling_pin_to_an_existing_snapshot_is_fired(self) -> None:
+        pinned = uuid.uuid4()
+        with _polling_fire({"snapshot_id": str(pinned)}) as ctx:
+            result = await ctx.fire()
+
+        assert result["status"] == "fired"
+        ctx.make_snapshot.assert_not_awaited()
+        assert ctx.create_run.await_args.kwargs["snapshot_id"] == pinned
 
     @pytest.mark.asyncio
     async def test_unpinned_polling_fire_skips_when_the_pipeline_is_missing(self) -> None:
@@ -142,4 +167,40 @@ class TestCronSnapshotPin:
         make_snapshot.assert_not_awaited()
         create_run.assert_not_awaited()
         assert log_event.await_args.kwargs["result"] == "no_pipeline"
+        assert "last_fired_at" in str(session.executed[-1][0].compile())
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "extra",
+        [{}, {"work_selector": {"connector_instance_id": str(uuid.uuid4()), "kind": "github", "poll_query": "q", "wip_limit": 1}}],
+        ids=["single_run", "work_selector"],
+    )
+    async def test_cron_pin_to_a_missing_snapshot_is_refused(self, extra: dict[str, Any]) -> None:
+        pinned = uuid.uuid4()
+        trigger = _make_trigger(config_json={"snapshot_id": str(pinned), **extra})
+        missing = MagicMock()
+        missing.scalar_one_or_none.return_value = None
+        session = _MockSession([_lock_result(True), _trigger_result(trigger), missing])
+
+        with (
+            patch.object(ch, "_open_factory", return_value=MagicMock(return_value=session)),
+            patch.object(ch, "_set_rls_org", new_callable=AsyncMock),
+            patch.object(ch, "_org_is_paused_degraded", new_callable=AsyncMock, return_value=False),
+            patch.object(ch, "_count_active_runs", new_callable=AsyncMock, return_value=0),
+            patch.object(ch, "_log_event", new_callable=AsyncMock) as log_event,
+            patch("farna.core.run_admission.evaluate_backpressure", new_callable=AsyncMock, return_value=(False, "")),
+            patch("farna.db.crud.run.create_run", new_callable=AsyncMock) as create_run,
+        ):
+            result = await ch.fire_cron_trigger(
+                trigger_id=trigger.id,
+                org_id=ORG,
+                pipeline_id=trigger.pipeline_id,
+                cron_expression="* * * * *",
+                snapshot_id=pinned,
+            )
+
+        assert result == {"status": "skipped", "reason": "pinned_snapshot_missing"}
+        create_run.assert_not_awaited()
+        assert log_event.await_args.kwargs["result"] == "no_pipeline"
+        assert str(pinned) in log_event.await_args.kwargs["error_detail"]
         assert "last_fired_at" in str(session.executed[-1][0].compile())

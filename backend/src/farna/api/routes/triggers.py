@@ -815,7 +815,7 @@ def _validated_next_fire(cron_expression: str | None, cron_timezone: str | None)
 async def _apply_cron_update(session: AsyncSession, trigger: Trigger, req: "CronConfigUpdate") -> bool:
     """Mutate a cron trigger per the update; returns the PREVIOUS ``active`` value."""
     _require_trigger_type(trigger, "cron", _MSG_ONLY_CRON_TRIGGERS_CAN)
-    await require_snapshot_pin(session, req.snapshot_id, pipeline_id=trigger.pipeline_id, org_id=trigger.organisation_id)
+    await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=trigger.organisation_id)
 
     if req.cron_expression is not None or req.cron_timezone is not None:
         trigger.next_fire_at = _validated_next_fire(
@@ -1028,7 +1028,7 @@ async def update_polling_config(
             pipeline_row = await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)
 
             _require_trigger_type(trigger, "polling", "Only polling triggers can have polling configuration")
-            await require_snapshot_pin(session, req.snapshot_id, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
+            await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
 
             prev_active = await _apply_active_state(session, trigger, req.active)
             if "daily_spend_limit" in req.model_fields_set:
@@ -1148,7 +1148,7 @@ async def update_ongoing_config(
             await _require_team_gate_in_txn(session, principal, trigger.pipeline_id)
 
             _require_trigger_type(trigger, "ongoing", "Only ongoing triggers can have ongoing configuration")
-            await require_snapshot_pin(session, req.snapshot_id, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
+            await require_snapshot_pin(session, req.snapshot_id, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=principal.organisation_id)
 
             config = dict(trigger.config_json or {})
             old_scan = int(config.get("scan_interval_seconds") or 60)
@@ -1378,6 +1378,7 @@ async def create_trigger(
             await require_snapshot_pin(
                 session,
                 req.config_json.get("snapshot_id"),
+                trigger_type=req.trigger_type,
                 pipeline_id=pipeline_id,
                 org_id=principal.organisation_id,
             )
@@ -1520,6 +1521,7 @@ async def _require_snapshot_pin_for_update(
     await require_snapshot_pin(
         session,
         config_json.get("snapshot_id"),
+        trigger_type=trigger.trigger_type,
         pipeline_id=trigger.pipeline_id,
         org_id=trigger.organisation_id,
     )

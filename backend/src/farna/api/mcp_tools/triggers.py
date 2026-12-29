@@ -543,7 +543,7 @@ async def _create_trigger_impl(
             from farna.core.team_visibility import CONNECTOR_TEAM_MISMATCH
 
             return {"error": CONNECTOR_TEAM_MISMATCH, "detail": str(exc.detail)}
-        pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=pid, org_id=org_id)
+        pin_err = await _validate_snapshot_pin(s, config_json, trigger_type=trigger_type, pipeline_id=pid, org_id=org_id)
         if pin_err is not None:
             return pin_err
         next_fire_at, ongoing_err = await _validate_ongoing_trigger_create(s, pid, trigger_type, max_concurrent_runs, daily_spend_limit, config_json)
@@ -921,14 +921,16 @@ async def _validate_snapshot_pin(
     s: AsyncSession,
     config_json: dict[str, Any] | None,
     *,
+    trigger_type: str,
     pipeline_id: uuid.UUID,
     org_id: uuid.UUID,
 ) -> dict[str, Any] | None:
-    from farna.core.trigger_validation import SNAPSHOT_PIN_ERROR, is_valid_snapshot_pin
+    from farna.core.trigger_validation import snapshot_pin_error
 
-    if await is_valid_snapshot_pin(s, (config_json or {}).get("snapshot_id"), pipeline_id=pipeline_id, org_id=org_id):
+    error = await snapshot_pin_error(s, (config_json or {}).get("snapshot_id"), trigger_type=trigger_type, pipeline_id=pipeline_id, org_id=org_id)
+    if error is None:
         return None
-    return {"error": "validation", "field": "config_json.snapshot_id", "detail": SNAPSHOT_PIN_ERROR}
+    return {"error": "validation", "field": "config_json.snapshot_id", "detail": error}
 
 
 async def _validate_trigger_update_config(
@@ -955,7 +957,7 @@ async def _validate_trigger_update_config(
             alert_provider = await resolve_alert_provider_from_config(s, config=merged_config, org_id=org_id)
         except ObservabilityAlertConfigError as exc:
             return {"error": VALIDATION_ERROR, DETAIL_KEY: exc.reason}, None
-    pin_err = await _validate_snapshot_pin(s, config_json, pipeline_id=trigger.pipeline_id, org_id=org_id)
+    pin_err = await _validate_snapshot_pin(s, config_json, trigger_type=trigger.trigger_type, pipeline_id=trigger.pipeline_id, org_id=org_id)
     if pin_err is not None:
         return pin_err, None
     # FAR-1595: a NEW connector reference written through the general update
