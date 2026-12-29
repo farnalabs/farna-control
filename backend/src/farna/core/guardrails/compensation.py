@@ -56,6 +56,7 @@ EVENT_BLOCKED_PARTIAL_WRITTEN = "guardrail.blocked_partial_written"
 # Summary-only caps — audit/log payloads never carry raw node output.
 _SUMMARY_MESSAGE_CAP = 2000
 _SUMMARY_REASON_CAP = 500
+_NOT_COMPENSATED = "not-compensated"
 
 
 def _parse_uuid(value: Any) -> uuid.UUID | None:
@@ -286,7 +287,7 @@ async def _compensate_one_node(
         )
         return {
             "node_id": node_id,
-            "publish_status": "not-compensated",
+            "publish_status": _NOT_COMPENSATED,
             "output_ref": {"run_id": str(run_id), "node_id": node_id},
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
@@ -321,7 +322,7 @@ async def _compensate_one_node(
         )
         return {
             "node_id": node_id,
-            "publish_status": "not-compensated",
+            "publish_status": _NOT_COMPENSATED,
             "output_ref": {"run_id": str(run_id), "node_id": node_id},
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
@@ -337,7 +338,7 @@ async def _compensate_one_node(
         outcome=result.outcome,
         detail=result.detail,
     )
-    publish_status = "compensated" if result.outcome == CompensationOutcome.COMPENSATED else "not-compensated"
+    publish_status = "compensated" if result.outcome == CompensationOutcome.COMPENSATED else _NOT_COMPENSATED
     return {
         "node_id": node_id,
         "publish_status": publish_status,
