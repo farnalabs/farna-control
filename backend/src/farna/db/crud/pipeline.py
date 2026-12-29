@@ -590,6 +590,28 @@ async def check_pipeline_name_available(
     return result.scalar_one_or_none() is None
 
 
+def _pipeline_list_where_clauses(
+    *,
+    include_archived: bool,
+    folder_id: uuid.UUID | None,
+    workspace_id: uuid.UUID | None,
+    team_id: uuid.UUID | None,
+    organisation_id: uuid.UUID | None,
+) -> list[ColumnElement[bool]]:
+    clauses: list[ColumnElement[bool]] = []
+    if organisation_id is not None:
+        clauses.append(Pipeline.organisation_id == organisation_id)
+    if not include_archived:
+        clauses.append(Pipeline.archived_at.is_(None))
+    if folder_id is not None:
+        clauses.append(Pipeline.folder_id == folder_id)
+    if workspace_id is not None:
+        clauses.append(Pipeline.workspace_id == workspace_id)
+    if team_id is not None:
+        clauses.append(team_scope_clause(Pipeline.owner_team_id, team_id))
+    return clauses
+
+
 async def list_pipelines(
     session: AsyncSession,
     *,
@@ -604,19 +626,8 @@ async def list_pipelines(
     organisation_id: uuid.UUID | None = None,
 ) -> PageResult[Pipeline]:
     base = select(Pipeline)
-    if organisation_id is not None:
-        base = base.where(Pipeline.organisation_id == organisation_id)
     base = include_soft_deleted(base) if include_deleted else base.where(Pipeline.deleted_at.is_(None))
-    if not include_archived:
-        base = base.where(Pipeline.archived_at.is_(None))
-    if folder_id is not None:
-        base = base.where(Pipeline.folder_id == folder_id)
-    if workspace_id is not None:
-        base = base.where(Pipeline.workspace_id == workspace_id)
-    if team_id is not None:
-        # A team-scoped caller sees its own team's pipelines plus org-level
-        # pipelines (no owner team) — the same boundary the MCP guard applies.
-        base = base.where(team_scope_clause(Pipeline.owner_team_id, team_id))
+    base = base.where(*_pipeline_list_where_clauses(include_archived=include_archived, folder_id=folder_id, workspace_id=workspace_id, team_id=team_id, organisation_id=organisation_id))
 
     if cursor is not None:
         paginator = CursorPaginator()
@@ -639,19 +650,15 @@ async def list_pipelines(
 
     offset = (page - 1) * page_size
     try:
-        count_where: list[ColumnElement[bool]] = []
-        if organisation_id is not None:
-            count_where.append(Pipeline.organisation_id == organisation_id)
+        count_where = _pipeline_list_where_clauses(
+            include_archived=include_archived,
+            folder_id=folder_id,
+            workspace_id=workspace_id,
+            team_id=team_id,
+            organisation_id=organisation_id,
+        )
         if not include_deleted:
             count_where.append(Pipeline.deleted_at.is_(None))
-        if not include_archived:
-            count_where.append(Pipeline.archived_at.is_(None))
-        if folder_id is not None:
-            count_where.append(Pipeline.folder_id == folder_id)
-        if workspace_id is not None:
-            count_where.append(Pipeline.workspace_id == workspace_id)
-        if team_id is not None:
-            count_where.append(team_scope_clause(Pipeline.owner_team_id, team_id))
         count_stmt = select(func.count()).select_from(Pipeline).where(*count_where)
         if include_deleted:
             count_stmt = include_soft_deleted(count_stmt)
