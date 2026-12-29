@@ -506,6 +506,16 @@ is deleted 90 days later. Warnings are included in the organisation data export
 and deleted with the organisation. Deactivating or deleting a user over SCIM does
 not remove them sooner.
 
+## Directory membership checks
+
+A report-only directory membership check is drafted alongside SCIM. An admin
+connects a read-only Okta or Microsoft Entra directory credential, links teams
+explicitly to directory groups, and runs an on-demand check that reports
+differences without changing a team, a membership or an account. It is slice 1:
+scheduled checks, alerts and opt-in automatic removal are later slices and are
+not built, and the check is not verified against real Okta or Microsoft Entra
+tenants. See [directory-checks.md](directory-checks.md).
+
 ## Non-goals
 
 The following RFC 7644 capabilities are deliberately not implemented and are
