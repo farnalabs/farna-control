@@ -186,6 +186,7 @@ class TestCreatePipelineOwnerParams(_AuthContext):
         pipeline.description = None
         pipeline.visibility = "org"
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.default_autonomy_level = "manual_approval"
         pipeline.circuit_breaker_threshold = None
         pipeline.max_autonomy_level = None
@@ -230,6 +231,7 @@ class TestListPipelinesOwnerFields(_AuthContext):
         item.id = _PIPELINE_ID
         item.name = "p"
         item.visibility = "org"
+        item.queue_priority = 5
         item.business_owner_id = _OWNER_ID
         item.reliability_owner_id = None
         page = MagicMock(items=[item], total=1, next_cursor=None, has_more=False)

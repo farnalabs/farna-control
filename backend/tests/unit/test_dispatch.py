@@ -1628,6 +1628,9 @@ def _f6a_row(status: str, *, stale: bool = True) -> SimpleNamespace:
         # this fixture must simulate the product's actual row shape — a genuine
         # pre-node NULL phase, not a missing attribute.
         dispatch_phase=None,
+        # FAR-3739: the reconcile SELECT now always carries ``queue_priority``;
+        # the fixture mirrors the product row shape rather than omitting it.
+        queue_priority=5,
     )
 
 
@@ -2383,3 +2386,61 @@ class TestLockTimeoutWrappersCancellationAndPassthrough:
         ):
             await dispatch.dispatch_run(RUN_ID, ORG_ID)
         enqueue.assert_not_awaited()
+
+
+class TestDispatchLeapfrogPriorityGuard:
+    @pytest.mark.asyncio
+    async def test_new_trigger_run_parks_pending_pipeline_capacity_when_better_queued_row_exists(self) -> None:
+        ahead_id = uuid.uuid4()
+        session = _MockSession()
+        run = SimpleNamespace(status="pending", admission_deferred_at=None, error_code=None)
+        session._run = run
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_org_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_slot_saturated", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_higher_priority_queue_ahead", new_callable=AsyncMock, return_value=ahead_id) as ahead,
+            patch("farna.db.crud.run.update_run_status", new_callable=AsyncMock) as update,
+            patch.object(dispatch, "_open_session", return_value=session),
+            _enqueue_patch() as enqueue,
+            patch.object(dispatch, "_record_dispatched", new_callable=AsyncMock) as dispatched,
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID)
+
+        assert outcome == "deferred"
+        assert job_id is None
+        ahead.assert_awaited_once()
+        update.assert_awaited_once()
+        kwargs = update.await_args.kwargs
+        assert update.await_args.args[2] == "pending"
+        assert kwargs["error_code"] == "pipeline_capacity"
+        assert str(ahead_id) in kwargs["error_detail"]
+        assert "higher-priority" in kwargs["error_detail"]
+        enqueue.assert_not_awaited()
+        dispatched.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_resume_run_is_exempt_from_the_leapfrog_guard(self) -> None:
+        session = _MockSession()
+        run = SimpleNamespace(status="awaiting_human", admission_deferred_at=None, error_code=None)
+        session._run = run
+        with (
+            patch.object(dispatch, "get_settings", return_value=_make_settings()),
+            _rls_patch(),
+            patch.object(dispatch, "_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_org_capacity_deferred", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_slot_saturated", new_callable=AsyncMock, return_value=False),
+            patch.object(dispatch, "_higher_priority_queue_ahead", new_callable=AsyncMock) as ahead,
+            patch.object(dispatch, "_open_session", return_value=session),
+            _enqueue_patch(return_value=(JOB_ID, False)) as enqueue,
+            patch.object(dispatch, "_record_dispatched", new_callable=AsyncMock),
+            patch.object(dispatch, "_record_saq_job", new_callable=AsyncMock),
+        ):
+            outcome, job_id = await dispatch.dispatch_run(RUN_ID, ORG_ID, job_type="resume_run")
+
+        assert outcome == "enqueued"
+        assert job_id == JOB_ID
+        ahead.assert_not_awaited()
+        enqueue.assert_awaited_once()

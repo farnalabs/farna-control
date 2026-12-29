@@ -104,6 +104,7 @@ def _current_entities(*, stored_prompt: str) -> dict:
                 "id": str(uuid.uuid4()),
                 "description": "Git-sourced prompt pipeline",
                 "max_concurrent_runs": 3,
+                "queue_priority": 5,
                 "graph": graph,
             }
         },

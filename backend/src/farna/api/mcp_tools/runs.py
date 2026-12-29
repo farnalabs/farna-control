@@ -103,6 +103,7 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
+from farna.queue_priority import read_run_queue_priority
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
@@ -121,6 +122,7 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
         # NULL, so provenance never breaks the read.
         **run_provenance_fields(r),
         "run_number": r.run_number,
+        "queue_priority": read_run_queue_priority(r),
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "started_at": r.started_at.isoformat() if r.started_at else None,
         "completed_at": r.completed_at.isoformat() if r.completed_at else None,
@@ -519,6 +521,7 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         # like the REST detail — composed from the ONE shared serializer
         # (FAR-1565), never a hand-rolled copy.
         **run_provenance_fields(run),
+        "queue_priority": read_run_queue_priority(run),
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),

@@ -3186,6 +3186,7 @@ class TestTriggerToolGaps(_AuthContext):
         trigger.config_json = {"scan_interval_seconds": 60}
         pipeline = MagicMock()
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         session = _mock_session()
         session.get.return_value = pipeline
         with patch("farna.core.trigger_validation.validate_ongoing_config", return_value=None):
@@ -3805,6 +3806,7 @@ class TestCreatePipelineQueueTimeout(_AuthContext):
         pipeline.description = None
         pipeline.visibility = "org"
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.default_autonomy_level = "manual_approval"
         pipeline.circuit_breaker_threshold = None
         pipeline.max_autonomy_level = None

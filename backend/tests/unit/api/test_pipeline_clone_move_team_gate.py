@@ -94,6 +94,7 @@ def _pipeline_row(*, visibility: str, owner_team_id: uuid.UUID | None) -> MagicM
     row.owner_team_id = owner_team_id
     row.folder_id = None
     row.max_concurrent_runs = 5
+    row.queue_priority = 5
     row.lock_wait_timeout_seconds = 300
     row.node_timeout_seconds = 300
     row.run_context_defaults = {}

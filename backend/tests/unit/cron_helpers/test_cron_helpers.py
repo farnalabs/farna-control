@@ -98,6 +98,12 @@ class _MockSession:
         # itself.
         if "SELECT archived_at, deleted_at, run_enabled FROM pipelines WHERE id = :pid" in str(stmt):
             return _pipeline_state_result()
+        # FAR-3739 create_run snapshots the pipeline's queue_priority; plumbing
+        # like the state gate, so it never consumes a canned result slot.
+        if "pipelines.queue_priority" in str(stmt):
+            result = MagicMock()
+            result.one_or_none.return_value = SimpleNamespace(id=uuid.uuid4(), queue_priority=5)
+            return result
         if not self._results:
             return MagicMock()
         return self._results.pop(0)
@@ -4035,7 +4041,7 @@ class TestOrgStageHint:
         terminalizer:<key> at each terminalizer, row_select at the row select
         and row_loop:i/N in the per-row loop."""
         stage: dict[str, str] = {"op": f"reconcile_org:{ORG}"}
-        row = SimpleNamespace(id=uuid.uuid4(), pipeline_id=uuid.uuid4(), status="pending")
+        row = SimpleNamespace(id=uuid.uuid4(), queue_priority=5, pipeline_id=uuid.uuid4(), status="pending")
         _session = _F1621Session(stage, rows=[row])
         observed_at_factory: list[str] = []
 

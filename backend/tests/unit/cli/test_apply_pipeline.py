@@ -120,6 +120,7 @@ def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sa
         "description": description,
         "visibility": "org",
         "max_concurrent_runs": 3,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 300,
         "node_timeout_seconds": 300,
         "run_context_defaults": {},
@@ -1343,6 +1344,49 @@ entities:
       max_concurrent_runs: 3
       queue_timeout_seconds: 3600
 """
+
+
+QUEUE_PRIORITY_TEXT = """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      queue_priority: 2
+"""
+
+
+class TestQueuePriorityPayloads:
+    def test_create_payload_includes_queue_priority(self) -> None:
+        with respx.mock:
+            routes = _mock_current_with_pipelines([])
+            config = parse_apply_documents(QUEUE_PRIORITY_TEXT)
+            with httpx.Client() as client:
+                executor = ApplyExecutor("https://api.test", "key", client=client)
+                report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        assert routes["pipelines_post"].call_count == 1
+        create_payload = json.loads(routes["pipelines_post"].calls.last.request.content)
+        assert create_payload["queue_priority"] == 2
+        created = PipelineCreate.model_validate(create_payload)
+        assert created.queue_priority == 2
+
+    def test_patch_payload_includes_queue_priority(self) -> None:
+        with respx.mock:
+            existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+            routes = _mock_current_with_pipelines([existing])
+            config = parse_apply_documents(QUEUE_PRIORITY_TEXT)
+            with httpx.Client() as client:
+                executor = ApplyExecutor("https://api.test", "key", client=client)
+                report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        assert [e["name"] for e in report["updated"] if e["kind"] == "pipeline"] == ["sample"]
+        assert routes["pipeline_patch"].call_count == 1
+        patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert patch_payload["queue_priority"] == 2
+        update = PipelineUpdate.model_validate(patch_payload)
+        assert update.queue_priority == 2
 
 
 class TestQueueTimeoutPayloads:

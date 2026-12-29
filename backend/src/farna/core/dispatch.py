@@ -13,8 +13,9 @@ from typing import Any
 
 from redis.asyncio import Redis as AsyncRedis
 from saq.queue.redis import RedisQueue
-from sqlalchemy import select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
 
 # FAR-2076: the retry budget lives in the zero-import leaf module
 # ``farna.core.retry_budget``. Only the enqueue-side adapter helper is needed
@@ -302,6 +303,119 @@ async def _org_capacity_deferred(
     if run is not None and run.status == "pending":
         await update_run_status(session, run_id, "pending", error_code=ERROR_CODE_ORG_CAPACITY_LIMITED)
     return True
+
+
+async def _higher_priority_queue_ahead(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> uuid.UUID | None:
+    """Return the id of a better-key queued run ahead of this one, else None.
+
+    FAR-3739 leapfrog guard: asks whether the same organisation has a pending
+    capacity-marked row (status pending, error_code in the capacity markers)
+    with a better key ``(queue_priority, created_at, id)`` whose pipeline is
+    not at its own cap. A head row blocked by its own pipeline cap does not
+    block a dispatchable run from another pipeline.
+
+    Reads the target run's key and the candidate's priority from the database
+    (never from the caller-supplied object) and validates both with the shared
+    fail-hard validator so a corrupt row surfaces instead of ordering as 5.
+    """
+    from farna.db.crud.run import CAPACITY_MARKERS
+    from farna.db.models.pipeline import Pipeline
+    from farna.db.models.run import Run
+    from farna.lifecycle import PIPELINE_CAPACITY_STATUSES
+    from farna.queue_priority import validate_queue_priority
+
+    target_result = await session.execute(
+        select(Run.id, Run.queue_priority, Run.created_at).where(
+            Run.id == run_id,
+            Run.organisation_id == org_id,
+        )
+    )
+    target_all = getattr(target_result, "all", None)
+    target_rows = target_all() if callable(target_all) else None
+    # A result without ``.all()`` / a non-list result is a synthetic session
+    # double with no rows to compare; a real driver returns a list, so the
+    # guard is simply not triggered.
+    if not isinstance(target_rows, list) or not target_rows:
+        return None
+    target_id, target_priority, target_created_at = target_rows[0]
+    target_priority = validate_queue_priority(target_priority, field="queue_priority", run_id=target_id)
+
+    queued = aliased(Run)
+    queued_pipeline = aliased(Pipeline)
+    active = aliased(Run)
+    active_count = (
+        select(func.count())
+        .select_from(active)
+        .where(
+            active.pipeline_id == queued.pipeline_id,
+            active.organisation_id == org_id,
+            active.status.in_(sorted(PIPELINE_CAPACITY_STATUSES)),
+            active.cancellation_requested.is_(False),
+        )
+        .correlate(queued)
+        .scalar_subquery()
+    )
+    better_key = or_(
+        queued.queue_priority < target_priority,
+        and_(queued.queue_priority == target_priority, queued.created_at < target_created_at),
+        and_(
+            queued.queue_priority == target_priority,
+            queued.created_at == target_created_at,
+            queued.id < target_id,
+        ),
+    )
+    candidate_result = await session.execute(
+        select(queued.id, queued.queue_priority)
+        .join(queued_pipeline, queued_pipeline.id == queued.pipeline_id)
+        .where(
+            queued.organisation_id == org_id,
+            queued.id != run_id,
+            queued.status == "pending",
+            queued.error_code.in_(CAPACITY_MARKERS),
+            queued.cancellation_requested.is_(False),
+            better_key,
+            queued_pipeline.deleted_at.is_(None),
+            or_(
+                queued_pipeline.max_concurrent_runs <= 0,
+                active_count < queued_pipeline.max_concurrent_runs,
+            ),
+        )
+        .order_by(queued.queue_priority, queued.created_at, queued.id)
+        .limit(1)
+    )
+    candidate_all = getattr(candidate_result, "all", None)
+    candidate_rows = candidate_all() if callable(candidate_all) else None
+    if not isinstance(candidate_rows, list) or not candidate_rows:
+        return None
+    raw_candidate_id = candidate_rows[0][0]
+    candidate_id = raw_candidate_id if isinstance(raw_candidate_id, uuid.UUID) else uuid.UUID(str(raw_candidate_id))
+    candidate_priority = candidate_rows[0][1]
+    validate_queue_priority(candidate_priority, field="queue_priority", run_id=candidate_id)
+    return candidate_id
+
+
+async def _park_behind_higher_priority(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+    run: Any,
+    ahead_run_id: uuid.UUID,
+) -> None:
+    """Park the new pending run behind higher-priority queued work."""
+    if run is None or getattr(run, "status", None) != "pending":
+        return
+    from farna.db.crud.run import ERROR_CODE_PIPELINE_CAPACITY, update_run_status
+
+    await update_run_status(
+        session,
+        run_id,
+        "pending",
+        error_code=ERROR_CODE_PIPELINE_CAPACITY,
+        error_detail=f"Waiting behind higher-priority queued work (run {ahead_run_id} is ahead in the capacity queue).",
+    )
 
 
 async def _saq_retries_for_run(run_id: uuid.UUID, *, org_id: uuid.UUID, job_type: str) -> int:
@@ -923,6 +1037,19 @@ async def dispatch_run(
             if await _slot_saturated(session, rid):
                 _log.info("dispatch_run: run %s slot-saturated (no enqueue)", rid)
                 return ("deferred", None)
+            # FAR-3739 leapfrog guard: a new run never jumps ahead of a
+            # better-key capacity-queued row whose pipeline has free capacity.
+            # resume_run is exempt because it continues an already admitted run.
+            if job_type != "resume_run":
+                ahead_run_id = await _higher_priority_queue_ahead(session, rid, oid)
+                if ahead_run_id is not None:
+                    await _park_behind_higher_priority(session, rid, run, ahead_run_id)
+                    _log.info(
+                        "dispatch_run: run %s parked behind higher-priority queued run %s (no enqueue)",
+                        rid,
+                        ahead_run_id,
+                    )
+                    return ("deferred", None)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

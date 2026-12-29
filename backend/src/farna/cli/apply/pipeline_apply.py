@@ -458,6 +458,9 @@ def _create_payload(
         "name": entity.name,
         "description": entity.description,
         "max_concurrent_runs": entity.max_concurrent_runs,
+        # FAR-3739: managed unconditionally like max_concurrent_runs; an omitted
+        # key resolves to the model default 5 and the drift hash compares it.
+        "queue_priority": entity.queue_priority,
         # Always sent: managed_view unconditionally compares this key, so the
         # create path must carry the declared value (explicit null = no
         # override).
@@ -504,6 +507,8 @@ def _patch_payload(
     payload: dict[str, Any] = {
         "description": entity.description,
         "max_concurrent_runs": entity.max_concurrent_runs,
+        # FAR-3739: managed unconditionally like max_concurrent_runs.
+        "queue_priority": entity.queue_priority,
         # Always sent (including explicit null): the drift hash compares this
         # key unconditionally, so the write path must be able to set AND
         # clear it (PipelineUpdate accepts null; the PATCH route uses

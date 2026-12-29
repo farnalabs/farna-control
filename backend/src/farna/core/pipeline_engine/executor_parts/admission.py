@@ -923,6 +923,9 @@ class AdmissionMixin(_ExecutorHost):
                 # the API layer, which is exactly why the serializer lives here
                 # in core and serves both layers.
                 **_ref("run_provenance_fields")(running_run),
+                # FAR-3739: the run's resolved queue_priority snapshot rides the
+                # run_started audit payload alongside provenance.
+                "queue_priority": _ref("read_run_queue_priority")(running_run),
                 "summary": _ref("compose_run_started_summary")(
                     pipeline_name,
                     pipeline_id,

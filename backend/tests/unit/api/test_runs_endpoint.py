@@ -92,6 +92,7 @@ def _make_pipeline() -> MagicMock:
     p.owner_team_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -121,6 +122,7 @@ def _make_run(
 ) -> MagicMock:
     r = MagicMock()
     r.id = _RUN_ID
+    r.queue_priority = 5
     r.pipeline_id = _PIPELINE_ID
     r.pipeline_name = "Test Pipeline"
     r.pipeline = None
@@ -1320,6 +1322,57 @@ def test_list_runs_includes_execution_origin(client: TestClient) -> None:
     item = resp.json()["items"][0]
     assert item["run_id"] == str(run_id)
     assert item["execution_origin"] == "dispatched"
+
+
+def test_run_detail_and_list_expose_the_stored_queue_priority(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    run.queue_priority = 2
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        detail = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert detail.status_code == 200
+    assert detail.json()["queue_priority"] == 2
+
+    run_id = uuid.uuid4()
+    listed = _make_listable_run(run_id)
+    listed.queue_priority = 2
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([listed], 1),
+        ),
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        listing = client.get("/api/v1/runs")
+
+    assert listing.status_code == 200
+    assert listing.json()["items"][0]["queue_priority"] == 2
+
+
+def test_run_read_rejects_out_of_range_priority(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    run.queue_priority = 10
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+    assert resp.status_code == 500
 
 
 def test_list_runs_execution_origin_null_when_absent(client: TestClient) -> None:

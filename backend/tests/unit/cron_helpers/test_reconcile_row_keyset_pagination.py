@@ -53,7 +53,7 @@ class _FakeRedis:
 class TestReconcileRowCursorStorage:
     async def test_round_trip_through_redis(self) -> None:
         redis = _FakeRedis()
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), run_id=uuid.uuid4())
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, cursor)
         assert await ch._read_reconcile_row_cursor(redis, ORG) == cursor
         assert ch._reconcile_row_cursor_key(ORG) in redis.store
@@ -61,7 +61,7 @@ class TestReconcileRowCursorStorage:
     async def test_write_normalizes_naive_timestamp_to_utc(self) -> None:
         redis = _FakeRedis()
         naive = datetime(2026, 1, 1, 0, 0, 0)
-        await ch._write_reconcile_row_cursor(redis, ORG, _ReconcileRowCursor(created_at=naive, run_id=uuid.uuid4()))
+        await ch._write_reconcile_row_cursor(redis, ORG, _ReconcileRowCursor(queue_priority=5, created_at=naive, run_id=uuid.uuid4()))
         loaded = await ch._read_reconcile_row_cursor(redis, ORG)
         assert loaded is not None
         assert loaded.created_at.tzinfo is not None
@@ -69,14 +69,20 @@ class TestReconcileRowCursorStorage:
 
     async def test_writing_none_deletes_the_cursor(self) -> None:
         redis = _FakeRedis()
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, cursor)
         await ch._write_reconcile_row_cursor(redis, ORG, None)
         assert ch._reconcile_row_cursor_key(ORG) not in redis.store
 
     async def test_read_decodes_bytes(self) -> None:
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
-        payload = json.dumps({"created_at": cursor.created_at.isoformat(), "id": str(cursor.run_id)}).encode()
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        payload = json.dumps(
+            {
+                "queue_priority": cursor.queue_priority,
+                "created_at": cursor.created_at.isoformat(),
+                "id": str(cursor.run_id),
+            }
+        ).encode()
 
         class _BytesRedis(_FakeRedis):
             async def get(self, key: str) -> bytes:
@@ -147,7 +153,7 @@ class TestReconcileRowCursorStorage:
             async def delete(self, key: str) -> None:
                 raise RuntimeError("redis down")
 
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         with caplog.at_level(logging.WARNING, logger="farna.core.cron_helpers"):
             await ch._write_reconcile_row_cursor(_FailingRedis(), ORG, cursor)
             await ch._write_reconcile_row_cursor(_FailingRedis(), ORG, None)
@@ -162,16 +168,17 @@ class TestReconcileRowCursorStorage:
             async def delete(self, key: str) -> None:
                 raise asyncio.CancelledError
 
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         with pytest.raises(asyncio.CancelledError):
             await ch._write_reconcile_row_cursor(_CancellingRedis(), ORG, cursor)
         with pytest.raises(asyncio.CancelledError):
             await ch._write_reconcile_row_cursor(_CancellingRedis(), ORG, None)
 
 
-def _page_row(index: int, *, admitted: bool = True) -> SimpleNamespace:
+def _page_row(index: int, *, admitted: bool = True, priority: int = 5) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
+        queue_priority=priority,
         created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
         reconcile_admitted=admitted,
     )
@@ -190,7 +197,7 @@ class TestReconcileRowPage:
         page = ch._reconcile_row_page(rows, 3)
         assert page.capped is True
         assert [row.id for row in page.rows] == [rows[0].id, rows[1].id, rows[2].id]
-        assert page.next_cursor == _ReconcileRowCursor(created_at=rows[2].created_at, run_id=rows[2].id)
+        assert page.next_cursor == _ReconcileRowCursor(queue_priority=5, created_at=rows[2].created_at, run_id=rows[2].id)
 
     def test_capped_with_zero_budget_has_no_cursor(self) -> None:
         rows = [_page_row(0)]
@@ -202,54 +209,79 @@ class TestReconcileRowPage:
 
 class TestReconcileCommittedCursor:
     def test_uncapped_page_clears_the_cursor(self) -> None:
-        prior = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        prior = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=[_page_row(0)], next_cursor=None, capped=False)
         assert ch._reconcile_committed_cursor(page, 1, prior) is None
 
     def test_fully_processed_capped_page_uses_page_tail(self) -> None:
-        tail = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        tail = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=[_page_row(0)], next_cursor=tail, capped=True)
         assert ch._reconcile_committed_cursor(page, 1, None) == tail
 
     def test_empty_capped_page_uses_page_tail(self) -> None:
-        tail = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        tail = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=[], next_cursor=tail, capped=True)
         assert ch._reconcile_committed_cursor(page, 0, None) == tail
 
     def test_none_processed_keeps_the_prior_cursor(self) -> None:
-        prior = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
-        tail = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        prior = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        tail = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=[_page_row(0)], next_cursor=tail, capped=True)
         assert ch._reconcile_committed_cursor(page, 0, prior) == prior
 
     def test_partial_processing_cursors_at_the_last_processed_row(self) -> None:
         rows = [_page_row(0), _page_row(1), _page_row(2)]
-        tail = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        tail = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=rows, next_cursor=tail, capped=True)
-        expected = _ReconcileRowCursor(created_at=rows[1].created_at, run_id=rows[1].id)
+        expected = _ReconcileRowCursor(queue_priority=5, created_at=rows[1].created_at, run_id=rows[1].id)
         assert ch._reconcile_committed_cursor(page, 2, None) == expected
 
 
 class TestReconcileRowCandidatePageQuery:
+    @staticmethod
+    def _page(row_budget: int, cursor: _ReconcileRowCursor | None) -> Any:
+        return ch._reconcile_row_candidate_page(
+            ORG,
+            row_budget,
+            cursor,
+            re_dispatch_predicate=Run.status == "pending",
+            capacity_admissible=true(),
+        )
+
     @pytest.mark.parametrize("dialect", [postgresql.dialect(), sqlite.dialect()])
     def test_candidate_page_orders_and_limits_in_both_dialects(self, dialect: Any) -> None:
-        page = ch._reconcile_row_candidate_page(ORG, 5, None)
+        page = self._page(5, None)
         compiled = str(page.compile(dialect=dialect))
-        assert "ORDER BY runs.created_at, runs.id" in compiled
+        assert "ORDER BY runs.queue_priority, runs.created_at, runs.id" in compiled
         assert "LIMIT" in compiled
         assert "runs.organisation_id" in compiled
         assert "runs.status IN" in compiled
 
     def test_candidate_page_applies_keyset_after_cursor(self) -> None:
-        cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
-        compiled = str(ch._reconcile_row_candidate_page(ORG, 5, cursor).compile(dialect=postgresql.dialect()))
+        cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        compiled = str(self._page(5, cursor).compile(dialect=postgresql.dialect()))
+        assert "runs.queue_priority >" in compiled
+        assert "runs.queue_priority =" in compiled
         assert "runs.created_at >" in compiled
         assert "runs.created_at =" in compiled
         assert "runs.id >" in compiled
 
     def test_candidate_page_without_cursor_has_no_keyset_clause(self) -> None:
-        compiled = str(ch._reconcile_row_candidate_page(ORG, 5, None).compile(dialect=postgresql.dialect()))
+        compiled = str(self._page(5, None).compile(dialect=postgresql.dialect()))
+        assert "runs.queue_priority >" not in compiled
         assert "runs.created_at >" not in compiled
+
+    def test_candidate_page_admission_predicates_are_in_the_page_where(self) -> None:
+        page = ch._reconcile_row_candidate_page(
+            ORG,
+            5,
+            None,
+            re_dispatch_predicate=Run.status == "pending",
+            capacity_admissible=Run.error_code != "cancelled",
+        )
+        compiled = str(page.compile(dialect=postgresql.dialect()))
+        assert "runs.status =" in compiled
+        assert "runs.error_code !=" in compiled
 
 
 class _CapturingSession:
@@ -281,7 +313,7 @@ class TestFetchReconcileOrgRowsBoundedQuery:
         compiled = str(session.statements[0].compile(dialect=postgresql.dialect()))
         assert "reconcile_candidate_page" in compiled
         assert "reconcile_admitted" in compiled
-        assert "ORDER BY reconcile_candidate_page.candidate_created_at" in compiled
+        assert "ORDER BY reconcile_candidate_page.candidate_queue_priority, reconcile_candidate_page.candidate_created_at" in compiled
         assert page.capped is False
         assert len(page.rows) == 2
 
@@ -387,6 +419,63 @@ class TestReconcileRowKeysetPagination:
         finally:
             await db.engine.dispose()
 
+    async def test_higher_priority_row_inserted_between_ticks_is_not_skipped_or_duplicated(self) -> None:
+        db = await _seed_backlog(1)
+        try:
+            redis = _FakeRedis()
+            with patch.object(ch, "_reconcile_capacity_marker_exclusion", lambda _seconds: true()):
+                cursor = await ch._read_reconcile_row_cursor(redis, db.org_id)
+                async with db.factory() as session:
+                    first = await ch._fetch_reconcile_org_rows(
+                        session,
+                        db.org_id,
+                        Run.status == "pending",
+                        _tuning(),
+                        1,
+                        lambda _detail: None,
+                        cursor,
+                    )
+                assert [row.id for row in first.rows] == db.seeded_ids
+                await ch._write_reconcile_row_cursor(redis, db.org_id, first.next_cursor)
+
+                inserted_id = uuid.uuid4()
+                async with db.engine.begin() as conn:
+                    await conn.execute(
+                        Run.__table__.insert(),
+                        [
+                            {
+                                "id": inserted_id,
+                                "organisation_id": db.org_id,
+                                "pipeline_id": uuid.uuid4(),
+                                "snapshot_id": uuid.uuid4(),
+                                "trigger_type": "manual",
+                                "run_number": 2,
+                                "input_hash": f"{2:064d}",
+                                "langgraph_thread_id": "thread-urgent",
+                                "status": "pending",
+                                "queue_priority": 0,
+                                "created_at": datetime(2026, 1, 1, 0, 1, tzinfo=UTC),
+                            }
+                        ],
+                    )
+
+                cursor = await ch._read_reconcile_row_cursor(redis, db.org_id)
+                async with db.factory() as session:
+                    second = await ch._fetch_reconcile_org_rows(
+                        session,
+                        db.org_id,
+                        Run.status == "pending",
+                        _tuning(),
+                        1,
+                        lambda _detail: None,
+                        cursor,
+                    )
+                reached = [row.id for row in first.rows] + [row.id for row in second.rows]
+                assert reached == [db.seeded_ids[0], inserted_id]
+                assert len(set(reached)) == 2
+        finally:
+            await db.engine.dispose()
+
     @pytest.mark.parametrize("backlog", [10, 10_000])
     async def test_tick_size_depends_on_budget_not_backlog(self, backlog: int) -> None:
         db = await _seed_backlog(backlog)
@@ -460,6 +549,14 @@ class _RecordingSession:
         self.rolled_back = True
         self.events.append("rollback")
 
+    async def execute(self, _statement: Any, _params: Any = None) -> Any:
+        # The per-org queue-expiry UPDATE runs before the row select; record it
+        # so ordering assertions can observe it, and return no expired ids.
+        self.events.append("queue_expire")
+        result = MagicMock()
+        result.all.return_value = []
+        return result
+
 
 class _RecordingRedis(_FakeRedis):
     def __init__(self, events: list[str]) -> None:
@@ -494,6 +591,7 @@ class _GatedWriteRedis(_RecordingRedis):
 def _row_for_loop(index: int = 0) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC) + timedelta(seconds=index),
         reconcile_admitted=True,
         status="pending",
@@ -560,8 +658,8 @@ class TestReconcileOrgCursorWiring:
         events: list[str] = []
         redis = _RecordingRedis(events)
         ctx = _reconcile_context(redis, _RecordingSession(events))
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
-        next_cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        next_cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         events.clear()
         page = _ReconcileRowPage(rows=[], next_cursor=next_cursor, capped=True)
@@ -577,7 +675,7 @@ class TestReconcileOrgCursorWiring:
         events: list[str] = []
         redis = _RecordingRedis(events)
         ctx = _reconcile_context(redis, _RecordingSession(events))
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
         await _attempt_org(redis, ctx, page=page)
@@ -602,7 +700,7 @@ class TestReconcileOrgCursorWiring:
         redis = _RecordingRedis(events)
         session = _RecordingSession(events)
         ctx = _reconcile_context(redis, session)
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         events.clear()
         page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
@@ -618,7 +716,7 @@ class TestReconcileOrgCursorWiring:
         redis = _RecordingRedis(events)
         session = _RecordingSession(events)
         ctx = _reconcile_context(redis, session)
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         events.clear()
         page = _ReconcileRowPage(rows=[_row_for_loop()], next_cursor=None, capped=False)
@@ -632,7 +730,7 @@ class TestReconcileOrgCursorWiring:
         events: list[str] = []
         redis = _GatedWriteRedis(events)
         ctx = _reconcile_context(redis, _RecordingSession(events))
-        next_cursor = _ReconcileRowCursor(created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
+        next_cursor = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 2, tzinfo=UTC), run_id=uuid.uuid4())
         page = _ReconcileRowPage(rows=[], next_cursor=next_cursor, capped=True)
         task = asyncio.create_task(_attempt_org(redis, ctx, page=page, org_slice_seconds=0.2))
         await asyncio.wait_for(redis.write_started.wait(), timeout=5)
@@ -649,7 +747,7 @@ class TestReconcileOrgCursorWiring:
         events: list[str] = []
         redis = _RecordingRedis(events)
         ctx = _reconcile_context(redis, _RecordingSession(events))
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         await ch._write_reconcile_row_cursor(redis, ORG, persisted)
         events.clear()
         page = _ReconcileRowPage(rows=[], next_cursor=None, capped=False)
@@ -698,7 +796,7 @@ class TestReconcileOrgCursorWiring:
 
     async def test_unbudgeted_org_pass_ignores_a_supplied_cursor_state(self) -> None:
         events: list[str] = []
-        persisted = _ReconcileRowCursor(created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
+        persisted = _ReconcileRowCursor(queue_priority=5, created_at=datetime(2026, 1, 1, tzinfo=UTC), run_id=uuid.uuid4())
         state = ch._ReconcileCursorState(prior=persisted)
         fetch_mock = AsyncMock(return_value=_ReconcileRowPage(rows=[], next_cursor=None, capped=False))
         redis = _RecordingRedis(events)

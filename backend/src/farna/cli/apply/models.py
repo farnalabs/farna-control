@@ -803,6 +803,12 @@ class PipelineEntity(BaseModel):
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=2000)
     max_concurrent_runs: int = Field(default=5, ge=1)
+    queue_priority: int = Field(
+        default=5,
+        ge=0,
+        le=9,
+        description=("Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Managed unconditionally like max_concurrent_runs: an omitted key means the default 5. Each new run snapshots the value at creation."),
+    )
     max_autonomy_level: str | None = Field(
         default=None,
         description=("Hard ceiling on the autonomy level any HITL-gate resolution may reach. Managed ONLY when declared (FAR-1221): an explicit null CLEARS a UI/API-set ceiling, while omitting the key leaves the live ceiling untouched. The server validates ceiling >= default_autonomy_level."),
@@ -1057,6 +1063,7 @@ class PipelineEntity(BaseModel):
         view: dict[str, Any] = {
             "description": self.description,
             "max_concurrent_runs": self.max_concurrent_runs,
+            "queue_priority": self.queue_priority,
             "stdout_retention_config": self.stdout_retention_config,
             "hitl_review_window_seconds": self.hitl_review_window_seconds,
             "queue_timeout_seconds": self.queue_timeout_seconds,

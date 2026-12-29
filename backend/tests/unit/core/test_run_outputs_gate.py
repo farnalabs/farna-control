@@ -467,6 +467,9 @@ _UNGUARDED_SITES: set[tuple[str, str]] = {
     # pin follows it (same site, same no-blobs shape).
     ("core/pipeline_engine/executor_parts/run_execute.py", "_resume_load_and_validate"),
     ("core/dispatch.py", "_org_capacity_deferred"),
+    # FAR-3739: the leapfrog parking write sends only status + the
+    # pipeline_capacity error_code/error_detail; never outputs/telemetry.
+    ("core/dispatch.py", "_park_behind_higher_priority"),
     # FAR-1831: the capacity-defer reset writes only status + the claim refund
     # (no outputs_json/node_telemetry_json kwargs) — a no-blobs site, so no
     # guard is needed. Passing no blobs cannot raise DualWriteError.

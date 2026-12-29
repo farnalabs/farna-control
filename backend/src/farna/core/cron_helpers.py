@@ -10386,6 +10386,9 @@ def _dispatcher_summary() -> dict[str, Any]:
         # retry_policy budget and terminal-failed instead of re-dispatching.
         "retry_budget_exhausted": 0,
         "capacity_deferred": 0,
+        # FAR-3739: capacity-queued rows expired by the shared queue-expiry
+        # helper inside this tick's per-org transaction before row selection.
+        "queue_expired_swept": 0,
         # FAR-1649: running/pending rows whose durable phase proves a node
         # STARTED that the row-level belt held back from ``execute_run``
         # re-dispatch (re-execution unsafe). Additive .get() contract like
@@ -10509,6 +10512,7 @@ RECONCILE_ROW_CURSOR_TTL_SECONDS = 7 * 24 * 60 * 60
 
 @dataclass(frozen=True)
 class _ReconcileRowCursor:
+    queue_priority: int
     created_at: datetime
     run_id: uuid.UUID
 
@@ -10541,10 +10545,17 @@ async def _read_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID) -> _R
         return None
     try:
         payload = json.loads(raw)
+        # FAR-3739: the cursor is the static triple (queue_priority,
+        # created_at, id). A legacy cursor without the priority field is
+        # discarded so the sweep restarts from the head.
+        queue_priority = payload["queue_priority"]
+        if isinstance(queue_priority, bool) or not isinstance(queue_priority, int) or not (0 <= queue_priority <= 9):
+            return None
         created_at = datetime.fromisoformat(payload["created_at"])
         if created_at.tzinfo is None:
             return None
         return _ReconcileRowCursor(
+            queue_priority=queue_priority,
             created_at=created_at,
             run_id=uuid.UUID(payload["id"]),
         )
@@ -10561,7 +10572,13 @@ async def _write_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID, curs
         created_at = cursor.created_at if cursor.created_at.tzinfo is not None else cursor.created_at.replace(tzinfo=UTC)
         await redis_client.set(
             key,
-            json.dumps({"created_at": created_at.isoformat(), "id": str(cursor.run_id)}),
+            json.dumps(
+                {
+                    "queue_priority": cursor.queue_priority,
+                    "created_at": created_at.isoformat(),
+                    "id": str(cursor.run_id),
+                }
+            ),
             ex=RECONCILE_ROW_CURSOR_TTL_SECONDS,
         )
     except asyncio.CancelledError:
@@ -10570,28 +10587,81 @@ async def _write_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID, curs
         _log.warning("cron_helpers.reconcile_row_cursor_write_failed", extra={"org_id": str(org_id)}, exc_info=True)
 
 
+async def expire_timed_out_queue_runs(conn: Any, org_id: uuid.UUID) -> list[Any]:
+    """Expire capacity-queued runs past their pipeline's queue_timeout.
+
+    Shared by the dispatcher reconcile per-org transaction (before row
+    selection) and the stale-run recovery sweep (before stranded re-dispatch),
+    so neither path can dispatch a pending capacity row past its timeout. Ends
+    the row as a supersession: status ``rejected`` with ``queue.expired``,
+    anchored on ``created_at`` (the time it was queued). Returns the expired
+    run ids.
+    """
+    result = await conn.execute(
+        text(
+            "UPDATE runs "
+            "SET status = 'rejected', error_code = 'queue.expired', "
+            "error_detail = :detail, completed_at = now() "
+            "FROM pipelines p "
+            "WHERE runs.pipeline_id = p.id "
+            "AND runs.status = 'pending' "
+            "AND runs.organisation_id = :oid "
+            "AND runs.error_code IN ('org_capacity_limited', 'pipeline_capacity') "
+            "AND p.queue_timeout_seconds IS NOT NULL "
+            "AND runs.created_at < now() - (p.queue_timeout_seconds * interval '1 second') "
+            "AND runs.cancellation_requested = false "
+            "RETURNING runs.id"
+        ),
+        {
+            "oid": str(org_id),
+            "detail": "Waited in the capacity queue past the pipeline's queue_timeout.",
+        },
+    )
+    return [row[0] for row in result.all()]
+
+
 def _reconcile_row_candidate_page(
     org_id: uuid.UUID,
     row_budget: int,
     cursor: _ReconcileRowCursor | None,
+    *,
+    re_dispatch_predicate: Any,
+    capacity_admissible: Any,
 ) -> Any:
     from farna.db.models.run import Run
 
     statement = select(
         Run.id.label("candidate_run_id"),
+        Run.queue_priority.label("candidate_queue_priority"),
         Run.created_at.label("candidate_created_at"),
     ).where(
         Run.organisation_id == org_id,
         Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
+        # FAR-3739: admission predicates live in the candidate-page WHERE so a
+        # row that cannot be re-dispatched never consumes a page slot.
+        re_dispatch_predicate,
+        capacity_admissible,
     )
     if cursor is not None:
         statement = statement.where(
             or_(
-                Run.created_at > cursor.created_at,
-                and_(Run.created_at == cursor.created_at, Run.id > cursor.run_id),
+                Run.queue_priority > cursor.queue_priority,
+                and_(Run.queue_priority == cursor.queue_priority, Run.created_at > cursor.created_at),
+                and_(
+                    Run.queue_priority == cursor.queue_priority,
+                    Run.created_at == cursor.created_at,
+                    Run.id > cursor.run_id,
+                ),
             )
         )
-    return statement.order_by(Run.created_at, Run.id).limit(row_budget + 1).subquery("reconcile_candidate_page")
+    return statement.order_by(Run.queue_priority, Run.created_at, Run.id).limit(row_budget + 1).subquery("reconcile_candidate_page")
+
+
+def _validate_reconcile_row_priorities(rows: Sequence[Any]) -> None:
+    from farna.queue_priority import validate_queue_priority
+
+    for row in rows:
+        validate_queue_priority(getattr(row, "queue_priority", None), field="queue_priority", run_id=getattr(row, "id", None))
 
 
 def _reconcile_row_page(fetched: Sequence[Any], row_budget: int) -> _ReconcileRowPage:
@@ -10603,7 +10673,7 @@ def _reconcile_row_page(fetched: Sequence[Any], row_budget: int) -> _ReconcileRo
     tail = page_rows[-1]
     return _ReconcileRowPage(
         rows=admitted,
-        next_cursor=_ReconcileRowCursor(created_at=tail.created_at, run_id=tail.id),
+        next_cursor=_ReconcileRowCursor(queue_priority=tail.queue_priority, created_at=tail.created_at, run_id=tail.id),
         capped=True,
     )
 
@@ -10620,7 +10690,7 @@ def _reconcile_committed_cursor(
     if processed <= 0:
         return prior_cursor
     last_processed = page.rows[processed - 1]
-    return _ReconcileRowCursor(created_at=last_processed.created_at, run_id=last_processed.id)
+    return _ReconcileRowCursor(queue_priority=last_processed.queue_priority, created_at=last_processed.created_at, run_id=last_processed.id)
 
 
 async def _begin_reconcile_cursor_state(
@@ -10693,6 +10763,7 @@ async def _fetch_reconcile_org_rows(
         Run.dispatch_phase,
         Run.dispatch_phase_entered_at,
         Run.guardrail_override_resume_pending,
+        Run.queue_priority,
         Run.langgraph_thread_id,
         Run.sandbox_dispatch_state,
         text("runs.enqueue_failed_at AS enqueue_failed_at"),
@@ -10717,12 +10788,21 @@ async def _fetch_reconcile_org_rows(
                     Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
                     re_dispatch_predicate,
                     capacity_admissible,
-                ),
+                )
+                .order_by(Run.queue_priority, Run.created_at, Run.id),
             )
         )
         mark_stage("row_select")
-        return _ReconcileRowPage(rows=(await session.execute(row_select)).all(), next_cursor=None, capped=False)
-    candidate_page = _reconcile_row_candidate_page(org_id, row_budget, cursor)
+        rows = (await session.execute(row_select)).all()
+        _validate_reconcile_row_priorities(rows)
+        return _ReconcileRowPage(rows=rows, next_cursor=None, capped=False)
+    candidate_page = _reconcile_row_candidate_page(
+        org_id,
+        row_budget,
+        cursor,
+        re_dispatch_predicate=re_dispatch_predicate,
+        capacity_admissible=capacity_admissible,
+    )
     row_select = include_soft_deleted(
         cast(
             Any,
@@ -10735,11 +10815,16 @@ async def _fetch_reconcile_org_rows(
             .join(Run, Run.id == candidate_page.c.candidate_run_id)
             .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
             .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
-            .order_by(candidate_page.c.candidate_created_at, candidate_page.c.candidate_run_id),
+            .order_by(
+                candidate_page.c.candidate_queue_priority,
+                candidate_page.c.candidate_created_at,
+                candidate_page.c.candidate_run_id,
+            ),
         )
     )
     mark_stage("row_select")
     fetched = (await session.execute(row_select)).all()
+    _validate_reconcile_row_priorities(fetched)
     return _reconcile_row_page(fetched, row_budget)
 
 
@@ -11079,6 +11164,14 @@ async def _reconcile_org(
                 age_gate_run_ids,
                 _mark,
             )
+            # FAR-3739: expire queue-timed-out rows FIRST, in this transaction,
+            # before row selection, so a reconcile tick can never dispatch a
+            # pending capacity row past its pipeline's queue_timeout.
+            _mark("queue_expire")
+            expired_queue_ids = await expire_timed_out_queue_runs(session, org_id)
+            if expired_queue_ids:
+                summary["queue_expired_swept"] = summary.get("queue_expired_swept", 0) + len(expired_queue_ids)
+                terminalized_run_ids.extend((expired_id, org_id) for expired_id in expired_queue_ids)
             rows_page = await _fetch_reconcile_org_rows(
                 session,
                 org_id,

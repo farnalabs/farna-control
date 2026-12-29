@@ -93,6 +93,7 @@ from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, QueuePriorityError, validate_queue_priority
 from farna.settings import work_item_refs_cap
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
@@ -2623,6 +2624,16 @@ async def create_run(
         pipeline_id=pipeline_id,
         trigger_type=trigger_type,
     )
+    # FAR-3739: snapshot the queue priority ONCE here so every create_run caller
+    # (all 17+) resolves it consistently. A child inherits its parent run's
+    # value; every other run copies its pipeline row's value.
+    queue_priority = await _resolve_run_queue_priority(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        parent_run_id=opts.parent_run_id,
+        run_id=run_id,
+    )
 
     run = _build_created_run(
         run_id=run_id,
@@ -2631,6 +2642,7 @@ async def create_run(
         snapshot_id=snapshot_id,
         trigger_type=trigger_type,
         execution_origin=execution_origin,
+        queue_priority=queue_priority,
         stored_payload=stored_payload,
         identity=identity,
         options=opts,
@@ -3005,6 +3017,43 @@ async def _read_snapshot_capture_source(
     return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
 
 
+async def _resolve_run_queue_priority(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    parent_run_id: uuid.UUID | None,
+    run_id: uuid.UUID,
+) -> int:
+    """Resolve the run's queue_priority snapshot once, at create time.
+
+    A child run (``parent_run_id`` set) inherits the parent run's stored
+    ``queue_priority``; every other run copies its pipeline row's value. A
+    missing parent row or an out-of-range stored value fails hard. A missing
+    pipeline row keeps ``create_run``'s existing tolerant contract (the state
+    gate already logs it and leaves existence to the FK) with the documented
+    default plus a loud log, never a silent substitution.
+    """
+    if parent_run_id is not None:
+        parent_row = (await session.execute(select(Run.id, Run.queue_priority).where(Run.id == parent_run_id, Run.organisation_id == org_id))).one_or_none()
+        if parent_row is None:
+            raise QueuePriorityError(f"queue_priority for run {run_id} could not inherit: parent run {parent_run_id} was not found in organisation {org_id}")
+        return validate_queue_priority(parent_row.queue_priority, field="queue_priority", run_id=parent_row.id)
+    pipeline_row = (await session.execute(select(Pipeline.id, Pipeline.queue_priority).where(Pipeline.id == pipeline_id, Pipeline.organisation_id == org_id))).one_or_none()
+    if pipeline_row is None:
+        # ``create_run`` already tolerates an absent pipeline row (the state
+        # gate logs ``create_run.pipeline_row_absent`` and leaves existence to
+        # the FK); preserve that contract with the documented default and a
+        # loud log, never a silent substitute.
+        _log.warning(
+            "create_run.queue_priority_pipeline_absent pipeline=%s run=%s",
+            pipeline_id,
+            run_id,
+        )
+        return QUEUE_PRIORITY_DEFAULT
+    return validate_queue_priority(pipeline_row.queue_priority, field="queue_priority", pipeline_id=pipeline_row.id)
+
+
 def _build_created_run(
     *,
     run_id: uuid.UUID,
@@ -3013,6 +3062,7 @@ def _build_created_run(
     snapshot_id: uuid.UUID,
     trigger_type: str,
     execution_origin: str | None,
+    queue_priority: int,
     stored_payload: dict[str, Any],
     identity: _CreateRunIdentity,
     options: _CreateRunOptionsView,
@@ -3036,6 +3086,7 @@ def _build_created_run(
         stored_trigger_type=stored_trigger_type,
         alert_provider=options.alert_provider,
         execution_origin=execution_origin,
+        queue_priority=validate_queue_priority(queue_priority, field="queue_priority", run_id=run_id),
         input_hash=_input_hash(stored_payload),
         input_payload=stored_payload,
         account_id=options.account_id,

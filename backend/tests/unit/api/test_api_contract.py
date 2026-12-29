@@ -85,6 +85,7 @@ def _make_mock_pipeline(**kwargs: Any) -> MagicMock:
     p.owner_team_id = kwargs.get("owner_team_id")
     p.folder_id = kwargs.get("folder_id")
     p.max_concurrent_runs = kwargs.get("max_concurrent_runs", 5)
+    p.queue_priority = kwargs.get("queue_priority", 5)
     p.lock_wait_timeout_seconds = kwargs.get("lock_wait_timeout_seconds", 300)
     p.node_timeout_seconds = kwargs.get("node_timeout_seconds", 300)
     p.run_context_defaults = kwargs.get("run_context_defaults", {})

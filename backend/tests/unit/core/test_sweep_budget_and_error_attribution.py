@@ -67,6 +67,7 @@ from tests.unit.api.mock_session import make_session_factory
 def _budget_row() -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         reconcile_admitted=True,
     )
@@ -742,6 +743,13 @@ class _BudgetSession:
         rendered = str(stmt)
         if "lock_timeout" in rendered or "statement_timeout" in rendered:
             return MagicMock()
+        if "queue.expired" in rendered:
+            # The per-org queue-expiry UPDATE (FAR-3739) returns no expired
+            # rows in these budget tests; it is plumbing, not the row select.
+            expired = MagicMock()
+            expired.all.return_value = []
+            expired.rowcount = 0
+            return expired
         self.statements.append(stmt)
         result = MagicMock()
         result.all.return_value = list(self.rows)

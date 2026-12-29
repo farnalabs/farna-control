@@ -152,6 +152,7 @@ from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
 from farna.otel_bridge import trace_id_for_thread
+from farna.queue_priority import read_run_queue_priority
 from farna.settings import Settings, get_settings
 
 _CODE_ROUTE_DB_ERROR = "route.db_error"
@@ -1031,6 +1032,8 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         # serializer (FAR-1565) so this surface can never hand-roll its own copy.
         **run_provenance_fields(run),
         "run_number": run.run_number,
+        # FAR-3739: the priority snapshot resolved at run creation.
+        "queue_priority": read_run_queue_priority(run),
         # FAR-490: snapshot the run executes (None only for legacy/pre-FK rows)
         # so run→snapshot verification is one GET, not pagination archaeology.
         "snapshot_id": _list_snapshot_id,
@@ -1362,6 +1365,9 @@ class RunResponse(BaseModel):
     status: str
     pipeline_id: uuid.UUID
     run_number: int | None = None
+    # FAR-3739: the run's queue_priority snapshot resolved at creation (0..9,
+    # lower runs sooner). Read from the run row, never the live pipeline.
+    queue_priority: int
     pipeline_name: str | None = None
     langgraph_thread_id: str
     # FAR-490: the immutable snapshot this run executes. Every run-start path
@@ -1789,6 +1795,7 @@ def _build_run_response(
         status=run.status,
         pipeline_id=run.pipeline_id,
         run_number=run.run_number,
+        queue_priority=read_run_queue_priority(run),
         pipeline_name=pipeline_name,
         langgraph_thread_id=run.langgraph_thread_id,
         snapshot_id=snapshot_id,

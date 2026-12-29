@@ -139,6 +139,17 @@ def test_add_column_nullable_without_default_is_additive() -> None:
     assert not gate.classify_ops([_op("add_column", "t", column)], "r")
 
 
+def test_add_column_not_null_with_constant_server_default_is_additive() -> None:
+    column = SimpleNamespace(nullable=False, server_default=sa.text("5"))
+    assert not gate.classify_ops([_op("add_column", "t", column)], "r")
+
+
+def test_add_column_not_null_with_volatile_default_is_rejected() -> None:
+    column = SimpleNamespace(nullable=False, server_default=sa.text("gen_random_uuid()"))
+    violations = gate.classify_ops([_op("add_column", "t", column)], "r")
+    assert "volatile" in violations[0].detail
+
+
 def test_add_column_volatile_default_is_rejected() -> None:
     column = SimpleNamespace(nullable=True, server_default=sa.text("gen_random_uuid()"))
     violations = gate.classify_ops([_op("add_column", "t", column)], "r")
@@ -165,6 +176,49 @@ def test_add_column_non_stringable_default_falls_back_to_str() -> None:
 def test_non_concurrent_index_on_existing_table_is_rejected() -> None:
     violations = gate.classify_ops([_op("create_index", "ix", "t", ["c"])], "r")
     assert violations[0].operation == "create_index"
+
+
+def test_same_name_index_replacement_is_additive(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "replace_index.py",
+        "from alembic import op\n\ndef upgrade():\n    op.drop_index('ix_runs_candidate', table_name='runs')\n    op.execute('CREATE INDEX IF NOT EXISTS ix_runs_candidate ON public.runs (a, b)')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_drop_index_without_same_name_recreation_is_rejected() -> None:
+    ops = [_op("drop_index", "ix_runs_candidate", table_name="runs")]
+    violations = gate.classify_ops(ops, "r")
+    assert violations[0].operation == "drop_index"
+
+
+def test_drop_index_recreated_under_different_name_is_rejected() -> None:
+    ops = [
+        _op("drop_index", "ix_runs_candidate", table_name="runs"),
+        _op("execute", "CREATE INDEX IF NOT EXISTS ix_runs_candidate_v2 ON public.runs (a, b)"),
+    ]
+    violations = gate.classify_ops(ops, "r")
+    assert violations[0].operation == "drop_index"
+
+
+def test_raw_sql_drop_index_recreated_same_name_is_allowed_only_in_replacement(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_replace.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('DROP INDEX ix_runs_candidate; CREATE INDEX ix_runs_candidate ON public.runs (a, b)')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_raw_sql_drop_index_without_recreation_is_still_a_contraction(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_drop.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('DROP INDEX ix_runs_candidate')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert "execute" in violations[0].operation
 
 
 def test_immediately_valid_constraint_is_rejected() -> None:

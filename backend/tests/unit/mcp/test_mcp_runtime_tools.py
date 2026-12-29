@@ -261,6 +261,7 @@ class TestListPipelines(_AuthContext):
         pipeline.id = uuid.uuid4()
         pipeline.name = "my-pipeline"
         pipeline.visibility = "org"
+        pipeline.queue_priority = 5
         page = _make_page_result([pipeline], total=1, has_more=False)
 
         mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
@@ -345,6 +346,7 @@ class TestCreatePipeline(_AuthContext):
         pipeline.description = "desc"
         pipeline.visibility = "org"
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.default_autonomy_level = "manual_approval"
         pipeline.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
 

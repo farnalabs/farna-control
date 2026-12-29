@@ -85,6 +85,7 @@ def _make_pipeline(**overrides: object) -> MagicMock:
     p.owner_team_id = overrides.get("owner_team_id")
     p.folder_id = overrides.get("folder_id")
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
