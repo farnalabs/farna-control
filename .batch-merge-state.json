@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "ce41438ee9eaf1efd848036e763ee5a979ad5080",
+  "batch_head_sha": "f750c40b77bf621b43e81836ef9a17ea543d1f79",
   "batch_id": "1798574008-26b50bbe",
   "branch": "batch/1798574008-26b50bbe",
   "checkpointed_at": "2026-12-29T19:53:42Z",
@@ -146,13 +146,7 @@
       ],
       "number": 4915,
       "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
-    }
-  ],
-  "options": {
-    "batch_size": 25,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/FAR-3702-glued-label-spacing-sweep",
       "head_sha": "9be56e9261a38c2ffc38730c6b2fbce88f7d1550",
@@ -175,7 +169,13 @@
       ],
       "number": 4923,
       "title": "fix(FAR-3707): check MCP details against the version digest"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 25,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1160-agent-nhi",
       "head_sha": "ac9c982598655062b5d642b5d08ab72be5eb92f3",
@@ -406,6 +406,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T20:10:59Z",
+  "updated_at": "2026-12-29T20:11:25Z",
   "version": 1
 }
