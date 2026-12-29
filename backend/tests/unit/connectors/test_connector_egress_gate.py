@@ -42,6 +42,7 @@ from farna.connectors.base import ConnectorPayload, ConnectorQuery
 from farna.connectors.ci_runner.gitlab_ci import GitLabCIRunner
 from farna.connectors.ci_runner.woodpecker import WoodpeckerCIRunner
 from farna.connectors.confluence import ConfluenceConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.grafana import GrafanaConnector
@@ -70,6 +71,7 @@ METADATA = "http://169.254.169.254"
 def _build(name: str, base_url: str) -> Any:
     """Construct the named connector pointed at ``base_url``."""
     builders = {
+        "forgejo": lambda: ForgejoConnector(token=TOKEN, base_url=base_url),
         "gitea": lambda: GiteaConnector(token=TOKEN, base_url=base_url),
         "gitlab": lambda: GitLabConnector(token=TOKEN, base_url=base_url),
         "jira": lambda: JiraConnector(base_url=base_url, creds={"token": TOKEN}),
@@ -101,6 +103,7 @@ def _build(name: str, base_url: str) -> Any:
 
 
 CONNECTOR_NAMES = [
+    "forgejo",
     "gitea",
     "gitlab",
     "jira",

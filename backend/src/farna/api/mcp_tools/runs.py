@@ -98,7 +98,7 @@ from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_r
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
-from farna.db.crud.run import WorkItemRefsRequiredError
+from farna.db.crud.run import WorkItemRefsCapExceededError, WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
@@ -308,8 +308,17 @@ async def _trigger_pipeline_impl(
         raise RuntimeError("_trigger_pipeline_impl: validate returned no error and no pipeline id")
     payload = input_payload or {}
 
-    async with _session(org_id) as s:
-        run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    try:
+        async with _session(org_id) as s:
+            run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    except WorkItemRefsCapExceededError as exc:
+        _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
+        return {
+            "error": "work_item_refs_cap_exceeded",
+            "detail": exc.detail,
+            "limit": exc.limit,
+            "submitted": exc.submitted,
+        }
     if run_err:
         return run_err
     if run_id is None:
@@ -344,7 +353,8 @@ def _org_deleted_or_budget_error_response(exc: OrgDeletedError | BudgetReservati
         "Optional work_item_refs: a list of {kind, ref} entries recording the work items this run serves "
         '(e.g. [{"kind": "linear", "ref": "FAR-123"}]); provenance is engine-assigned (caller) and any '
         "wire source value is ignored. A pipeline that requires work-item refs returns the "
-        "work_item_refs_required error when none are supplied."
+        "work_item_refs_required error when none are supplied. Supplying more than the configured "
+        "work_item_refs cap returns the work_item_refs_cap_exceeded error."
     )
 )
 @mcp_audited("run_triggered", "run", fail_closed=False)

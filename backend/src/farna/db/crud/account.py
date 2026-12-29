@@ -17,10 +17,11 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select, update
+from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.account import KIND_SERVICE, Account
+from farna.db.models.sso_provider import REVOKED_PROVIDER_KEY, db_provider_key
 
 _CODE_ACCOUNT_PREFERENCES = "db.crud.account.preferences"
 
@@ -313,3 +314,23 @@ async def set_feature_visibility_preference(
     account.preferences = merged
     await session.flush()
     return merged
+
+
+async def revoke_privileged_sso_links(session: AsyncSession, *, provider_type: str, provider_row_id: uuid.UUID) -> list[uuid.UUID]:
+    """Withdraw the SSO links of system-admin and break-glass accounts from a changed provider.
+
+    Covers links recorded against the provider row, and links of the same
+    protocol with no recorded provider (they could otherwise be adopted by the
+    new configuration). Returns the affected account ids.
+    """
+    unrecorded = and_(Account.sso_provider_key.is_(None), Account.sso_subject.is_not(None), Account.auth_provider == provider_type)
+    result = await session.execute(
+        update(Account)
+        .where(
+            or_(Account.is_system_admin, Account.is_break_glass),
+            or_(Account.sso_provider_key == db_provider_key(provider_row_id), unrecorded),
+        )
+        .values(sso_provider_key=REVOKED_PROVIDER_KEY)
+        .returning(Account.id)
+    )
+    return list(result.scalars().all())

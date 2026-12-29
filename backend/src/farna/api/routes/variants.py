@@ -16,7 +16,13 @@ from farna.api.constants import (
     MSG_RESOURCE_ALREADY_EXISTS,
     MSG_UNEXPECTED_ERROR,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
+from farna.api.db_error_handling import (
+    handle_db_errors,
+    mint_refusal_http,
+    raise_session_contract_error,
+    snapshot_mismatch_http,
+    work_item_refs_cap_http,
+)
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, budget_reservation_http, pipeline_not_runnable_http
@@ -26,7 +32,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
-from farna.db.crud.run import get_run
+from farna.db.crud.run import WorkItemRefsCapExceededError, get_run
 from farna.db.crud.variant_group import (
     check_pipeline_run_quota,
     create_variant_group,
@@ -688,6 +694,8 @@ async def run_variant(
         raise budget_reservation_http(exc) from None
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from None
     except HTTPException:
         raise
     except Exception:
@@ -716,6 +724,26 @@ def _snapshot_mismatch_or_budget_http(
     if isinstance(exc, BudgetReservationExceededError):
         return budget_reservation_http(exc)
     return snapshot_mismatch_http(exc)
+
+
+async def _run_variant_batch_capped(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    group: Any,
+    input_payload: dict[str, Any],
+    account_id: uuid.UUID,
+) -> list[dict[str, Any]] | None:
+    try:
+        return await run_variant_batch(
+            session,
+            org_id=org_id,
+            group=group,
+            input_payload=input_payload,
+            account_id=account_id,
+        )
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from exc
 
 
 @router.post(
@@ -759,7 +787,7 @@ async def run_batch(
             )
             await enforce_run_start_team_gate(session, principal, group.pipeline_id)
 
-            results = await run_variant_batch(
+            results = await _run_variant_batch_capped(
                 session,
                 org_id=principal.organisation_id,
                 group=group,
