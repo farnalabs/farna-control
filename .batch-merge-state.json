@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "5fcc3298af748afb4327c0ad619848e66e7a749a",
+  "batch_head_sha": "dd99998a31d5984ad5b3186d2e9c73f46cb96991",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -211,13 +211,7 @@
       ],
       "number": 4943,
       "title": "feat(FAR-2085): canonical action descriptor and runtime-adapter table for loop guardrails"
-    }
-  ],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-hitl-review-card-spec",
       "head_sha": "03d0a00a4ebfde62d49164b0974743e7cde3ee86",
@@ -250,7 +244,13 @@
       ],
       "number": 4946,
       "title": "docs(FAR-3720): correct trigger release-channel wording"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "feat/far-3657-scim-client-credentials",
       "head_sha": "c3c1cda72b1eccac8144532a0333bbf979c7dff7",
@@ -355,6 +355,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T17:11:28Z",
+  "updated_at": "2026-12-29T17:12:24Z",
   "version": 1
 }
