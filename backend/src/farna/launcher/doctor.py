@@ -1096,7 +1096,13 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
         if label == "mediated":
             mediated_report = report
         results.append((label, _runner_network_result(report)))
-    if mediated_report is not None and mediated_report.state in ("present", "created") and probes.launcher_running():
+    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
+
+    try:
+        mediation_required = egress_mediation_mode() is EgressMediationMode.REQUIRED
+    except Exception:
+        mediation_required = True
+    if mediated_report is not None and mediated_report.state in ("present", "created") and probes.launcher_running() and mediation_required:
         gateway = mediated_report.gateway
         if not gateway:
             results.append(

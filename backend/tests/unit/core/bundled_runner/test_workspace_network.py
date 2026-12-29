@@ -502,15 +502,24 @@ def _reporting(state: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
+class _FakeNetwork:
+    def __init__(self, payload: dict[str, Any] | None = None) -> None:
+        self._payload = payload or {}
+
+    async def show(self) -> dict[str, Any]:
+        return self._payload
+
+
 class _FakeNetworks:
-    def __init__(self, *, get_error: BaseException | None = None) -> None:
+    def __init__(self, *, get_error: BaseException | None = None, inspect_payload: dict[str, Any] | None = None) -> None:
         self._get_error = get_error
+        self._inspect_payload = inspect_payload if inspect_payload is not None else {"Name": _NETWORK, "Internal": True}
         self.created: list[dict[str, Any]] = []
 
-    async def get(self, name: str) -> Any:
+    async def get(self, _name: str) -> Any:
         if self._get_error is not None:
             raise self._get_error
-        return object()
+        return _FakeNetwork(self._inspect_payload)
 
     async def create(self, config: dict[str, Any]) -> Any:
         self.created.append(config)
@@ -576,8 +585,21 @@ async def test_real_boundary_network_inspect_returns_none_on_404_and_mapping_on_
 
     assert await missing.network_inspect(_NETWORK) is None
     inspected = await present.network_inspect(_NETWORK)
-    assert inspected is not None
-    assert not inspected
+    assert inspected == {"Name": _NETWORK, "Internal": True}
+
+
+async def test_real_boundary_tolerates_an_inspect_object_without_show() -> None:
+    class _NetworksWithoutShow:
+        async def get(self, _name: str) -> Any:
+            return object()
+
+    class _Client:
+        networks = _NetworksWithoutShow()
+
+    boundary = _EngineNetworkBoundary(None)
+    boundary._client = _Client()
+
+    assert await boundary.network_inspect(_NETWORK) == {}
 
 
 async def test_real_boundary_close_releases_the_client() -> None:

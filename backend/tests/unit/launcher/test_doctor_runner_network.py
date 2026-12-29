@@ -215,6 +215,21 @@ def test_native_running_mediator_without_gateway_fails_the_runner_network_check(
     assert "no bridge gateway" in result.detail
 
 
+def test_unmediated_mode_does_not_require_a_gateway_or_mediator_health(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is True
+    assert "mediator" not in result.detail
+
+
 def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),

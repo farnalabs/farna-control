@@ -147,7 +147,15 @@ class _EngineNetworkBoundary(DockerEngineBoundary):
             if _docker_error_status(exc) == _HTTP_NOT_FOUND:
                 return None
             raise
-        return dict(info) if isinstance(info, Mapping) else {}
+        if isinstance(info, Mapping):
+            return dict(info)
+        show = getattr(info, "show", None)
+        if callable(show):
+            payload = await show()
+            if isinstance(payload, Mapping):
+                return dict(payload)
+            return {}
+        return {}
 
     async def network_exists(self, name: str) -> bool:
         """True when *name* exists; False when the engine answered 404."""
