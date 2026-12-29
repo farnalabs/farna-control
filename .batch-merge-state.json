@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "f59fa8f54f13c628a6e87cf78754487d8bd448e3",
   "batch_head_sha": "2f7dfc7035856abb66372382c2327909247750d5",
   "batch_id": "1798509633-289f32d1",
@@ -35,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-29T02:01:11Z",
+  "dispatched_at": "2026-12-29T02:39:19Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -146,47 +146,6 @@
       "title": "fix(deps): update fontsource monorepo to v6"
     }
   ],
-  "failed_at": "2026-12-29T02:32:44Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 162186973872,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162199477453,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162199631603,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 162186973872,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162199477453,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162199631603,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52429722488
-  },
   "included": [
     {
       "head_ref": "deliver/far-1355-queue-policy-p0",
@@ -216,8 +175,10 @@
     "batch_size": 2,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52429722488
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -240,34 +201,8 @@
     }
   ],
   "repair_commit": "2f7dfc7035856abb66372382c2327909247750d5",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: integration shard 1/4",
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 52429722488
-  },
-  "run_id": 52429722488,
-  "updated_at": "2026-12-29T02:39:16Z",
-  "validation_conclusion": "failure",
+  "run_id": 52434739362,
+  "updated_at": "2026-12-29T02:39:50Z",
   "validation_pr_number": 4930,
   "version": 1
 }
