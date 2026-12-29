@@ -577,6 +577,7 @@ class TestConstants:
             "get_hitl_review",
             "get_pipeline_reviews",
             "get_run_output",
+            "get_run_authored_values",
             "create_pipeline",
             "update_pipeline_graph",
             "create_model_backend",
