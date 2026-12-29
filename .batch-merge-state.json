@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "170e64e5da9f054ae39818bd68be119af016188f",
+  "batch_head_sha": "35f547312692380b0dcf9c4feb49793ac5964e4c",
   "batch_id": "1798542035-4ac3b843",
   "branch": "batch/1798542035-4ac3b843",
   "checkpointed_at": "2026-12-29T11:00:48Z",
@@ -65,12 +65,7 @@
       "title": "feat(FAR-3657): OAuth 2.0 client credentials for SCIM"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
       "head_sha": "bce4d009b6ebb1e45e6a22fd3df096e39e191f7e",
@@ -85,7 +80,13 @@
       ],
       "number": 4939,
       "title": "feat(FAR-3564): deliver a ticket starter workflow"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "far-2922-release-evidence-pack",
       "head_sha": "04cb30c361f12b20a1e6f3f92bf5f5c845fe22b3",
@@ -252,6 +253,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T11:00:52Z",
+  "updated_at": "2026-12-29T11:06:21Z",
   "version": 1
 }
