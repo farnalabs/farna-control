@@ -1,4 +1,5 @@
 import { api } from './client'
+import { resolveDefaultWorkspaceId } from './workspaces'
 
 /**
  * Options for creating a blank pipeline.
@@ -33,15 +34,22 @@ export interface CreateBlankPipelineOptions {
  * Returns the full openapi-fetch result (`data`, `error`, `response`) rather
  * than unwrapping it, so callers can branch on the parsed problem's `error.code`
  * (e.g. `pipeline_name_conflict` for a 409 name collision).
+ *
+ * `workspace_id` is required by POST /api/v1/pipelines (ADR 077):
+ * the web UI files new pipelines into the organisation's Default workspace
+ * resolved through GET /api/v1/workspaces. The lookup failure rejects before
+ * any create request is sent.
  */
-export function createBlankPipeline(
+export async function createBlankPipeline(
   name: string,
   options: CreateBlankPipelineOptions = {},
 ) {
+  const workspaceId = await resolveDefaultWorkspaceId()
   return api.POST('/api/v1/pipelines', {
     body: {
       name,
       description: options.description ?? null,
+      workspace_id: workspaceId,
       visibility: 'org',
       ...(options.folderId !== undefined ? { folder_id: options.folderId } : {}),
       max_concurrent_runs: 10,

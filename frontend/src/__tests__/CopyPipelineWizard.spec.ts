@@ -10,9 +10,9 @@ async function nextTick() {
 
 const mockGet = vi.fn().mockResolvedValue({
   items: [
-    { id: 'p1', name: 'Prod Pipeline', description: 'Main production pipeline', visibility: 'org', created_at: '2025-01-15T00:00:00Z' },
-    { id: 'p2', name: 'Dev Pipeline', description: 'Development pipeline', visibility: 'team', created_at: '2025-03-10T00:00:00Z' },
-    { id: 'p3', name: 'Staging', description: null, visibility: 'org', created_at: '2025-02-20T00:00:00Z' },
+    { id: 'p1', name: 'Prod Pipeline', description: 'Main production pipeline', visibility: 'org', created_at: '2025-01-15T00:00:00Z', workspace_id: 'ws-prod' },
+    { id: 'p2', name: 'Dev Pipeline', description: 'Development pipeline', visibility: 'team', created_at: '2025-03-10T00:00:00Z', workspace_id: 'ws-dev' },
+    { id: 'p3', name: 'Staging', description: null, visibility: 'org', created_at: '2025-02-20T00:00:00Z', workspace_id: 'ws-staging' },
   ],
   total: 3,
   page: 1,
@@ -200,6 +200,43 @@ describe('CopyPipelineWizard', () => {
     expect(mockPost).toHaveBeenCalled()
     expect(mockPost.mock.calls[0][0]).toContain('/clone')
     expect(mockPost.mock.calls[0][1]).toHaveProperty('body.name')
+    expect(mockPost.mock.calls[0][1]).toHaveProperty('body.workspace_id', 'ws-prod')
+    vi.useRealTimers()
+  })
+
+  it('shows Copy Failed without cloning when the source pipeline has no workspace', async () => {
+    vi.useFakeTimers()
+    mockGet.mockResolvedValueOnce({
+      items: [
+        { id: 'p0', name: 'Legacy Pipeline', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', workspace_id: null },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    })
+
+    router.push('/pipelines/copy')
+    await router.isReady()
+    const wrapper = mount(CopyPipelineWizard, {
+      global: {
+        plugins: [router],
+        stubs: { OwnershipPicker: true },
+      },
+    })
+    await nextTick()
+    await nextTick()
+
+    const options = wrapper.findAll('[data-testid="copy-wizard-pipeline-option"]')
+    await options[0].trigger('click')
+    await wrapper.find('[data-testid="copy-wizard-next-step1"]').trigger('click')
+    await wrapper.find('[data-testid="copy-wizard-next-step2"]').trigger('click')
+    await wrapper.find('[data-testid="copy-wizard-execute"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(1000)
+    await nextTick()
+    await nextTick()
+
+    expect(mockPost).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('Copy Failed')
     vi.useRealTimers()
   })
 
@@ -324,7 +361,7 @@ describe('CopyPipelineWizard', () => {
     vi.useFakeTimers()
     mockGet.mockResolvedValueOnce({
       items: [
-        { id: 'p0', name: '', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z' },
+        { id: 'p0', name: '', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', workspace_id: 'ws-default' },
       ],
       total: 1,
       page: 1,

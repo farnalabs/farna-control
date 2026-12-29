@@ -396,6 +396,7 @@ interface PipelineItem {
   description: string | null
   visibility: string
   created_at: string
+  workspace_id?: string | null
 }
 
 interface PipelineListResponse {
@@ -486,9 +487,11 @@ async function executeCopy() {
     await new Promise(r => setTimeout(r, 300))
     progressStep.value = 'cloning'
 
+    const workspaceId = selectedPipeline.value.workspace_id
+    if (!workspaceId) throw new Error(t('views.CopyPipelineWizard.failed_to_copy_pipeline'))
     const { data } = await api.POST('/api/v1/pipelines/{pipeline_id}/clone', {
       params: { path: { pipeline_id: selectedPipeline.value.id } },
-      body: { name: displayName.value || undefined },
+      body: { name: displayName.value, workspace_id: workspaceId },
     })
     if (!data) throw new Error(t('views.CopyPipelineWizard.failed_to_copy_pipeline'))
     result.value = data

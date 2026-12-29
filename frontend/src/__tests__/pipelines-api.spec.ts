@@ -1,14 +1,29 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const mockPost = vi.hoisted(() => vi.fn())
+const mockGet = vi.hoisted(() => vi.fn())
 
 vi.mock('../lib/api/client', () => ({
-  api: { POST: mockPost },
+  api: { POST: mockPost, GET: mockGet },
 }))
 
 import { createBlankPipeline } from '../lib/api/pipelines'
 
+const defaultWorkspaces = {
+  data: {
+    items: [
+      { id: 'ws-other', name: 'Alpha', visibility: 'org' },
+      { id: 'ws-default', name: 'Default', visibility: 'org' },
+    ],
+    total: 2,
+    page: 1,
+    page_size: 100,
+  },
+  error: undefined,
+}
+
 const blankDefaults = {
+  workspace_id: 'ws-default',
   visibility: 'org',
   max_concurrent_runs: 10,
   lock_wait_timeout_seconds: 30,
@@ -21,12 +36,17 @@ const blankDefaults = {
 describe('createBlankPipeline', () => {
   beforeEach(() => {
     mockPost.mockReset()
+    mockGet.mockReset()
+    mockGet.mockResolvedValue(defaultWorkspaces)
     mockPost.mockResolvedValue({ data: { id: 'p1' }, error: undefined, response: new Response(null, { status: 201 }) })
   })
 
   it('sends the exact blank-pipeline body with the list view folder', async () => {
     await createBlankPipeline('Untitled pipeline', { folderId: 'f1' })
 
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/workspaces', {
+      params: { query: { page_size: 100 } },
+    })
     expect(mockPost).toHaveBeenCalledTimes(1)
     expect(mockPost).toHaveBeenCalledWith('/api/v1/pipelines', {
       body: {
@@ -119,5 +139,25 @@ describe('createBlankPipeline', () => {
     const returned = await createBlankPipeline('Returned pipeline')
 
     expect(returned).toBe(result)
+  })
+
+  it('rejects without creating when the organisation has no Default workspace', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: { items: [{ id: 'ws-alpha', name: 'Alpha', visibility: 'org' }], total: 1, page: 1, page_size: 100 },
+      error: undefined,
+    })
+
+    await expect(createBlankPipeline('Untitled pipeline')).rejects.toThrow('Default workspace was not found')
+    expect(mockPost).not.toHaveBeenCalled()
+  })
+
+  it('rejects without creating when the workspace lookup fails', async () => {
+    mockGet.mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'urn:problem:modulo:internal_error', title: 'Internal Error', status: 500, detail: 'workspaces unavailable' },
+    })
+
+    await expect(createBlankPipeline('Untitled pipeline')).rejects.toThrow('workspaces unavailable')
+    expect(mockPost).not.toHaveBeenCalled()
   })
 })

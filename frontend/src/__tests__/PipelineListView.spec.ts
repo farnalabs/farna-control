@@ -15,6 +15,12 @@ vi.mock('../composables/useCurrentUser', () => ({
 
 const mockResponses: Record<string, unknown> = {
   default: { items: [], total: 0, page: 1, page_size: 100 },
+  '/api/v1/workspaces': {
+    items: [{ id: 'ws-default', name: 'Default', visibility: 'org' }],
+    total: 1,
+    page: 1,
+    page_size: 100,
+  },
 }
 
 const { patchMock, useApiGetMock } = vi.hoisted(() => ({
@@ -389,7 +395,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
     await nextTick()
 
     expect(postMock).toHaveBeenCalledWith('/api/v1/pipelines', expect.objectContaining({
-      body: expect.objectContaining({ name: 'Untitled pipeline' }),
+      body: expect.objectContaining({ name: 'Untitled pipeline', workspace_id: 'ws-default' }),
     }))
     expect(editorNavigations()).toHaveLength(1)
     expect(pushMock).toHaveBeenCalledWith('/pipelines/created-1/editor')
