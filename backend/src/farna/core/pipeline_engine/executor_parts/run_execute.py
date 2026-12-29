@@ -37,7 +37,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from inspect import isawaitable
@@ -1240,21 +1240,6 @@ class RunExecuteMixin(_ExecutorHost):
             graph_json=graph_json,
             pipeline_name=pipeline.name,
         )
-        onboarding_run = await self._execute_onboarding_job_run(
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            graph_json=graph_json,
-            snapshot=snapshot,
-            input_payload=input_payload,
-            node_type_map=node_type_map,
-            model_backend_hub=model_backend_hub,
-            connector_hub=connector_hub,
-            pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
-        )
-        if onboarding_run is not None:
-            clear_run_binding_snapshot()
-            return onboarding_run
         graph_idempotent = _ref("_graph_is_idempotent")(graph_json)
 
         # Phase 6: Prepare stream config
@@ -1278,6 +1263,25 @@ class RunExecuteMixin(_ExecutorHost):
                 run_number=run_number,
             )
         )
+        onboarding_run = await self._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json=graph_json,
+            snapshot=snapshot,
+            input_payload=input_payload,
+            node_type_map=node_type_map,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+            pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
+            scope=scope,
+            stream_config=stream_config,
+            is_correction_run=is_correction_run,
+            graph_idempotent=graph_idempotent,
+        )
+        if onboarding_run is not None:
+            clear_run_binding_snapshot()
+            return onboarding_run
 
         # Phase 7: Stream and handle exceptions
         (
@@ -1327,6 +1331,10 @@ class RunExecuteMixin(_ExecutorHost):
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
         pipeline_owner_team_id: uuid.UUID | None = None,
+        scope: _RunScope | None = None,
+        stream_config: _StreamConfig | None = None,
+        is_correction_run: bool = False,
+        graph_idempotent: bool = False,
     ) -> Run | None:
         from farna.core.onboarding_jobs.contracts import JobKind
         from farna.core.onboarding_jobs.deliver_ticket import (
@@ -1355,7 +1363,7 @@ class RunExecuteMixin(_ExecutorHost):
         if policy is not None and policy.job is not JobKind.DELIVER_A_TICKET:
             return None
         node_ids = {str(node.get("id")) for node in graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
-        completed_node_outputs: dict[str, Any] = {}
+        completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
         node_token_usage: dict[str, Any] | None = None
         final_status = "complete"
         error_code: str | None = None
@@ -1366,6 +1374,7 @@ class RunExecuteMixin(_ExecutorHost):
         try:
             if policy_error is not None:
                 raise policy_error
+            records = (await self._load_onboarding_operation_records(run_id=run_id, org_id=org_id)) if scope is not None else ()
             outcome = await run_deliver_ticket_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1376,11 +1385,14 @@ class RunExecuteMixin(_ExecutorHost):
                 model_backend_hub=model_backend_hub,
                 graph_json=graph_json,
                 pipeline_owner_team_id=pipeline_owner_team_id,
+                records=records,
             )
             node_id = next(iter(sorted(node_ids)), None)
             if node_id is not None:
                 output = outcome.to_dict()
                 output["model_cost_usd"] = outcome.model_cost_usd
+                if outcome.operation_records:
+                    output["operation_records"] = [{"key": record.key, "operation": record.operation, "identifier": record.identifier} for record in outcome.operation_records]
                 if outcome.model_usage:
                     usage = outcome.model_usage
                     output["model_tokens_input"] = usage.get("input_tokens", 0)
@@ -1412,8 +1424,27 @@ class RunExecuteMixin(_ExecutorHost):
             _log.exception("onboarding_job.failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
             final_status = "failed"
             error_code = str(getattr(exc, "error_code", "") or (ONBOARDING_JOB_POLICY_ERROR_CODE if isinstance(exc, OnboardingJobPolicyError) else "") or getattr(exc, "reason", "") or type(exc).__name__)
-            error_detail = str(exc)
+            error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
         error_code = canonicalize_onboarding_error_code(error_code)
+        retry_decision = "none"
+        if scope is not None and stream_config is not None:
+            retry_decision, final_status, error_code, error_detail = await self._execute_retry_policy(
+                scope=scope,
+                stream_config=stream_config,
+                final_status=final_status,
+                error_code=error_code,
+                error_detail=error_detail,
+                is_correction_run=is_correction_run,
+                graph_idempotent=graph_idempotent,
+                model_backend_hub=model_backend_hub,
+                connector_hub=connector_hub,
+                retry_policy_eligible=True,
+            )
+        if final_status == "failed" and retry_decision == "none" and stream_config is not None:
+            try:
+                stream_config.broker.publish("run_failed", {"error": error_code, "detail": error_detail})
+            except Exception:
+                _log.exception("pipeline.run_failed_publish_failed", extra={"run_id": str(run_id)})
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,
@@ -1440,6 +1471,33 @@ class RunExecuteMixin(_ExecutorHost):
             completed_node_outputs=completed_node_outputs,
             node_ids=node_ids,
         )
+
+    async def _load_onboarding_operation_records(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[Any, ...]:
+        """Load idempotency records persisted by a previous attempt of this run."""
+        from farna.core.onboarding_jobs.idempotency import OperationRecord
+
+        async with self._session_factory() as session, session.begin():
+            await _ref("set_rls_org")(session, org_id)
+            await _ref("set_rls_execution_context")(session)
+            blobs = await _ref("read_run_blobs")(session, run_id=run_id, organisation_id=org_id)
+        outputs = getattr(blobs, "outputs", None)
+        records: list[Any] = []
+        if isinstance(outputs, Mapping):
+            for output in outputs.values():
+                if not isinstance(output, Mapping):
+                    continue
+                raw_records = output.get("operation_records")
+                if not isinstance(raw_records, list):
+                    continue
+                for item in raw_records:
+                    if not isinstance(item, Mapping):
+                        continue
+                    key = item.get("key")
+                    operation = item.get("operation")
+                    identifier = item.get("identifier")
+                    if isinstance(key, str) and key and isinstance(operation, str) and operation:
+                        records.append(OperationRecord(key=key, operation=operation, identifier=identifier if isinstance(identifier, str) else None))
+        return tuple(records)
 
     async def _execute_admit_pre_stream(
         self,

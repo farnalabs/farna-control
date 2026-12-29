@@ -18,6 +18,22 @@ _FORBIDDEN_CHANGED_PREFIXES: tuple[str, ...] = (
     ".woodpecker/",
     ".azure-pipelines/",
 )
+_SENSITIVE_FILES: frozenset[str] = frozenset(
+    {
+        ".env",
+        ".env.local",
+        ".npmrc",
+        ".pypirc",
+        ".netrc",
+        "id_rsa",
+        "id_ed25519",
+        "credentials",
+        "secrets.json",
+        "secrets.yaml",
+        "secrets.yml",
+    }
+)
+_SENSITIVE_SUFFIXES: tuple[str, ...] = (".pem", ".key", ".p12", ".pfx", ".secret")
 _FORBIDDEN_CHANGED_FILES: frozenset[str] = frozenset(
     {
         ".gitlab-ci.yml",
@@ -43,6 +59,12 @@ _FORBIDDEN_CHANGED_FILES: frozenset[str] = frozenset(
 
 def _normalised_changed_path(path: str) -> str:
     return posixpath.normpath(path.replace("\\", "/")).lower()
+
+
+def is_sensitive_changed_path(path: str) -> bool:
+    """True for secret-bearing files that onboarding jobs must never touch."""
+    name = path.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name in _SENSITIVE_FILES or name.startswith(".env.") or name.endswith(_SENSITIVE_SUFFIXES)
 
 
 class BranchSafetyError(ValueError):
@@ -106,6 +128,8 @@ def assert_changed_paths_not_forbidden(changed_paths: Iterable[str]) -> None:
         basename = parts[-1] if parts else ""
         if any(normalized.startswith(prefix) for prefix in _FORBIDDEN_CHANGED_PREFIXES) or basename in _FORBIDDEN_CHANGED_FILES or ".git" in parts:
             raise BranchSafetyError(f"changed path is a protected workflow, setting or git metadata path: {path!r}")
+        if is_sensitive_changed_path(path):
+            raise BranchSafetyError(f"changed path is a secret-bearing file and cannot be accessed: {path!r}")
 
 
 def assert_no_merge_capability(granted: Iterable[str]) -> None:

@@ -192,6 +192,19 @@ DELIVER_RESULT_SCHEMA: dict[str, Any] = {
                 "total": {"type": "integer"},
             },
         },
+        "operation_records": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["key", "operation", "identifier"],
+                "additionalProperties": False,
+                "properties": {
+                    "key": {"type": "string"},
+                    "operation": {"type": "string"},
+                    "identifier": {"type": ["string", "null"]},
+                },
+            },
+        },
         "observed": {
             "type": "object",
             "required": [

@@ -824,6 +824,8 @@ async def test_local_sandbox_prepare_and_commit_error_paths(tmp_path: Path, monk
     async def _git_fail_status(*args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
         del wait_seconds
         if args[0] == "rev-parse":
+            if "--show-toplevel" in args:
+                return 0, f"{root.resolve()}\n", ""
             return 0, "true\n", ""
         return 1, "", "failed"
 
@@ -835,6 +837,8 @@ async def test_local_sandbox_prepare_and_commit_error_paths(tmp_path: Path, monk
     async def _git_prepare_fail(*args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
         del wait_seconds
         if args[0] == "rev-parse":
+            if "--show-toplevel" in args:
+                return 0, f"{root.resolve()}\n", ""
             return 0, "true\n", ""
         if args[0] == "status":
             return 0, "", ""
@@ -1138,6 +1142,8 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
     executor._execute_admit_pre_stream = AsyncMock(return_value=({}, None))
     executor._execute_init_environment = AsyncMock(return_value=(MagicMock(), None, MagicMock()))
+    executor._load_onboarding_operation_records = AsyncMock(return_value=())
+    executor._node_timeouts = {}
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     finalized = SimpleNamespace(id=run_id, status="complete")
     executor._finalize_then_publish_completed = AsyncMock(return_value=finalized)
@@ -1263,7 +1269,7 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     kwargs = executor._finalize_then_publish_completed.await_args.kwargs
     assert kwargs["final_status"] == "failed"
     assert kwargs["error_code"] == "onboarding.workspace_not_git"
-    assert kwargs["error_detail"] == "workspace refused"
+    assert kwargs["error_detail"] == "DeliverJobError: workspace refused"
     assert not kwargs["completed_node_outputs"]
 
     with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", AsyncMock(return_value=_outcome(DELIVER_STATUS_LOCAL_BRANCH))):
@@ -1422,20 +1428,26 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
         return result
 
     factory.session.execute = _rows  # type: ignore[method-assign]
-    connector = SimpleNamespace(
-        resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}),
-        get_issue_body=AsyncMock(return_value="Ticket body details"),
-    )
+
+    async def _linear_query(query: Any) -> Any:
+        if query.resource == "issue":
+            return SimpleNamespace(records=[{"identifier": "FAR-1", "title": "Fix"}])
+        if query.resource == "issue_body":
+            return SimpleNamespace(records=[{"body": "Ticket body details"}])
+        raise AssertionError(f"unexpected resource: {query.resource}")
+
+    connector = SimpleNamespace(query=AsyncMock(side_effect=_linear_query))
     hub = SimpleNamespace(get=MagicMock(return_value=connector))
     with patch("farna.db.background.apply_background_grant", AsyncMock()):
         ticket = await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=hub)
     assert ticket is not None
     assert "FAR-1" in ticket
     assert "Ticket body details" in ticket
-    connector.resolve.assert_awaited_once_with("FAR-1")
-    connector.get_issue_body.assert_awaited_once_with("FAR-1")
+    assert [call.args[0].resource for call in connector.query.await_args_list] == ["issue", "issue_body"]
+    assert all(call.args[0].filters == {"issue_ref": "FAR-1"} for call in connector.query.await_args_list)
 
-    bodyless = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1", "title": "Fix"}))
+    bodyless_queries = AsyncMock(side_effect=[SimpleNamespace(records=[{"identifier": "FAR-1", "title": "Fix"}]), SimpleNamespace(records=[])])
+    bodyless = SimpleNamespace(query=bodyless_queries)
     bodyless_hub = SimpleNamespace(get=MagicMock(return_value=bodyless))
     with patch("farna.db.background.apply_background_grant", AsyncMock()):
         assert await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=bodyless_hub) is not None
@@ -1456,7 +1468,7 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
         await resolve_tracker_ticket(jira_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=empty_ticket_hub)
     assert empty_ticket.value.error_code == "deliver_tracker_read_failed"
 
-    failing_connector = SimpleNamespace(resolve=AsyncMock(side_effect=RuntimeError("boom ghp_abcdefghijklmnopqrstuvwxyz0123456789")))
+    failing_connector = SimpleNamespace(query=AsyncMock(side_effect=RuntimeError("boom ghp_abcdefghijklmnopqrstuvwxyz0123456789")))
     failing_hub = SimpleNamespace(get=MagicMock(return_value=failing_connector))
     with (
         patch("farna.db.background.apply_background_grant", AsyncMock()),
@@ -1466,7 +1478,7 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
     assert read_failed.value.error_code == "deliver_tracker_read_failed"
     assert "ghp_" not in str(read_failed.value)
 
-    non_mapping_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace(resolve=AsyncMock(return_value=["not", "mapping"]))))
+    non_mapping_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace(query=AsyncMock(return_value=SimpleNamespace(records=[["not", "mapping"]])))))
     with (
         patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as bad_ticket,
@@ -1474,7 +1486,7 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=non_mapping_hub)
     assert bad_ticket.value.error_code == "deliver_tracker_read_failed"
 
-    missing_resolver_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace()))
+    missing_resolver_hub = SimpleNamespace(get=MagicMock(return_value=SimpleNamespace(query=None)))
     with (
         patch("farna.db.background.apply_background_grant", AsyncMock()),
         pytest.raises(DeliverJobError) as missing_resolver,
@@ -1505,7 +1517,14 @@ async def test_resolve_tracker_ticket_and_audit_events(monkeypatch: pytest.Monke
         await resolve_tracker_ticket(deliver_input, org_id=VALID_ORG_ID, session_factory=factory, connector_hub=nonexistent_hub)
     assert missing_tracker.value.error_code == "deliver_tracker_unavailable"
 
-    non_text_body = SimpleNamespace(resolve=AsyncMock(return_value={"identifier": "FAR-1"}), get_issue_body=AsyncMock(return_value=None))
+    non_text_body = SimpleNamespace(
+        query=AsyncMock(
+            side_effect=[
+                SimpleNamespace(records=[{"identifier": "FAR-1"}]),
+                SimpleNamespace(records=[{"body": None}]),
+            ]
+        )
+    )
     with patch("farna.db.background.apply_background_grant", AsyncMock()):
         ticket = await resolve_tracker_ticket(
             deliver_input,
@@ -1589,3 +1608,194 @@ async def test_materialize_forge_workspace_fails_closed_on_read_error(tmp_path: 
             await _materialize_forge_workspace(cast("Any", adapter), "main", root)
         assert excinfo.value.error_code == expected
         assert not (root / "src" / "app.py").exists()
+
+
+def test_safe_target_rejects_sensitive_paths_and_intermediate_symlink_to_git(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    (root / ".git" / "hooks").mkdir(parents=True)
+    (root / ".github" / "workflows").mkdir(parents=True)
+    alias = root / "alias"
+    alias.symlink_to(root / ".git", target_is_directory=True)
+    workflow_alias = root / "workflows"
+    workflow_alias.symlink_to(root / ".github" / "workflows", target_is_directory=True)
+
+    for path in (".env", ".env.local", ".npmrc", ".netrc", "id_rsa", "id_ed25519", "secrets.json", "secrets.yaml", "secrets.yml", "keys/server.pem", "keys/server.key", "credentials"):
+        with pytest.raises(DeliverValidationError, match="secret-bearing"):
+            _safe_target(root, path)
+    for path in ("alias/config", "workflows/ci.yml"):
+        with pytest.raises(DeliverValidationError, match="symlink"):
+            _safe_target(root, path)
+
+
+def test_safe_target_rejects_symlink_resolving_into_git_or_workflows(tmp_path: Path) -> None:
+    root = tmp_path.resolve()
+    (root / ".git").mkdir()
+    (root / ".github" / "workflows").mkdir(parents=True)
+    (root / "real.yml").write_text("name: ci", encoding="utf-8")
+    link = root / "link.yml"
+    link.symlink_to(root / ".github" / "workflows" / "ci.yml")
+    with pytest.raises(DeliverValidationError, match="symlink"):
+        _safe_target(root, "link.yml")
+
+
+async def test_local_sandbox_rejects_subdirectory_of_enclosing_git_repository(tmp_path: Path) -> None:
+    repo = _init_repo(tmp_path / "outer")
+    subdir = repo / "subdir"
+    subdir.mkdir()
+    sandbox = _WorkspaceDeliverSandbox(subdir, local=True, invoke=AsyncMock())
+    with pytest.raises(DeliverJobError) as not_root:
+        await sandbox.prepare_workspace(_request(subdir))
+    assert not_root.value.error_code == "deliver_workspace_not_git"
+    assert "repository root" in str(not_root.value)
+
+
+async def test_executor_onboarding_loads_and_persists_operation_records_and_retry_policy() -> None:
+    from farna.core.onboarding_jobs.deliver_ticket import DELIVER_STATUS_PR_OPENED
+    from farna.core.onboarding_jobs.idempotency import OperationRecord
+
+    prior = OperationRecord(key="prior-key", operation="branch.push", identifier="prior-branch")
+    new = OperationRecord(key="new-key", operation="pr.create", identifier="42")
+    outcome = DeliverJobOutcome(
+        status=DELIVER_STATUS_PR_OPENED,
+        message="opened",
+        observed={"last_successful_step": "pull_request_opened"},
+        agent_claims={"summary": "done", "claimed_files": [], "claimed_checks": []},
+        operation_key="new-key",
+        branch="onboarding/deliver-a-ticket/abc",
+        pr_id="42",
+        pr_url="https://forge.test/pr/42",
+        worktree_path=None,
+        operation_records=(new,),
+        audit_events=(),
+    )
+    captured: dict[str, Any] = {}
+
+    async def _run_job(**kwargs: Any) -> DeliverJobOutcome:
+        captured.update(kwargs)
+        return outcome
+
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._load_onboarding_operation_records = AsyncMock(return_value=(prior,))
+    executor._execute_retry_policy = AsyncMock(return_value=("none", "failed", "onboarding.checks_failed", "retry checked"))
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
+    broker = MagicMock()
+    stream_config = SimpleNamespace(completed_node_outputs={}, broker=broker)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    scope = SimpleNamespace(run_id=run_id, org_id=org_id, pipeline_id=pipeline_id)
+    snapshot = SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG))
+    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", AsyncMock(side_effect=_run_job)):
+        await executor._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
+            snapshot=snapshot,
+            input_payload={},
+            node_type_map={"deliver-ticket": "manual"},
+            model_backend_hub=None,
+            connector_hub=None,
+            scope=scope,
+            stream_config=stream_config,
+            is_correction_run=False,
+            graph_idempotent=True,
+        )
+    assert captured["records"] == (prior,)
+    finalize_kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    output = finalize_kwargs["completed_node_outputs"]["deliver-ticket"]
+    assert output["operation_records"] == [{"key": "new-key", "operation": "pr.create", "identifier": "42"}]
+    executor._execute_retry_policy.assert_awaited_once()
+    assert executor._execute_retry_policy.await_args.kwargs["retry_policy_eligible"] is True
+
+
+async def test_executor_onboarding_publishes_run_failed_terminal_event() -> None:
+    from farna.core.onboarding_jobs.deliver_ticket import DELIVER_STATUS_CHECKS_FAILED
+
+    outcome = DeliverJobOutcome(
+        status=DELIVER_STATUS_CHECKS_FAILED,
+        message="checks failed",
+        observed={"error_code": "checks_failed"},
+        agent_claims={"summary": "", "claimed_files": [], "claimed_checks": []},
+        operation_key="key",
+        branch="onboarding/deliver-a-ticket/abc",
+        pr_id=None,
+        pr_url=None,
+        worktree_path=None,
+        operation_records=(),
+        audit_events=(),
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._load_onboarding_operation_records = AsyncMock(return_value=())
+    executor._execute_retry_policy = AsyncMock(return_value=("none", "failed", "onboarding.checks_failed", "checks failed"))
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    broker = MagicMock()
+    stream_config = SimpleNamespace(completed_node_outputs={}, broker=broker)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    pipeline_id = uuid.uuid4()
+    with patch("farna.core.onboarding_jobs.deliver_ticket_runtime.run_deliver_ticket_onboarding_job", AsyncMock(return_value=outcome)):
+        await executor._execute_onboarding_job_run(
+            run_id=run_id,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
+            snapshot=SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={},
+            model_backend_hub=None,
+            connector_hub=None,
+            scope=SimpleNamespace(run_id=run_id, org_id=org_id, pipeline_id=pipeline_id),
+            stream_config=stream_config,
+        )
+    broker.publish.assert_called_once_with("run_failed", {"error": "onboarding.checks_failed", "detail": "checks failed"})
+
+
+async def test_load_onboarding_operation_records_reads_previous_outputs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+
+    from farna.core.pipeline_engine.executor_parts import run_execute
+
+    @asynccontextmanager
+    async def _begin() -> Any:
+        yield
+
+    class _Session:
+        def begin(self) -> Any:
+            return _begin()
+
+    @asynccontextmanager
+    async def _session_cm() -> Any:
+        yield _Session()
+
+    outputs = {
+        "node-1": {
+            "operation_records": [
+                {"key": "k1", "operation": "branch.push", "identifier": "branch-1"},
+                {"key": "k2", "operation": "pr.create", "identifier": 42},
+                "not-a-mapping",
+                {"operation": "missing-key"},
+            ]
+        },
+        "node-2": {"operation_records": "not-a-list"},
+    }
+
+    def _fake_ref(name: str) -> Any:
+        if name in {"set_rls_org", "set_rls_execution_context"}:
+            return AsyncMock()
+        if name == "read_run_blobs":
+            return AsyncMock(return_value=SimpleNamespace(outputs=outputs))
+        raise AssertionError(name)
+
+    monkeypatch.setattr(run_execute, "_ref", _fake_ref)
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = _session_cm
+    records = await executor._load_onboarding_operation_records(run_id=uuid.uuid4(), org_id=uuid.uuid4())
+    assert [(record.key, record.operation, record.identifier) for record in records] == [
+        ("k1", "branch.push", "branch-1"),
+        ("k2", "pr.create", None),
+    ]

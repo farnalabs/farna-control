@@ -8,11 +8,14 @@ runnable when:
 
 1. The install itself is live (a soft-deleted / missing install is retired
    history and never runnable).
-2. All connector requirements in the ``connector_checklist`` are
-   ``'configured+bound'`` (every required connector type has an active
-   instance in the org).
-3. IF any node in the installed bundle's pipeline graph uses a model, the org
-   has at least one model backend configured.
+2. All connector requirements in the ``connector_checklist`` are met: every
+   ungrouped connector type is ``'configured+bound'`` and each alternative
+   group has at least one ``'configured+bound'`` member (so one configured
+   code-source provider satisfies its group).
+3. IF any node in the installed bundle's pipeline graph uses a model, or its
+   pipeline config declares an ``onboarding_job`` policy (a manual onboarding
+   placeholder whose runtime calls a model directly), the org has at least one
+   model backend configured.
 4. IF the install recorded a tier → backend mapping step (an entry that ships
    the risk-tiered review content, FAR-2958), every review tier on that install
    is bound to a backend. A partial mapping is not ready and the requirement
@@ -205,13 +208,14 @@ def _pipeline_config_uses_model(config_json: object) -> bool:
 
 
 async def _bundle_uses_model(session: AsyncSession, install_id: uuid.UUID) -> bool:
-    """Return True when any node of this install's pipelines uses a model.
+    """Return True when any installed pipeline's graph or config uses a model.
 
     The installed pipelines are the ``collection_install_entity`` child rows
     with ``entity_type == 'pipeline'`` — the single source of truth for "what
     this install wrote" since the parent's duplicate ``installed_entities``
     JSON column was dropped (FAR-1754) — joined to ``Pipeline`` for its
-    ``graph_nodes_json``.
+    ``graph_nodes_json`` and ``config_json`` (an onboarding-job policy is a
+    model requirement even when its manual placeholder node is model-free).
 
     Runs on the CALLER's session and issues no commit, so it stays inside the
     org-RLS transaction the install response already opened: the entity rows and

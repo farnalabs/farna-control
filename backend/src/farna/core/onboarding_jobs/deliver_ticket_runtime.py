@@ -34,6 +34,7 @@ from farna.core.onboarding_jobs.branch_safety import (
     assert_changed_paths_in_scope,
     assert_changed_paths_not_forbidden,
     assert_valid_ref_name,
+    is_sensitive_changed_path,
 )
 from farna.core.onboarding_jobs.deliver_ticket import (
     DeliverChangedFile,
@@ -81,8 +82,6 @@ _MAX_WORKSPACE_FILE_BYTES = 5_000_000
 _MAX_WORKSPACE_TOTAL_BYTES = 200_000_000
 _BINARY_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".pdf", ".zip", ".gz", ".tar", ".jar", ".class", ".so", ".dll", ".exe", ".bin"})
 _PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", "dist", "build", ".next"})
-_SENSITIVE_CONTEXT_NAMES = frozenset({".env", ".env.local", ".npmrc", ".pypirc", ".netrc", "id_rsa", "id_ed25519", "credentials", "secrets.json", "secrets.yaml", "secrets.yml"})
-_SENSITIVE_CONTEXT_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".secret")
 _SAFE_ENV_KEYS = ("PATH", "LANG", "LC_ALL", "LC_CTYPE", "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT")
 _ALLOWED_CHECK_PROGRAMS = frozenset({"pytest", "python", "python3", "npm", "pnpm", "yarn", "go", "cargo", "make", "tox", "nox", "ruff", "mypy"})
 _PYTHON_CHECK_MODULES = frozenset({"pytest", "unittest", "mypy", "ruff", "compileall"})
@@ -285,27 +284,22 @@ async def resolve_tracker_ticket(
 
 
 async def _read_tracker_ticket(connector: Any, provider: str, issue_ref: str) -> dict[str, Any]:
-    if provider == "linear":
-        resolver = getattr(connector, "resolve", None)
-        if not callable(resolver):
-            raise DeliverJobError("linear connector does not support ticket resolution", error_code="deliver_tracker_read_failed")
-        ticket = await resolver(issue_ref)
-        if not isinstance(ticket, Mapping):
-            raise DeliverJobError("tracker ticket response must be an object", error_code="deliver_tracker_read_failed")
-        payload = {str(key): value for key, value in ticket.items()}
-        body_reader = getattr(connector, "get_issue_body", None)
-        if callable(body_reader):
-            body = await body_reader(issue_ref)
-            if isinstance(body, str):
-                payload["description"] = body
-        return payload
     from farna.connectors.base import ConnectorQuery
 
-    result = await connector.query(ConnectorQuery(resource="issue", filters={"issue_key": issue_ref}))
+    filters = {"issue_ref": issue_ref} if provider == "linear" else {"issue_key": issue_ref}
+    result = await connector.query(ConnectorQuery(resource="issue", filters=filters))
     records = list(result.records)
     if not records or not isinstance(records[0], Mapping):
         raise DeliverJobError("tracker ticket query returned no record", error_code="deliver_tracker_read_failed")
-    return {str(key): value for key, value in records[0].items()}
+    payload = {str(key): value for key, value in records[0].items()}
+    if provider == "linear":
+        body_result = await connector.query(ConnectorQuery(resource="issue_body", filters=filters))
+        body_records = list(body_result.records)
+        if body_records and isinstance(body_records[0], Mapping):
+            body = body_records[0].get("body")
+            if isinstance(body, str):
+                payload["description"] = body
+    return payload
 
 
 def _usable_backend(backend: Any, pipeline_owner_team_id: uuid.UUID | None) -> bool:
@@ -462,10 +456,7 @@ def _now() -> float:
 
 
 def _sensitive_context_file(relative: str) -> bool:
-    name = relative.rsplit("/", 1)[-1].lower()
-    if name in _SENSITIVE_CONTEXT_NAMES or name.startswith(".env."):
-        return True
-    return name.endswith(_SENSITIVE_CONTEXT_SUFFIXES)
+    return is_sensitive_changed_path(relative)
 
 
 def _parse_check_command(command: str) -> list[str]:
@@ -540,16 +531,24 @@ def _repo_relative(path: str) -> bool:
 def _safe_target(root: Path, path: str) -> Path:
     if not _repo_relative(path):
         raise DeliverValidationError(f"path must be repository-relative: {path!r}")
-    try:
-        assert_changed_paths_not_forbidden([path])
-    except BranchSafetyError as exc:
-        raise DeliverValidationError(str(exc)) from exc
-    target = root.joinpath(*path.split("/"))
+    base = root.resolve()
+    target = base.joinpath(*path.split("/"))
     if target.is_symlink():
         raise DeliverValidationError(f"changed path must not be a symlink: {path!r}")
     resolved = target.resolve()
-    if resolved != root and root not in resolved.parents:
+    if resolved != base and base not in resolved.parents:
         raise DeliverValidationError(f"path escapes the workspace: {path!r}")
+    current = base
+    for part in path.split("/")[:-1]:
+        current = current / part
+        if current.is_symlink():
+            raise DeliverValidationError(f"changed path must not be a symlink: {path!r}")
+    resolved_rel = resolved.relative_to(base).as_posix() if resolved != base else ""
+    candidates = [path] if not resolved_rel or resolved_rel == path else [path, resolved_rel]
+    try:
+        assert_changed_paths_not_forbidden(candidates)
+    except BranchSafetyError as exc:
+        raise DeliverValidationError(str(exc)) from exc
     return target
 
 
@@ -730,6 +729,11 @@ class _WorkspaceDeliverSandbox:
         code, stdout, _stderr = await self._git("rev-parse", "--is-inside-work-tree")
         if code != 0 or stdout.strip() != "true":
             raise DeliverJobError("the local workspace is not a git repository", error_code="deliver_workspace_not_git")
+        code, toplevel, _stderr = await self._git("rev-parse", "--show-toplevel")
+        top_path = await asyncio.to_thread(Path, toplevel.strip()) if toplevel.strip() else None
+        resolved_top = await asyncio.to_thread(top_path.resolve) if top_path is not None else None
+        if code != 0 or resolved_top != self._root:
+            raise DeliverJobError("the local workspace must be the repository root", error_code="deliver_workspace_not_git")
         code, status, _stderr = await self._git("status", "--porcelain")
         if code != 0:
             raise DeliverJobError("could not inspect workspace status", error_code="deliver_git_failed")

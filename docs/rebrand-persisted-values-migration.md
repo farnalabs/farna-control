@@ -93,8 +93,8 @@ a provenance header inside their `content_json`:
 ```
 
 The built-in set has grown since. `_seed_data.py` is the source of truth for
-the current count (thirteen collections at the FAR-2941 catalogue pass), and
-every one of them carries the header.
+the current count; every built-in collection carries the header, including the
+Deliver a Ticket starter added after the FAR-2941 catalogue pass.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in
