@@ -30,14 +30,16 @@ list and revoke clients.
 
 A client keeps working only while the person who minted its current secret still
 meets that bar. This is checked when a token is issued and on every `/scim/v2`
-request. **Deprovisioning the minter stops the client**: removing or
-deactivating them in the organisation (including through SCIM itself),
-demoting them from organisation admin or from system administrator, or
-deactivating or deleting their account. Provisioning then fails with `401` until
-another system administrator who is an admin of the organisation rotates the
-secret, which makes the client theirs; update the identity provider with the new
-secret. Rotate before you offboard the minter to avoid an outage. The client list
-shows who minted each secret and whether they still qualify.
+request. **Losing that standing stops the client**: removing their system
+administrator grant, demoting them from organisation admin, or removing,
+deactivating or deleting them in Farna Control. The identity provider cannot do
+this: SCIM answers `403` for any system administrator, and every minter is one.
+So when you offboard a minter, remove their system administrator grant or
+deactivate them in the app. Provisioning then fails with `401` until another
+system administrator who is an admin of the organisation rotates the secret,
+which makes the client theirs; update the identity provider with the new secret.
+Rotate before you offboard the minter to avoid an outage. The client list shows
+who minted each secret and whether they still qualify.
 
 This stop is not permanent. **If the minter is reactivated, or regains both
 roles, the old secret works again**, and so does any access token from it that
