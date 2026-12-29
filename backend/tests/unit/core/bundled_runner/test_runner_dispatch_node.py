@@ -756,6 +756,31 @@ async def test_run_bundled_runner_node_fails_closed_without_policy_decision(patc
     assert not provider.created
 
 
+@pytest.mark.parametrize(
+    ("component", "module_path", "attribute"),
+    [
+        ("policy_decision_point", "farna.core.policy_decision.point", "PolicyDecisionPoint"),
+        ("policy_enforcement_point", "farna.core.policy_enforcement.point", "PolicyEnforcementPoint"),
+        ("egress_mediator", "farna.core.egress_broker", "default_egress_broker"),
+    ],
+)
+async def test_run_bundled_runner_node_fails_closed_before_any_job_when_floor_component_absent(
+    patch_node_runner,
+    monkeypatch: pytest.MonkeyPatch,
+    component: str,
+    module_path: str,
+    attribute: str,
+) -> None:
+    from farna.floor_components import FloorComponent, FloorComponentAbsentError
+
+    monkeypatch.setattr(f"{module_path}.{attribute}", None)
+    provider = _FakeProvider()
+    with pytest.raises(FloorComponentAbsentError) as exc_info:
+        await runner_dispatch.run_bundled_runner_node(_state(), _config(), _route(provider))
+    assert exc_info.value.component is FloorComponent(component)
+    assert not provider.created
+
+
 async def test_run_llm_mode_happy_path(patch_node_runner) -> None:
     cfg = _config(sandbox_mode="llm", agent_prompt_template="Hello {{ input.q }}")
     out = await runner_dispatch.run_bundled_runner_node(_state(), cfg, _route())

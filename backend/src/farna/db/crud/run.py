@@ -91,6 +91,7 @@ from farna.db.models.trigger import (
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
 from farna.db.sqlstates import DUAL_WRITE_RETRYABLE_SQLSTATES, sqlstate_of
 from farna.db.unique_violation import is_unique_violation
+from farna.floor_components import require_floor_components
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
 from farna.settings import work_item_refs_cap
@@ -2744,7 +2745,14 @@ async def _enforce_run_creation_gates(
 
     The ORDER is load-bearing (cheapest and most authoritative first) and the
     kill-switch read sits before the pause gate, exactly as it did inline.
+
+    Policy-floor component gate (FLOOR-04) — the policy decision point, the
+    policy enforcement point and the egress mediator are required floor
+    components. Absence of any one fails closed at mint with a named failure
+    code and one sentence before any run row or job exists; there is no silent
+    fallback to unguarded or unmediated execution.
     """
+    require_floor_components()
     await _ensure_org_not_deleted(session, org_id)
 
     from farna.db.capacity import enforce_capacity_gate

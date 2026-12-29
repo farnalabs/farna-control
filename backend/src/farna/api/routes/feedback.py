@@ -53,6 +53,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_FEEDBACK_CREATE_FEEDBACK = "feedback.create_feedback"
@@ -237,7 +238,7 @@ async def create_feedback(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
@@ -1057,7 +1058,7 @@ async def _spawn_correction_run(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     return str(new_run_id), "correcting"
 

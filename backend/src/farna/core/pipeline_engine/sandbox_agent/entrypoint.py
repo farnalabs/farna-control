@@ -93,6 +93,7 @@ from farna.core.pipeline_engine.sandbox_mode import (
     _validate_sandbox_mode_config,
     sandbox_jinja_environment,
 )
+from farna.floor_components import require_floor_components
 from farna.util.sandbox_render import render_template
 
 _WORK_ITEM_REFS_INPUT_PROP = "work_item_refs"
@@ -1349,6 +1350,10 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
 
         if is_air_gap_mode_enabled():
             raise AirGapSubstrateRefusedError(_resolved_provider)
+
+    # FLOOR-04: policy decision point, policy enforcement point and egress
+    # mediator absence fails closed before any provider or sandbox is created.
+    require_floor_components()
 
     run_context: dict[str, Any] = state.get("run_context") or {}
     raw_input: Any = run_context.get("input", {})

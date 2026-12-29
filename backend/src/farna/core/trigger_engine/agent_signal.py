@@ -45,6 +45,7 @@ from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.settings_resolver import PAUSE_SKIP_REASON, org_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _log = logging.getLogger(__name__)
@@ -526,6 +527,7 @@ async def _create_child_run_in_savepoint(
         SnapshotPipelineMismatchError,
         UnboundSlotError,
         BindingRefusedError,
+        FloorComponentAbsentError,
         asyncio.CancelledError,
     ):
         raise

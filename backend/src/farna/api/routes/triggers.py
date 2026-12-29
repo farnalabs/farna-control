@@ -108,6 +108,7 @@ from farna.db.models.trigger import (
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
@@ -2036,7 +2037,7 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

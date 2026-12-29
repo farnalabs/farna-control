@@ -83,6 +83,7 @@ from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
@@ -725,7 +726,7 @@ async def receive_slack_event(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database operation failed. Please try again later.",
         ) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

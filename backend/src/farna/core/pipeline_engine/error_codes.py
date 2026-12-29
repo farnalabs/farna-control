@@ -169,6 +169,14 @@ _CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
 _CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 _CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
 _CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
+# FLOOR-04: policy decision point, policy enforcement point or egress mediator
+# absence fails closed at mint or dispatch with a named failure code and one
+# sentence. The codes are raised by ``FloorComponentAbsentError`` (its
+# instance ``error_code`` resolves before the class-name MRO walk), so a run
+# refused for an absent floor component never collapses to ``harness.unknown``.
+_CODE_FLOOR_POLICY_DECISION_POINT_ABSENT = "floor.policy_decision_point_absent"
+_CODE_FLOOR_POLICY_ENFORCEMENT_POINT_ABSENT = "floor.policy_enforcement_point_absent"
+_CODE_FLOOR_EGRESS_MEDIATOR_ABSENT = "floor.egress_mediator_absent"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -811,6 +819,26 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=False,
         alert_severity="warning",
         guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
+    ),
+    # FLOOR-04: required policy-floor components. Absence fails closed at mint
+    # or dispatch; the component must be restored before any run can proceed.
+    _CODE_FLOOR_POLICY_DECISION_POINT_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The control-plane policy decision point is absent, so no run can be authorised to dispatch. Restore the policy decision point component before creating runs."),
+    ),
+    _CODE_FLOOR_POLICY_ENFORCEMENT_POINT_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The policy enforcement point is absent, so no run can be dispatched under the policy floor. Restore the policy enforcement point component before dispatching runs."),
+    ),
+    _CODE_FLOOR_EGRESS_MEDIATOR_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The egress mediator is absent, so no run can be dispatched without unmediated egress. Restore the egress mediator component before creating or dispatching runs."),
     ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(

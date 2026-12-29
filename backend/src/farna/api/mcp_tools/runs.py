@@ -102,6 +102,7 @@ from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 
@@ -424,6 +425,12 @@ async def trigger_pipeline(
     except BindingRefusedError as exc:
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
         return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+    except FloorComponentAbsentError as exc:
+        # FLOOR-04: an absent policy-floor component refuses the run before any
+        # job starts with its named failure code and one sentence; the enclosing
+        # transaction unwinds so no snapshot or run is left behind.
+        _log.warning("trigger_pipeline refused — floor component absent code=%s", exc.error_code)
+        return {"error": "floor_component_absent", "error_code": exc.error_code, "detail": exc.sentence}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
