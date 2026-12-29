@@ -101,9 +101,39 @@ _MAX_METADATA_PATHS = 10000
 _MAX_METADATA_FILE_BYTES = 64 * 1024 * 1024
 _MAX_IGNORED_HASH_BYTES = 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
-_SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
-_SOURCE_PRUNED_DIRS = _SNAPSHOT_PRUNED_DIRS | frozenset({"dist", "build", "coverage", "htmlcov"})
-_IGNORED_PRUNED_DIRS = _SOURCE_PRUNED_DIRS | frozenset({"target", ".next", "vendor", "out", "obj"})
+_IGNORED_PRUNED_DIRS = frozenset(
+    {
+        ".git",
+        "node_modules",
+        ".venv",
+        "venv",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+        ".tox",
+        ".nox",
+        ".cache",
+        ".hypothesis",
+        ".turbo",
+        ".parcel-cache",
+        ".angular",
+        ".nyc_output",
+        "dist",
+        "build",
+        "coverage",
+        "htmlcov",
+        "target",
+        ".next",
+        "vendor",
+        "out",
+        "obj",
+    }
+)
+_SNAPSHOT_PRUNED_DIRS = _IGNORED_PRUNED_DIRS
+_SOURCE_PRUNED_DIRS = _IGNORED_PRUNED_DIRS
+_IGNORED_PRUNED_FILES = frozenset({".eslintcache", ".coverage", "tsconfig.tsbuildinfo"})
+_MAX_IGNORED_HASH_TOTAL_BYTES = 64 * 1024 * 1024
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -230,7 +260,7 @@ class _LocalCodeSourceAdapter:
             assert_valid_ref_name(ref)
         except BranchSafetyError as exc:
             raise FindFixError(str(exc), error_code=_CODE_INVALID_BRANCH) from exc
-        args = ["git", "-c", _GIT_QUOTEPATH_OFF, "ls-tree", "-r", "--name-only", "-z", ref]
+        args = ["git", _GIT_LITERAL_PATHSPECS, "-c", _GIT_QUOTEPATH_OFF, "ls-tree", "-r", "--name-only", "-z", ref]
         if subfolder_rel:
             args.extend(["--", subfolder_rel])
         returncode, stdout, _stderr, truncated, timed_out = _run_git_bounded(
@@ -258,6 +288,8 @@ class _LocalCodeSourceAdapter:
                 break
         if truncated and len(items) < limit:
             raise FindFixError("repository file listing is too large to inspect safely", error_code=_CODE_GIT_FAILED)
+        if subfolder_rel and not items:
+            raise FindFixError("workspace subfolder does not exist at the selected ref", error_code=_CODE_VALIDATION_FAILED)
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
     def _list_files_sync(self, subfolder: str | None, limit: int, ref: str | None = None) -> CodeSourceList:
@@ -514,14 +546,15 @@ class _LocalGitSandbox:
                     raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
                 paths.append(path)
 
-    def _snapshot_ignored_file(self, path: Path) -> str | None:
+    def _snapshot_ignored_file(self, path: Path, hashed_bytes: list[int]) -> str | None:
         try:
             if path.is_symlink():
                 return f"symlink:{path.readlink()}"
             if not path.is_file():
                 return None
             stat_result = path.stat()
-            if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES:
+            if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES and hashed_bytes[0] + stat_result.st_size <= _MAX_IGNORED_HASH_TOTAL_BYTES:
+                hashed_bytes[0] += stat_result.st_size
                 digest = hashlib.sha256()
                 size = 0
                 with path.open("rb") as handle:
@@ -529,11 +562,18 @@ class _LocalGitSandbox:
                         size += len(chunk)
                         digest.update(chunk)
                 return f"{size}:{digest.hexdigest()}"
+            if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES:
+                return f"stamp:{stat_result.st_size}:{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}"
             with path.open("rb") as handle:
                 head = handle.read(65536)
+                middle = b""
+                if stat_result.st_size > 131072:
+                    for fraction in (0.25, 0.5, 0.75):
+                        handle.seek(min(stat_result.st_size - 1, int(stat_result.st_size * fraction)))
+                        middle += handle.read(65536)
                 handle.seek(max(0, stat_result.st_size - 65536))
                 tail = handle.read(65536)
-            digest_hex = hashlib.sha256(head + tail).hexdigest()
+            digest_hex = hashlib.sha256(head + middle + tail).hexdigest()
             return f"large:{stat_result.st_size}:{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}:{digest_hex}"
         except OSError:
             return "unreadable"
@@ -558,48 +598,62 @@ class _LocalGitSandbox:
             raise FindFixError("could not inspect ignored workspace files or git metadata is invalid", error_code=_CODE_SANDBOX_VIOLATION)
         snapshot: dict[str, str | None] = {}
         count = 0
+        hashed_bytes = [0]
         for raw in stdout.decode("utf-8", errors="replace").split("\0"):
             if not raw:
                 continue
-            if any(part in _IGNORED_PRUNED_DIRS for part in raw.split("/")) or is_generated_artifact(raw):
+            parts = raw.split("/")
+            if any(part in _IGNORED_PRUNED_DIRS for part in parts) or parts[-1] in _IGNORED_PRUNED_FILES or is_generated_artifact(raw):
                 continue
             count += 1
             if count > _MAX_METADATA_PATHS:
                 raise FindFixError("too many ignored workspace files to snapshot", error_code=_CODE_SANDBOX_VIOLATION)
-            snapshot[f"ignored:{raw}"] = self._snapshot_ignored_file(self._root / raw)
+            snapshot[f"ignored:{raw}"] = self._snapshot_ignored_file(self._root / raw, hashed_bytes)
         return snapshot
 
-    def _git_metadata_root_paths(self, git_dir: Path, paths: list[Path], counter: list[int]) -> None:
-        self._git_common_dir(git_dir)
+    def _assert_tree_has_no_symlinks(self, root_dir: Path) -> None:
+        if root_dir.is_symlink():
+            raise FindFixError(f"git metadata path must not be a symbolic link: {root_dir}", error_code=_CODE_SANDBOX_VIOLATION)
+        if not root_dir.is_dir():
+            return
+        for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
+            current = Path(dirpath)
+            for name in list(dirnames) + filenames:
+                candidate = current / name
+                if candidate.is_symlink():
+                    raise FindFixError(f"git metadata path must not be a symbolic link: {candidate}", error_code=_CODE_SANDBOX_VIOLATION)
+
+    def _add_git_dir_metadata(self, directory: Path, paths: list[Path], counter: list[int], *, worktree: bool) -> None:
         for name in ("info", "hooks", "refs", "objects", "logs"):
-            subdir = git_dir / name
+            subdir = directory / name
             if subdir.is_symlink():
                 raise FindFixError(f"git metadata path must not be a symbolic link: {subdir}", error_code=_CODE_SANDBOX_VIOLATION)
-        paths.extend(self._git_config_paths(git_dir))
+        for tree in ("info", "hooks", "refs", "objects", "logs"):
+            self._assert_tree_has_no_symlinks(directory / tree)
+        paths.extend(self._git_config_paths(directory))
         paths.extend(
             [
-                git_dir / "info" / "attributes",
-                git_dir / "info" / "exclude",
-                git_dir / "info" / "grafts",
-                git_dir / "info" / "sparse-checkout",
-                git_dir / "index",
-                git_dir / "HEAD",
-                git_dir / "MERGE_HEAD",
-                git_dir / "ORIG_HEAD",
-                git_dir / "COMMIT_EDITMSG",
-                git_dir / "packed-refs",
-                git_dir / "commondir",
-                git_dir / "gitdir",
-                git_dir / "objects",
-                git_dir / "logs",
+                directory / "info" / "attributes",
+                directory / "info" / "exclude",
+                directory / "info" / "grafts",
+                directory / "info" / "sparse-checkout",
+                directory / "packed-refs",
             ]
         )
-        hooks_dir = git_dir / "hooks"
+        if worktree:
+            paths.extend([directory / "index", directory / "HEAD", directory / "MERGE_HEAD", directory / "ORIG_HEAD", directory / "COMMIT_EDITMSG", directory / "commondir", directory / "gitdir"])
+        hooks_dir = directory / "hooks"
         if hooks_dir.is_dir():
             self._bounded_tree_files(hooks_dir, paths, counter=counter)
-        refs_dir = git_dir / "refs"
+        refs_dir = directory / "refs"
         if refs_dir.is_dir():
             self._bounded_tree_files(refs_dir, paths, counter=counter)
+
+    def _git_metadata_root_paths(self, git_dir: Path, paths: list[Path], counter: list[int]) -> None:
+        common_dir = self._git_common_dir(git_dir)
+        self._add_git_dir_metadata(git_dir, paths, counter, worktree=True)
+        if common_dir != git_dir:
+            self._add_git_dir_metadata(common_dir, paths, counter, worktree=False)
 
     def _git_metadata_snapshot(self) -> dict[str, str | None]:
         paths: list[Path] = [self._root / ".git", self._root / _GITATTRIBUTES]
@@ -1409,7 +1463,21 @@ def _proposal_from_stored_outcome(stored: StoredFindFixOutcome) -> FindFixPropos
     claims = stored.agent_reported
     summary = claims.get("summary") or "Find and fix a bug"
     defect_summary = claims.get("defect")
-    defect = DefectReport(summary=defect_summary) if isinstance(defect_summary, str) and defect_summary else None
+    defect: DefectReport | None = None
+    if isinstance(defect_summary, str) and defect_summary:
+        defect_file = claims.get("defect_file")
+        defect_line_raw = claims.get("defect_line")
+        defect_evidence = claims.get("defect_evidence")
+        try:
+            defect_line = int(defect_line_raw) if isinstance(defect_line_raw, str) and defect_line_raw.isdigit() else None
+        except ValueError:
+            defect_line = None
+        defect = DefectReport(
+            summary=defect_summary,
+            file=defect_file if isinstance(defect_file, str) and defect_file else None,
+            line=defect_line,
+            evidence=defect_evidence if isinstance(defect_evidence, str) and defect_evidence else None,
+        )
     extras = {key[len("reported_") :]: value for key, value in claims.items() if key.startswith("reported_") and len(key) > len("reported_")}
     changes = tuple(FileChange(path=path, content="") for path in valid_paths)
     return FindFixProposal(

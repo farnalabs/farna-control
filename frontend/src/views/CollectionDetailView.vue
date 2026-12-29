@@ -224,7 +224,7 @@
                 {{ $t('views.CollectionDetail.connector_checklist') }}
               </h4>
               <div
-                v-for="(entry, ci) in install.connector_checklist"
+                v-for="(entry, ci) in displayConnectorChecklist(install.connector_checklist)"
                 :key="ci"
                 class="flex items-center justify-between rounded border px-3 py-2 text-sm"
               >
@@ -397,6 +397,33 @@ interface CollectionPin {
 interface ConnectorChecklistEntry {
   connector_type_id: string
   status: string
+  requirement_group?: string
+}
+
+function displayConnectorChecklist(entries: ConnectorChecklistEntry[] | null): ConnectorChecklistEntry[] {
+  const standalone: ConnectorChecklistEntry[] = []
+  const groups = new Map<string, ConnectorChecklistEntry[]>()
+  for (const entry of entries ?? []) {
+    const group = entry.requirement_group
+    if (group) {
+      const current = groups.get(group) ?? []
+      current.push(entry)
+      groups.set(group, current)
+    } else {
+      standalone.push(entry)
+    }
+  }
+  for (const [group, members] of groups) {
+    const satisfied = members.find((entry) => entry.status === 'configured+bound') ?? members.find((entry) => entry.status === 'configured')
+    standalone.push({
+      connector_type_id: satisfied
+        ? `${group}: ${satisfied.connector_type_id}`
+        : `${group}: ${members.map((entry) => entry.connector_type_id).join(' | ')}`,
+      status: satisfied?.status ?? 'missing',
+      requirement_group: group,
+    })
+  }
+  return standalone
 }
 
 interface ResolvedManifest extends Record<string, unknown> {

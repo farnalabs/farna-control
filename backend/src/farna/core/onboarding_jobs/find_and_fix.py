@@ -134,9 +134,18 @@ _ALLOWED_TEST_EXECUTABLES = frozenset(
         "vue-tsc",
         "go",
         "cargo",
+        "mvn",
+        "gradle",
+        "gradlew",
+        "dotnet",
+        "rspec",
         "git",
     }
 )
+_TEST_EXECUTABLES = frozenset({"pytest", "py.test", "vitest", "jest", "rspec"})
+_TEST_RUNNER_SUBCOMMANDS = frozenset({"test", "t"})
+_TEST_TOOL_SUBCOMMANDS = frozenset({"test", "verify", "check"})
+_TEST_FORBIDDEN_EXECUTABLES = frozenset({"ruff", "mypy", "flake8", "eslint", "tsc", "vue-tsc", "git"})
 _ALLOWED_PYTHON_MODULES = frozenset({"pytest", "unittest", "ruff", "mypy", "flake8", "coverage", "compileall"})
 _ALLOWED_GIT_SUBCOMMANDS = frozenset({"status", "diff", "log", "show", "rev-parse", "ls-files", "branch"})
 _ALLOWED_GIT_READ_FLAGS = frozenset(
@@ -878,6 +887,31 @@ def validate_command(value: Any, label: str) -> str:
     return command
 
 
+def validate_test_command(value: Any) -> str:
+    command = validate_command(value, "test_command")
+    tokens = _parse_command_tokens(command, "test_command")
+    executable = _executable_name(tokens[0].strip(), command, "test_command")
+    args = [token.lower() for token in tokens[1:]]
+    if executable in _TEST_FORBIDDEN_EXECUTABLES:
+        _reject_forbidden_command(command, "test_command")
+    if executable in _TEST_EXECUTABLES:
+        return command
+    if executable in {"python", "python3"} and len(args) >= 2 and args[0] == "-m" and args[1] in {"pytest", "unittest"}:
+        return command
+    if executable in {"npm", "pnpm", "yarn"} and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
+        return command
+    if executable == "node" and "--test" in args:
+        return command
+    if executable in {"go", "cargo"} and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
+        return command
+    if executable in {"mvn", "gradle", "gradlew"} and any(arg in _TEST_TOOL_SUBCOMMANDS for arg in args):
+        return command
+    if executable == "dotnet" and args and args[0] in _TEST_RUNNER_SUBCOMMANDS:
+        return command
+    _reject_forbidden_command(command, "test_command")
+    raise AssertionError("unreachable")
+
+
 def _validate_agent_text(value: Any, label: str, *, limit: int = MAX_SUMMARY_CHARS) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty string")
@@ -981,10 +1015,11 @@ def _is_test_path(path: str) -> bool:
     parts = path.split("/")
     if any(part.lower() in _TEST_PATH_PARTS for part in parts[:-1]):
         return True
-    filename = parts[-1].lower()
+    original = parts[-1]
+    filename = original.lower()
     if filename.startswith("test_") or "_test." in filename or "_spec." in filename:
         return True
-    return filename.endswith(
+    if filename.endswith(
         (
             ".test.ts",
             ".spec.ts",
@@ -999,14 +1034,12 @@ def _is_test_path(path: str) -> bool:
             ".test.cjs",
             ".spec.cjs",
             ".spec.rb",
-            "test.java",
-            "tests.java",
-            "test.kt",
-            "tests.kt",
-            "test.cs",
-            "tests.cs",
         )
-    )
+    ):
+        return True
+    if re.search(r"(?:^|[._-])(?:test|tests)\.(?:java|kt|cs)$", filename):
+        return True
+    return bool(re.search(r"(?:Test|Tests)\.(?:java|kt|cs)$", original))
 
 
 def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
@@ -1015,7 +1048,7 @@ def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> F
     defect = _parse_defect(payload["defect"])
     if "test_command" not in payload:
         raise FindFixValidationError("a defect proposal requires a test command")
-    test_command = validate_command(payload["test_command"], "test_command")
+    test_command = validate_test_command(payload["test_command"])
     if "test_files" not in payload:
         raise FindFixValidationError("a defect proposal requires at least one test file")
     raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
@@ -1702,7 +1735,7 @@ async def _recover_branch_push(
             if not remote_matches:
                 trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
                 return False, "recorded_branch_mismatch", tuple(records), recorded_sha
-        elif remote_branch is None or str(remote_branch.get("commit_sha") or "") != str(recorded_sha):
+        elif not recorded_sha or remote_branch is None or str(remote_branch.get("commit_sha") or "") != recorded_sha:
             trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
             return False, "recorded_branch_mismatch", tuple(records), recorded_sha
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
@@ -2037,6 +2070,12 @@ def _agent_report(proposal: FindFixProposal) -> dict[str, str]:
     report: dict[str, str] = {"summary": redact_secrets(proposal.summary)}
     if proposal.defect is not None:
         report["defect"] = redact_secrets(proposal.defect.summary)
+        if proposal.defect.file:
+            report["defect_file"] = proposal.defect.file
+        if proposal.defect.line is not None:
+            report["defect_line"] = str(proposal.defect.line)
+        if proposal.defect.evidence:
+            report["defect_evidence"] = redact_secrets(proposal.defect.evidence)
     if proposal.agent_reported:
         for key, value in proposal.agent_reported.items():
             report[f"reported_{key}"] = redact_secrets(value)

@@ -55,6 +55,20 @@ _VALID_32 = "a" * 32
 _EXECUTION_CONTEXT_STUB = AsyncMock()
 
 
+def _mock_session_factory() -> MagicMock:
+    factory = MagicMock()
+    session = MagicMock()
+    transaction = MagicMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=None)
+    transaction.__aenter__ = AsyncMock(return_value=transaction)
+    transaction.__aexit__ = AsyncMock(return_value=None)
+    session.begin = MagicMock(return_value=transaction)
+    session.execute = AsyncMock()
+    factory.return_value = session
+    return factory
+
+
 @pytest.fixture(autouse=True)
 def _execution_context(monkeypatch: pytest.MonkeyPatch) -> None:
     import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
@@ -886,6 +900,8 @@ def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) ->
     (worktree / "sub" / ".gitattributes").write_text("*.dat filter=lfs\n", encoding="utf-8")
     snapshot = sandbox._git_metadata_snapshot()
     assert str((main / ".git" / "config").resolve()) in snapshot
+    assert str((main / ".git" / "refs" / "heads" / "wt-branch").resolve()) in snapshot
+    assert str((main / ".git" / "packed-refs").resolve()) in snapshot
     assert str(worktree / "sub" / ".gitattributes") in snapshot
 
 
@@ -1259,7 +1275,7 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
         node_timeout_seconds=300,
     )
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._claim_token = "tok"
     executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "sandbox_agent"}))
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
@@ -1340,7 +1356,7 @@ async def test_executor_dispatch_records_failed_job_outcome() -> None:
         node_timeout_seconds=300,
     )
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._claim_token = "tok"
     executor._execute_load_and_validate = AsyncMock(return_value=(run, pipeline, snapshot, graph_json, {node_id: "sandbox_agent"}))
     executor._execute_policy_gate_pin = AsyncMock(return_value=None)
@@ -1372,7 +1388,7 @@ async def test_executor_dispatch_records_failed_job_outcome() -> None:
 
 async def test_executor_ignores_non_find_and_fix_or_malformed_snapshot_config() -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     base = {
         "run_id": uuid.uuid4(),
         "org_id": uuid.uuid4(),
@@ -1641,7 +1657,7 @@ async def test_executor_records_failed_outcome_and_handles_empty_graph() -> None
     from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixOutcome
 
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     outcome = FindFixOutcome(
@@ -2024,7 +2040,7 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
     graph_json = {"nodes": [{"id": node_id, "node_type": "sandbox_agent", "agent_id": str(uuid.uuid4())}], "edges": []}
     snapshot = SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG), policy_gate_pins_json=None)
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     finalized = SimpleNamespace(id=run_id, status="complete")
     executor._finalize_then_publish_completed = AsyncMock(return_value=finalized)
@@ -2046,6 +2062,13 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
         return proposal
 
     class _LoaderSession:
+        execute = AsyncMock()
+        in_transaction = MagicMock(return_value=True)
+        get_bind = MagicMock(return_value=MagicMock())
+
+        def __init__(self) -> None:
+            self.info: dict[str, Any] = {}
+
         def begin(self) -> Any:
             return _Begin()
 
@@ -2141,7 +2164,7 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
 
 async def test_executor_maps_unexpected_onboarding_error_via_taxonomy(caplog: pytest.LogCaptureFixture) -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     with (
@@ -2179,7 +2202,7 @@ async def test_executor_maps_unexpected_onboarding_error_via_taxonomy(caplog: py
 
 async def test_executor_malformed_snapshot_policy_fails_with_teardown() -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     result = await executor._execute_onboarding_job_run(
@@ -2208,7 +2231,7 @@ async def test_executor_maps_expected_onboarding_refusals() -> None:
     ]
     for exc, expected_code in cases:
         executor = PipelineExecutor.__new__(PipelineExecutor)
-        executor._session_factory = MagicMock()
+        executor._session_factory = _mock_session_factory()
         executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
         executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
         with patch(
@@ -2793,7 +2816,7 @@ async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
     from farna.core.onboarding_jobs.find_and_fix import STATUS_NO_DEFECT_FOUND, FindFixOutcome
 
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
     events: list[str] = []
@@ -2858,7 +2881,7 @@ async def test_executor_onboarding_runs_node_checks_and_maps_block() -> None:
     check_defs = {"find-and-fix": [MagicMock()]}
 
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
     intercept = AsyncMock(return_value={"redacted": True})
@@ -2884,7 +2907,7 @@ async def test_executor_onboarding_runs_node_checks_and_maps_block() -> None:
     assert executor._finalize_then_publish_completed.await_args.kwargs["final_status"] == "complete"
 
     executor2 = PipelineExecutor.__new__(PipelineExecutor)
-    executor2._session_factory = MagicMock()
+    executor2._session_factory = _mock_session_factory()
     executor2._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor2._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     executor2._intercept_node_output_and_run_checks = AsyncMock(side_effect=CheckBlockedError("policy", "denied"))
@@ -2959,6 +2982,9 @@ async def test_local_adapter_reads_git_ref_and_excludes_gitignored_and_dependenc
     with pytest.raises(FindFixError) as bad_subfolder:
         await adapter.list_files(ref="main", subfolder="../bad", limit=20)
     assert bad_subfolder.value.error_code == "find_fix.validation_failed"
+    with pytest.raises(FindFixError) as missing_subfolder:
+        await adapter.list_files(ref="main", subfolder="absent", limit=20)
+    assert missing_subfolder.value.error_code == "find_fix.validation_failed"
 
 
 async def test_local_git_sandbox_refuses_overwriting_untracked_workspace_file(tmp_path: Path) -> None:
@@ -3065,7 +3091,7 @@ async def test_executor_persists_attached_failed_outcome_and_usage() -> None:
     error = FindFixValidationError("bad proposal")
     error.outcome = failed
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     with patch(
@@ -3237,7 +3263,7 @@ async def test_executor_onboarding_handles_attached_branch_credential_and_sync_c
         )
         error.outcome = failed
         executor = PipelineExecutor.__new__(PipelineExecutor)
-        executor._session_factory = MagicMock()
+        executor._session_factory = _mock_session_factory()
         executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
         executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
         executor._node_timeouts = {}
@@ -3341,7 +3367,7 @@ async def test_local_git_sandbox_reverts_unexpected_changes(tmp_path: Path) -> N
 
 async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeline_timeout() -> None:
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     await executor._execute_onboarding_job_run(
@@ -3361,7 +3387,7 @@ async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeli
     assert "single node and no edges" in kwargs["error_detail"]
 
     executor_edge = PipelineExecutor.__new__(PipelineExecutor)
-    executor_edge._session_factory = MagicMock()
+    executor_edge._session_factory = _mock_session_factory()
     executor_edge._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor_edge._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     await executor_edge._execute_onboarding_job_run(
@@ -3389,7 +3415,7 @@ async def test_executor_onboarding_rejects_multi_node_graph_and_registers_pipeli
         audits=(),
     )
     executor2 = PipelineExecutor.__new__(PipelineExecutor)
-    executor2._session_factory = MagicMock()
+    executor2._session_factory = _mock_session_factory()
     executor2._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor2._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
     executor2._node_timeouts = {}
@@ -3435,7 +3461,7 @@ async def test_executor_runs_checks_on_attached_outcome_and_generic_attached_err
     error = RuntimeError("backend exploded")
     error.outcome = failed
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     executor._intercept_node_output_and_run_checks = AsyncMock(return_value={"checked": True})
@@ -3732,16 +3758,16 @@ def test_snapshot_ignored_file_covers_directory_and_large_file(tmp_path: Path) -
     sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
     directory = repo / "ignored_dir"
     directory.mkdir()
-    assert sandbox._snapshot_ignored_file(directory) is None
+    assert sandbox._snapshot_ignored_file(directory, [0]) is None
     large = repo / "large.bin"
     large.write_bytes(b"x" * (1024 * 1024 + 10))
-    digest = sandbox._snapshot_ignored_file(large)
+    digest = sandbox._snapshot_ignored_file(large, [0])
     assert digest is not None
     assert digest.startswith("large:")
     with large.open("r+b") as handle:
         handle.seek(600000)
         handle.write(b"mutated")
-    changed = sandbox._snapshot_ignored_file(large)
+    changed = sandbox._snapshot_ignored_file(large, [0])
     assert changed != digest
 
 
@@ -3790,13 +3816,28 @@ def test_metadata_snapshot_covers_objects_logs_and_commit_editmsg(tmp_path: Path
     _run_git(repo, "init", "-q")
     sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
     snapshot = sandbox._git_metadata_snapshot()
-    assert str(repo / ".git" / "objects") in snapshot
-    assert str(repo / ".git" / "logs") in snapshot
     assert str(repo / ".git" / "COMMIT_EDITMSG") in snapshot
     objects = repo / ".git" / "objects"
     assert objects.is_dir()
     objects.rename(tmp_path / "moved-objects")
     objects.symlink_to(tmp_path / "moved-objects")
+    with pytest.raises(FindFixError, match="symbolic link") as exc_info:
+        sandbox._git_metadata_snapshot()
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+def test_metadata_snapshot_rejects_nested_git_log_symlink(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    target = tmp_path / "outside"
+    target.write_text("outside\n", encoding="utf-8")
+    (repo / ".git" / "logs").mkdir(exist_ok=True)
+    log_path = repo / ".git" / "logs" / "HEAD"
+    if log_path.exists() or log_path.is_symlink():
+        log_path.unlink()
+    log_path.symlink_to(target)
     with pytest.raises(FindFixError, match="symbolic link") as exc_info:
         sandbox._git_metadata_snapshot()
     assert exc_info.value.error_code == "find_fix.sandbox_violation"
@@ -3836,7 +3877,7 @@ async def test_executor_maps_generic_check_exception_with_teardown() -> None:
         audits=(),
     )
     executor = PipelineExecutor.__new__(PipelineExecutor)
-    executor._session_factory = MagicMock()
+    executor._session_factory = _mock_session_factory()
     executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
     executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
     executor._intercept_node_output_and_run_checks = AsyncMock(side_effect=RuntimeError("check crashed"))
@@ -3867,15 +3908,65 @@ def test_run_job_branch_retry_uses_stored_proposal_without_model_call() -> None:
 
     stored = StoredFindFixOutcome(
         observed={"changed_files": ["src/calc.py", "tests/test_calc.py"]},
-        agent_reported={"summary": "fixed; token = [REDACTED]", "defect": "divide bug", "reported_note": "kept"},
+        agent_reported={
+            "summary": "fixed; token = [REDACTED]",
+            "defect": "divide bug",
+            "defect_file": "src/calc.py",
+            "defect_line": "3",
+            "defect_evidence": "ZeroDivisionError",
+            "reported_note": "kept",
+        },
     )
     proposal = _proposal_from_stored_outcome(stored)
     assert proposal is not None
     assert proposal.summary == "fixed; token = [REDACTED]"
     assert proposal.defect is not None
     assert proposal.defect.summary == "divide bug"
+    assert proposal.defect.file == "src/calc.py"
+    assert proposal.defect.line == 3
+    assert proposal.defect.evidence == "ZeroDivisionError"
     assert [change.path for change in proposal.changes] == ["src/calc.py", "tests/test_calc.py"]
     assert proposal.agent_reported == {"note": "kept"}
+
+
+async def test_recover_branch_push_requires_matching_remote_sha_when_content_is_absent() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import _AuditTrail, _recover_branch_push
+
+    record = OperationRecord(key="branch-key", operation="branch.push", identifier="abc123")
+    request = cast(Any, None)
+    for remote_branch in (None, {"commit_sha": "different"}, {"commit_sha": ""}):
+        result = await _recover_branch_push(
+            None,
+            request=request,
+            branch="find-fix-branch",
+            changes=(),
+            branch_record=record,
+            commit_sha="abc123",
+            keys={"branch": "branch-key"},
+            records=(record,),
+            observed={},
+            trail=_AuditTrail(),
+            remote_branch=remote_branch,
+        )
+        assert result is not None
+        assert result[0] is False
+        assert result[1] == "recorded_branch_mismatch"
+    matched = await _recover_branch_push(
+        None,
+        request=request,
+        branch="find-fix-branch",
+        changes=(),
+        branch_record=record,
+        commit_sha="abc123",
+        keys={"branch": "branch-key"},
+        records=(record,),
+        observed={},
+        trail=_AuditTrail(),
+        remote_branch={"commit_sha": "abc123"},
+    )
+    assert matched is not None
+    assert matched[0] is True
+    assert matched[3] == "abc123"
 
 
 def test_is_test_path_accepts_tsx_and_jsx_and_java_test_names() -> None:

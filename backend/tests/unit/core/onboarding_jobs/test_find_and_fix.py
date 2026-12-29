@@ -1498,6 +1498,10 @@ def test_forbidden_command_bypasses_are_refused() -> None:
         "ruff check --config=/tmp/evil",
         "npm exec evil",
         "node -e 'process.exit(0)'",
+        "ruff check src/calc.py",
+        "mypy src/calc.py",
+        "pnpm run lint",
+        "git status --porcelain",
     ]
     for command in bypasses:
         payload = {**VALID_PROPOSAL, "test_command": command}
@@ -1506,11 +1510,10 @@ def test_forbidden_command_bypasses_are_refused() -> None:
     for command in (
         "pytest -q tests/test_calc.py",
         "python -m pytest tests/test_calc.py",
-        "ruff check src/calc.py",
-        "mypy src/calc.py",
         "npm test",
-        "pnpm run lint",
-        "git status --porcelain",
+        "node --test tests/foo.js",
+        "go test ./...",
+        "cargo test",
     ):
         accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
         assert accepted.test_command == command
@@ -1781,8 +1784,10 @@ async def test_allowed_paths_scope_accepts_defect_without_file() -> None:
 
 def test_more_command_validation_branches() -> None:
     for command in ("git --version", "git branch -a", "git status --porcelain"):
-        accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
-        assert accepted.test_command == command
+        accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "checks": [command]})
+        assert accepted.checks == (command,)
+        with pytest.raises(FindFixValidationError):
+            validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
     for command in (
         "git checkout feature",
         "git switch feature",
@@ -1944,6 +1949,17 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         "git status --untracked-files=all",
     ]
     for command in accepted_commands:
+        accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "checks": [command]})
+        assert accepted.checks == (command,)
+    for command in (
+        "pytest --timeout=120 -q tests/test_calc.py",
+        "npm test",
+        "go test ./...",
+        "cargo test -p pkg",
+        "node --test tests/foo.js",
+        "vitest run",
+        "jest test",
+    ):
         accepted = validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
         assert accepted.test_command == command
     rejected_commands = [

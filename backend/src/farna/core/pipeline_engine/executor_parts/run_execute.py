@@ -177,6 +177,11 @@ def _start_onboarding_node(
     if node_id is None or not callable(node_started):
         return False
     _register_onboarding_node_timeout(executor, node_id=node_id, graph_nodes=graph_nodes, pipeline_node_timeout_seconds=pipeline_node_timeout_seconds)
+    from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+
+    tracker = getattr(executor, "_dispatch_phase_tracker", None)
+    if tracker is not None:
+        tracker.enter_phase(PHASE_FIRST_NODE_DISPATCHED)
     node_started(node_id)
     return True
 
@@ -1539,6 +1544,13 @@ class RunExecuteMixin(_ExecutorHost):
             if not _is_find_fix_policy(policy):
                 return None
             assert policy is not None
+            async with self._session_factory() as attempt_session, attempt_session.begin():
+                await _ref("set_rls_org")(attempt_session, org_id)
+                await _ref("set_rls_execution_context")(attempt_session)
+                await attempt_session.execute(
+                    _ref("text")("UPDATE runs SET node_attempt_count = node_attempt_count + 1 WHERE id = :rid"),
+                    {"rid": str(run_id)},
+                )
             node_lifecycle_started = _start_onboarding_node(
                 self,
                 graph_json=graph_json,
