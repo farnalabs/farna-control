@@ -191,67 +191,6 @@ async def test_completion_writer_persists_timestamp(sqlite_engine: AsyncEngine, 
 
 
 @pytest.mark.asyncio
-async def test_completion_writer_copies_parent_legacy_marker(
-    sqlite_engine: AsyncEngine,
-    sqlite_sessionmaker: async_sessionmaker[AsyncSession],
-) -> None:
-    team_run_id = uuid.uuid4()
-    legacy_run_id = uuid.uuid4()
-    async with sqlite_sessionmaker() as session, session.begin():
-        session.add(
-            Run(
-                id=team_run_id,
-                organisation_id=_ORG,
-                pipeline_id=uuid.uuid4(),
-                snapshot_id=uuid.uuid4(),
-                trigger_type="manual",
-                run_number=1,
-                input_hash="a" * 64,
-                langgraph_thread_id=f"thread-{team_run_id}",
-                status="running",
-                owner_team_id=uuid.uuid4(),
-                owner_unresolved=None,
-            )
-        )
-        session.add(
-            Run(
-                id=legacy_run_id,
-                organisation_id=_ORG,
-                pipeline_id=uuid.uuid4(),
-                snapshot_id=uuid.uuid4(),
-                trigger_type="manual",
-                run_number=2,
-                input_hash="a" * 64,
-                langgraph_thread_id=f"thread-{legacy_run_id}",
-                status="running",
-                owner_team_id=None,
-                owner_unresolved=True,
-            )
-        )
-    await _write_node_completion(sqlite_engine, str(team_run_id), str(_ORG), "agent", "claim-a")
-    await _write_node_completion(sqlite_engine, str(legacy_run_id), str(_ORG), "agent", "claim-a")
-    async with sqlite_sessionmaker() as session, session.begin():
-        team_row = (
-            await session.execute(
-                select(RunNodeOutput).where(
-                    RunNodeOutput.run_id == team_run_id,
-                    RunNodeOutput.node_id == "agent",
-                )
-            )
-        ).scalar_one()
-        legacy_row = (
-            await session.execute(
-                select(RunNodeOutput).where(
-                    RunNodeOutput.run_id == legacy_run_id,
-                    RunNodeOutput.node_id == "agent",
-                )
-            )
-        ).scalar_one()
-    assert team_row.owner_unresolved is None
-    assert legacy_row.owner_unresolved is True
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("node_id", ["agent", "connector", "sandbox", "human-policy"])
 async def test_all_node_families_use_same_completion_writer(
     sqlite_engine: AsyncEngine,

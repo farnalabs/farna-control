@@ -553,3 +553,23 @@ def test_0407_marks_children_of_legacy_runs_only(pre_change_db) -> None:
                 assert migration._backfill_table(conn, table) == 0, table
     finally:
         engine.dispose()
+
+
+def test_0407_downgrade_removes_the_child_marker_columns(pre_change_db) -> None:
+    """0407 downgrade drops the three ``owner_unresolved`` child columns."""
+    sync_url, _config = pre_change_db
+    engine = sa.create_engine(sync_url)
+    try:
+        command.upgrade(_alembic_config(sync_url), _CHILD_MARKER_HEAD)
+        engine.dispose()
+        engine = sa.create_engine(sync_url)
+        for table in _CHILD_MARKER_TABLES:
+            assert "owner_unresolved" in _column_names(engine, table), table
+
+        command.downgrade(_alembic_config(sync_url), "0406_break_glass_function_ownership")
+        engine.dispose()
+        engine = sa.create_engine(sync_url)
+        for table in _CHILD_MARKER_TABLES:
+            assert "owner_unresolved" not in _column_names(engine, table), table
+    finally:
+        engine.dispose()

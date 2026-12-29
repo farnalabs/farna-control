@@ -491,6 +491,24 @@ class TestOwnerUnresolvedMarker:
         row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
         assert row.owner_unresolved is True
 
+    async def test_artifact_pointers_upsert_leaves_a_team_owned_parents_marker_null(self, session: AsyncSession) -> None:
+        team_id = uuid.uuid4()
+        run = await _seed_run(session, owner_team_id=team_id)
+        async with session.begin():
+            await set_rls_org(session, run.organisation_id)
+            await persist_artifact_pointers(
+                session,
+                run_id=run.id,
+                organisation_id=run.organisation_id,
+                node_id="n1",
+                attempt_key="attempt-0",
+                pointers=[],
+            )
+
+        row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
     async def test_schema_enforcement_upsert_leaves_a_team_owned_parents_marker_null(self, session: AsyncSession) -> None:
         team_id = uuid.uuid4()
         run = await _seed_run(session, owner_team_id=team_id)
@@ -1513,60 +1531,6 @@ class TestBytesAccounting:
     async def test_empty_ids_request_is_cheap(self, session: AsyncSession) -> None:
         totals = await read_node_output_blob_bytes(session, [])
         assert not totals
-
-
-async def test_owner_unresolved_is_stamped_from_the_parent_run(session: AsyncSession) -> None:
-    team_run = await _seed_run(session, owner_team_id=uuid.uuid4())
-    legacy_run = await _seed_run(session, owner_unresolved=True)
-
-    await _replace(session, team_run, outputs={"n1": {"v": 1}}, telemetry=None)
-    await _replace(session, legacy_run, outputs={"n1": {"v": 1}}, telemetry=None)
-
-    async with session.begin():
-        await set_rls_org(session, team_run.organisation_id)
-        await persist_artifact_pointers(
-            session,
-            run_id=team_run.id,
-            organisation_id=team_run.organisation_id,
-            node_id="n2",
-            attempt_key="attempt-0",
-            pointers=[],
-        )
-        await persist_schema_enforcement_record(
-            session,
-            run_id=team_run.id,
-            organisation_id=team_run.organisation_id,
-            node_id="n3",
-            attempt_key="attempt-0",
-            enforcement_record={"outcome": "verbatim_passed"},
-        )
-        await persist_artifact_pointers(
-            session,
-            run_id=legacy_run.id,
-            organisation_id=legacy_run.organisation_id,
-            node_id="n2",
-            attempt_key="attempt-0",
-            pointers=[],
-        )
-        await persist_schema_enforcement_record(
-            session,
-            run_id=legacy_run.id,
-            organisation_id=legacy_run.organisation_id,
-            node_id="n3",
-            attempt_key="attempt-0",
-            enforcement_record={"outcome": "verbatim_passed"},
-        )
-
-    team_rows = await _read_rows(session, team_run)
-    legacy_rows = await _read_rows(session, legacy_run)
-    assert {row.owner_unresolved for row in team_rows} == {None}
-    assert {row.owner_unresolved for row in legacy_rows} == {True}
-
-
-async def _read_rows(session: AsyncSession, run: Run) -> list[RunNodeOutput]:
-    async with session.begin():
-        result = await session.execute(select(RunNodeOutput).where(RunNodeOutput.run_id == run.id))
-        return list(result.scalars().all())
 
 
 def test_assemble_skips_non_final_rows_with_absent_markers() -> None:
