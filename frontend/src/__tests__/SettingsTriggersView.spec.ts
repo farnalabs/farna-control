@@ -1964,11 +1964,6 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     expect(options.body.cron_timezone).toBe('UTC')
   })
 
-  // FAR-3719: a stored snapshot pin must be removable from the UI. The backend
-  // PUT merges config_json — an explicit null deletes the stored key while an
-  // omitted key leaves it intact — so an edited pin-capable trigger with a
-  // blank field must send snapshot_id: null; a create with a blank field omits
-  // the key entirely.
   describe('snapshot pin (FAR-3719)', () => {
     const pinCapableTypes = ['cron', 'polling', 'ongoing', 'agent_signal']
     const snapshotField = '[data-testid="settings-triggers-form-snapshot"]'
@@ -2064,7 +2059,6 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
         apiPut.mockClear()
         const wrapper = await openEdit(triggerWithPin(type, 'snap-1'))
 
-        // The stored pin is shown in the field before it is blanked.
         const input = wrapper.find(snapshotField)
         expect(input.exists()).toBe(true)
         expect((input.element as HTMLInputElement).value).toBe('snap-1')

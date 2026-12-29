@@ -72,12 +72,6 @@ export interface UseTriggerFormOptions {
   reload: () => Promise<void>
 }
 
-/**
- * The trigger types whose `config_json` may carry a `snapshot_id` pin — the
- * frontend mirror of the backend's `SNAPSHOT_PIN_TRIGGER_TYPES`
- * (`backend/src/farna/core/trigger_validation.py`). Only these types expose the
- * pin field and send a pin; the backend refuses a pin on any other type.
- */
 export const SNAPSHOT_PIN_TRIGGER_TYPES: ReadonlySet<string> = new Set([
   'agent_signal',
   'cron',
@@ -297,17 +291,6 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
     return configJson
   }
 
-  /**
-   * Stamp the snapshot pin onto a pin-capable trigger's `config_json`.
-   *
-   * PUT `/api/v1/triggers/{id}` MERGES `config_json`: an explicit `null` value
-   * deletes the stored key, while an omitted key leaves a stored pin in place.
-   * So on edit a blank field must send `snapshot_id: null` to remove the pin;
-   * a create has no stored pin to remove, so a blank field omits the key
-   * entirely. A non-blank value is trimmed and sent for all pin-capable types
-   * (the set is the frontend mirror of the backend's
-   * `SNAPSHOT_PIN_TRIGGER_TYPES`).
-   */
   function applySnapshotPin(
     configJson: Record<string, unknown>,
     triggerType: string,

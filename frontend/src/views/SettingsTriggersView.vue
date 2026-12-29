@@ -524,9 +524,6 @@
           </Field>
         </template>
 
-        <!-- Snapshot pin: only the pin-capable types accept config_json.snapshot_id
-             (mirrors the backend's SNAPSHOT_PIN_TRIGGER_TYPES). Blanking the field
-             on edit removes the stored pin; the composable sends the null. -->
         <Field v-if="pinCapable" id="settingstriggersview-snapshot" :label="$t('views.SettingsTriggersView.snapshot_id')">
           <Input
             v-model="form.snapshot_id"
@@ -772,10 +769,6 @@ const {
   saveTrigger,
 } = useTriggerForm({ reload: loadTriggers })
 
-// The snapshot pin field renders only for the trigger types that accept a
-// `snapshot_id` (agent_signal, cron, ongoing, polling) — on create the type is
-// the selected one, on edit `openEditDialog` seeds `form.trigger_type` from the
-// stored row, so one condition covers both dialogs.
 const pinCapable = computed(() => SNAPSHOT_PIN_TRIGGER_TYPES.has(form.value.trigger_type))
 
 // `defaultForm` is the canonical empty form the create dialog is seeded from
