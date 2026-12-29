@@ -29,7 +29,7 @@ from farna.core.cost_controller.breakdown.metrics import (
     record_ledger_clamped,
     record_ledger_refused_clamped,
 )
-from farna.db.crud.daily_run_count import org_level_predicate
+from farna.db.crud.daily_run_count import lock_org_budget_spend, org_level_predicate
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
@@ -331,10 +331,7 @@ async def _check_org_daily_limit(
     run_id: uuid.UUID | None,
 ) -> bool:
     """True when the org-level daily limit would be exceeded (NULL = no limit)."""
-    # The FOR UPDATE on the organisation row serializes this check-and-record
-    # against reserve_run_budget, which takes the same lock so the reservation
-    # guard sees committed terminal spend (and vice versa).
-    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id).with_for_update())
+    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id))
     org_limit = org_limit_result.scalar_one_or_none()
     if org_limit is None:
         return False
@@ -453,6 +450,10 @@ async def check_and_record_spend(
     if run_date is None:
         run_date = datetime.now(UTC).date()
     day_start = created_at_day_start()
+    # Serialize this check-and-record against reserve_run_budget via the shared
+    # per-org advisory lock (not an organisations-row lock, which FAR-1833
+    # retired because it deadlocked against FK FOR KEY SHARE from finalisation).
+    await lock_org_budget_spend(session, org_id)
 
     # --- check BOTH limits BEFORE writing either spend row (§4.6) ---
     refuse_org = await _check_org_daily_limit(

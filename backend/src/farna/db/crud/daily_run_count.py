@@ -3,6 +3,7 @@
 All functions require RLS org context to be set by the caller.
 """
 
+import hashlib
 import logging
 import os
 import uuid
@@ -42,6 +43,33 @@ BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceed
 
 _MONEY_QUANT = Decimal("0.000001")
 _ABANDONED_RESERVATION_LIMIT = 500
+_BUDGET_SPEND_LOCK_NAMESPACE = "modulo:budget-spend:v1"
+
+
+def _budget_spend_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
+    digest = hashlib.md5(f"{_BUDGET_SPEND_LOCK_NAMESPACE}:{org_id}".encode(), usedforsecurity=False).digest()
+    return (
+        int.from_bytes(digest[:4], "big", signed=True),
+        int.from_bytes(digest[4:8], "big", signed=True),
+    )
+
+
+async def lock_org_budget_spend(session: Any, org_id: uuid.UUID) -> None:
+    """Serialize budget admission against terminal spend recording for one org.
+
+    Uses a per-org transaction-scoped advisory lock (NOT a row lock on the
+    ``organisations`` row, which FAR-1833 removed because it deadlocked against
+    the FK ``FOR KEY SHARE`` locks finalising transactions hold). No-op on
+    non-Postgres backends and mock sessions.
+    """
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
+    from farna.db.crud.run import get_dialect_name
+
+    if await get_dialect_name(session) != "postgresql":
+        return
+    await set_mutation_row_lock_timeout(session)
+    key1, key2 = _budget_spend_lock_keys(org_id)
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k1, :k2)"), {"k1": key1, "k2": key2})
 
 
 def org_level_predicate() -> ColumnElement[bool]:
@@ -415,10 +443,11 @@ async def reserve_run_budget(
     if org_limit is None and team_limit is None:
         return None
     # Serialize with terminal spend recording (check_and_record_spend takes the
-    # same organisation-row lock before reading/writing the daily ledger), so a
+    # same per-org advisory lock before reading/writing the daily ledger), so a
     # concurrent terminalisation cannot commit spend between this admission's
-    # ledger read and its commit.
-    await session.execute(select(Organisation.id).where(Organisation.id == org_id).with_for_update())
+    # ledger read and its commit. Never take a row lock on the organisation row
+    # here (FAR-1833): finalising transactions hold FK FOR KEY SHARE on it.
+    await lock_org_budget_spend(session, org_id)
     day_start = budget_day_start(now)
     run_date = day_start.date()
     estimate, tolerance = resolve_budget_reservation_config()
