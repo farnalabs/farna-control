@@ -15,8 +15,8 @@ from tests.unit.db._migration_graph import assert_single_linear_head, script_dir
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0411_account_sso_provider_key.py"
 
 
-def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0413_run_budget_reservations"
+def test_revision_continues_the_single_linear_head_and_is_expand_only() -> None:
+    assert assert_single_linear_head(script_directory()) == "0414_assistant_context_sources_personal_unique"
     assert not classify_file(_MIGRATION_PATH)
 
 
