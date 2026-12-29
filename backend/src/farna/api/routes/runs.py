@@ -113,6 +113,7 @@ from farna.core.run_teardown import revoke_run_credentials_in_session
 from farna.core.secret_patterns import mask_secret_values_in_text
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -1899,6 +1900,13 @@ def pipeline_not_runnable_http(exc: PipelineNotRunnableError) -> HTTPException:
     )
 
 
+def budget_reservation_http(exc: BudgetReservationExceededError) -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=dict(exc.detail),
+    )
+
+
 def deployment_drain_http(exc: DeploymentDrainError) -> HTTPException:
     """Map a deployment-drain refusal to its own 409 response.
 
@@ -1913,6 +1921,18 @@ def drain_or_mismatch_http(exc: SnapshotPipelineMismatchError | DeploymentDrainE
     if isinstance(exc, DeploymentDrainError):
         return deployment_drain_http(exc)
     return snapshot_mismatch_http(exc)
+
+
+def _run_admission_refusal_http(
+    exc: SnapshotPipelineMismatchError | DeploymentDrainError | BudgetReservationExceededError,
+    *,
+    log_label: str,
+    delegate: Callable[[Any], HTTPException],
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("%s budget_reservation_exceeded scope=%s", log_label, exc.scope)
+        return budget_reservation_http(exc)
+    return delegate(exc)
 
 
 def triggers_paused_http(exc: TriggersPausedError) -> HTTPException:
@@ -2047,7 +2067,7 @@ async def trigger_run(
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.trigger_run")
+        raise_session_contract_error(exc, _CODE_RUNS_TRIGGER_RUN)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2068,8 +2088,12 @@ async def trigger_run(
         )
         raise pipeline_not_runnable_http(exc) from None
 
-    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
-        raise drain_or_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
+        raise _run_admission_refusal_http(
+            exc,
+            log_label=_CODE_RUNS_TRIGGER_RUN,
+            delegate=drain_or_mismatch_http,
+        ) from None
 
     except TriggersPausedError as exc:
         raise triggers_paused_http(exc) from None
@@ -2179,7 +2203,7 @@ async def trigger_rerun(
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.trigger_rerun")
+        raise_session_contract_error(exc, _CODE_RUNS_TRIGGER_RERUN)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2190,8 +2214,12 @@ async def trigger_rerun(
         _log.exception(_CODE_RUNS_TRIGGER_RERUN)
         raise _org_deleted_http(exc) from None
 
-    except SnapshotPipelineMismatchError as exc:
-        raise snapshot_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
+        raise _run_admission_refusal_http(
+            exc,
+            log_label=_CODE_RUNS_TRIGGER_RERUN,
+            delegate=snapshot_mismatch_http,
+        ) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a rerun of a run whose pipeline has since been archived or
         # soft-deleted is refused at the create_run choke point — 409

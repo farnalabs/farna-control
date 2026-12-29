@@ -331,7 +331,10 @@ async def _check_org_daily_limit(
     run_id: uuid.UUID | None,
 ) -> bool:
     """True when the org-level daily limit would be exceeded (NULL = no limit)."""
-    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id))
+    # The FOR UPDATE on the organisation row serializes this check-and-record
+    # against reserve_run_budget, which takes the same lock so the reservation
+    # guard sees committed terminal spend (and vice versa).
+    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id).with_for_update())
     org_limit = org_limit_result.scalar_one_or_none()
     if org_limit is None:
         return False
