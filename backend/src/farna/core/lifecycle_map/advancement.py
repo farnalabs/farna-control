@@ -104,6 +104,7 @@ from farna.core.runtime_config.org_flags import FLAG_WORK_ITEM_AGENT_MINTING_ENA
 from farna.db.lifecycle_refs import (
     REFS_EVENT_DISMISSAL_SUPPRESSED,
     canonical_work_item_id,
+    normalise_ref_source,
     notify_refs_event,
     validate_ref_entry,
 )
@@ -280,14 +281,13 @@ def _persisted_provenance(source: str | None) -> str:
     """The provenance value that may be PERSISTED on a journey row (FAR-794).
 
     The stored ``latest_provenance`` vocabulary is invariant: only
-    ``caller`` / ``derived`` / ``agent`` are ever written. As a purely
-    defensive fallback, ANY unrecognised/missing value maps to ``agent``
-    (rank 0 — the lowest-provenance write), mirroring the create-path
-    treatment in ``_PROVENANCE_UPSERT_SQL``; this is not a legacy alias —
-    no known caller can produce one since the ``reported`` source was
-    dropped (FAR-795) and the self-report parser stamps ``agent`` directly.
+    ``caller`` / ``derived`` / ``agent`` are ever written. The legacy
+    ``reported`` alias maps to ``agent``, and ANY unrecognised or missing
+    value maps to ``agent`` (rank 0 — the lowest-provenance write), mirroring
+    the create-path treatment in ``_PROVENANCE_UPSERT_SQL``.
     """
-    return source if source in ("caller", "derived", "agent") else "agent"
+    normalised = normalise_ref_source(source)
+    return normalised if normalised in ("caller", "derived", "agent") else "agent"
 
 
 def _mintable_source(entry: dict[str, Any]) -> bool:
@@ -587,9 +587,8 @@ async def advance_journeys(
     Persisted provenance (FAR-794): the ``source`` carried by *refs* is used
     to select the mintable caller/derived entries vs confirmed agent claims,
     and the value written to ``journeys.latest_provenance`` is always normalised
-    to ``caller`` / ``derived`` / ``agent`` — an entry whose ``source`` is
-    outside that vocabulary is REJECTED (dropped by ``validate_ref_entry``),
-    never persisted.
+    to ``caller`` / ``derived`` / ``agent`` — the legacy ``reported`` alias
+    maps to ``agent`` in ``validate_ref_entry``.
 
     """
     if not refs:
@@ -734,16 +733,14 @@ async def _upsert_one_provenance(
     non-agent, invalid, or suppressed entries yield all zeros (the agent
     deltas are reported even when the write is skipped).
     """
-    mintable = _mintable_source(entry)
-    agent = _agent_source(entry)
-    if not mintable and not agent:
-        return (0, 0, 0, 0)
     try:
         canonical = validate_ref_entry(entry)
     except (ValueError, TypeError) as exc:
         _log.warning("upsert_ref_provenances: dropping invalid work-item ref entry: %s", exc)
         return (0, 0, 0, 0)
-    if canonical is None:
+    mintable = _mintable_source(canonical)
+    agent = _agent_source(canonical)
+    if not mintable and not agent:
         return (0, 0, 0, 0)
     agent_minted = 0
     agent_suppressed = 0

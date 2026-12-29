@@ -97,7 +97,7 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
-from farna.db.crud.run import WorkItemRefsRequiredError
+from farna.db.crud.run import WorkItemRefsCapExceededError, WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
@@ -336,7 +336,8 @@ def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
         "Optional work_item_refs: a list of {kind, ref} entries recording the work items this run serves "
         '(e.g. [{"kind": "linear", "ref": "FAR-123"}]); provenance is engine-assigned (caller) and any '
         "wire source value is ignored. A pipeline that requires work-item refs returns the "
-        "work_item_refs_required error when none are supplied."
+        "work_item_refs_required error when none are supplied. Supplying more than the configured "
+        "work_item_refs cap returns the work_item_refs_cap_exceeded error."
     )
 )
 @mcp_audited("run_triggered", "run", fail_closed=False)
@@ -357,6 +358,14 @@ async def trigger_pipeline(
         return {
             "error": "work_item_refs_required",
             "detail": "This pipeline requires work_item_refs but none were supplied",
+        }
+    except WorkItemRefsCapExceededError as exc:
+        _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
+        return {
+            "error": "work_item_refs_cap_exceeded",
+            "detail": f"Too many work_item_refs: supplied {exc.submitted}, the cap is {exc.limit}",
+            "limit": exc.limit,
+            "submitted": exc.submitted,
         }
     except SnapshotLockNotAvailableError:
         from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS

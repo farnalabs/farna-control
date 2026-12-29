@@ -103,11 +103,14 @@ class TestValidateRefEntry:
             "source": "derived",
         }
 
-    def test_rejects_legacy_reported_source(self) -> None:
-        """The legacy ``reported`` alias was dropped (FAR-795): the validator
-        rejects it on every path."""
-        with pytest.raises(ValueError, match="'source' must be one of"):
-            validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "reported"})
+    def test_normalises_legacy_reported_source_to_agent(self) -> None:
+        """The legacy ``reported`` alias is accepted on read paths and
+        normalised to ``agent``."""
+        assert validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "reported"}) == {
+            "kind": "linear",
+            "ref": "FAR-1",
+            "source": "agent",
+        }
 
     def test_preserves_optional_status(self) -> None:
         assert validate_ref_entry({"kind": "linear", "ref": "FAR-1", "source": "derived", "status": "done"}) == {

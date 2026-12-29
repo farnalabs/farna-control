@@ -114,6 +114,13 @@ class TestMergeEffectiveRefs:
         assert kept[0]["source"] == "caller"
         assert dropped == 1
 
+    def test_legacy_reported_source_is_normalised_to_agent(self) -> None:
+        refs = [_ref("jira", "X-1", "reported")]
+        kept, dropped = _merge_effective_refs(refs, [], org_id=uuid.uuid4())
+        assert kept == [{"kind": "jira", "ref": "X-1", "source": "agent"}]
+        assert dropped == 0
+        assert refs[0]["source"] == "reported"
+
     def test_cap_drop_events_are_counted(self) -> None:
         events: list[tuple[object, ...]] = []
         refs = [_ref("a", "1", "agent"), _ref("b", "2", "agent"), _ref("w", "3", "caller")]
@@ -252,11 +259,9 @@ class TestConfirmReportedRefs:
         assert all(e.get("source") == "agent" for e in resolution.confirmed)
         assert resolution.confirmed[0]["source"] == "agent"
 
-    def test_reported_is_rejected_on_every_path(self) -> None:
-        # (c) Inverted (FAR-795): the legacy ``reported`` alias is GONE — the
-        # default vocabulary rejects it, and there is no read-side tolerance.
-        with pytest.raises(ValueError, match="'source' must be one of"):
-            validate_ref_entry({"kind": "github_pr", "ref": "#456", "source": "reported"})
+    def test_reported_is_normalised_to_agent_on_read_paths(self) -> None:
+        entry = validate_ref_entry({"kind": "github_pr", "ref": "#456", "source": "reported"})
+        assert entry == {"kind": "github_pr", "ref": "456", "source": "agent"}
 
 
 # ---------------------------------------------------------------------------
