@@ -40,7 +40,6 @@ from farna.core.run_admission import (
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
 from farna.core.wire_keys import AGENT_SIGNAL
 from farna.db.crud.daily_run_count import (
-    BUDGET_RESERVATION_EVENT_RESULT,
     BUDGET_RESERVATION_SKIP_REASON,
     BudgetReservationExceededError,
 )
@@ -325,7 +324,7 @@ async def _process_trigger(
             session,
             trigger,
             org_id,
-            result=BUDGET_RESERVATION_EVENT_RESULT,
+            result="spend_limit_reached",
             error_detail=exc.event_detail(),
         )
         return [

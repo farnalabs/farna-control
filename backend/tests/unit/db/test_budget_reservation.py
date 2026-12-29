@@ -512,7 +512,7 @@ class TestCreateRunBudgetGate:
 
         rows = await _reservation_rows(session, run_id=run.id)
         assert rows[0].state == RESERVATION_STATE_RELEASED
-        assert await _reserved_for(session) == Decimal("0.000000")
+        assert await _reserved_for(session, run_date=datetime.now(UTC).date()) == Decimal("0.000000")
 
     async def test_guardrail_blocked_terminal_run_releases_the_reservation(self, session: AsyncSession) -> None:
         await _seed_create_run_context(session, daily_spend_limit=Decimal("5.00"))
@@ -532,7 +532,7 @@ class TestCreateRunBudgetGate:
         assert run.status == "check_failed"
         rows = await _reservation_rows(session, run_id=run.id)
         assert rows[0].state == RESERVATION_STATE_RELEASED
-        assert await _reserved_for(session) == Decimal("0.000000")
+        assert await _reserved_for(session, run_date=datetime.now(UTC).date()) == Decimal("0.000000")
 
 
 class TestHelperEdges:

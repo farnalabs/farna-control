@@ -34,7 +34,7 @@ from farna.core.trigger_engine import (
     sha256_hex,
 )
 from farna.core.wire_keys import DATADOG_PROVIDER, SENTRY_PROVIDER
-from farna.db.crud.daily_run_count import BUDGET_RESERVATION_EVENT_RESULT, BudgetReservationExceededError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import WorkItemRefsRequiredError, create_run
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.run import Run
@@ -462,7 +462,7 @@ async def _create_accept_run(
             trigger=trigger,
             org_id=org_id,
             payload_hash=dedup_hash,
-            result=BUDGET_RESERVATION_EVENT_RESULT,
+            result="spend_limit_reached",
             error_detail=exc.event_detail(),
             trigger_type=OBSERVABILITY_ALERT_TRIGGER_TYPE,
         )

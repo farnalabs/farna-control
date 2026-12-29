@@ -102,7 +102,6 @@ from farna.core.trigger_streak import (
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import apply_background_grant
 from farna.db.crud.daily_run_count import (
-    BUDGET_RESERVATION_EVENT_RESULT,
     BUDGET_RESERVATION_SKIP_REASON,
     BudgetReservationExceededError,
     release_abandoned_budget_reservations,
@@ -2055,7 +2054,7 @@ async def _cron_environment_or_budget_refusal(
 ) -> dict[str, Any]:
     if isinstance(exc, BudgetReservationExceededError):
         _log.info("cron trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
-        await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        await _log_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
         await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
         return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
     _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
@@ -2348,7 +2347,7 @@ async def _fire_cron_work_selector(
             return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
         except BudgetReservationExceededError as exc:
             _log.info("cron work-selector trigger %s refused — budget reservation exceeded (%s)", trigger.id, exc.scope)
-            await _log_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+            await _log_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
             await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
 
@@ -2573,7 +2572,7 @@ async def _run_poll_fire(
         return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
     except BudgetReservationExceededError as exc:
         _log.info("polling trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
-        await _log_poll_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
         return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
     except EnvironmentProfileBindingError as exc:
         _log.warning("polling trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
@@ -3113,7 +3112,7 @@ async def _create_ongoing_runs(
         _ongoing_outcome_update(outcome, {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON})
     except BudgetReservationExceededError as exc:
         _log.info("ongoing trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
-        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
         _ongoing_outcome_update(outcome, {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)})
 
     if created:

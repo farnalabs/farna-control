@@ -17,6 +17,8 @@ from farna.db.crud.daily_run_count import (
     settle_run_budget,
 )
 
+pytestmark = pytest.mark.integration
+
 
 async def _seed_org(engine, limit: Decimal) -> uuid.UUID:
     org_id = uuid.uuid4()

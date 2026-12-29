@@ -285,10 +285,12 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   is tracked in Known Gaps above.
 - 2026-12-28: **FAR-3613 budget reservation at admission** - org and team daily
   spend limits now also reserve an estimated amount atomically when a run is
-  admitted, refuse with `budget.reservation_exceeded` (REST 409 problem carries
-  `code` plus a human-readable `detail` string embedding the scope and amounts;
-  MCP carries the full structured detail dict; trigger paths record a
-  `spend_limit_reached` TriggerEvent skip), release or settle the reservation at
+  admitted,   refuse with `budget.reservation_exceeded` (REST 409 problem carries
+  `code` plus a human-readable `detail` string embedding the scope and amounts
+  for authenticated callers; unauthenticated webhook delivery refusals strip
+  the amounts and keep only the scope; MCP carries the full structured detail
+  dict; trigger paths record a `spend_limit_reached` TriggerEvent skip), release
+  or settle the reservation at
   terminal state, and sweep terminal/missing-run reservations in the dispatcher
   reconcile pass. Admission uses the invariant
   `spent + reserved + estimate <= limit + tolerance` per org/team scope. The
