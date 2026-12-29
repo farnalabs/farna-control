@@ -218,6 +218,7 @@ def test_canonical_json_ordering_escaping_and_invalid_values() -> None:
     assert unresolved_code(lambda: canonical_json({1: "x"})) == "agent_canonical_json_invalid"
     assert unresolved_code(lambda: canonical_json(1.5)) == "agent_canonical_json_invalid"
     assert unresolved_code(lambda: canonical_json({1, 2})) == "agent_canonical_json_invalid"
+    assert unresolved_code(lambda: canonical_json_file(1.5)) == "agent_canonical_json_invalid"
 
 
 def test_golden_resolution_matches_bundle_fixture_and_keeps_secrets_internal_only() -> None:
