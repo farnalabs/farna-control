@@ -18,6 +18,7 @@ from typing import Any, cast
 
 from langchain_core.messages import HumanMessage
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
@@ -317,7 +318,7 @@ def _usable_backend(backend: Any, pipeline_owner_team_id: uuid.UUID | None) -> b
     )
 
 
-def _declared_agent_id(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
+def _agent_id_from_graph(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
     for node in graph_json.get("nodes", []) or []:
         if not isinstance(node, Mapping):
             continue
@@ -331,8 +332,8 @@ def _declared_agent_id(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
     return None
 
 
-async def _declared_backend_id(
-    session: Any,
+async def _declared_usable_backend_id(
+    session: AsyncSession,
     *,
     org_id: uuid.UUID,
     agent_id: uuid.UUID,
@@ -341,7 +342,7 @@ async def _declared_backend_id(
     agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
     if agent is None or agent.model_backend_id is None:
         return None
-    declared: ModelBackend | None = (
+    declared = (
         await session.execute(
             select(ModelBackend).where(
                 ModelBackend.organisation_id == org_id,
@@ -354,6 +355,22 @@ async def _declared_backend_id(
     return None
 
 
+async def _active_model_backends(session: AsyncSession, *, org_id: uuid.UUID) -> list[ModelBackend]:
+    rows = (
+        (
+            await session.execute(
+                select(ModelBackend).where(
+                    ModelBackend.organisation_id == org_id,
+                    ModelBackend.status == "active",
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return list(rows)
+
+
 async def _resolve_backend_id(
     *,
     org_id: uuid.UUID,
@@ -361,10 +378,10 @@ async def _resolve_backend_id(
     graph_json: Mapping[str, Any],
     pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
-    agent_id = _declared_agent_id(graph_json)
+    agent_id = _agent_id_from_graph(graph_json)
     async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         if agent_id is not None:
-            declared_id = await _declared_backend_id(
+            declared_id = await _declared_usable_backend_id(
                 session,
                 org_id=org_id,
                 agent_id=agent_id,
@@ -372,18 +389,7 @@ async def _resolve_backend_id(
             )
             if declared_id is not None:
                 return declared_id
-        rows = (
-            (
-                await session.execute(
-                    select(ModelBackend).where(
-                        ModelBackend.organisation_id == org_id,
-                        ModelBackend.status == "active",
-                    )
-                )
-            )
-            .scalars()
-            .all()
-        )
+        rows = await _active_model_backends(session, org_id=org_id)
     usable = [row for row in rows if _usable_backend(row, pipeline_owner_team_id)]
     if not usable:
         raise DeliverJobError("no usable model backend is configured for the deliver-a-ticket agent", error_code="deliver_model_backend_unavailable")
@@ -594,7 +600,11 @@ def _unified_diff(path: str, before: str, after: str) -> str:
     )
 
 
-def _read_context_file(path: Path, relative: str) -> str | None:
+def _pruned_dirnames(dirnames: list[str]) -> list[str]:
+    return sorted(name for name in dirnames if name not in _PRUNED_DIRS)
+
+
+def _workspace_file_text(path: Path, relative: str) -> str | None:
     if path.is_symlink() or _sensitive_context_file(relative):
         return None
     if path.stat().st_size > _MAX_CONTEXT_FILE_BYTES:
@@ -609,13 +619,13 @@ def _collect_workspace_files(root: Path) -> list[tuple[str, str]]:
     files: list[tuple[str, str]] = []
     total = 0
     for current_dir, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(name for name in dirnames if name not in _PRUNED_DIRS)
+        dirnames[:] = _pruned_dirnames(dirnames)
         for filename in sorted(filenames):
             if len(files) >= _MAX_CONTEXT_FILES:
                 return files
             path = Path(current_dir) / filename
             relative = path.relative_to(root).as_posix()
-            text = _read_context_file(path, relative)
+            text = _workspace_file_text(path, relative)
             if text is None:
                 continue
             if total + len(text) > _MAX_CONTEXT_TOTAL_BYTES and files:

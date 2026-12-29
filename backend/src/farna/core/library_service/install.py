@@ -1434,6 +1434,12 @@ async def _persist_collection_row(
         await set_rls_org(session, org_id)
 
 
+def _extend_embedded_redactions(redacted_credentials: list[dict[str, Any]], workflow_content: Any) -> None:
+    embedded_redactions = workflow_content.get("redacted_credentials")
+    if isinstance(embedded_redactions, list):
+        redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+
+
 def _append_workflow_pin_entities(
     content: dict[str, Any],
     *,
@@ -1456,9 +1462,7 @@ def _append_workflow_pin_entities(
     # re-provision — dropping it here would install the stripped nodes
     # silently. Merge every embedded pin's record so a multi-workflow
     # collection warns about all of them.
-    embedded_redactions = workflow_content.get("redacted_credentials")
-    if isinstance(embedded_redactions, list):
-        redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+    _extend_embedded_redactions(redacted_credentials, workflow_content)
 
 
 def _apply_pipeline_template_pin(
@@ -2374,7 +2378,7 @@ def _map_pin_entity_ids(
     return out
 
 
-def _add_connector_entry(seen: dict[str, dict[str, Any]], ctid: str, group: Any) -> None:
+def _add_connector_checklist_entry(seen: dict[str, dict[str, Any]], ctid: str, group: Any) -> None:
     if not ctid or ctid in seen:
         return
     entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
@@ -2383,22 +2387,23 @@ def _add_connector_entry(seen: dict[str, dict[str, Any]], ctid: str, group: Any)
     seen[ctid] = entry
 
 
-def _collect_requirement_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
-    for requirement in bundle.get("connector_requirements", []) or []:
-        if not isinstance(requirement, dict) or requirement.get("optional") is True:
-            continue
-        _add_connector_entry(seen, str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
+def _requirement_checklist_entry(requirement: Any) -> tuple[str, Any] | None:
+    if not isinstance(requirement, dict) or requirement.get("optional") is True:
+        return None
+    return str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group")
 
 
-def _collect_agent_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
-    for agent in bundle.get("agents", []) or []:
-        if not isinstance(agent, dict):
-            continue
-        for ref in agent.get("connector_type_refs", []) or []:
-            if isinstance(ref, dict) and ref.get("optional") is True:
-                continue
-            group = ref.get("alternative_group") if isinstance(ref, dict) else None
-            _add_connector_entry(seen, connector_ref_type_id(ref), group)
+def _agent_connector_ref_entry(ref: Any) -> tuple[str, Any] | None:
+    if isinstance(ref, dict) and ref.get("optional") is True:
+        return None
+    group = ref.get("alternative_group") if isinstance(ref, dict) else None
+    return connector_ref_type_id(ref), group
+
+
+def _agent_connector_refs(agent: Any) -> list[Any]:
+    if not isinstance(agent, dict):
+        return []
+    return agent.get("connector_type_refs", []) or []
 
 
 def _build_connector_checklist(
@@ -2414,8 +2419,16 @@ def _build_connector_checklist(
     per alternative group is met).
     """
     seen: dict[str, dict[str, Any]] = {}
-    _collect_requirement_connectors(seen, bundle)
-    _collect_agent_connectors(seen, bundle)
+
+    for requirement in bundle.get("connector_requirements", []) or []:
+        parsed_requirement = _requirement_checklist_entry(requirement)
+        if parsed_requirement is not None:
+            _add_connector_checklist_entry(seen, *parsed_requirement)
+    for agent in bundle.get("agents", []) or []:
+        for ref in _agent_connector_refs(agent):
+            parsed_ref = _agent_connector_ref_entry(ref)
+            if parsed_ref is not None:
+                _add_connector_checklist_entry(seen, *parsed_ref)
     return list(seen.values())
 
 

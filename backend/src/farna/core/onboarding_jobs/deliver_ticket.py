@@ -667,8 +667,7 @@ def _redact_value(value: Any) -> Any:
     return redact_secrets(str(value))
 
 
-def _validate_claimed_files(raw: Mapping[str, Any]) -> tuple[str, ...]:
-    files_raw = raw.get("claimed_files", [])
+def _validated_claimed_files(files_raw: Any) -> tuple[str, ...]:
     if not isinstance(files_raw, list | tuple):
         raise DeliverValidationError("agent claimed_files must be a list")
     claimed_files: list[str] = []
@@ -679,8 +678,7 @@ def _validate_claimed_files(raw: Mapping[str, Any]) -> tuple[str, ...]:
     return tuple(claimed_files)
 
 
-def _validate_claimed_checks(raw: Mapping[str, Any]) -> tuple[dict[str, Any], ...]:
-    checks_raw = raw.get("claimed_checks", [])
+def _validated_claimed_checks(checks_raw: Any) -> tuple[dict[str, Any], ...]:
     if not isinstance(checks_raw, list | tuple):
         raise DeliverValidationError("agent claimed_checks must be a list")
     claimed_checks: list[dict[str, Any]] = []
@@ -704,11 +702,9 @@ def validate_agent_claims(raw: AgentClaims | Mapping[str, Any] | None) -> AgentC
     summary_raw = raw.get("summary")
     if not isinstance(summary_raw, str) or not summary_raw.strip():
         raise DeliverValidationError("agent claims summary must be a non-empty string")
-    return AgentClaims(
-        summary=redact_secrets(summary_raw.strip()),
-        claimed_files=_validate_claimed_files(raw),
-        claimed_checks=_validate_claimed_checks(raw),
-    )
+    claimed_files = _validated_claimed_files(raw.get("claimed_files", []))
+    claimed_checks = _validated_claimed_checks(raw.get("claimed_checks", []))
+    return AgentClaims(summary=redact_secrets(summary_raw.strip()), claimed_files=claimed_files, claimed_checks=claimed_checks)
 
 
 def build_prompt_input(deliver_input: DeliverInput, branch: str) -> str:
