@@ -35,6 +35,7 @@ from farna.core.runtime_provider.workspace_layout import (
     canonicalise_managed_input_dest,
     is_managed_input_root,
 )
+from farna.core.runtime_provider.workspace_layout import TMPFS_TMP as _TMPFS_TMP
 from farna.core.runtime_provider.workspace_path_mapping import (
     map_logical_paths_in_plain_text,
     map_logical_value,
@@ -71,7 +72,6 @@ _TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
 _TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
 _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
-_TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
 # Container-side mount point for an allowlisted host workspace folder.
 # The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a

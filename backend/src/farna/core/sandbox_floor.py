@@ -41,6 +41,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from farna.core.egress_broker import inspect_container_for_provider_credentials
+from farna.core.runtime_provider.workspace_layout import TMPFS_TMP as _TMPFS_TMP
 from farna.policy_bundle_pin import CONTROL_PLANE_POLICY_BUNDLE_DIGEST
 
 _log = logging.getLogger(__name__)
@@ -67,7 +68,6 @@ _FLOOR_LABEL_KEY: Final[str] = "farna.sandbox.floor"
 _ROLE_LABEL_KEY: Final[str] = "farna.sandbox.role"
 _FLOOR_LABEL_VALUE: Final[str] = "enforced"
 _DOCKER_SOCKET_FRAGMENT: Final[str] = "docker.sock"
-_TMPFS_TMP = "/tmp"  # noqa: S108  # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
 _TMPFS_WORKDIR: Final[str] = "/home/user"
 #: The only tmpfs destinations a floor container may declare. The fixed
 #: workdirs are the container-side scratch space; any other tmpfs destination is
