@@ -1,5 +1,3 @@
-import os
-
 """Unit tests for the readiness-degradation alert check (FAR-1446).
 
 No real SMTP, no network, no real readiness probe: transitions are driven with
