@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from types import SimpleNamespace
 
 import pytest
@@ -192,3 +193,37 @@ def test_build_sandbox_envs_refuses_absent_egress_mediator_before_minting(monkey
         )
     assert exc_info.value.component is FloorComponent.EGRESS_MEDIATOR
     assert exc_info.value.sentence == FLOOR_COMPONENT_ABSENT_SENTENCES[FloorComponent.EGRESS_MEDIATOR]
+
+
+async def test_tracker_intake_maps_absent_floor_component_to_409(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.api.routes import webhooks
+
+    class _Session:
+        def begin(self) -> object:
+            class _Tx:
+                async def __aenter__(self) -> None:
+                    return None
+
+                async def __aexit__(self, *_args: object) -> bool:
+                    return False
+
+            return _Tx()
+
+    async def _raise_floor_absent(**_kwargs: object) -> None:
+        raise FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+
+    monkeypatch.setattr(webhooks, "_receive_tracker_intake", _raise_floor_absent)
+    with pytest.raises(HTTPException) as exc_info:
+        await webhooks._run_tracker_intake(
+            session=_Session(),
+            system_session=object(),
+            principal=None,
+            trigger_id=uuid.uuid4(),
+            provider="github",
+            request=object(),
+            raw_body=b"{}",
+            headers={},
+            state=SimpleNamespace(),
+        )
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail == str(FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT))
