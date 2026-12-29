@@ -83,6 +83,7 @@ _CODE_SANDBOX_VIOLATION = "find_fix.sandbox_violation"
 _CODE_GIT_FAILED = "find_fix.git_failed"
 _CODE_INVALID_BRANCH = "find_fix.invalid_branch"
 _CODE_VALIDATION_FAILED = "find_fix.validation_failed"
+_CODE_WORKSPACE_INVALID = "find_fix.workspace_invalid"
 _CODE_GIT_TIMEOUT = "find_fix.git_timeout"
 _CODE_PREPARE_FAILED = "find_fix.prepare_failed"
 _CODE_COMMIT_FAILED = "find_fix.commit_failed"
@@ -1008,7 +1009,7 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
     try:
         candidate = validate_host_workspace_path(workspace)
     except WorkspacePathValidationError as exc:
-        raise FindFixError(f"workspace path is invalid ({exc.code})", error_code="find_fix.workspace_invalid") from exc
+        raise FindFixError(f"workspace path is invalid ({exc.code})", error_code=_CODE_WORKSPACE_INVALID) from exc
     from farna.core.workspace_allowlist import list_runner_workspace_folders
 
     async with session_factory() as session, session.begin():
@@ -1025,7 +1026,7 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
             if candidate == folder_root:
                 raise FindFixError(
                     "allowlisted workspace folder no longer resolves to its stored path (workspace_path_changed); re-add it after reviewing the change",
-                    error_code="find_fix.workspace_invalid",
+                    error_code=_CODE_WORKSPACE_INVALID,
                 )
             continue
         if candidate != folder_root:
@@ -1104,7 +1105,7 @@ async def resolve_find_fix_sandbox(request: FindFixInput, *, org_id: uuid.UUID, 
     root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
     sandbox = _LocalGitSandbox(root, timeout_seconds=request.max_seconds)
     if sandbox._git_dir() is None:
-        raise FindFixError("workspace is not a git repository root", error_code="find_fix.workspace_invalid")
+        raise FindFixError("workspace is not a git repository root", error_code=_CODE_WORKSPACE_INVALID)
     return sandbox
 
 
