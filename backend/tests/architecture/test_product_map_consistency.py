@@ -672,6 +672,7 @@ OWNED_PAGES = {
     "/pipelines/:id/editor": (
         "frontend/src/views/PipelineEditorView.vue",
         "frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue",
+        "frontend/src/components/pipeline/PipelineLostRunPolicyControl.vue",
         "frontend/src/components/pipeline/NodeRunnerSection.vue",
         "frontend/src/components/pipeline/PipelineSnapshotTimeline.vue",
         "frontend/src/components/pipeline/PipelineNodeBadges.vue",
@@ -692,6 +693,7 @@ OWNED_PAGES = {
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
+        "frontend/src/components/runs/RunLostRunHistoryCard.vue",
         "frontend/src/components/runs/RunCapabilityDeltas.vue",
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",

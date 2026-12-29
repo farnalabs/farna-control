@@ -170,10 +170,7 @@ class _SweepEngine:
 
 class TestReconcilePipelineSlots:
     def _settings(self, stale_seconds: int = 1800) -> MagicMock:
-        return MagicMock(
-            slot_reconcile_stale_seconds=stale_seconds,
-            heartbeat_stale_retry_budget=3,  # FAR-812 raised default (was 1)
-        )
+        return MagicMock(slot_reconcile_stale_seconds=stale_seconds)
 
     async def test_releases_stale_running_slot_with_heartbeat_stale_code(self, monkeypatch: pytest.MonkeyPatch) -> None:
         statements: list[str] = []
@@ -2176,7 +2173,7 @@ def _non_lock_db_error(statement: str) -> OperationalError:
 def _sweep_settings(sweep_name: str) -> MagicMock:
     """Settings double for the named sweep (same shapes the tests above use)."""
     if sweep_name == "slot_reconciliation":
-        return MagicMock(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        return MagicMock(slot_reconcile_stale_seconds=1800)
     return MagicMock(hitl_park_grace_seconds=86400)
 
 

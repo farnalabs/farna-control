@@ -122,6 +122,7 @@ from farna.settings import (
 )
 
 _log = logging.getLogger(__name__)
+_LOST_RUN_AUDIT_FAILED_LOG_KEY = "cron_helpers.lost_run_audit_failed"
 
 # ---------------------------------------------------------------------------
 # Constants
@@ -8587,6 +8588,42 @@ async def _fail_run_dispatch_failed(session: AsyncSession, run_id: uuid.UUID, or
     )
 
 
+async def _fail_lost_run_policy_bound_run(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    row: Any,
+) -> bool:
+    """Terminal-fail a pending lost run whose pipeline policy refuses re-dispatch."""
+    from farna.lost_run_policy import (
+        LOST_RUN_POLICY_REQUEUE,
+        WORKER_LOST_ERROR_CODE,
+        resolve_lost_run_policy,
+        worker_lost_detail,
+    )
+
+    policy, limit = resolve_lost_run_policy(getattr(row, "lost_run_policy", None), getattr(row, "lost_run_requeue_limit", None))
+    claim_count = getattr(row, "claim_count", None)
+    reason = "lost-run requeue limit reached" if policy == LOST_RUN_POLICY_REQUEUE else "pipeline lost-run policy is fail"
+    existing = getattr(row, "error_detail", None)
+    if isinstance(existing, str) and existing.strip():
+        detail = f"{existing} Dispatcher reconcile refused re-dispatch: {reason} (lost_run_policy={policy}, lost_run_requeue_limit={limit}, claim_count={claim_count}); terminal-failed without re-dispatch."
+    else:
+        detail = worker_lost_detail(
+            cause=f"dispatcher_reconcile: {reason}",
+            dispatcher=getattr(row, "dispatcher", None),
+            saq_job_id=getattr(row, "saq_job_id", None),
+            policy=policy,
+            requeue_limit=limit,
+            claim_count=claim_count,
+            requeued=False,
+        )
+    result = await session.execute(
+        text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND organisation_id=:oid AND status='pending' AND error_code=:code"),
+        {"rid": str(row.id), "oid": str(org_id), "code": WORKER_LOST_ERROR_CODE, "detail": detail},
+    )
+    return int(getattr(result, "rowcount", 0) or 0) > 0
+
+
 async def _fail_retry_budget_exhausted_run(
     session: AsyncSession,
     run_id: uuid.UUID,
@@ -9144,8 +9181,9 @@ async def _record_lost_terminal_audits(entries: list[tuple[uuid.UUID, uuid.UUID]
     if not entries:
         return
     from farna.core.audit_logger.background import append_background_audit_event
+    from farna.db.models.pipeline import Pipeline
     from farna.db.models.run import Run
-    from farna.lost_run_policy import RUN_WORKER_LOST_EVENT, lost_run_event_payload
+    from farna.lost_run_policy import RUN_WORKER_LOST_EVENT, WORKER_LOST_ERROR_CODE, lost_run_event_payload
 
     factory = _open_factory()
     for run_id, org_id in entries:
@@ -9154,17 +9192,32 @@ async def _record_lost_terminal_audits(entries: list[tuple[uuid.UUID, uuid.UUID]
 
             async with factory() as session, session.begin():
                 await _set_rls_org(session, org_id)
-                row = (await session.execute(select(Run.id, Run.pipeline_id, Run.claim_count, Run.error_code, Run.error_detail, Run.status).where(Run.id == run_id))).one_or_none()
+                row = (
+                    await session.execute(
+                        select(
+                            Run.id,
+                            Run.pipeline_id,
+                            Run.claim_count,
+                            Run.error_code,
+                            Run.error_detail,
+                            Run.status,
+                            Pipeline.lost_run_policy,
+                            Pipeline.lost_run_requeue_limit,
+                        )
+                        .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+                        .where(Run.id == run_id)
+                    )
+                ).one_or_none()
             if row is None or row.status not in TERMINAL_STATUSES:
                 continue
             canonical = map_legacy_code(row.error_code)
-            if canonical not in {"harness.worker_lost", _NODELESS_ZOMBIE_ERROR_CODE}:
+            if canonical not in {WORKER_LOST_ERROR_CODE, _NODELESS_ZOMBIE_ERROR_CODE}:
                 continue
             payload = lost_run_event_payload(
                 run_id=run_id,
                 pipeline_id=row.pipeline_id,
-                policy=None,
-                requeue_limit=None,
+                policy=getattr(row, "lost_run_policy", None),
+                requeue_limit=getattr(row, "lost_run_requeue_limit", None),
                 claim_count=row.claim_count,
                 action="failed",
                 error_code=canonical,
@@ -9179,12 +9232,102 @@ async def _record_lost_terminal_audits(entries: list[tuple[uuid.UUID, uuid.UUID]
                 resource_id=run_id,
                 actor_source="dispatcher_reconcile",
                 payload_json=payload,
-                log_key="cron_helpers.lost_run_audit_failed",
+                log_key=_LOST_RUN_AUDIT_FAILED_LOG_KEY,
             )
         except asyncio.CancelledError:
             raise
         except Exception:
-            _log.warning("cron_helpers.lost_run_audit_failed run=%s", run_id, exc_info=True)
+            _log.warning("%s run=%s", _LOST_RUN_AUDIT_FAILED_LOG_KEY, run_id, exc_info=True)
+
+
+async def _record_lost_resume_requeued_audit(row: Any, org_id: uuid.UUID) -> None:
+    from farna.core.audit_logger.background import append_background_audit_event
+    from farna.lost_run_policy import (
+        RUN_REQUEUED_EVENT,
+        RUN_WORKER_LOST_EVENT,
+        WORKER_LOST_ERROR_CODE,
+        lost_run_event_payload,
+        worker_lost_detail,
+    )
+
+    policy = getattr(row, "lost_run_policy", None)
+    limit = getattr(row, "lost_run_requeue_limit", None)
+    detail = getattr(row, "error_detail", None)
+    if not isinstance(detail, str) or not detail.strip():
+        detail = worker_lost_detail(
+            cause="node-started run lost its SAQ dispatcher identity; resumed from checkpoint under the lost-run policy",
+            dispatcher=getattr(row, "dispatcher", None),
+            saq_job_id=getattr(row, "saq_job_id", None),
+            policy=policy,
+            requeue_limit=limit,
+            claim_count=getattr(row, "claim_count", None),
+            requeued=True,
+        )
+    payload = lost_run_event_payload(
+        run_id=row.id,
+        pipeline_id=getattr(row, "pipeline_id", None),
+        policy=policy,
+        requeue_limit=limit,
+        claim_count=getattr(row, "claim_count", None),
+        action="requeued",
+        error_code=WORKER_LOST_ERROR_CODE,
+        error_detail=detail,
+        actor_source="dispatcher_reconcile",
+    )
+    try:
+        factory = _open_factory()
+        for event_type in (RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT):
+            await append_background_audit_event(
+                factory,
+                org_id=org_id,
+                event_type=event_type,
+                resource_type="run",
+                resource_id=row.id,
+                actor_source="dispatcher_reconcile",
+                payload_json=payload,
+                log_key=_LOST_RUN_AUDIT_FAILED_LOG_KEY,
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("%s run=%s", _LOST_RUN_AUDIT_FAILED_LOG_KEY, row.id, exc_info=True)
+
+
+async def _fail_lost_unowned_node_started_run(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    row: Any,
+    stale_window: int,
+) -> bool:
+    from farna.lost_run_policy import WORKER_LOST_ERROR_CODE, resolve_lost_run_policy, worker_lost_detail
+
+    policy, limit = resolve_lost_run_policy(getattr(row, "lost_run_policy", None), getattr(row, "lost_run_requeue_limit", None))
+    detail = worker_lost_detail(
+        cause="node-started run lost its SAQ dispatcher identity; the lost-run policy does not permit a checkpoint resume",
+        dispatcher=getattr(row, "dispatcher", None),
+        saq_job_id=getattr(row, "saq_job_id", None),
+        policy=policy,
+        requeue_limit=limit,
+        claim_count=getattr(row, "claim_count", None),
+        requeued=False,
+    )
+    result = await session.execute(
+        text(
+            "UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() "
+            "WHERE id=:rid AND organisation_id=:oid AND status='running' "
+            "AND (dispatcher IS NULL OR dispatcher != 'saq') AND dispatch_phase=:phase "
+            "AND (heartbeat_at IS NULL OR heartbeat_at < now() - (:stale * interval '1 second'))"
+        ),
+        {
+            "rid": str(row.id),
+            "oid": str(org_id),
+            "code": WORKER_LOST_ERROR_CODE,
+            "detail": detail,
+            "phase": PHASE_FIRST_NODE_DISPATCHED,
+            "stale": stale_window,
+        },
+    )
+    return int(getattr(result, "rowcount", 0) or 0) > 0
 
 
 async def run_classification_reconcile() -> dict[str, int]:
@@ -10447,6 +10590,7 @@ def _dispatcher_summary() -> dict[str, Any]:
         # FAR-2076: pending runs the re-enqueue backstop found beyond their
         # retry_policy budget and terminal-failed instead of re-dispatching.
         "retry_budget_exhausted": 0,
+        "lost_run_policy_failed": 0,
         "capacity_deferred": 0,
         # FAR-1649: running/pending rows whose durable phase proves a node
         # STARTED that the row-level belt held back from ``execute_run``
@@ -12139,7 +12283,7 @@ async def _record_nodeless_requeued_audit(row: Any, org_id: uuid.UUID) -> None:
             resource_id=row.id,
             actor_source="dispatcher_reconcile",
             payload_json=payload,
-            log_key="cron_helpers.lost_run_audit_failed",
+            log_key=_LOST_RUN_AUDIT_FAILED_LOG_KEY,
         )
 
 
@@ -12501,6 +12645,7 @@ async def _reconcile_resume_identity_arm(
     is_enqueue_failed: bool,
     enqueue_failed_redispatched: int,
     summary: dict[str, Any],
+    terminalized_run_ids: list[tuple[uuid.UUID, uuid.UUID]],
 ) -> int | None:
     """FAR-2122 unowned-resume + FAR-1728 guardrail-override resume self-heal.
 
@@ -12515,6 +12660,19 @@ async def _reconcile_resume_identity_arm(
     # the checkpointless shape (see the precedence note on the scan leg) —
     # rather than risking re-execution from the graph start (FAR-1649).
     if _is_unowned_node_started_resume_row(row, stale_window):
+        from farna.lost_run_policy import lost_run_should_requeue
+
+        if not lost_run_should_requeue(
+            getattr(row, "lost_run_policy", None),
+            getattr(row, "lost_run_requeue_limit", None),
+            getattr(row, "claim_count", None),
+        ):
+            if await _fail_lost_unowned_node_started_run(session, org_id, row, stale_window):
+                summary["lost_run_policy_failed"] = summary.get("lost_run_policy_failed", 0) + 1
+                terminalized_run_ids.append((row.id, org_id))
+            else:
+                summary["skipped"] += 1
+            return enqueue_failed_redispatched
         if not await _override_resume_checkpoint_present(session, org_id, row):
             summary["skipped"] += 1
             _log.warning(
@@ -12522,6 +12680,7 @@ async def _reconcile_resume_identity_arm(
                 row.id,
             )
             return enqueue_failed_redispatched
+        await _record_lost_resume_requeued_audit(row, org_id)
         _log.info(
             "dispatcher_reconcile.unowned_node_started_redispatched run=%s org=%s dispatcher=%s dispatch_phase=%s — lost worker identity recovered via resume_run",
             row.id,
@@ -12737,6 +12896,21 @@ async def _reconcile_retry_budget_gate(
     """
     is_execute_execution = job_type == "execute_run" and row.status not in TERMINAL_STATUSES
     if is_execute_execution:
+        from farna.lost_run_policy import WORKER_LOST_ERROR_CODE, lost_run_should_requeue
+
+        if row.status == "pending" and getattr(row, "error_code", None) == WORKER_LOST_ERROR_CODE:
+            if lost_run_should_requeue(
+                getattr(row, "lost_run_policy", None),
+                getattr(row, "lost_run_requeue_limit", None),
+                getattr(row, "claim_count", None),
+            ):
+                return None
+            if await _fail_lost_run_policy_bound_run(session, org_id, row):
+                summary["lost_run_policy_failed"] = summary.get("lost_run_policy_failed", 0) + 1
+                terminalized_run_ids.append((row.id, org_id))
+            else:
+                summary["skipped"] += 1
+            return enqueue_failed_redispatched
         policy = getattr(row, "retry_policy", None)
         pipeline_row_id = getattr(row, "pipeline_row_id", None)
         if policy is None and pipeline_row_id is None:
@@ -12956,6 +13130,7 @@ async def _reconcile_one_row(  # NOSONAR S3776 - ordered reconciliation state ma
         is_enqueue_failed=is_enqueue_failed,
         enqueue_failed_redispatched=enqueue_failed_redispatched,
         summary=summary,
+        terminalized_run_ids=terminalized_run_ids,
     )
     if resume_identity_result is not None:
         return resume_identity_result
@@ -13091,7 +13266,13 @@ async def _capacity_defer_pending_run(
     # a webhook-burst orphan is recovered instead of
     # terminal-failed at the 300s window. Idempotent —
     # an already-marked run is not re-marked each tick.
-    result = await session.execute(text("UPDATE runs SET error_code = :code WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL AND error_code IS DISTINCT FROM :code").bindparams(code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id))
+    from farna.lost_run_policy import WORKER_LOST_ERROR_CODE
+
+    result = await session.execute(
+        text("UPDATE runs SET error_code = CASE WHEN error_code = :lost_code THEN error_code ELSE :code END WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL AND error_code IS DISTINCT FROM :code").bindparams(
+            code=ERROR_CODE_PIPELINE_CAPACITY, rid=row.id, lost_code=WORKER_LOST_ERROR_CODE
+        )
+    )
     if int(getattr(result, "rowcount", 0) or 0) <= 0:
         status_result = await session.execute(text("SELECT status FROM runs WHERE id = :rid AND status = 'pending' AND dispatched_at IS NULL AND admission_deferred_at IS NULL").bindparams(rid=row.id))
         if status_result.scalar_one_or_none() is None:

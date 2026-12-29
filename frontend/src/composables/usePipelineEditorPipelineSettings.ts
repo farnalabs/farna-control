@@ -119,6 +119,7 @@ export function usePipelineEditorPipelineSettings({
   // idempotent pipelines.
   const lostRunPolicyInput = ref<'fail' | 'requeue'>('fail')
   const lostRunRequeueLimitInput = ref<string | number>(1)
+  const lostRunPolicyAcknowledged = ref(false)
   const LOST_RUN_REQUEUE_LIMIT_MIN = 1
   const LOST_RUN_REQUEUE_LIMIT_MAX = 5
 
@@ -126,11 +127,22 @@ export function usePipelineEditorPipelineSettings({
     const stored = (pipeline.value as { lost_run_policy?: string | null; lost_run_requeue_limit?: number | null } | null)
     lostRunPolicyInput.value = stored?.lost_run_policy === 'requeue' ? 'requeue' : 'fail'
     lostRunRequeueLimitInput.value = stored?.lost_run_requeue_limit ?? 1
+    lostRunPolicyAcknowledged.value = false
   }
 
-  async function updateLostRunPolicy() {
+  function resetLostRunAcknowledgement() {
+    lostRunPolicyAcknowledged.value = false
+  }
+
+  function cancelLostRunPolicy() {
+    syncLostRunPolicyFromPipeline()
+    saveGraphError.value = null
+  }
+
+  async function saveLostRunPolicy() {
     if (!canUpdatePipeline.value) return
     const policy = lostRunPolicyInput.value === 'requeue' ? 'requeue' : 'fail'
+    if (policy === 'requeue' && !lostRunPolicyAcknowledged.value) return
     const parsedLimit = Number(lostRunRequeueLimitInput.value)
     if (!Number.isInteger(parsedLimit) || parsedLimit < LOST_RUN_REQUEUE_LIMIT_MIN || parsedLimit > LOST_RUN_REQUEUE_LIMIT_MAX) {
       saveGraphError.value = t('views.PipelineEditorView.lost_run_requeue_limit_out_of_range', {
@@ -146,12 +158,9 @@ export function usePipelineEditorPipelineSettings({
         body: { lost_run_policy: policy, lost_run_requeue_limit: parsedLimit },
         signal,
       }))
-      if (pipeline.value) {
-        pipeline.value.lost_run_policy = policy
-        pipeline.value.lost_run_requeue_limit = parsedLimit
-      }
       lostRunPolicyInput.value = policy
       lostRunRequeueLimitInput.value = parsedLimit
+      lostRunPolicyAcknowledged.value = false
       saveGraphError.value = null
     } catch (e: unknown) {
       saveGraphError.value = t('views.PipelineEditorView.lost_run_policy_update_failed', { error: formatApiError(e) })
@@ -363,7 +372,10 @@ export function usePipelineEditorPipelineSettings({
     syncQueueTimeoutFromPipeline,
     lostRunPolicyInput,
     lostRunRequeueLimitInput,
-    updateLostRunPolicy,
+    lostRunPolicyAcknowledged,
+    resetLostRunAcknowledgement,
+    saveLostRunPolicy,
+    cancelLostRunPolicy,
     syncLostRunPolicyFromPipeline,
     ownerTeamInput,
     ownerTeamSelectOptions,

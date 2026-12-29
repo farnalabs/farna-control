@@ -460,13 +460,13 @@ def _node_started_policy_allows(row: Any) -> tuple[bool, str]:
 
 def _lost_run_policy_refusal(row: Any) -> str:
     """The reason a lost run is not requeued under the pipeline's lost-run policy."""
-    from farna.lost_run_policy import resolve_lost_run_policy
+    from farna.lost_run_policy import LOST_RUN_POLICY_REQUEUE, resolve_lost_run_policy
 
     policy, limit = resolve_lost_run_policy(
         getattr(row, "lost_run_policy", None),
         getattr(row, "lost_run_requeue_limit", None),
     )
-    if policy != "requeue":
+    if policy != LOST_RUN_POLICY_REQUEUE:
         return "the pipeline lost-run policy is 'fail' (the default); a lost run is not re-executed unless the pipeline opts in with lost_run_policy='requeue'"
     claim_count = getattr(row, "claim_count", None)
     return f"lost-run requeue limit reached (claim_count={claim_count} > lost_run_requeue_limit={limit})"
@@ -686,6 +686,7 @@ async def _record_handback_lost_event(
     """Record the FAR-1626 loss / requeue audit events for one handed-back run (fail-open)."""
     from farna.core.audit_logger.background import append_background_audit_event
     from farna.core.pipeline_execution import engine_session_factory
+    from farna.db.models.pipeline import Pipeline
     from farna.db.models.run import Run
     from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
 
@@ -695,7 +696,19 @@ async def _record_handback_lost_event(
         factory = engine_session_factory(async_engine)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            row = (await session.execute(select(Run.id, Run.pipeline_id, Run.claim_count).where(Run.id == run_id))).one_or_none()
+            row = (
+                await session.execute(
+                    select(
+                        Run.id,
+                        Run.pipeline_id,
+                        Run.claim_count,
+                        Pipeline.lost_run_policy,
+                        Pipeline.lost_run_requeue_limit,
+                    )
+                    .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+                    .where(Run.id == run_id)
+                )
+            ).one_or_none()
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -706,8 +719,8 @@ async def _record_handback_lost_event(
     payload = lost_run_event_payload(
         run_id=run_id,
         pipeline_id=row.pipeline_id,
-        policy=None,
-        requeue_limit=None,
+        policy=getattr(row, "lost_run_policy", None),
+        requeue_limit=getattr(row, "lost_run_requeue_limit", None),
         claim_count=row.claim_count,
         action=action,
         error_code=WORKER_LOST_ERROR_CODE,

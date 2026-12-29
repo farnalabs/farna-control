@@ -397,7 +397,7 @@ describe('RunDetailView', () => {
     mockLostRunHistory = [
       {
         event_type: 'run.worker_lost',
-        summary: 'Run requeued after its worker was lost (lost_run_policy=requeue, claim_count=1)',
+        summary: '',
         detail: 'Worker lost: the worker executing this run was lost (heartbeat stale; dispatcher=saq); requeued for re-dispatch.',
         action: 'requeued',
         claim_count: 1,
@@ -409,7 +409,15 @@ describe('RunDetailView', () => {
         detail: null,
         action: 'requeued',
         claim_count: 1,
-        created_at: '2026-12-29T10:00:01+00:00',
+        created_at: '2026-12-29T10:00:00+00:00',
+      },
+      {
+        event_type: null,
+        summary: 'Custom event summary',
+        detail: null,
+        action: null,
+        claim_count: null,
+        created_at: null,
       },
     ]
     router.push('/runs/test-run-id')
@@ -419,10 +427,16 @@ describe('RunDetailView', () => {
     await flushPromises()
     const panel = wrapper.find('[data-testid="run-detail-lost-run-history"]')
     expect(panel.exists()).toBe(true)
+    expect(panel.find('[aria-live="polite"]').exists()).toBe(true)
+    expect(panel.text()).toContain('Worker lost')
+    expect(panel.text()).toContain('run.worker_lost')
+    expect(panel.text()).toContain('Requeued')
+    expect(panel.text()).toContain('run.requeued')
     expect(panel.text()).toContain('Run requeued after its worker was lost')
     expect(panel.text()).toContain('claim count 1')
     expect(panel.text()).toContain('requeued for re-dispatch')
-    expect(wrapper.findAll('[data-testid="run-detail-lost-run-history-entry"]')).toHaveLength(2)
+    expect(panel.text()).toContain('Custom event summary')
+    expect(wrapper.findAll('[data-testid="run-detail-lost-run-history-entry"]')).toHaveLength(3)
     wrapper.unmount()
   })
 

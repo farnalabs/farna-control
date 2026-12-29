@@ -1170,7 +1170,10 @@ def _parse_update_pipeline_args(
     lost_updates, lost_err = _lost_run_policy_update_payload(lost_run_policy, lost_run_requeue_limit)
     if lost_err is not None:
         return None, None, {}, lost_err
-    updates: dict[str, Any] = {"environment_profile_id": parsed_profile, **lost_updates}
+    updates: dict[str, Any] = {}
+    if parsed_profile is not None or not lost_updates:
+        updates["environment_profile_id"] = parsed_profile
+    updates.update(lost_updates)
     return pid, parsed_profile, updates, None
 
 
@@ -1178,10 +1181,10 @@ def _parse_update_pipeline_args(
     description=(
         "Update a pipeline's environment_profile_id binding (FAR-1599) — the environment "
         "profile the pipeline's sandbox_agent nodes dispatch on (FAR-1558). "
-        "environment_profile_id is REQUIRED and nullable: pass an environment-profile UUID to "
-        "bind, or pass null to clear the binding and restore the default route (MCP arguments "
-        "cannot express 'omitted', so there is no leave-unchanged state — pass the profile's "
-        "current id to keep it). The profile must exist in this organisation and be visible to "
+        "environment_profile_id is optional and nullable: pass an environment-profile UUID to "
+        "bind, or pass null with no lost_run_* fields to clear the binding and restore the "
+        "default route. A lost-run-only update omits it (or passes null with a lost_run_* "
+        "field) and leaves the stored profile unchanged. The profile must exist in this organisation and be visible to "
         "the pipeline's owner team (an org-visible profile, or a team profile owned by that "
         "team); the shared FAR-1558 validation runs server-side exactly as on REST PATCH "
         "/api/v1/pipelines/{pipeline_id}, and a violation returns validation_failed carrying "
@@ -1197,7 +1200,7 @@ def _parse_update_pipeline_args(
 @_RETRY_DB
 async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract
     pipeline_id: str,
-    environment_profile_id: str | None,
+    environment_profile_id: str | None = None,
     lost_run_policy: str | None = None,
     lost_run_requeue_limit: int | None = None,
 ) -> dict[str, Any]:
@@ -1210,15 +1213,15 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
 
     FAR-1626: ``lost_run_policy`` ('fail' | 'requeue') and
     ``lost_run_requeue_limit`` (1..5) set the per-pipeline lost-run policy. Both
-    omit = leave unchanged; requeue is only safe for idempotent pipelines.
+    omit = leave unchanged; a lost-run-only call leaves the environment profile
+    untouched. Requeue is only safe for idempotent pipelines.
     """
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("update_pipeline")
 
-        # Required + nullable: None CLEARS the binding (mirrors the REST
-        # explicit-null clear, which likewise runs no profile lookup).
+        # None clears the binding only when no lost-run field is supplied.
         pid, parsed_profile, updates, args_err = _parse_update_pipeline_args(pipeline_id, environment_profile_id, lost_run_policy, lost_run_requeue_limit)
         if args_err is not None:
             return args_err
@@ -1257,7 +1260,7 @@ async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branc
                     resource_id=pid,
                     incoming_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
                     stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
-                    pipeline_default_profile_id=parsed_profile,
+                    pipeline_default_profile_id=(parsed_profile if "environment_profile_id" in updates else getattr(existing_pipeline, "environment_profile_id", None)),
                     stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
                     operation="mcp.update_pipeline.environment_profile",
                     resource_type="pipeline",

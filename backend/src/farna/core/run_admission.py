@@ -411,7 +411,8 @@ _RECONCILE_RUNS_SQL = text(
         "AND r.cancellation_requested = false "
         "AND COALESCE(r.heartbeat_at, r.started_at, r.created_at) "
         "    < now() - (:stale_seconds * interval '1 second') "
-        "RETURNING r.id, r.organisation_id, r.pipeline_id, r.claim_count, r.error_detail AS lost_detail, r.status AS new_status"
+        "RETURNING r.id, r.organisation_id, r.pipeline_id, r.claim_count, r.error_detail AS lost_detail, r.status AS new_status, "
+        "p.lost_run_policy AS lost_run_policy, p.lost_run_requeue_limit AS lost_run_requeue_limit"
     ).replace("__REQUEUE_DECISION__", _REQUEUE_DECISION_SQL)
 )
 
@@ -491,15 +492,8 @@ _DEAD_HEARTBEAT_REAP_DETAIL_PREFIX = "Worker lost: the worker executing this run
 # * ``cancellation_requested = false`` — parity with the sibling arm; the
 #   cancel path owns a cancellation-requested row.
 #
-# The recorded code is the registered canonical ``harness.heartbeat_stale``
-# (the sibling arm writes the same canonical value; the legacy raw
-# ``heartbeat_stale`` alias still resolves to it at the read boundary,
-# guidance: "Heartbeat stale past threshold; concurrency slot force-released by
-# reconciliation"). That is the established ``harness.*`` vocabulary for this
-# outcome: it names a harness/executor failure, NOT a pipeline code failure, and
-# is distinct from ``harness.dispatch_failed`` ("never dispatched") and
-# ``harness.worker_lost`` ("worker shut down, handed back for re-dispatch" —
-# wrong for a terminal reap). No new vocabulary value is introduced.
+# The recorded code is ``harness.worker_lost`` — the truthful lost-worker
+# class, distinct from ``harness.dispatch_failed`` ("never dispatched").
 #
 # The cutoff and completion time are bound datetimes (not ``now()`` arithmetic)
 # so the predicate is executable under the in-memory SQLite fixture, which is
@@ -905,17 +899,36 @@ async def _record_lost_run_audits(
 ) -> None:
     """Record the FAR-1626 loss and requeue audit events (fail-open per run)."""
     from farna.core.audit_logger.background import append_background_audit_event
+    from farna.db.models.pipeline import Pipeline
     from farna.lost_run_policy import RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT, lost_run_event_payload
 
-    factory = async_sessionmaker(async_engine, expire_on_commit=False, autobegin=False)
+    factory = async_sessionmaker(async_engine, expire_on_commit=False, autocommit=False)
+    policy_cache: dict[uuid.UUID, tuple[Any, Any]] = {}
     for action, rows in (("failed", released), ("requeued", retried), ("failed", reaped)):
         for row in rows:
             detail = getattr(row, "lost_detail", None) or "Worker lost."
+            policy = getattr(row, "lost_run_policy", None)
+            limit = getattr(row, "lost_run_requeue_limit", None)
+            if not hasattr(row, "lost_run_policy") and getattr(row, "pipeline_id", None) is not None:
+                pipeline_id = row.pipeline_id
+                if pipeline_id not in policy_cache:
+                    try:
+                        async with factory() as audit_session, audit_session.begin():
+                            from farna.db.rls import set_rls_org
+
+                            await set_rls_org(audit_session, row.organisation_id)
+                            found = (await audit_session.execute(select(Pipeline.lost_run_policy, Pipeline.lost_run_requeue_limit).where(Pipeline.id == pipeline_id))).one_or_none()
+                        policy_cache[pipeline_id] = (found[0], found[1]) if found is not None else (None, None)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        policy_cache[pipeline_id] = (None, None)
+                policy, limit = policy_cache[pipeline_id]
             payload = lost_run_event_payload(
                 run_id=row.id,
                 pipeline_id=getattr(row, "pipeline_id", None),
-                policy=None,
-                requeue_limit=None,
+                policy=policy,
+                requeue_limit=limit,
                 claim_count=getattr(row, "claim_count", 0),
                 action=action,
                 error_code=_WORKER_LOST_ERROR_CODE,

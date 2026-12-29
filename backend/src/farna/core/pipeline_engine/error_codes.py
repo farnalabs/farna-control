@@ -476,7 +476,6 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance=("Worker executing the run was lost (worker shutdown, dead or stale heartbeat, or claimed with no node dispatched); the run is requeued or terminal-failed according to the pipeline's lost_run_policy (default fail)."),
-        max_attempts=2,
     ),
     # FAR-2076: the reconcile re-enqueue backstop found a pending run whose
     # retry budget was already consumed, so it terminal-failed the row instead

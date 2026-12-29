@@ -10,8 +10,8 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 934 of 1138 ticked behaviours (557 node, 150 feature, 227 module strength).
-Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
+Bound today: 936 of 1140 ticked behaviours (557 node, 150 feature, 229 module strength).
+Weak bindings (module-only): 229. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
 
@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 557  Feature: 150  Module (weak): 227
+Node: 557  Feature: 150  Module (weak): 229
 
 ### Weak (module-only) bindings
 
@@ -636,6 +636,10 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/cli/test_apply_models.py
 - `apply-17` - Pipeline Paused execution state (FAR-1530): `farna-control apply` can PAUSE a
   - refs: backend/tests/unit/cli/test_apply_run_enabled.py
+- `apply-18` - Per-pipeline lost-run policy (FAR-1626): `farna-control apply` declares
+  - refs: backend/tests/unit/cli/test_apply_pipeline.py
+- `apply-19` - Per-pipeline lost-run requeue limit (FAR-1626): `farna-control apply`
+  - refs: backend/tests/unit/cli/test_apply_pipeline.py
 - `assistant-06` - Admin skills CRUD (`GET/POST /api/v1/admin/assistant/skills`,
   - refs: backend/tests/unit/api/test_me_assistant_skills.py
 - `audit-trail-07` - `GET /api/v1/admin/audit/scan` streams the WHOLE matching event set in

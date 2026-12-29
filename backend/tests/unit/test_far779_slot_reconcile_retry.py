@@ -15,17 +15,15 @@ Fix (FAR-779):
   1. Auto-retry: reset heartbeat-stale runs to ``pending`` (clearing
      ``dispatched_at``/``dispatcher``/``heartbeat_at``) so
      ``dispatcher_reconcile`` re-dispatches them on their next 60s tick.
-     Terminal-fail only when ``claim_count`` exceeds the retry budget
-     (``HEARTBEAT_STALE_RETRY_BUDGET``).
+     Terminal-fail when the pipeline's lost-run policy refuses a requeue or
+     ``claim_count`` exceeds ``lost_run_requeue_limit``.
   2. Backpressure: ``dispatch_run`` refuses new admissions when the
      pipeline's active slots are at >= 90%% saturation, preventing
      heartbeat-stale kills under slot exhaustion.
 
-FAR-812 (2026-09-13): the retry budget lives in settings now
-(``HEARTBEAT_STALE_RETRY_BUDGET``, default 3, was a hardcoded 1). A run that
-goes heartbeat-stale on its second or third claim is still flaking on a
-transient dispatch wobble (zero nodes executed, so nothing could double-
-execute) — only a claim beyond the raised budget is genuinely stuck.
+FAR-1626 retired the global heartbeat-stale retry budget: whether a lost run
+is requeued is now the per-pipeline ``lost_run_policy`` and bounded by
+``lost_run_requeue_limit`` (1..5).
 
 Mock/fake based — no Postgres, no Redis.
 """

@@ -603,6 +603,7 @@ def test_spent_class_attempt_cap_resolves_legacy_aliases() -> None:
     """The shared class-cap helper resolves legacy spellings like the registry."""
     assert ch._spent_class_attempt_cap("worker_lost", 1) is None
     assert ch._spent_class_attempt_cap("worker_lost", 2) == 2
+    assert ch._spent_class_attempt_cap("harness.worker_lost", 9) is None
     assert ch._spent_class_attempt_cap("harness.heartbeat_stale", 1) is None
     assert ch._spent_class_attempt_cap("harness.heartbeat_stale", 2) == 2
     assert ch._spent_class_attempt_cap("sandbox.queue_timeout", 9) is None
@@ -622,6 +623,8 @@ def _pending_row(
     retry_policy: Any = _POLICY,
     error_code: str | None = None,
     pipeline_row_id: uuid.UUID | None = None,
+    lost_run_policy: str | None = None,
+    lost_run_requeue_limit: int | None = None,
 ) -> SimpleNamespace:
     """A pending, node-started, fenced-reset-shaped row (the backstop's class)."""
     return SimpleNamespace(
@@ -636,6 +639,8 @@ def _pending_row(
         node_attempt_count=node_attempt_count,
         claim_count=claim_count,
         retry_policy=retry_policy,
+        lost_run_policy=lost_run_policy,
+        lost_run_requeue_limit=lost_run_requeue_limit,
         node_token_usage=None,
         outputs_absent=False,
         checkpoints_absent=False,
@@ -663,6 +668,7 @@ async def _run_one_row(
         patch.object(ch, "_resolve_hitl_resume_or_skip", AsyncMock(return_value=(False, None))),
         patch.object(ch, "_re_dispatch_reconciled_run", dispatch_mock),
         patch.object(ch, "_fail_retry_budget_exhausted_run", budget_fail_mock),
+        patch.object(ch, "_fail_lost_run_policy_bound_run", AsyncMock(return_value=writer_result)),
     ):
         await ch._reconcile_one_row(
             MagicMock(),
@@ -767,13 +773,21 @@ async def test_reconcile_recovery_counts_when_the_guarded_write_matches_nothing(
     dispatch_mock.assert_not_awaited()
 
 
-async def test_reconcile_terminalises_a_handed_back_row_beyond_budget() -> None:
-    """The FAR-1627 handback stamps ``harness.worker_lost`` — still bounded."""
-    row = _pending_row(execution_attempt_count=_CEILING, error_code=WORKER_LOST_ERROR_CODE)
+async def test_reconcile_terminalises_a_lost_marker_at_the_lost_run_policy_bound() -> None:
+    """A pending lost marker is bounded by the pipeline policy, not retry_policy."""
+    row = _pending_row(
+        execution_attempt_count=_CEILING,
+        error_code=WORKER_LOST_ERROR_CODE,
+        claim_count=2,
+        lost_run_policy="requeue",
+        lost_run_requeue_limit=1,
+    )
 
-    dispatch_mock, budget_fail_mock, _summary, _terminalized = await _run_one_row(row)
+    dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
 
-    budget_fail_mock.assert_awaited_once()
+    assert summary["lost_run_policy_failed"] == 1
+    assert terminalized == [(row.id, ORG)]
+    budget_fail_mock.assert_not_awaited()
     dispatch_mock.assert_not_awaited()
 
 
@@ -814,8 +828,8 @@ async def test_reconcile_without_policy_preserves_the_old_recovery() -> None:
 @pytest.mark.parametrize(
     ("error_code", "expected_cap"),
     [
-        ("harness.worker_lost", 2),
         ("harness.heartbeat_stale", 2),
+        ("heartbeat_stale", 2),
         ("worker_lost", 2),
     ],
 )
@@ -838,7 +852,7 @@ async def test_reconcile_backstop_terminalises_a_row_whose_class_cap_is_spent(
 
 
 async def test_reconcile_backstop_recovers_a_row_within_its_class_cap() -> None:
-    row = _pending_row(execution_attempt_count=1, retry_policy=None, error_code="harness.worker_lost")
+    row = _pending_row(execution_attempt_count=1, retry_policy=None, error_code="harness.heartbeat_stale")
 
     dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
 
@@ -863,7 +877,7 @@ async def test_reconcile_backstop_applies_the_class_cap_with_a_policy_budget() -
     row = _pending_row(
         execution_attempt_count=2,
         retry_policy={"on": ["failure"], "max_retries": 5},
-        error_code=WORKER_LOST_ERROR_CODE,
+        error_code="harness.heartbeat_stale",
     )
 
     dispatch_mock, budget_fail_mock, summary, terminalized = await _run_one_row(row)
@@ -871,7 +885,7 @@ async def test_reconcile_backstop_applies_the_class_cap_with_a_policy_budget() -
     assert summary["retry_budget_exhausted"] == 1
     assert terminalized == [(row.id, ORG)]
     assert budget_fail_mock.await_args is not None
-    assert budget_fail_mock.await_args.kwargs["error_class"] == WORKER_LOST_ERROR_CODE
+    assert budget_fail_mock.await_args.kwargs["error_class"] == "harness.heartbeat_stale"
     dispatch_mock.assert_not_awaited()
 
 

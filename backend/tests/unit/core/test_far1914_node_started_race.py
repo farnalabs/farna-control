@@ -35,7 +35,7 @@ from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 
 def _settings() -> MagicMock:
     """A settings double carrying only the knobs the repair reads as ints."""
-    return MagicMock(saq_nodeless_redispatch_budget=4)
+    return MagicMock()
 
 
 def _nodeless_snapshot(*, phase: Any, claim_count: int, execution_attempt_count: int | None = None) -> SimpleNamespace:

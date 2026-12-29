@@ -54,10 +54,8 @@ def _row(claim_count: int, retry_policy: Any = None, *, checkpoints_absent: bool
     )
 
 
-def _settings(saq_nodeless_redispatch_budget: int = 4) -> MagicMock:
-    settings = MagicMock()
-    settings.saq_nodeless_redispatch_budget = saq_nodeless_redispatch_budget
-    return settings
+def _settings() -> MagicMock:
+    return MagicMock()
 
 
 @pytest.fixture
@@ -84,7 +82,7 @@ class TestFailureCoverageCarveOut:
         """Even with the configurable budget raised well above the policy, the
         carve-out stops at the policy's own max_retries (no aggregate cap is
         introduced; the setting stays a per-run default for policy-less runs)."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(_row(4, FAILURE_POLICY)) is False
 
     def test_zero_max_retries_terminal_fails(self, budget_default: None) -> None:
@@ -141,7 +139,7 @@ class TestPreservedBehaviour:
         the POLICY budget (3) is the binding bound, not the configurable
         budget-default: with the default raised to 10, execution 4 still
         terminal-fails (4 > 3) where the budget-default would allow it."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         policy = {"max_retries": 3}
         assert ch._should_redispatch_nodeless(_row(3, policy)) is True
         assert ch._should_redispatch_nodeless(_row(4, policy)) is False

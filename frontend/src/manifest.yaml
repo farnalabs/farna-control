@@ -6530,6 +6530,18 @@ elements:
       - testid: pipeline-editor-lost-run-requeue-limit
         type: input
         dynamic_testid: false
+      - testid: pipeline-editor-lost-run-save
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-lost-run-cancel
+        type: button
+        dynamic_testid: false
+      - testid: pipeline-editor-lost-run-warning
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-lost-run-ack
+        type: input
+        dynamic_testid: false
       - testid: pipeline-editor-node-worst-case
         type: element
         dynamic_testid: false
@@ -10314,6 +10326,9 @@ features:
             - "[x] `farna-control apply` manages the pipeline runtime limits node_timeout_seconds (per-node timeout, >= 1, platform default 300) and max_duration_seconds (wall-clock run-duration cap, >= 1, platform default 3600) — but ONLY when declared: an omitted key leaves a UI/API-set value untouched, and because the REST API rejects an explicit null for both (the columns are never 'no timeout'/'no cap'), a DECLARED null is a load-time error with an actionable message instead of a mid-apply 422, while YAML booleans (`on`/`yes` — which pydantic's lax int coercion would turn into a one-second kill-switch) are rejected at load; each declared limit is hashed into the canonical managed view, so `--diff` reports drift on it and the executor writes it in the create/PATCH payload only when declared (cli/apply/models.py validates + gates via manages_node_timeout/manages_max_duration, cli/apply/pipeline_apply.py writes them; test_apply_models.py)"
             # Per-pipeline Paused execution state (FAR-1530)
             - "[x] `farna-control apply` can PAUSE a pipeline declaratively (FAR-1530): a declared `run_enabled: false` is an opt-in, one-way pause management — `run_enabled: true` and an explicit `null` are rejected at config load with an actionable message (a config may pause, never force-resume: a live operator or circuit-breaker cause must not be clobbered), an omitted key leaves a live pause untouched, and because the pause/resume routes are the only writers of the run-state columns the PATCH payload never carries `run_enabled`; a declared `false` hashes into the canonical managed view so `--diff` reports drift against a running pipeline and converges by calling POST /api/v1/pipelines/{id}/pause AFTER the create/PATCH (a dry-run never pauses, an already-paused pipeline is unchanged with no writes) (cli/apply/models.py manages_run_enabled + _run_enabled_may_only_pause, cli/apply/pipeline_apply.py, test_apply_run_enabled.py)"
+            # Per-pipeline lost-run policy (FAR-1626)
+            - "[x] Per-pipeline lost-run policy: `farna-control apply` declares `lost_run_policy` as `fail` (default) or `requeue`; it is validated at load, managed unconditionally with the default `fail` in `managed_view()`, hashed into drift, and sent on create and update, so an omitted key converges to the default instead of leaving a UI/API-set value untouched (cli/apply/models.py, cli/apply/pipeline_apply.py, test_apply_pipeline.py)"
+            - "[x] Per-pipeline lost-run requeue limit: `farna-control apply` declares `lost_run_requeue_limit` as a whole number 1..5 (default 1, only meaningful with `lost_run_policy: requeue`); out-of-range values are rejected at load, the value is managed unconditionally with the default 1 in `managed_view()`, hashed into drift, and sent on create and update (cli/apply/models.py, cli/apply/pipeline_apply.py, test_apply_pipeline.py)"
             # Output
             - "[x] Output: human-friendly table (render_table: create/update/block/fail/unchanged lines + summary counts, or drift-prefixed variants) or --output json / --json (the full report); 401 surfaces 'check FARNA_CONTROL_API_KEY', 404 'server does not expose endpoint ... / older version', network errors surface as 'apply failed: ...'"
     feat-audit:

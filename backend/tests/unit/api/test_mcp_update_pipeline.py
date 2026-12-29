@@ -246,7 +246,39 @@ class TestUpdatePipelineLostRunPolicy(_AuthContext):
         assert result["lost_run_policy"] == "requeue"
         assert result["lost_run_requeue_limit"] == 4
         assert update.await_args.args[2] == {
-            "environment_profile_id": None,
             "lost_run_policy": "requeue",
             "lost_run_requeue_limit": 4,
         }
+
+    async def test_lost_run_only_update_preserves_the_environment_profile(self) -> None:
+        pipeline = MagicMock()
+        pipeline.environment_profile_id = _PROFILE_ID
+        pipeline.lost_run_policy = "requeue"
+        pipeline.lost_run_requeue_limit = 3
+        existing = MagicMock()
+        existing.environment_profile_id = _PROFILE_ID
+        existing.graph_nodes_json = []
+        with (
+            patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
+            patch("farna.db.crud.pipeline.get_pipeline", new=AsyncMock(return_value=existing)),
+            patch("farna.api.mcp_tools.pipelines.enforce_graph_secret_use", new=AsyncMock()) as enforce,
+            patch(_CRUD_UPDATE, new=AsyncMock(return_value=pipeline)) as update,
+        ):
+            result = await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), lost_run_policy="requeue", lost_run_requeue_limit=3)
+
+        assert result["lost_run_policy"] == "requeue"
+        assert update.await_args.args[2] == {"lost_run_policy": "requeue", "lost_run_requeue_limit": 3}
+        assert enforce.await_args.kwargs["pipeline_default_profile_id"] == _PROFILE_ID
+
+    async def test_explicit_null_without_lost_args_clears_the_environment_profile(self) -> None:
+        pipeline = MagicMock()
+        pipeline.environment_profile_id = None
+        pipeline.lost_run_policy = "fail"
+        pipeline.lost_run_requeue_limit = 1
+        with (
+            patch.object(ms, "_pipeline_owner_team_id", new=AsyncMock(return_value=None)),
+            patch(_CRUD_UPDATE, new=AsyncMock(return_value=pipeline)) as update,
+        ):
+            await ms.update_pipeline(pipeline_id=str(_PIPELINE_ID), environment_profile_id=None)
+
+        assert update.await_args.args[2] == {"environment_profile_id": None}

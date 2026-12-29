@@ -638,8 +638,8 @@ class TestReconcilePredicateMatrix:
 
     async def test_running_nodeless_retry_policy_stall_redispatched(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """retry_policy with 'stall' in 'on' honors max_retries: a run within the
-        retry budget (claim_count <= max_retries) is re-dispatched. dispatched_at
-        is NULL so the re-dispatch throttle does not suppress it."""
+        retry policy bound is re-dispatched. dispatched_at is NULL so the
+        re-dispatch throttle does not suppress it."""
         summary, reenqueue, _, _, _, _ = await _run_reconcile(
             monkeypatch,
             [
@@ -1094,7 +1094,7 @@ class TestNodelessRedispatchBudget:
     def test_non_stall_policy_never_redispatches(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A policy whose `on` NAMES events but WITHOUT 'stall' is terminal-failed
         regardless of claim_count or the configured budget."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(1, retry_policy={"on": ["ci_failure"], "max_retries": 5})) is False
 
     def test_empty_policy_treated_as_policy_less(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1130,7 +1130,7 @@ class TestNodelessRedispatchBudget:
         terminal-fail once the adjusted attempt count exceeds max_retries, NOT
         the budget-default.  The attempt count is the durable execution count
         (FAR-2076)."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(3, retry_policy={"max_retries": 3})) is True
         assert ch._should_redispatch_nodeless(self._row(4, retry_policy={"max_retries": 3})) is False
         assert ch._should_redispatch_nodeless(self._row(5, retry_policy={"max_retries": 3})) is False
@@ -1149,7 +1149,7 @@ class TestNodelessRedispatchBudget:
         """FAR-649 + FAR-733 — matrix row 6: an explicitly-NULL `on` with a
         valid budget > 0 behaves like an absent key — all-events coverage,
         POLICY budget.  The attempt count is the durable execution count."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(3, retry_policy={"on": None, "max_retries": 3})) is True
         assert ch._should_redispatch_nodeless(self._row(4, retry_policy={"on": None, "max_retries": 3})) is False
         assert ch._should_redispatch_nodeless(self._row(5, retry_policy={"on": None, "max_retries": 3})) is False
@@ -1169,17 +1169,23 @@ class TestNodelessRedispatchBudget:
         """FAR-733 + FAR-649: an absent-`on` policy with valid budget is ALL-
         events coverage.  The SHARED ``_retry_after_policy`` matcher returns
         the budget; the attempt count is the durable execution count."""
+        from farna.core.pipeline_engine import executor as pe_executor
+
         monkeypatch.setattr(ch, "get_settings", lambda: _settings())
-        assert ch._should_redispatch_nodeless(self._row(3, retry_policy={"max_retries": 3})) is True
-        assert ch._should_redispatch_nodeless(self._row(4, retry_policy={"max_retries": 3})) is False
-        assert ch._should_redispatch_nodeless(self._row(5, retry_policy={"max_retries": 3})) is False
+        with patch.object(pe_executor, "_retry_after_policy", wraps=pe_executor._retry_after_policy) as matcher:
+            assert ch._should_redispatch_nodeless(self._row(3, retry_policy={"max_retries": 3})) is True
+            assert ch._should_redispatch_nodeless(self._row(4, retry_policy={"max_retries": 3})) is False
+            assert ch._should_redispatch_nodeless(self._row(5, retry_policy={"max_retries": 3})) is False
+        assert matcher.call_count >= 2
+        assert matcher.call_args.args[1] == "stalled"
+        assert matcher.call_args.args[2] == "executor_stalled"
 
     def test_far733_non_stall_exclusive_terminally_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """FAR-733: a policy whose `on` names events but does NOT cover
         'stall' must terminal-fail a nodeless zombie — the SHARED matcher
         returns None, and the non-empty `on` without stall triggers the
         terminal-fail path."""
-        monkeypatch.setattr(ch, "get_settings", lambda: _settings(saq_nodeless_redispatch_budget=10))
+        monkeypatch.setattr(ch, "get_settings", lambda: _settings())
         assert ch._should_redispatch_nodeless(self._row(1, retry_policy={"on": ["timeout"], "max_retries": 5})) is False
 
     def test_far733_exhausted_budget_terminal_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:

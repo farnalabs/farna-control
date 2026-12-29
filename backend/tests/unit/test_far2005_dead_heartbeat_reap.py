@@ -301,14 +301,14 @@ class TestDeadHeartbeatBound:
     """The chosen bound and the configurable-cadence widening."""
 
     def test_default_cadence_uses_the_five_minute_floor(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800)
         settings.run_heartbeat_seconds = 30  # type: ignore[attr-defined]
         monkeypatch.setattr(ra, "get_settings", lambda: settings)
 
         assert ra.dead_heartbeat_reap_seconds() == 300
 
     def test_slow_configured_cadence_never_encodes_fewer_than_five_beats(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800, heartbeat_stale_retry_budget=3)
+        settings = SimpleNamespace(slot_reconcile_stale_seconds=1800)
         settings.run_heartbeat_seconds = 120  # type: ignore[attr-defined]
         monkeypatch.setattr(ra, "get_settings", lambda: settings)
 
@@ -408,7 +408,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -431,7 +430,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -448,7 +446,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )
@@ -471,7 +468,6 @@ class TestSweepWiresTheReapArm:
             "get_settings",
             lambda: SimpleNamespace(
                 slot_reconcile_stale_seconds=1800,
-                heartbeat_stale_retry_budget=3,
                 run_heartbeat_seconds=30,
             ),
         )

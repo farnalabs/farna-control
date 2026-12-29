@@ -258,6 +258,28 @@ see the [`farna-control apply` GitHub Actions example](../../farna-control-apply
       `backend/src/farna/cli/apply/pipeline_apply.py`,
       `backend/tests/unit/cli/test_apply_run_enabled.py`)
       <!-- behaviour: apply-17 | tests: backend/tests/unit/cli/test_apply_run_enabled.py -->
+- [x] Per-pipeline lost-run policy (FAR-1626): `farna-control apply` declares
+      `lost_run_policy` as `fail` (default: terminal-fail a lost run with the
+      truthful worker-loss code) or `requeue` (re-dispatch while `claim_count`
+      is within the requeue limit, then terminal-fail). The field is validated
+      at load (`retry` and other values are rejected), managed unconditionally
+      with the pipeline default `fail` in `managed_view()`, hashed into drift,
+      and sent on create and update; an omitted key converges to the default
+      rather than leaving a UI/API-set value untouched
+      (`backend/src/farna/cli/apply/models.py`,
+      `backend/src/farna/cli/apply/pipeline_apply.py`,
+      `backend/tests/unit/cli/test_apply_pipeline.py`)
+      <!-- behaviour: apply-18 | tests: backend/tests/unit/cli/test_apply_pipeline.py -->
+- [x] Per-pipeline lost-run requeue limit (FAR-1626): `farna-control apply`
+      declares `lost_run_requeue_limit` as a whole number from 1 to 5
+      (default 1; only meaningful when `lost_run_policy` is `requeue`).
+      Out-of-range values are rejected at load, the value is managed
+      unconditionally with the default 1 in `managed_view()`, hashed into
+      drift, and sent on create and update
+      (`backend/src/farna/cli/apply/models.py`,
+      `backend/src/farna/cli/apply/pipeline_apply.py`,
+      `backend/tests/unit/cli/test_apply_pipeline.py`)
+      <!-- behaviour: apply-19 | tests: backend/tests/unit/cli/test_apply_pipeline.py -->
 
 ## Known Gaps
 

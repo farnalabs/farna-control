@@ -7,6 +7,7 @@ import { nextTick } from 'vue'
 
 const state = vi.hoisted(() => ({
   pipeline: {} as Record<string, unknown>,
+  orgRole: 'admin' as string | null,
 }))
 
 vi.mock('../composables/useApi', async () =>
@@ -14,7 +15,7 @@ vi.mock('../composables/useApi', async () =>
 )
 
 vi.mock('../composables/useCurrentUser', async () =>
-  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock(),
+  (await import('./helpers/pipelineEditorViewApi')).useCurrentUserMock({ orgRole: () => state.orgRole }),
 )
 
 vi.mock('../lib/api/client', async () =>
@@ -23,12 +24,16 @@ vi.mock('../lib/api/client', async () =>
   }),
 )
 
+import PipelineLostRunPolicyControl from '../components/pipeline/PipelineLostRunPolicyControl.vue'
 import { api } from '../lib/api/client'
 import { useApiFns } from './helpers/pipelineEditorViewApi'
 import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
 
-const POLICY_SELECT = '[data-testid="pipeline-editor-lost-run-policy"]'
 const LIMIT_INPUT = '[data-testid="pipeline-editor-lost-run-requeue-limit"]'
+const SAVE_BUTTON = '[data-testid="pipeline-editor-lost-run-save"]'
+const CANCEL_BUTTON = '[data-testid="pipeline-editor-lost-run-cancel"]'
+const WARNING = '[data-testid="pipeline-editor-lost-run-warning"]'
+const ACK_CHECKBOX = '[data-testid="pipeline-editor-lost-run-ack"]'
 const SAVE_ERROR = '[data-testid="pipeline-editor-save-error"]'
 
 function defaultPipeline(): Record<string, unknown> {
@@ -47,6 +52,19 @@ async function mountEditor() {
   return wrapper
 }
 
+function policySelect(wrapper: Awaited<ReturnType<typeof mountEditor>>) {
+  const found = wrapper
+    .findAllComponents({ name: 'Select' })
+    .find((component) => component.props('inputId') === 'pipeline-lost-run-policy')
+  expect(found, 'expected the lost-run policy AppSelect').toBeDefined()
+  return found!
+}
+
+async function choosePolicy(wrapper: Awaited<ReturnType<typeof mountEditor>>, value: string): Promise<void> {
+  policySelect(wrapper).vm.$emit('update:modelValue', value)
+  await flushPromises()
+}
+
 function lostRunPatchBodies(): unknown[] {
   return vi
     .mocked(api.PATCH)
@@ -61,6 +79,7 @@ beforeEach(() => {
   useApiFns.get.mockResolvedValue({ items: [] })
   useApiFns.post.mockResolvedValue({})
   state.pipeline = defaultPipeline()
+  state.orgRole = 'admin'
   setPipelineEditorRoute()
 })
 
@@ -69,7 +88,7 @@ describe('PipelineEditorView - per-pipeline lost-run policy', () => {
     state.pipeline.lost_run_policy = 'requeue'
     state.pipeline.lost_run_requeue_limit = 3
     const wrapper = await mountEditor()
-    expect((wrapper.find(POLICY_SELECT).element as HTMLSelectElement).value).toBe('requeue')
+    expect(policySelect(wrapper).props('modelValue')).toBe('requeue')
     expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).value).toBe('3')
     expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).disabled).toBe(false)
     wrapper.unmount()
@@ -77,28 +96,58 @@ describe('PipelineEditorView - per-pipeline lost-run policy', () => {
 
   it('disables the requeue limit while the policy is fail', async () => {
     const wrapper = await mountEditor()
-    expect((wrapper.find(POLICY_SELECT).element as HTMLSelectElement).value).toBe('fail')
+    expect(policySelect(wrapper).props('modelValue')).toBe('fail')
     expect((wrapper.find(LIMIT_INPUT).element as HTMLInputElement).disabled).toBe(true)
+    expect(wrapper.find(WARNING).exists()).toBe(false)
     wrapper.unmount()
   })
 
-  it('saves a policy change via PATCH', async () => {
+  it('shows a visible warning and requires acknowledgement before saving requeue', async () => {
     const wrapper = await mountEditor()
-    await wrapper.find(POLICY_SELECT).setValue('requeue')
+    await choosePolicy(wrapper, 'requeue')
+    await flushPromises()
+
+    expect(lostRunPatchBodies()).toHaveLength(0)
+    expect(wrapper.find(WARNING).exists()).toBe(true)
+    expect(wrapper.find(WARNING).text()).toContain('Only enable it when this pipeline is safe to run more than once')
+    expect((wrapper.find(SAVE_BUTTON).element as HTMLButtonElement).disabled).toBe(true)
+    wrapper.findComponent(PipelineLostRunPolicyControl).vm.$emit('save')
+    await flushPromises()
+    expect(lostRunPatchBodies()).toHaveLength(0)
+    await wrapper.find(ACK_CHECKBOX).setValue(true)
+    expect((wrapper.find(SAVE_BUTTON).element as HTMLButtonElement).disabled).toBe(false)
+    await wrapper.find(SAVE_BUTTON).trigger('click')
     await flushPromises()
 
     expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'requeue', lost_run_requeue_limit: 1 }])
     wrapper.unmount()
   })
 
-  it('saves a valid requeue limit via PATCH', async () => {
+  it('shows the warning for a stored requeue policy and saves a valid limit after acknowledgement', async () => {
     state.pipeline.lost_run_policy = 'requeue'
     state.pipeline.lost_run_requeue_limit = 1
     const wrapper = await mountEditor()
+    expect(wrapper.find(WARNING).exists()).toBe(true)
     await wrapper.find(LIMIT_INPUT).setValue('5')
+    await wrapper.find(ACK_CHECKBOX).setValue(true)
+    await wrapper.find(SAVE_BUTTON).trigger('click')
     await flushPromises()
 
     expect(lostRunPatchBodies()).toEqual([{ lost_run_policy: 'requeue', lost_run_requeue_limit: 5 }])
+    wrapper.unmount()
+  })
+
+  it('cancels an unacknowledged requeue selection and restores the stored policy', async () => {
+    const wrapper = await mountEditor()
+    await choosePolicy(wrapper, 'requeue')
+    await flushPromises()
+    expect(wrapper.find(WARNING).exists()).toBe(true)
+    await wrapper.find(CANCEL_BUTTON).trigger('click')
+    await flushPromises()
+
+    expect(policySelect(wrapper).props('modelValue')).toBe('fail')
+    expect(wrapper.find(WARNING).exists()).toBe(false)
+    expect(lostRunPatchBodies()).toHaveLength(0)
     wrapper.unmount()
   })
 
@@ -107,6 +156,8 @@ describe('PipelineEditorView - per-pipeline lost-run policy', () => {
     state.pipeline.lost_run_requeue_limit = 2
     const wrapper = await mountEditor()
     await wrapper.find(LIMIT_INPUT).setValue('6')
+    await wrapper.find(ACK_CHECKBOX).setValue(true)
+    await wrapper.find(SAVE_BUTTON).trigger('click')
     await flushPromises()
 
     expect(lostRunPatchBodies()).toHaveLength(0)
@@ -115,16 +166,27 @@ describe('PipelineEditorView - per-pipeline lost-run policy', () => {
     wrapper.unmount()
   })
 
+  it('ignores a save emitted while the viewer cannot update the pipeline', async () => {
+    state.orgRole = 'viewer'
+    const wrapper = await mountEditor()
+    wrapper.findComponent(PipelineLostRunPolicyControl).vm.$emit('save')
+    await flushPromises()
+
+    expect(lostRunPatchBodies()).toHaveLength(0)
+    wrapper.unmount()
+  })
+
   it('surfaces a PATCH failure and reverts to the stored policy', async () => {
     state.pipeline.lost_run_policy = 'requeue'
     state.pipeline.lost_run_requeue_limit = 2
     vi.mocked(api.PATCH).mockImplementationOnce(() => Promise.reject(new Error('lost_run_policy_rejected')))
     const wrapper = await mountEditor()
-    await wrapper.find(POLICY_SELECT).setValue('fail')
+    await choosePolicy(wrapper, 'fail')
+    await wrapper.find(SAVE_BUTTON).trigger('click')
     await flushPromises()
 
     expect(wrapper.find(SAVE_ERROR).text()).toContain('lost_run_policy_rejected')
-    expect((wrapper.find(POLICY_SELECT).element as HTMLSelectElement).value).toBe('requeue')
+    expect(policySelect(wrapper).props('modelValue')).toBe('requeue')
     wrapper.unmount()
   })
 })

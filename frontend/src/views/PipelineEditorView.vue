@@ -551,48 +551,7 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
-            <!-- FAR-1626: per-pipeline lost-run policy. Default "fail" terminal-fails a
-                 lost run; "requeue" re-executes it up to the limit and is only safe
-                 for idempotent pipelines. -->
-            <div class="flex items-center gap-1" v-tooltip.bottom="$t('views.PipelineEditorView.lost_run_policy_help')">
-              <label
-                for="pipeline-lost-run-policy"
-                class="whitespace-nowrap text-[10px] text-muted-foreground"
-                :title="$t('views.PipelineEditorView.lost_run_policy_help')"
-              >{{ $t('views.PipelineEditorView.lost_run_policy_label') }}:</label>
-              <select id="pipeline-lost-run-policy"
-                v-model="lostRunPolicyInput"
-                :aria-describedby="'pipeline-lost-run-policy-help'"
-                class="rounded-md border border-input bg-background px-1.5 py-1 text-xs"
-                :disabled="!canUpdatePipeline"
-                @change="updateLostRunPolicy"
-                data-testid="pipeline-editor-lost-run-policy"
-              >
-                <option value="fail">{{ $t('views.PipelineEditorView.lost_run_policy_fail') }}</option>
-                <option value="requeue">{{ $t('views.PipelineEditorView.lost_run_policy_requeue') }}</option>
-              </select>
-              <label
-                for="pipeline-lost-run-requeue-limit"
-                class="whitespace-nowrap text-[10px] text-muted-foreground"
-                :title="$t('views.PipelineEditorView.lost_run_policy_help')"
-              >{{ $t('views.PipelineEditorView.lost_run_requeue_limit_label') }}:</label>
-              <!-- Raw for the same reject-and-revert reason as the HITL window input
-                   above. -->
-              <input id="pipeline-lost-run-requeue-limit"
-                v-model="lostRunRequeueLimitInput"
-                type="number"
-                min="1"
-                max="5"
-                step="1"
-                inputmode="numeric"
-                :aria-describedby="'pipeline-lost-run-policy-help'"
-                class="w-16 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
-                :disabled="!canUpdatePipeline || lostRunPolicyInput !== 'requeue'"
-                @change="updateLostRunPolicy"
-                data-testid="pipeline-editor-lost-run-requeue-limit"
-              />
-              <span id="pipeline-lost-run-policy-help" class="sr-only">{{ $t('views.PipelineEditorView.lost_run_policy_help') }}</span>
-            </div>
+            <PipelineLostRunPolicyControl v-model:policy="lostRunPolicyInput" v-model:requeue-limit="lostRunRequeueLimitInput" v-model:acknowledged="lostRunPolicyAcknowledged" :can-update-pipeline="canUpdatePipeline" @reset-ack="resetLostRunAcknowledgement" @save="saveLostRunPolicy" @cancel="cancelLostRunPolicy" />
             <div class="relative">
               <Button
                 type="button"
@@ -1891,7 +1850,6 @@
               </div>
             </dd>
           </div>
-
         </dl>
         <div v-if="!graphReadOnly" class="mt-6 space-y-2">
           <Button v-if="selectedNodeData.node_type === 'manual'" type="button" class="w-full" data-testid="pipeline-editor-convert-to-agent" @click="openAgentPicker">
@@ -2359,7 +2317,6 @@
       <!-- retry = click Delete again; no separate loader -->
       <ErrorAlert v-if="deleteError" :message="deleteError" :retryable="false" class="mb-4" :compact="true" />
     </FormDialog>
-
     <!-- FAR-1816: the SHARED restore dialog — used by the historic banner AND
          the version timeline's "Restore this version" action. It shows the
          old-vs-latest change summary (from the diff endpoint) and the real
@@ -2379,7 +2336,6 @@
       <p class="text-sm text-muted-foreground">
         {{ $t('views.PipelineEditorView.historic_restore_dialog_intro', { version: restoreTargetVersion ?? '' }) }}
       </p>
-
       <!-- Change summary: what restoring this version does to the live config.
            C2: EVERY reachable state renders something truthful. The box never
            shows its title with nothing under it, and "no changes" is asserted
@@ -2466,7 +2422,6 @@
           {{ $t('views.PipelineEditorView.historic_restore_diff_unavailable') }}
         </p>
       </div>
-
       <!-- The real risks of restoring, in plain language. -->
       <ul class="mt-3 list-disc space-y-1 pl-4 text-xs text-muted-foreground">
         <li>{{ $t('views.PipelineEditorView.historic_restore_effect_runs') }}</li>
@@ -2490,7 +2445,6 @@
     >
       <p class="text-sm text-muted-foreground">{{ $t('views.PipelineEditorView.unsaved_changes_body') }}</p>
     </FormDialog>
-
     <PipelineSnapshotTimeline
       v-if="showVersionTimeline"
       ref="timelineRef"
@@ -2581,6 +2535,7 @@ import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import PipelineLostRunPolicyControl from '../components/pipeline/PipelineLostRunPolicyControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
@@ -2882,10 +2837,8 @@ const {
   queueTimeoutInput,
   updateQueueTimeout,
   syncQueueTimeoutFromPipeline,
-  lostRunPolicyInput,
-  lostRunRequeueLimitInput,
-  updateLostRunPolicy,
-  syncLostRunPolicyFromPipeline,
+  lostRunPolicyInput, lostRunRequeueLimitInput, lostRunPolicyAcknowledged,
+  resetLostRunAcknowledgement, saveLostRunPolicy, cancelLostRunPolicy, syncLostRunPolicyFromPipeline,
   ownerTeamInput,
   ownerTeamSelectOptions,
   ownerTeamError,

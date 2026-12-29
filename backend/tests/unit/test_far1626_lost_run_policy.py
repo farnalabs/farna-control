@@ -385,3 +385,321 @@ class TestLostTerminalAuditHelpers:
             pytest.raises(asyncio.CancelledError),
         ):
             await wh._record_handback_lost_event(None, uuid.uuid4(), uuid.uuid4(), action="failed", error_detail="Worker lost")
+
+
+class TestLostPendingRetryBudgetGate:
+    async def test_lost_pending_run_within_policy_skips_retry_policy_gate(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.worker_lost",
+            execution_attempt_count=9,
+            retry_policy={"on": ["failure"], "max_retries": 0},
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=3,
+            claim_count=2,
+            error_detail="Worker lost",
+            dispatcher="saq",
+            saq_job_id="job-1",
+        )
+        session = MagicMock()
+        session.execute = AsyncMock()
+        summary: dict[str, object] = {"skipped": 0}
+        terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        result = await ch._reconcile_retry_budget_gate(
+            session,
+            uuid.uuid4(),
+            row,
+            "execute_run",
+            summary,
+            terminalized,
+            0,
+        )
+
+        assert result is None
+        session.execute.assert_not_awaited()
+        assert "lost_run_policy_failed" not in summary
+
+    async def test_lost_pending_run_at_policy_bound_terminal_fails_as_worker_lost(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        org_id = uuid.uuid4()
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.worker_lost",
+            execution_attempt_count=9,
+            retry_policy={"on": ["failure"], "max_retries": 5},
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+            claim_count=3,
+            error_detail="Worker lost: executor gone.",
+            dispatcher="saq",
+            saq_job_id="job-1",
+        )
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+        summary: dict[str, object] = {"skipped": 0}
+        terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        result = await ch._reconcile_retry_budget_gate(
+            session,
+            org_id,
+            row,
+            "execute_run",
+            summary,
+            terminalized,
+            0,
+        )
+
+        assert result == 0
+        assert summary["lost_run_policy_failed"] == 1
+        assert terminalized == [(row.id, org_id)]
+        params = session.execute.await_args.args[1]
+        assert params["code"] == "harness.worker_lost"
+        assert "lost-run requeue limit reached" in params["detail"]
+        assert "lost_run_requeue_limit=2" in params["detail"]
+        assert "claim_count=3" in params["detail"]
+        assert "retry_budget_exhausted" not in params["detail"]
+
+    async def test_capacity_marker_preserves_lost_run_marker(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        row = SimpleNamespace(id=uuid.uuid4(), pipeline_id=uuid.uuid4(), pipeline_max_concurrent_runs=1)
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+        cache = MagicMock()
+        cache.active_for = AsyncMock(return_value=1)
+        summary = {"capacity_deferred": 0, "skipped": 0}
+
+        with patch("farna.db.crud.run.count_active_runs_for_pipeline", new=AsyncMock(return_value=2)):
+            outcome = await ch._capacity_defer_pending_run(session, row, summary, capacity_cache=cache)
+
+        assert outcome == "deferred"
+        stmt = session.execute.await_args.args[0]
+        sql = str(stmt)
+        assert "CASE WHEN error_code = :lost_code THEN error_code ELSE :code END" in sql
+        assert stmt.compile().params["lost_code"] == "harness.worker_lost"
+        assert stmt.compile().params["code"] == "pipeline_capacity"
+
+
+class TestResumeAndReapedAuditHelpers:
+    async def test_resume_requeue_audit_records_worker_lost_and_requeued_events(self) -> None:
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            claim_count=1,
+            error_detail=None,
+            dispatcher=None,
+            saq_job_id=None,
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+        )
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ch, "_open_factory", return_value=MagicMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ch._record_lost_resume_requeued_audit(row, uuid.uuid4())
+
+        event_types = [call.kwargs["event_type"] for call in append.await_args_list]
+        assert event_types == [RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT]
+        payload = append.await_args_list[0].kwargs["payload_json"]
+        assert payload["lost_run_policy"] == "requeue"
+        assert payload["lost_run_requeue_limit"] == 2
+        assert payload["action"] == "requeued"
+
+    async def test_resume_requeue_audit_is_fail_open(self) -> None:
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        row = SimpleNamespace(id=uuid.uuid4(), pipeline_id=uuid.uuid4(), claim_count=1, lost_run_policy="requeue", lost_run_requeue_limit=1)
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ch, "_open_factory", side_effect=RuntimeError("boom")),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ch._record_lost_resume_requeued_audit(row, uuid.uuid4())
+
+        assert append.await_count == 0
+
+    async def test_resume_requeue_audit_propagates_cancellation(self) -> None:
+        import asyncio
+
+        import farna.core.cron_helpers as ch
+
+        row = SimpleNamespace(id=uuid.uuid4(), pipeline_id=uuid.uuid4(), claim_count=1, lost_run_policy="requeue", lost_run_requeue_limit=1)
+        with (
+            patch.object(ch, "_open_factory", side_effect=asyncio.CancelledError()),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await ch._record_lost_resume_requeued_audit(row, uuid.uuid4())
+
+    async def test_lost_policy_failure_uses_worker_detail_when_row_has_no_error_detail(self) -> None:
+        import farna.core.cron_helpers as ch
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.worker_lost",
+            error_detail="",
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=1,
+            claim_count=2,
+            dispatcher="saq",
+            saq_job_id="job-1",
+        )
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=1))
+
+        assert await ch._fail_lost_run_policy_bound_run(session, uuid.uuid4(), row) is True
+        detail = session.execute.await_args.args[1]["detail"]
+        assert "Worker lost: the worker executing this run was lost" in detail
+        assert "lost_run_policy=requeue" in detail
+
+    async def test_slot_audit_loads_policy_for_reaped_rows_without_policy_attributes(self) -> None:
+        import farna.core.run_admission as ra
+        from farna.core.audit_logger import background as bg
+
+        org_id = uuid.uuid4()
+        run_id = uuid.uuid4()
+        row = SimpleNamespace(id=run_id, organisation_id=org_id, pipeline_id=uuid.uuid4(), claim_count=2, lost_detail="Worker lost")
+        factory = MagicMock(side_effect=[_FakeSession(("requeue", 3))])
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ra, "async_sessionmaker", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ra._record_lost_run_audits(object(), released=[], retried=[], reaped=[row])
+
+        payload = append.await_args.kwargs["payload_json"]
+        assert payload["lost_run_policy"] == "requeue"
+        assert payload["lost_run_requeue_limit"] == 3
+
+    async def test_slot_audit_records_both_events_and_fails_open_on_policy_lookup(self) -> None:
+        import farna.core.run_admission as ra
+        from farna.core.audit_logger import background as bg
+
+        org_id = uuid.uuid4()
+        released = SimpleNamespace(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            pipeline_id=uuid.uuid4(),
+            claim_count=1,
+            lost_detail="Worker lost",
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+        )
+        retried = SimpleNamespace(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            pipeline_id=uuid.uuid4(),
+            claim_count=1,
+            lost_detail="Worker lost",
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+        )
+        reaped = SimpleNamespace(id=uuid.uuid4(), organisation_id=org_id, pipeline_id=uuid.uuid4(), claim_count=1, lost_detail="Worker lost")
+        factory = MagicMock(side_effect=[RuntimeError("lookup failed")])
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ra, "async_sessionmaker", return_value=factory),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ra._record_lost_run_audits(object(), released=[released], retried=[retried], reaped=[reaped])
+
+        event_types = [call.kwargs["event_type"] for call in append.await_args_list]
+        assert event_types == [RUN_WORKER_LOST_EVENT, RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT, RUN_WORKER_LOST_EVENT]
+        assert append.await_args_list[0].kwargs["payload_json"]["lost_run_policy"] == "requeue"
+        assert "lost_run_policy" not in append.await_args_list[-1].kwargs["payload_json"]
+
+    async def test_resume_requeue_audit_keeps_existing_error_detail(self) -> None:
+        import farna.core.cron_helpers as ch
+        from farna.core.audit_logger import background as bg
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            claim_count=1,
+            error_detail="existing lost-run detail",
+            lost_run_policy="requeue",
+            lost_run_requeue_limit=2,
+        )
+        append = AsyncMock(return_value=True)
+        with (
+            patch.object(ch, "_open_factory", return_value=MagicMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await ch._record_lost_resume_requeued_audit(row, uuid.uuid4())
+
+        assert append.await_args_list[0].kwargs["payload_json"]["error_detail"] == "existing lost-run detail"
+
+    async def test_slot_audit_propagates_cancellation_during_policy_lookup(self) -> None:
+        import asyncio
+
+        import farna.core.run_admission as ra
+
+        row = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4(), pipeline_id=uuid.uuid4(), claim_count=1, lost_detail="Worker lost")
+        factory = MagicMock(side_effect=[_FakeSession(fail=asyncio.CancelledError())])
+        with (
+            patch.object(ra, "async_sessionmaker", return_value=factory),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            await ra._record_lost_run_audits(object(), released=[], retried=[], reaped=[row])
+
+    async def test_handback_audit_records_requeue_and_policy(self) -> None:
+        import farna.core.worker_handoff as wh
+        from farna.core.audit_logger import background as bg
+
+        run_id = uuid.uuid4()
+        row = SimpleNamespace(id=run_id, pipeline_id=uuid.uuid4(), claim_count=2, lost_run_policy="requeue", lost_run_requeue_limit=3)
+        factory = MagicMock(return_value=_FakeSession(row))
+        append = AsyncMock(return_value=True)
+        with (
+            patch("farna.core.pipeline_execution.engine_session_factory", return_value=factory),
+            patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+            patch.object(bg, "append_background_audit_event", new=append),
+        ):
+            await wh._record_handback_lost_event(None, run_id, uuid.uuid4(), action="requeued", error_detail="Worker lost")
+
+        assert [call.kwargs["event_type"] for call in append.await_args_list] == [RUN_WORKER_LOST_EVENT, RUN_REQUEUED_EVENT]
+        payload = append.await_args_list[0].kwargs["payload_json"]
+        assert payload["lost_run_policy"] == "requeue"
+        assert payload["lost_run_requeue_limit"] == 3
+
+
+class TestLostPendingPolicyGateSkippedPaths:
+    async def test_lost_policy_writer_rowcount_zero_skips_without_terminal_audit(self) -> None:
+        from farna.core import cron_helpers as ch
+
+        row = SimpleNamespace(
+            id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            status="pending",
+            error_code="harness.worker_lost",
+            lost_run_policy="fail",
+            lost_run_requeue_limit=1,
+            claim_count=1,
+            error_detail="Worker lost",
+            dispatcher="saq",
+            saq_job_id="job-1",
+        )
+        session = MagicMock()
+        session.execute = AsyncMock(return_value=SimpleNamespace(rowcount=0))
+        summary: dict[str, object] = {"skipped": 0}
+        terminalized: list[tuple[uuid.UUID, uuid.UUID]] = []
+
+        result = await ch._reconcile_retry_budget_gate(session, uuid.uuid4(), row, "execute_run", summary, terminalized, 0)
+
+        assert result == 0
+        assert summary["skipped"] == 1
+        assert not terminalized
