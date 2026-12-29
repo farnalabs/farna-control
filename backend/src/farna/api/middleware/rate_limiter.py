@@ -617,18 +617,15 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
         try:
             allowed, retry_after = await self._rate_limiter.check_login(ip)
         except RedisConnectionError:
-            # The login gate is a security control: fail CLOSED. An unreachable
-            # Redis must DENY the request (503), never pass it through. This is
-            # deliberately asymmetric with the bookkeeping calls
-            # (record_failure/record_success), which are best-effort and fail
-            # OPEN with a log so they cannot turn a real auth outcome into a 500.
+            # Gate: security control -> fail CLOSED (503). Bookkeeping
+            # (record_failure/record_success) is best-effort -> fail OPEN with a log.
             _log.error(
                 "auth_ratelimit.unavailable",
                 extra={"dependency": "redis", "operation": "check_login", "ip": ip},
             )
             return ProblemDetail.from_type(
                 ProblemType.SERVICE_UNAVAILABLE,
-                detail="Authentication is temporarily unavailable. Please try again.",
+                detail="Authentication is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again.",
             ).to_response(headers={"Retry-After": str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)})
         if not allowed:
             _log.warning("auth_ratelimit.exceeded", extra={"ip": ip, "retry_after": retry_after})

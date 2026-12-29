@@ -1394,16 +1394,15 @@ async def _check_invite_validate_rate_limit(limiter: AuthRateLimiter | None, ip:
     try:
         allowed, retry_after = await limiter.check_login(ip)
     except RedisConnectionError:
-        # The gate is a security control: fail CLOSED. An unreachable Redis
-        # denies the probe rather than passing it through (asymmetric with the
-        # best-effort record_failure/record_success bookkeeping, which fails open).
+        # Gate: fail CLOSED (503). Bookkeeping (record_failure/record_success)
+        # is best-effort -> fail OPEN with a log (see AuthRateLimiter docstring).
         _log.error(
             "auth_ratelimit.unavailable",
             extra={"dependency": "redis", "operation": "check_login", "ip": ip},
         )
         raise ProblemException(
             ProblemType.SERVICE_UNAVAILABLE,
-            detail="Invitation check is temporarily unavailable. Please try again.",
+            detail="Invitation check is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again.",
             headers={RETRY_AFTER_HEADER: str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)},
         ) from None
     if not allowed:

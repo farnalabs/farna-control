@@ -541,7 +541,7 @@ class TestAuthRateLimitRedisUnavailable:
         assert unavailable[0].dependency == "redis"
         assert status_code == 503
         assert problem_type == "urn:problem:modulo:service_unavailable"
-        assert retry_after is not None
+        assert retry_after == "5"
 
 
 class TestShutdownRateLimiters:
