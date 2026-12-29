@@ -52,6 +52,16 @@ from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxP
 from farna.core.workspace_paths import WorkspacePathValidationError
 
 _VALID_32 = "a" * 32
+_EXECUTION_CONTEXT_STUB = AsyncMock()
+
+
+@pytest.fixture(autouse=True)
+def _execution_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
+
+    global _EXECUTION_CONTEXT_STUB
+    _EXECUTION_CONTEXT_STUB = AsyncMock()
+    monkeypatch.setattr(runtime, "set_rls_execution_context", _EXECUTION_CONTEXT_STUB)
 
 
 class _Begin:
@@ -331,6 +341,7 @@ async def test_resolve_agent_invokes_backend_and_parses_json() -> None:
     backend_id = uuid.uuid4()
     agent_id = uuid.uuid4()
     agent = SimpleNamespace(model_backend_id=backend_id)
+    backend_row = SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None)
 
     class _Result:
         def __init__(self, value: Any) -> None:
@@ -346,8 +357,12 @@ async def test_resolve_agent_invokes_backend_and_parses_json() -> None:
             return self.value
 
     class _Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
         async def execute(self, statement: Any) -> Any:
-            return _Result(agent)
+            self.calls += 1
+            return _Result(agent if self.calls == 1 else backend_row)
 
         def begin(self) -> Any:
             return _Begin()
@@ -539,6 +554,7 @@ async def test_local_git_sandbox_resets_reused_branch_and_preserves_attempt(tmp_
 
 
 async def test_local_git_sandbox_error_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=1)
     with pytest.raises(FindFixError, match="safe repository ref"):
         await sandbox.prepare(branch="../bad", base_ref="main")
@@ -547,11 +563,20 @@ async def test_local_git_sandbox_error_paths(tmp_path: Path, monkeypatch: pytest
         raise OSError("git missing")
 
     monkeypatch.setattr(asyncio, "create_subprocess_exec", _fail_exec)
-    with pytest.raises(OSError, match="git missing"):
+    with pytest.raises(FindFixError, match="could not start git") as exc_info:
         await sandbox.is_clean()
+    assert exc_info.value.error_code == "find_fix_git_failed"
+
+    missing_root = tmp_path / "not-a-repo"
+    missing_root.mkdir()
+    with pytest.raises(FindFixError, match="not a git repository root") as root_exc:
+        await _LocalGitSandbox(missing_root, timeout_seconds=1).is_clean()
+    assert root_exc.value.error_code == "find_fix_sandbox_violation"
 
 
 async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+
     class _SlowProcess:
         returncode = None
 
@@ -595,6 +620,8 @@ async def test_local_git_sandbox_cancelled_command_reaps_process(tmp_path: Path)
 
 
 async def test_local_git_sandbox_cancelled_git_reaps_process(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+
     class _BlockingProcess:
         returncode = None
 
@@ -614,10 +641,16 @@ async def test_local_git_sandbox_cancelled_git_reaps_process(tmp_path: Path, mon
             return 0
 
     process = _BlockingProcess()
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
+    started = asyncio.Event()
+
+    async def _spawn(*args: Any, **kwargs: Any) -> Any:
+        started.set()
+        return process
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _spawn)
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
     task = asyncio.create_task(sandbox._git("status"))
-    await asyncio.sleep(0)
+    await started.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -1338,6 +1371,7 @@ async def test_executor_ignores_non_find_and_fix_or_malformed_snapshot_config() 
 
 
 async def test_resolve_local_adapter_skips_non_matching_folder_and_resolves_sandbox(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
     policy = _policy()
     request = build_find_fix_input(
         run_id="run-1",
@@ -1418,7 +1452,7 @@ async def test_resolve_agent_falls_back_to_active_backend_with_invalid_graph_nod
     request = build_find_fix_input(run_id="run-1", input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"}, policy=policy)
     active_id = uuid.uuid4()
     agent = SimpleNamespace(model_backend_id=None)
-    backend = SimpleNamespace(id=active_id)
+    backend = SimpleNamespace(id=active_id, status="active", tier="native", credentials_ciphertext=b"x")
     calls: list[Any] = []
 
     class _Result:
@@ -1571,8 +1605,8 @@ async def test_local_git_sandbox_prepare_reuses_existing_branch_commit(tmp_path:
     assert (tmp_path / "src" / "calc.py").read_text(encoding="utf-8") == "fixed\n"
 
 
-async def test_local_git_sandbox_uses_configured_default_branch(tmp_path: Path) -> None:
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, default_branch="release/1.0")
+async def test_local_git_sandbox_refuses_checkout_commands(tmp_path: Path) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
     with pytest.raises(FindFixValidationError):
         await sandbox.run_command("git checkout release/1.0")
     with pytest.raises(FindFixValidationError):
@@ -1704,6 +1738,7 @@ async def test_resolve_agent_reports_usage_and_cost_from_reply() -> None:
     backend_id = uuid.uuid4()
     agent_id = uuid.uuid4()
     agent = SimpleNamespace(model_backend_id=backend_id)
+    backend_row = SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None)
 
     class _Result:
         def __init__(self, value: Any) -> None:
@@ -1719,8 +1754,12 @@ async def test_resolve_agent_reports_usage_and_cost_from_reply() -> None:
             return self.value
 
     class _Session:
+        def __init__(self) -> None:
+            self.calls = 0
+
         async def execute(self, statement: Any) -> Any:
-            return _Result(agent)
+            self.calls += 1
+            return _Result(agent if self.calls == 1 else backend_row)
 
         def begin(self) -> Any:
             return _Begin()
@@ -2488,3 +2527,344 @@ async def test_local_git_sandbox_lists_unicode_changed_path(tmp_path: Path) -> N
     await sandbox.write_file("café.py", "print('café')\n")
     changed = await sandbox.changed_files()
     assert "café.py" in changed
+
+
+async def test_local_git_sandbox_rejects_metadata_file_tampering(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    del monkeypatch
+    (tmp_path / ".git" / "info").mkdir(parents=True)
+    index = tmp_path / ".git" / "index"
+    index.write_bytes(b"one")
+    exclude = tmp_path / ".git" / "info" / "exclude"
+    exclude.write_text("initial\n", encoding="utf-8")
+
+    def _tamper_sandbox(target: Path, replacement: bytes | str) -> Any:
+        class _TamperSandbox(_RecordingSandbox):
+            async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+                if isinstance(replacement, bytes):
+                    await asyncio.to_thread(target.write_bytes, replacement)
+                else:
+                    await asyncio.to_thread(target.write_text, replacement, encoding="utf-8")
+                return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+        return _TamperSandbox()
+
+    for target, replacement in ((index, b"two"), (exclude, "changed\n")):
+        sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _tamper_sandbox(target, replacement)))
+        with pytest.raises(FindFixError) as exc_info:
+            await sandbox.run_command("python3 --version")
+        assert exc_info.value.error_code == "find_fix_sandbox_violation"
+        if isinstance(replacement, bytes):
+            target.write_bytes(b"one")
+        else:
+            target.write_text("initial\n", encoding="utf-8")
+
+
+async def test_local_git_sandbox_rejects_case_variant_git_paths(tmp_path: Path) -> None:
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixValidationError):
+        await sandbox.write_file(".GIT/config", "x")
+    from farna.core.onboarding_jobs.find_and_fix import is_repo_relative_path
+
+    assert not is_repo_relative_path("Tests/.Git/hooks/pre-commit")
+
+
+async def test_resolve_agent_marks_org_execution_context() -> None:
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+        policy=policy,
+    )
+    active_id = uuid.uuid4()
+    backend = SimpleNamespace(id=active_id, status="active", tier="native", credentials_ciphertext=b"x")
+
+    class _Result:
+        def scalar_one_or_none(self) -> Any:
+            return None
+
+        def scalars(self) -> Any:
+            return self
+
+        def first(self) -> Any:
+            return backend
+
+    class _Session:
+        async def execute(self, statement: Any) -> Any:
+            return _Result()
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+    ):
+        await resolve_find_fix_agent(
+            request,
+            org_id=uuid.uuid4(),
+            session_factory=_Factory(),
+            model_backend_hub=hub,
+            graph_json={"nodes": []},
+        )
+    assert _EXECUTION_CONTEXT_STUB.await_count == 1
+
+
+async def test_resolve_agent_refuses_unusable_or_missing_selected_backend() -> None:
+    from farna.core.model_backend_hub import BackendNotFoundError
+
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+        policy=policy,
+    )
+    backend_id = uuid.uuid4()
+    agent_id = uuid.uuid4()
+    agent = SimpleNamespace(model_backend_id=backend_id)
+
+    class _Result:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+        def scalar_one_or_none(self) -> Any:
+            return self.value
+
+        def scalars(self) -> Any:
+            return self
+
+        def first(self) -> Any:
+            return self.value
+
+    class _Session:
+        def __init__(self, backend_row: Any) -> None:
+            self.backend_row = backend_row
+            self.calls = 0
+
+        async def execute(self, statement: Any) -> Any:
+            self.calls += 1
+            return _Result(agent if self.calls == 1 else self.backend_row)
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __init__(self, backend_row: Any) -> None:
+            self.backend_row = backend_row
+
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session(self.backend_row)
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    unusable_rows = (
+        None,
+        SimpleNamespace(status="disabled", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None),
+        SimpleNamespace(status="active", tier="in_dev", credentials_ciphertext=b"x", visibility="org", owner_team_id=None),
+        SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"", visibility="org", owner_team_id=None),
+    )
+    for backend_row in unusable_rows:
+        hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
+        with (
+            patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+            patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
+            patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
+            patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+            pytest.raises(FindFixError) as exc_info,
+        ):
+            await resolve_find_fix_agent(
+                request,
+                org_id=uuid.uuid4(),
+                session_factory=_Factory(backend_row),
+                model_backend_hub=hub,
+                graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
+            )
+        assert exc_info.value.error_code == "find_fix_model_backend_unavailable"
+
+    healthy_row = SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None)
+    hub = SimpleNamespace(get=AsyncMock(side_effect=BackendNotFoundError(backend_id)))
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(FindFixError) as hub_exc,
+    ):
+        await resolve_find_fix_agent(
+            request,
+            org_id=uuid.uuid4(),
+            session_factory=_Factory(healthy_row),
+            model_backend_hub=hub,
+            graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
+        )
+    assert hub_exc.value.error_code == "find_fix_model_backend_unavailable"
+
+
+async def test_resolve_forge_adapter_skips_connector_denied_read() -> None:
+    from farna.connectors.base import ConnectorACL
+
+    policy = _policy()
+    request = build_find_fix_input(
+        run_id="run-1",
+        input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+        policy=policy,
+    )
+    row = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+
+    class _Session:
+        async def execute(self, statement: Any) -> Any:
+            result = MagicMock()
+            result.scalars.return_value.all.return_value = [row]
+            return result
+
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    acl = ConnectorACL(visibility="org", allowed_operations=["write"], connector_type_id="github")
+    hub = SimpleNamespace(get=MagicMock(return_value=MagicMock()), acl=MagicMock(return_value=acl))
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
+        pytest.raises(FindFixError) as exc_info,
+    ):
+        await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=hub)
+    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+
+
+async def test_executor_onboarding_signals_progress_and_node_hooks() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import STATUS_NO_DEFECT_FOUND, FindFixOutcome
+
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
+    events: list[str] = []
+
+    async def _completed(node_id: str) -> None:
+        events.append(f"completed:{node_id}")
+
+    executor.on_first_progress = lambda: events.append("progress")
+    executor.on_node_started = lambda node_id: events.append(f"started:{node_id}")
+    executor.on_node_completed = _completed
+    outcome = FindFixOutcome(
+        status=STATUS_NO_DEFECT_FOUND,
+        summary="no defect",
+        observed={"failure_code": None},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+    )
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(return_value=outcome),
+    ):
+        await executor._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+        )
+    assert events == ["progress", "started:find-and-fix", "completed:find-and-fix"]
+
+
+async def test_executor_onboarding_runs_node_checks_and_maps_block() -> None:
+    from farna.core.check_engine import CheckBlockedError
+    from farna.core.onboarding_jobs.find_and_fix import STATUS_NO_DEFECT_FOUND, FindFixOutcome
+
+    outcome = FindFixOutcome(
+        status=STATUS_NO_DEFECT_FOUND,
+        summary="no defect",
+        observed={"failure_code": None},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+    )
+    check_defs = {"find-and-fix": [MagicMock()]}
+
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="complete"))
+    intercept = AsyncMock(return_value={"redacted": True})
+    executor._intercept_node_output_and_run_checks = intercept
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(return_value=outcome),
+    ):
+        await executor._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            check_defs_by_node=check_defs,
+        )
+    intercept.assert_awaited_once()
+    assert executor._finalize_then_publish_completed.await_args.kwargs["completed_node_outputs"]["find-and-fix"] == {"redacted": True}
+    assert executor._finalize_then_publish_completed.await_args.kwargs["final_status"] == "complete"
+
+    executor2 = PipelineExecutor.__new__(PipelineExecutor)
+    executor2._session_factory = MagicMock()
+    executor2._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor2._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor2._intercept_node_output_and_run_checks = AsyncMock(side_effect=CheckBlockedError("policy", "denied"))
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(return_value=outcome),
+    ):
+        await executor2._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            check_defs_by_node=check_defs,
+        )
+    kwargs = executor2._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "check_failed"
+    assert kwargs["error_code"] == "check.blocked"
+    assert "denied" in kwargs["error_detail"]

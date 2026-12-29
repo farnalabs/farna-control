@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from inspect import isawaitable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -300,6 +300,14 @@ if TYPE_CHECKING:
             check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
             node_type_map: dict[str, str] | None = None,
         ) -> tuple[str, str | None, str | None, dict[str, Any] | None]: ...
+
+        async def _intercept_node_output_and_run_checks(
+            self,
+            *,
+            name: str,
+            output: dict[str, Any],
+            ctx: Any,
+        ) -> dict[str, Any]: ...
 
 else:
 
@@ -1251,6 +1259,8 @@ class RunExecuteMixin(_ExecutorHost):
             node_type_map=node_type_map,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
+            check_defs_by_node=check_defs_by_node,
+            broker=broker,
             pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
         )
         if onboarding_run is not None:
@@ -1328,13 +1338,18 @@ class RunExecuteMixin(_ExecutorHost):
         node_type_map: dict[str, str],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
+        check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None,
+        broker: Any | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
     ) -> Run | None:
+        from farna.core.check_engine import CheckBlockedError
         from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
         from farna.core.onboarding_jobs.contracts import CredentialScopeError, JobKind
         from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED, FindFixError
         from farna.core.onboarding_jobs.find_and_fix_runtime import run_find_and_fix_onboarding_job
         from farna.core.onboarding_jobs.policy import parse_onboarding_job_policy
+
+        from .support import _StreamContext
 
         raw_config = getattr(snapshot, "config_json", None)
         if not isinstance(raw_config, dict):
@@ -1346,10 +1361,17 @@ class RunExecuteMixin(_ExecutorHost):
         final_status = "complete"
         error_code: str | None = None
         error_detail: str | None = None
+        progress = getattr(self, "on_first_progress", None)
+        node_started = getattr(self, "on_node_started", None)
+        node_completed = getattr(self, "on_node_completed", None)
         try:
             policy = parse_onboarding_job_policy(raw_config)
             if policy is None or policy.job is not JobKind.FIND_AND_FIX:
                 return None
+            if callable(progress):
+                progress()
+            if node_id is not None and callable(node_started):
+                node_started(node_id)
             outcome = await run_find_and_fix_onboarding_job(
                 run_id=str(run_id),
                 org_id=org_id,
@@ -1368,10 +1390,38 @@ class RunExecuteMixin(_ExecutorHost):
                     tokens = {key: int(usage.get(key, 0)) for key in ("input_tokens", "output_tokens", "total_tokens")}
                     if any(value > 0 for value in tokens.values()):
                         node_token_usage = {node_id: tokens}
+                if check_defs_by_node and check_defs_by_node.get(node_id):
+                    ctx = _StreamContext(
+                        node_ids=node_ids,
+                        guard=None,
+                        completed_node_outputs=completed_node_outputs,
+                        run_trace_id=None,
+                        broker=cast(Any, broker),
+                        run_id=run_id,
+                        pipeline_id=pipeline_id,
+                        org_id=org_id,
+                        node_token_budgets=None,
+                        check_definitions_by_node=check_defs_by_node,
+                        node_type_map=node_type_map,
+                    )
+                    completed_node_outputs[node_id] = await self._intercept_node_output_and_run_checks(
+                        name=node_id,
+                        output=completed_node_outputs[node_id],
+                        ctx=ctx,
+                    )
             if outcome.status == STATUS_FAILED:
                 final_status = "failed"
-                error_code = outcome.failure_code or "onboarding_job_failed"
+                error_code = outcome.failure_code or "find_fix_error"
                 error_detail = outcome.summary
+        except CheckBlockedError as exc:
+            detail = sanitize_error_text(str(exc))
+            _log.warning(
+                "pipeline.onboarding_job_check_blocked",
+                extra={"run_id": str(run_id), "error_code": "check.blocked", "error_detail": detail},
+            )
+            final_status = "check_failed"
+            error_code = "check.blocked"
+            error_detail = detail
         except FindFixError as exc:
             detail = sanitize_error_text(str(exc))
             _log.error(
@@ -1414,6 +1464,10 @@ class RunExecuteMixin(_ExecutorHost):
             final_status = "failed"
             error_code = code
             error_detail = detail
+        if node_id is not None and callable(node_completed):
+            completion = node_completed(node_id)
+            if isawaitable(completion):
+                await completion
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

@@ -16,14 +16,7 @@ NODE_ID = JOB_NAME
 STATUSES = ["pr_opened", "branch_ready", "no_defect_found", "failed"]
 SUPPORTED_FORGES = ("github", "gitlab", "gitea", "bitbucket", "azure_repos")
 LOCAL_CONNECTOR_TYPE = "filesystem"
-REQUIRED_CREDENTIAL_SCOPES = [
-    "branch.create",
-    "commit.create",
-    "contents.write",
-    "pr.create",
-    "push",
-    "repository.read",
-]
+REQUIRED_CREDENTIAL_SCOPES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=True))
 REQUIRED_CODE_SOURCE_CAPABILITIES = [
     "create_branch",
     "create_pull_request",
@@ -50,16 +43,16 @@ ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     }
 }
 
-_CREDENTIAL_SCOPE_VALUES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=True))
+_CREDENTIAL_SCOPE_VALUES = list(REQUIRED_CREDENTIAL_SCOPES)
 _OPEN_PR_FALSE_SCOPE_VALUES = sorted(allowed_scopes_for(JobKind.FIND_AND_FIX, open_pr=False))
 _CORE_SCOPE_VALUES = ["branch.create", "commit.create", "contents.write", "repository.read"]
-_PROVIDER_VALUES = ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "local", "filesystem"]
+_PROVIDER_VALUES = [*SUPPORTED_FORGES, "local", "filesystem"]
 
 FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["provider", "run_id", "credential_scopes", "workspace"],
+    "required": ["provider", "credential_scopes", "workspace"],
     "properties": {
-        "run_id": {"type": "string", "minLength": 1, "description": "The run identifier for this job; the runtime injects it when omitted from the raw input."},
+        "run_id": {"type": "string", "minLength": 1, "description": "The run identifier for this job; supplied by the runtime when the raw run input omits it."},
         "provider": {
             "type": "string",
             "enum": _PROVIDER_VALUES,
@@ -330,7 +323,6 @@ FIND_FIX_AGENT: dict[str, Any] = {
     "description": ("Inspects the selected codebase, identifies one actionable defect, writes a failing test first, implements the fix, re-runs the test and checks, and leaves a reviewable change on a dedicated branch. It never writes the default branch, merges, force-pushes or deletes user work."),
     "prompt_template": FIND_FIX_PROMPT,
     "connector_type_refs": _CONNECTOR_REFS,
-    "output_schema": SCHEMA_SLUG,
     "required_environment_capabilities": list(REQUIRED_RUNNER_CAPABILITIES),
 }
 

@@ -57,10 +57,11 @@ versioned **Find and Fix a Bug** bundle (`onboarding-find-fix`): a platform
 result schema (observed facts, agent claims and evidence), an inline agent
 proposal output schema on the sandbox node, a sandbox-agent pipeline template
 carrying the `find-and-fix` onboarding policy and a collection entry with its
-prerequisites. The template pins the result
-schema and declares the `onboarding_job` policy with the full allowed scope set
-and `open_pr: true`; collection install carries that `config_json` onto the
-installed pipeline.
+prerequisites. The collection pins the result
+schema in `manifest_pins`; the template carries the inline agent proposal
+output schema on its sandbox node and declares the `onboarding_job` policy
+with the full allowed scope set and `open_pr: true`; collection install
+carries that `config_json` onto the installed pipeline.
 
 `backend/src/farna/core/onboarding_jobs/find_and_fix.py` implements the job.
 `parse_find_fix_input` validates the provider/source, optional bug focus, bounds
@@ -73,10 +74,11 @@ sources must not carry `owner`/`repository` and forge sources require
 is omitted it defaults to the resolved `default_branch`. The published
 `FIND_FIX_INPUT_SCHEMA` intentionally omits `additionalProperties: false`
 because a run's raw input may carry pipeline-level fields that
-`build_find_fix_input` filters to the declared properties, while direct
-`parse_find_fix_input` rejects unknown fields; the parser also enforces the
-repository-relative `allowed_paths` path shape that the schema leaves to its
-description. The runtime policy applies the policy `default_branch` (a payload
+`build_find_fix_input` filters to the declared properties, and leaves `run_id`
+out of `required` because the runtime injects it; direct
+`parse_find_fix_input` rejects unknown fields and a missing `run_id`, and the
+parser also enforces the repository-relative `allowed_paths` path shape that
+the schema leaves to its description. The runtime policy applies the policy `default_branch` (a payload
 that names a different branch is rejected) and resolves the effective `open_pr`
 before defaulting
 `credential_scopes`, narrowing the defaulted scopes to
@@ -127,9 +129,11 @@ runs with hooks, fsmonitor, repository-configured filters and gpg signing
 disabled, refuses repository config (including a linked worktree's common git
 config) that includes another config file or sets `core.worktree`, and rejects
 any sandboxed command that modifies git config, `HEAD`, `refs`, `packed-refs`,
-or `.gitattributes` in the workspace (at any depth outside dependency/cache
-directories, whose top-level `.gitattributes` is still checked); file writes
-refuse symbolic-link path components and paths escaping the workspace root.
+the index, `info/exclude`, hooks, or `.gitattributes` in the workspace (at any
+depth outside dependency/cache directories, whose top-level `.gitattributes`
+is still checked); the workspace root must itself be the git repository root,
+and file writes refuse symbolic-link path components and paths escaping the
+workspace root.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the
@@ -182,10 +186,17 @@ local filesystem workspace), requires a local checkout workspace that is exactly
 an allowlisted read-write folder root (subfolders are not implicitly allowed and
 read-only folders are refused) for the git sandbox, and resolves the agent
 callback from the run model backend hub. Connector and model-backend selection
-honours team visibility: an org-visible row is shared across the organisation,
-while a team-private row is usable only by a pipeline owned by the same team.
-The git sandbox disables repository hooks for its own git operations. A
-workspace outside the allowlist or an over-scoped policy request fails closed.
+honours team visibility with an org-scoped, team-blind execution context: an
+org-visible row is shared across the organisation, while a team-private row is
+usable only by a pipeline owned by the same team. A model backend is usable
+only when it is active, credential-bearing, not `in_dev` and visible to the
+pipeline owner team; a connector ACL denying read refuses the run and one
+denying write produces the branch-only result. Node-scoped checks configured
+on the onboarding node are evaluated against the outcome, and an inserted
+onboarding node run signals first-node progress and node-deadline lifecycle
+hooks so the zombie and node watches apply. The git sandbox disables
+repository hooks for its own git operations. A workspace outside the allowlist
+or an over-scoped policy request fails closed.
 Recorded PR responses are normalised across provider-native field shapes, and a
 pushed branch commit SHA is read from the push response or resolved from the
 branch ref, so observed evidence carries the actual remote commit. When a

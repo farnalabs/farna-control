@@ -23,6 +23,7 @@ from typing import Any, cast
 from langchain_core.messages import HumanMessage
 from sqlalchemy import or_, select
 
+from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
     CodeSourceAdapter,
     CodeSourceList,
@@ -31,6 +32,7 @@ from farna.connectors.code_source import (
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_find_fix import FIND_FIX_INPUT_SCHEMA, FIND_FIX_PROMPT
+from farna.core.model_backend_hub import BackendDecryptError, BackendNotFoundError, BackendUnavailableError
 from farna.core.onboarding_jobs.audit import AuditContractError, AuditEvent, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
@@ -47,12 +49,12 @@ from farna.core.onboarding_jobs.find_and_fix import (
     FindFixInputError,
     FindFixOutcome,
     FindFixValidationError,
-    _is_generated_artifact,
-    _is_repo_relative_path,
-    _target_label,
-    _validate_command,
     execute_find_and_fix_job,
+    is_generated_artifact,
+    is_repo_relative_path,
     parse_find_fix_input,
+    target_label,
+    validate_command,
 )
 from farna.core.onboarding_jobs.idempotency import OPERATIONS, OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
@@ -69,10 +71,11 @@ from farna.db.crud.run_node_outputs import read_run_outputs
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
-from farna.db.rls import set_rls_org
+from farna.db.rls import set_rls_execution_context, set_rls_org
 
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _GIT_TIMEOUT_SECONDS = 60.0
+_MAX_GIT_CONFIG_BYTES = 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
 _SCRUBBED_ENV_KEYS = (
@@ -130,13 +133,13 @@ class _LocalCodeSourceAdapter:
         items: list[dict[str, Any]] = []
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             current = Path(dirpath)
-            dirnames[:] = [name for name in sorted(dirnames) if name != ".git" and not (current / name).is_symlink()]
+            dirnames[:] = [name for name in sorted(dirnames) if name.lower() != ".git" and not (current / name).is_symlink()]
             for filename in sorted(filenames):
                 path = current / filename
                 if path.is_symlink() or not path.is_file():
                     continue
                 relative = path.relative_to(self._root).as_posix()
-                if ".git" in relative.split("/"):
+                if any(part.lower() == ".git" for part in relative.split("/")):
                     continue
                 items.append({"path": relative})
                 if len(items) >= limit:
@@ -167,12 +170,10 @@ class _LocalGitSandbox:
         root: Path,
         *,
         timeout_seconds: int,
-        default_branch: str = "main",
         sandbox: ProcessSandbox | None = None,
     ) -> None:
         self._root = root
         self._timeout = max(1, timeout_seconds)
-        self._default_branch = default_branch
         self._branch = ""
         self._reused_existing_branch = False
         self._sandbox = sandbox or ProcessSandbox()
@@ -243,7 +244,11 @@ class _LocalGitSandbox:
             if not config_path.is_file():
                 continue
             try:
+                if config_path.stat().st_size > _MAX_GIT_CONFIG_BYTES:
+                    raise FindFixError("repository git config is too large to inspect safely", error_code="find_fix_sandbox_violation")
                 parser.read(config_path, encoding="utf-8")
+            except FindFixError:
+                raise
             except (OSError, UnicodeDecodeError, configparser.Error) as exc:
                 raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix_sandbox_violation") from exc
         for section in parser.sections():
@@ -289,14 +294,24 @@ class _LocalGitSandbox:
             paths.extend(self._git_config_paths(git_dir))
             paths.extend(directory / "info" / "attributes" for directory in (git_dir, common_dir))
             for directory in (git_dir, common_dir):
-                paths.extend([directory / "HEAD", directory / "packed-refs"])
+                paths.extend(
+                    [
+                        directory / "index",
+                        directory / "info" / "exclude",
+                        directory / "HEAD",
+                        directory / "packed-refs",
+                    ]
+                )
+                hooks_dir = directory / "hooks"
+                if hooks_dir.is_dir():
+                    paths.extend(hook_path for hook_path in sorted(hooks_dir.rglob("*")) if hook_path.is_file())
                 refs_dir = directory / "refs"
                 if refs_dir.is_dir():
                     paths.extend(ref_path for ref_path in sorted(refs_dir.rglob("*")) if ref_path.is_file())
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
             kept: list[str] = []
             for name in sorted(dirnames):
-                if name == ".git":
+                if name.lower() == ".git":
                     continue
                 if name in _SNAPSHOT_PRUNED_DIRS:
                     candidate = Path(dirpath) / name / ".gitattributes"
@@ -315,7 +330,9 @@ class _LocalGitSandbox:
         return snapshot
 
     async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
-        safety_args = self._git_safety_args()
+        if self._git_dir() is None:
+            raise FindFixError("workspace root is not a git repository root", error_code="find_fix_sandbox_violation")
+        safety_args = await asyncio.to_thread(self._git_safety_args)
         env = _scrubbed_command_env()
         env.update(
             {
@@ -326,15 +343,18 @@ class _LocalGitSandbox:
                 "GIT_TERMINAL_PROMPT": "0",
             }
         )
-        process = await asyncio.create_subprocess_exec(
-            "git",
-            *safety_args,
-            *args,
-            cwd=str(self._root),
-            env=env,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "git",
+                *safety_args,
+                *args,
+                cwd=str(self._root),
+                env=env,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+        except OSError as exc:
+            raise FindFixError(f"could not start git: {exc}", error_code="find_fix_git_failed") from exc
         try:
             stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=wait_seconds or _GIT_TIMEOUT_SECONDS)
         except TimeoutError:
@@ -388,7 +408,7 @@ class _LocalGitSandbox:
         self._reused_existing_branch = False
 
     def _safe_target(self, path: str) -> Path:
-        if not _is_repo_relative_path(path):
+        if not is_repo_relative_path(path):
             raise FindFixValidationError(f"path must be repository-relative: {path!r}")
         current = self._root
         for part in path.split("/"):
@@ -405,11 +425,14 @@ class _LocalGitSandbox:
 
     def _write_file_sync(self, path: str, content: str) -> None:
         target = self._safe_target(path)
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content, encoding="utf-8")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content, encoding="utf-8")
+        except OSError as exc:
+            raise FindFixValidationError(f"could not write workspace file {path!r}: {exc}") from exc
 
     async def run_command(self, command: str, *, timeout_seconds: float | None = None) -> CommandObservation:
-        _validate_command(command, "sandbox command", default_branch=self._default_branch)
+        validate_command(command, "sandbox command")
         tokens = shlex.split(command)
         timeout = float(self._timeout)
         if timeout_seconds is not None:
@@ -477,7 +500,7 @@ class _LocalGitSandbox:
             if " -> " in raw:
                 raw = raw.split(" -> ", 1)[1]
             raw = raw.strip().strip('"')
-            if _is_repo_relative_path(raw) and not _is_generated_artifact(raw) and raw not in paths:
+            if is_repo_relative_path(raw) and not is_generated_artifact(raw) and raw not in paths:
                 paths.append(raw)
         return paths
 
@@ -580,6 +603,7 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
 
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
         try:
@@ -592,6 +616,17 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
             raise FindFixError("the selected workspace folder is read-only", error_code="find_fix_workspace_read_only")
         return folder_root
     raise FindFixError("workspace is not in the organisation allowlist", error_code="find_fix_workspace_not_allowed")
+
+
+def _connector_read_permitted(connector_hub: Any, connector_id: Any) -> bool:
+    acl_getter = getattr(connector_hub, "acl", None)
+    if not callable(acl_getter):
+        return True
+    try:
+        acl_getter(connector_id).check("read")
+    except ConnectorPermissionError:
+        return False
+    return True
 
 
 async def resolve_code_source_adapter(
@@ -609,6 +644,7 @@ async def resolve_code_source_adapter(
         raise FindFixError("no connector hub is available for the selected forge", error_code="find_fix_connector_unavailable")
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
         rows = (
             (
                 await session.execute(
@@ -623,10 +659,14 @@ async def resolve_code_source_adapter(
             .all()
         )
     usable = [row for row in rows if not connector_team_mismatch(getattr(row, "visibility", "org"), getattr(row, "owner_team_id", None), pipeline_owner_team_id)]
+    permission_denied = False
     for row in usable:
         try:
             connector = connector_hub.get(row.id)
         except ConnectorNotFoundError:
+            continue
+        if not _connector_read_permitted(connector_hub, row.id):
+            permission_denied = True
             continue
         return CodeSourceAdapter(
             connector,
@@ -637,12 +677,17 @@ async def resolve_code_source_adapter(
         )
     if rows and not usable:
         raise FindFixError(f"no connector usable by this pipeline is available for {request.source.provider.value}", error_code="find_fix_connector_forbidden")
+    if permission_denied:
+        raise FindFixError(f"no connector permits reading the selected {request.source.provider.value} repository", error_code="find_fix_connector_forbidden")
     raise FindFixError(f"no active {request.source.provider.value} connector is available", error_code="find_fix_connector_unavailable")
 
 
 async def resolve_find_fix_sandbox(request: FindFixInput, *, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> _LocalGitSandbox:
     root = await _resolve_workspace_root(request, org_id=org_id, session_factory=session_factory)
-    return _LocalGitSandbox(root, timeout_seconds=request.max_seconds, default_branch=request.default_branch)
+    sandbox = _LocalGitSandbox(root, timeout_seconds=request.max_seconds)
+    if sandbox._git_dir() is None:
+        raise FindFixError("workspace is not a git repository root", error_code="find_fix_workspace_invalid")
+    return sandbox
 
 
 def _response_text(message: Any) -> str:
@@ -700,15 +745,18 @@ async def _resolve_backend_id(
     selected: uuid.UUID | None = None
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
         if agent_id is not None:
             agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.id == agent_id))).scalar_one_or_none()
             if agent is not None and agent.model_backend_id is not None:
                 backend_row = (await session.execute(select(ModelBackend).where(ModelBackend.organisation_id == org_id, ModelBackend.id == agent.model_backend_id))).scalar_one_or_none()
                 if backend_row is None:
-                    return cast(uuid.UUID, agent.model_backend_id)
-                if not model_backend_team_mismatch(getattr(backend_row, "visibility", "org"), getattr(backend_row, "owner_team_id", None), pipeline_owner_team_id):
-                    return cast(uuid.UUID, agent.model_backend_id)
-                raise FindFixError("the selected model backend is private to another team", error_code="find_fix_model_backend_forbidden")
+                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable")
+                if model_backend_team_mismatch(getattr(backend_row, "visibility", "org"), getattr(backend_row, "owner_team_id", None), pipeline_owner_team_id):
+                    raise FindFixError("the selected model backend is private to another team", error_code="find_fix_model_backend_forbidden")
+                if not _model_backend_usable(backend_row):
+                    raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable")
+                return cast(uuid.UUID, agent.model_backend_id)
         visibility_filter = ModelBackend.visibility != "team"
         if pipeline_owner_team_id is not None:
             visibility_filter = or_(visibility_filter, ModelBackend.owner_team_id == pipeline_owner_team_id)
@@ -719,6 +767,8 @@ async def _resolve_backend_id(
                     .where(
                         ModelBackend.organisation_id == org_id,
                         ModelBackend.status == "active",
+                        ModelBackend.tier != "in_dev",
+                        ModelBackend.credentials_ciphertext.is_not(None),
                         visibility_filter,
                     )
                     .limit(1)
@@ -727,11 +777,15 @@ async def _resolve_backend_id(
             .scalars()
             .first()
         )
-        if backend is not None:
+        if backend is not None and _model_backend_usable(backend):
             selected = cast(uuid.UUID, backend.id)
     if selected is not None:
         return selected
     raise FindFixError("no active model backend is configured for the find-and-fix agent", error_code="find_fix_model_backend_unavailable")
+
+
+def _model_backend_usable(backend: Any) -> bool:
+    return getattr(backend, "status", None) == "active" and getattr(backend, "tier", None) != "in_dev" and bool(getattr(backend, "credentials_ciphertext", None))
 
 
 def _coerce_token_count(value: Any) -> int | None:
@@ -798,7 +852,10 @@ async def resolve_find_fix_agent(
         graph_json=graph_json,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
-    backend = await model_backend_hub.get(backend_id)
+    try:
+        backend = await model_backend_hub.get(backend_id)
+    except (BackendNotFoundError, BackendUnavailableError, BackendDecryptError) as exc:
+        raise FindFixError("the selected model backend is unavailable", error_code="find_fix_model_backend_unavailable") from exc
     provider, model_id = _backend_provider_model(backend)
 
     async def _run(context: FindFixContext) -> tuple[dict[str, Any], float, dict[str, int] | None]:
@@ -812,7 +869,6 @@ async def resolve_find_fix_agent(
 
 
 def operation_records_from_stored_outputs(outputs: Mapping[str, Any] | None) -> tuple[OperationRecord, ...]:
-    """Extract idempotency records from a run's persisted node outputs."""
     if not isinstance(outputs, Mapping):
         return ()
     records: dict[str, OperationRecord] = {}
@@ -848,7 +904,6 @@ class StoredFindFixOutcome:
 
 
 def stored_outcome_from_outputs(outputs: Mapping[str, Any] | None) -> StoredFindFixOutcome:
-    """Extract preserved context, claims, observed facts and audit events from persisted node outputs."""
     if not isinstance(outputs, Mapping):
         return StoredFindFixOutcome()
     for output in outputs.values():
@@ -889,12 +944,12 @@ async def _load_find_fix_persisted_state(
         raise FindFixError("run_id must be a UUID to load persisted operation records", error_code="find_fix_invalid_run_id") from exc
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
         outputs = await read_run_outputs(session, run_id=parsed_run_id, organisation_id=org_id)
     return operation_records_from_stored_outputs(outputs), stored_outcome_from_outputs(outputs)
 
 
 async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> tuple[OperationRecord, ...]:
-    """Load idempotency records persisted in the run's node output evidence."""
     records, _stored = await _load_find_fix_persisted_state(run_id=run_id, org_id=org_id, session_factory=session_factory)
     return records
 
@@ -1036,10 +1091,10 @@ async def run_find_and_fix_onboarding_job(
             org_id=org_id,
             session_factory=session_factory,
         )
-    pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
+    pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=target_label(request.source), operation="pr.create", run_id=request.run_id)
     if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
         return await _replay_recorded_outcome(request, effective_records, stored_outcome)
-    branch_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="branch.push", run_id=request.run_id)
+    branch_key = operation_key(job=JobKind.FIND_AND_FIX, target=target_label(request.source), operation="branch.push", run_id=request.run_id)
     branch_retry = request.source.provider is not CodeSourceProvider.LOCAL and any(record.key == branch_key and record.operation == "branch.push" for record in effective_records)
     adapter = await resolve_code_source_adapter(
         request,

@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
+from farna.connectors.base import ConnectorPermissionError
 from farna.connectors.code_source import (
     CODE_SOURCE_CAPABILITIES,
     CodeSource,
@@ -286,8 +287,6 @@ _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]# \-]+$")
 
 
 class FindFixError(RuntimeError):
-    """Typed refusal or failure from the find-and-fix onboarding job."""
-
     error_code = "find_fix_error"
 
     def __init__(self, message: str, *, error_code: str | None = None) -> None:
@@ -296,21 +295,15 @@ class FindFixError(RuntimeError):
 
 
 class FindFixValidationError(FindFixError, ValueError):
-    """Invalid job input, proposal or observed output."""
-
     error_code = "find_fix_validation_failed"
 
 
 class FindFixInputError(FindFixValidationError):
-    """Invalid find-and-fix job input."""
-
     error_code = "find_fix_invalid_input"
 
 
 @dataclass(frozen=True, slots=True)
 class FindFixInput:
-    """Validated input contract for one find-and-fix onboarding job."""
-
     source: CodeSource
     run_id: str
     credential_scopes: frozenset[str]
@@ -324,8 +317,6 @@ class FindFixInput:
 
 @dataclass(frozen=True, slots=True)
 class FindFixContext:
-    """Bounded, untrusted-data-wrapped repository context given to the agent."""
-
     provider: CodeSourceProvider
     location: str
     focus: str | None
@@ -376,8 +367,6 @@ class CommitObservation:
 
 
 class FindFixSandbox(Protocol):
-    """Runtime seam that edits the workspace, runs commands and commits."""
-
     @property
     def worktree_path(self) -> str | None:
         raise NotImplementedError("worktree_path is provided by the selected sandbox runner")
@@ -403,8 +392,6 @@ class FindFixSandbox(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class FindFixOutcome:
-    """Structured outcome separating observed facts, agent claims and evidence."""
-
     status: str
     summary: str
     observed: dict[str, Any]
@@ -555,7 +542,7 @@ def _validate_allowed_paths(raw: Any) -> tuple[str, ...]:
         if not isinstance(item, str) or not item.strip():
             raise FindFixInputError("allowed_paths entries must be non-empty strings")
         normalized = item.strip().replace("\\", "/").rstrip("/")
-        if not _is_repo_relative_path(normalized):
+        if not is_repo_relative_path(normalized):
             raise FindFixInputError(f"allowed_paths entries must be repository-relative: {item!r}")
         if normalized not in prefixes:
             prefixes.append(normalized)
@@ -635,7 +622,6 @@ def _parse_default_branch(payload: Mapping[str, Any]) -> str:
 
 
 def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
-    """Strictly validate a raw find-and-fix job input mapping."""
     if not isinstance(payload, Mapping):
         raise FindFixInputError("job input must be an object")
     unknown = set(payload) - _INPUT_FIELDS
@@ -666,7 +652,7 @@ def parse_find_fix_input(payload: Mapping[str, Any]) -> FindFixInput:
     )
 
 
-def _is_repo_relative_path(value: str) -> bool:
+def is_repo_relative_path(value: str) -> bool:
     if not value or "\\" in value or ":" in value:
         return False
     if _CONTROL_CHARS_RE.search(value) or _MARKER_TEXT_RE.search(value):
@@ -676,12 +662,12 @@ def _is_repo_relative_path(value: str) -> bool:
     if value.startswith("/") or value.endswith(("/", ".")):
         return False
     parts = value.split("/")
-    if any(part in {"", ".", "..", ".git"} for part in parts):
+    if any(part in {"", ".", ".."} or part.lower() == ".git" for part in parts):
         return False
     return posixpath.normpath(value) == value
 
 
-def _is_generated_artifact(path: str) -> bool:
+def is_generated_artifact(path: str) -> bool:
     parts = path.split("/")
     if any(part in _GENERATED_ARTIFACT_DIRS for part in parts):
         return True
@@ -694,7 +680,7 @@ def _is_generated_artifact(path: str) -> bool:
 def _validate_repo_path(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty repository-relative path")
-    if len(value) > 500 or not _is_repo_relative_path(value):
+    if len(value) > 500 or not is_repo_relative_path(value):
         raise FindFixValidationError(f"{label} must be repository-relative, excluding .git: {value!r}")
     return value
 
@@ -787,8 +773,7 @@ def _validate_ruff_command(args: Sequence[str], command: str, label: str) -> Non
     _validate_tool_args("ruff", args[1:], command, label)
 
 
-def _validate_git_command(args: Sequence[str], command: str, label: str, *, default_branch: str | None = None) -> None:
-    del default_branch
+def _validate_git_command(args: Sequence[str], command: str, label: str) -> None:
     if not args:
         _reject_forbidden_command(command, label)
     subcommand = args[0].lower()
@@ -832,9 +817,9 @@ def _validate_subcommand_tool(name: str, subcommands: frozenset[str], args: Sequ
     _validate_tool_args(name, args[1:], command, label)
 
 
-def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str, *, default_branch: str | None = None) -> None:
+def _validate_allowed_command(executable: str, args: Sequence[str], command: str, label: str) -> None:
     if executable == "git":
-        _validate_git_command(args, command, label, default_branch=default_branch)
+        _validate_git_command(args, command, label)
     elif executable in {"python", "python3"}:
         _validate_python_command(args, command, label)
     elif executable == "ruff":
@@ -851,7 +836,7 @@ def _validate_allowed_command(executable: str, args: Sequence[str], command: str
         _validate_tool_args(executable, args, command, label)
 
 
-def _validate_command(value: Any, label: str, *, default_branch: str | None = None) -> str:
+def validate_command(value: Any, label: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise FindFixValidationError(f"{label} must be a non-empty command string")
     command = value.strip()
@@ -863,7 +848,7 @@ def _validate_command(value: Any, label: str, *, default_branch: str | None = No
     executable = _executable_name(tokens[0].strip(), command, label)
     if executable not in _ALLOWED_TEST_EXECUTABLES:
         _reject_forbidden_command(command, label)
-    _validate_allowed_command(executable, tokens[1:], command, label, default_branch=default_branch)
+    _validate_allowed_command(executable, tokens[1:], command, label)
     return command
 
 
@@ -963,19 +948,19 @@ def _validate_no_defect_proposal_fields(payload: Mapping[str, Any]) -> None:
         _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS)
 
 
-def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str, *, default_branch: str | None = None) -> FindFixProposal:
+def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
     if "defect" not in payload:
         raise FindFixValidationError("a defect proposal requires a defect")
     defect = _parse_defect(payload["defect"])
     if "test_command" not in payload:
         raise FindFixValidationError("a defect proposal requires a test command")
-    test_command = _validate_command(payload["test_command"], "test_command", default_branch=default_branch)
+    test_command = validate_command(payload["test_command"], "test_command")
     if "test_files" not in payload:
         raise FindFixValidationError("a defect proposal requires at least one test file")
     raw_test_files = _parse_string_list(payload["test_files"], "test_files", max_items=MAX_CHANGED_FILES, min_items=1)
     test_files = tuple(_validate_repo_path(path, "test_files") for path in raw_test_files)
     raw_checks = _parse_string_list(payload["checks"], "checks", max_items=MAX_CHECKS) if "checks" in payload else ()
-    checks = tuple(_validate_command(command, "checks", default_branch=default_branch) for command in raw_checks)
+    checks = tuple(validate_command(command, "checks") for command in raw_checks)
     changes = _parse_changes(payload.get("changes"))
     change_paths = {change.path for change in changes}
     missing_tests = [path for path in test_files if path not in change_paths]
@@ -993,10 +978,9 @@ def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str, *, d
     )
 
 
-def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any], *, default_branch: str | None = None) -> FindFixProposal:
-    """Validate an agent proposal as untrusted structured data."""
+def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any]) -> FindFixProposal:
     if isinstance(payload, FindFixProposal):
-        return validate_find_fix_proposal(_proposal_to_dict(payload), default_branch=default_branch)
+        return validate_find_fix_proposal(_proposal_to_dict(payload))
     if not isinstance(payload, Mapping):
         raise FindFixValidationError("agent proposal must be an object")
     unknown = set(payload) - _PROPOSAL_FIELDS
@@ -1018,7 +1002,7 @@ def validate_find_fix_proposal(payload: FindFixProposal | Mapping[str, Any], *, 
             changes=(),
             agent_reported=_parse_optional_agent_reported(payload),
         )
-    return _parse_defect_proposal_fields(payload, summary, default_branch=default_branch)
+    return _parse_defect_proposal_fields(payload, summary)
 
 
 def _parse_agent_reported(raw: Any) -> dict[str, str]:
@@ -1062,7 +1046,7 @@ def _source_location(source: CodeSource) -> str:
     return f"{source.owner}/{source.repository}" if source.owner else str(source.repository or "")
 
 
-def _target_label(source: CodeSource) -> str:
+def target_label(source: CodeSource) -> str:
     return f"{source.provider.value}:{_source_location(source)}"
 
 
@@ -1091,23 +1075,25 @@ async def collect_find_fix_context(
     *,
     max_files: int = MAX_INSPECTED_FILES,
 ) -> FindFixContext:
-    """Read a bounded, redacted, data-boundary-wrapped codebase snapshot."""
     provider = request.source.provider
     require_capability(provider, CodeSourceCapability.LIST_FILES)
     require_capability(provider, CodeSourceCapability.READ_FILE)
-    listing = await adapter.list_files(
-        ref=request.source.ref,
-        subfolder=request.source.subfolder,
-        repository=request.source.repository,
-        owner=request.source.owner,
-        limit=min(max(max_files, 1), 100),
-    )
+    try:
+        listing = await adapter.list_files(
+            ref=request.source.ref,
+            subfolder=request.source.subfolder,
+            repository=request.source.repository,
+            owner=request.source.owner,
+            limit=min(max(max_files, 1), 100),
+        )
+    except ConnectorPermissionError as exc:
+        raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix_connector_forbidden") from exc
     paths: list[str] = []
     for item in getattr(listing, "items", []) or []:
         raw_path = item.get("path") if isinstance(item, Mapping) else None
         if not isinstance(raw_path, str) or not raw_path.strip() or raw_path.endswith("/"):
             continue
-        if not _is_repo_relative_path(raw_path):
+        if not is_repo_relative_path(raw_path):
             continue
         if raw_path not in paths:
             paths.append(raw_path)
@@ -1116,12 +1102,15 @@ async def collect_find_fix_context(
     safe_entries: list[dict[str, str]] = []
     prompt_parts: list[str] = []
     for index, path in enumerate(selected):
-        result = await adapter.read_file(
-            path,
-            ref=request.source.ref,
-            repository=request.source.repository,
-            owner=request.source.owner,
-        )
+        try:
+            result = await adapter.read_file(
+                path,
+                ref=request.source.ref,
+                repository=request.source.repository,
+                owner=request.source.owner,
+            )
+        except ConnectorPermissionError as exc:
+            raise FindFixError("the selected connector does not permit reading the code source", error_code="find_fix_connector_forbidden") from exc
         raw_content = _file_content(result)
         raw_entries.append({"path": path, "content": raw_content})
         clipped = raw_content[:MAX_FILE_BYTES]
@@ -1385,7 +1374,7 @@ def _base_observed(
 ) -> dict[str, Any]:
     return {
         "provider": request.source.provider.value,
-        "target": _target_label(request.source),
+        "target": target_label(request.source),
         "branch": branch,
         "base_branch": request.default_branch,
         "commit_sha": None,
@@ -1416,8 +1405,6 @@ def _assert_proposal_paths_in_scope(proposal: FindFixProposal, request: FindFixI
         return
     paths: list[str] = [change.path for change in proposal.changes]
     paths.extend(proposal.test_files)
-    if proposal.defect is not None and proposal.defect.file is not None:
-        paths.append(proposal.defect.file)
     assert_changed_paths_in_scope(list(dict.fromkeys(paths)), request.allowed_paths)
 
 
@@ -1651,6 +1638,8 @@ async def _ensure_branch_pushed(
         actual_sha = pushed_sha or commit_sha
         records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=actual_sha)
         observed["commit_sha"] = actual_sha
+    except ConnectorPermissionError:
+        return False, "connector_permission_denied", tuple(records), commit_sha
     except CodeSourceError as exc:
         return False, _error_code(exc), tuple(records), commit_sha
     return True, "", tuple(records), actual_sha
@@ -1700,7 +1689,19 @@ async def _create_or_reuse_pr(
     trail: _AuditTrail,
     input_sha256: str,
 ) -> FindFixOutcome:
-    existing_pr = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    try:
+        existing_pr = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    except ConnectorPermissionError:
+        return _branch_ready_result(
+            summary="dedicated branch pushed; opening a pull request is not permitted by the connector",
+            decision="forge_branch_only_connector_permission_denied",
+            proposal=proposal,
+            observed=observed,
+            input_sha256=input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
     if existing_pr is not None:
         return _existing_pr_result(
             existing_pr=existing_pr,
@@ -1729,6 +1730,17 @@ async def _create_or_reuse_pr(
             description=body,
             repository=request.source.repository,
             owner=request.source.owner,
+        )
+    except ConnectorPermissionError:
+        return _branch_ready_result(
+            summary="dedicated branch pushed; opening a pull request is not permitted by the connector",
+            decision="forge_branch_only_connector_permission_denied",
+            proposal=proposal,
+            observed=observed,
+            input_sha256=input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
         )
     except CodeSourceError as exc:
         return _publish_failure_result(
@@ -1798,6 +1810,17 @@ async def _publish_forge_change(
         observed=observed,
         trail=trail,
     )
+    if not pushed and error_code == "connector_permission_denied":
+        return _branch_ready_result(
+            summary="change committed on a dedicated local branch; forge push is not permitted by the connector",
+            decision="forge_branch_only_connector_permission_denied",
+            proposal=proposal,
+            observed=observed,
+            input_sha256=input_sha256,
+            keys=keys,
+            records=updated_records,
+            trail=trail,
+        )
     if not pushed:
         return _publish_failure_result(
             summary="publishing the dedicated branch failed; the branch and change are preserved",
@@ -1995,7 +2018,7 @@ def _validate_execution_contract(
     provider = request.source.provider
     require_capability(provider, CodeSourceCapability.READ_FILE)
     require_capability(provider, CodeSourceCapability.LIST_FILES)
-    target = _target_label(request.source)
+    target = target_label(request.source)
     branch = generate_branch_name(job=JobKind.FIND_AND_FIX.value, run_id=request.run_id, target=target)
     assert_not_default_branch(branch, (request.default_branch,))
     assert_preserve_on_failure(delete_branch=False)
@@ -2065,7 +2088,10 @@ async def _existing_pr_recovery(
         )
     if not _pr_permitted(provider, request):
         return None
-    existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    try:
+        existing = await _find_existing_open_pr(adapter, branch=branch, request=request)
+    except ConnectorPermissionError as exc:
+        raise FindFixError("the selected connector does not permit listing pull requests", error_code="find_fix_connector_forbidden") from exc
     if existing is None:
         return None
     trail.add(AuditEventType.INPUT_HASHED, {"input_sha256": recovery_input_sha256})
@@ -2098,7 +2124,7 @@ async def _verify_observed_changes(
     proposal: FindFixProposal,
 ) -> tuple[str, ...]:
     raw_changed = [str(path) for path in await sandbox.changed_files()]
-    filtered = [path for path in raw_changed if not _is_generated_artifact(path)]
+    filtered = [path for path in raw_changed if not is_generated_artifact(path)]
     changed_files = _validate_observed_changed_paths(filtered, request)
     proposed_paths = {change.path for change in proposal.changes}
     unexpected = [path for path in changed_files if path not in proposed_paths]
@@ -2255,7 +2281,7 @@ async def _deliver_verified_change(
     observed["budget"] = budget.snapshot()
     if not verified:
         changed = await _raw_changed_files(sandbox)
-        observed["changed_files"] = [path for path in changed if _is_repo_relative_path(path)]
+        observed["changed_files"] = [path for path in changed if is_repo_relative_path(path)]
         code = failure_code or FAILURE_VERIFICATION_FAILED
         trail.add(AuditEventType.REFUSAL, {"refusal_reason": code})
         return _failure_outcome(
@@ -2319,7 +2345,6 @@ async def execute_find_and_fix_job(
     stored_changed_files: Sequence[str] | None = None,
     stored_observed: Mapping[str, Any] | None = None,
 ) -> FindFixOutcome:
-    """Run one find-and-fix job with safety, evidence and idempotency guards."""
     provider, branch, keys, trail = _validate_execution_contract(adapter, request)
     current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
     budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
@@ -2381,7 +2406,7 @@ async def execute_find_and_fix_job(
     observed["model_usage"] = budget.agent_usage_snapshot()
     if budget.exceeded():
         return _budget_failure(context.input_sha256)
-    proposal = validate_find_fix_proposal(raw_proposal, default_branch=request.default_branch)
+    proposal = validate_find_fix_proposal(raw_proposal)
     agent_reported = _agent_report(proposal)
     if not proposal.found:
         if branch_record is not None and provider is not CodeSourceProvider.LOCAL:

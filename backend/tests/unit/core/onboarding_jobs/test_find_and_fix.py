@@ -38,6 +38,7 @@ from farna.core.onboarding_jobs.find_and_fix import (
     CommitObservation,
     DefectReport,
     FileChange,
+    FindFixError,
     FindFixInput,
     FindFixInputError,
     FindFixProposal,
@@ -49,12 +50,12 @@ from farna.core.onboarding_jobs.find_and_fix import (
     _file_content,
     _find_existing_branch,
     _find_existing_open_pr,
-    _is_generated_artifact,
     _result_pull_request,
     _validate_observed_changed_paths,
     _verify_proposal,
     collect_find_fix_context,
     execute_find_and_fix_job,
+    is_generated_artifact,
     parse_find_fix_input,
     validate_find_fix_proposal,
 )
@@ -1979,11 +1980,11 @@ def test_command_allowlist_covers_allowed_tools_and_refuses_invalid_shapes() -> 
         with pytest.raises(FindFixValidationError):
             validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": command})
     with pytest.raises(FindFixValidationError):
-        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout release/1.0"}, default_branch="release/1.0")
+        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout release/1.0"})
     with pytest.raises(FindFixValidationError):
-        validate_find_fix_proposal({**VALID_PROPOSAL, "checks": ["git switch origin/release/1.0"]}, default_branch="release/1.0")
+        validate_find_fix_proposal({**VALID_PROPOSAL, "checks": ["git switch origin/release/1.0"]})
     with pytest.raises(FindFixValidationError):
-        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout feature"}, default_branch="release/1.0")
+        validate_find_fix_proposal({**VALID_PROPOSAL, "test_command": "git checkout feature"})
 
 
 def test_parse_source_wraps_code_source_validation_errors() -> None:
@@ -2014,7 +2015,7 @@ def test_parse_input_requires_valid_run_id() -> None:
             parse_find_fix_input(payload)
 
 
-async def test_execute_job_enforces_request_default_branch_on_proposal_commands() -> None:
+async def test_execute_job_refuses_forbidden_git_commands_regardless_of_default_branch() -> None:
     proposal = {**VALID_PROPOSAL, "checks": ["git switch release/1.0"]}
     with pytest.raises(FindFixValidationError):
         await execute_find_and_fix_job(
@@ -2148,12 +2149,12 @@ async def test_paginated_existing_pr_and_branch_lookup() -> None:
 
 
 def test_generated_artifact_detection_and_observed_change_filtering() -> None:
-    assert _is_generated_artifact("__pycache__/calc.cpython-312.pyc")
-    assert _is_generated_artifact("pkg/.pytest_cache/v/cache/nodeids")
-    assert _is_generated_artifact("pkg/.coverage")
-    assert _is_generated_artifact("pkg/.coverage.host")
-    assert _is_generated_artifact("pkg/module.pyo")
-    assert not _is_generated_artifact("src/calc.py")
+    assert is_generated_artifact("__pycache__/calc.cpython-312.pyc")
+    assert is_generated_artifact("pkg/.pytest_cache/v/cache/nodeids")
+    assert is_generated_artifact("pkg/.coverage")
+    assert is_generated_artifact("pkg/.coverage.host")
+    assert is_generated_artifact("pkg/module.pyo")
+    assert not is_generated_artifact("src/calc.py")
 
 
 async def test_generated_command_artifacts_are_ignored_in_observed_changes() -> None:
@@ -2249,3 +2250,73 @@ async def test_push_response_shapes_and_resolve_ref_fallback() -> None:
     failing_adapter.resolve_fail = True
     fallback = await execute_find_and_fix_job(failing_adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
     assert fallback.observed["commit_sha"] == "abc123def456"
+
+
+async def test_connector_permission_denied_on_push_reports_branch_only() -> None:
+    from farna.connectors.base import ConnectorPermissionError
+
+    class _DeniedAdapter(FakeAdapter):
+        async def create_branch(self, branch: str, *, from_ref: str = "main", **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(("create_branch", branch, from_ref, kwargs))
+            raise ConnectorPermissionError("write denied")
+
+    adapter = _DeniedAdapter()
+    outcome = await execute_find_and_fix_job(adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_BRANCH_READY
+    assert outcome.observed["commit_sha"] == "abc123def456"
+    assert outcome.observed["branch"] == _branch_for(_input())
+    assert "pull_request" not in {call[0] for call in adapter.calls}
+    _assert_schema_valid(outcome)
+
+
+async def test_connector_permission_denied_on_pr_reports_branch_only() -> None:
+    from farna.connectors.base import ConnectorPermissionError
+
+    adapter = FakeAdapter(create_pull_request_error=ConnectorPermissionError("write denied"))
+    outcome = await execute_find_and_fix_job(adapter, FakeSandbox(script=_valid_script()), request=_input(), run_agent=_proposal_callback(VALID_PROPOSAL))
+    assert outcome.status == STATUS_BRANCH_READY
+    assert outcome.observed["commit_sha"] == "remote-commit-sha"
+    assert "create_pull_request" in _call_names(adapter)
+    assert outcome.observed["pull_request"] is None
+    _assert_schema_valid(outcome)
+
+
+async def test_connector_permission_denied_on_read_refuses_typed() -> None:
+    from farna.connectors.base import ConnectorPermissionError
+
+    class _DeniedAdapter(FakeAdapter):
+        async def list_files(self, **kwargs: Any) -> _ListResult:
+            self.calls.append(("list_files", kwargs))
+            raise ConnectorPermissionError("read denied")
+
+    request = _input()
+    with pytest.raises(FindFixError) as exc_info:
+        await collect_find_fix_context(_DeniedAdapter(), request)
+    assert exc_info.value.error_code == "find_fix_connector_forbidden"
+
+    class _DeniedReadAdapter(FakeAdapter):
+        async def read_file(self, path: str, **kwargs: Any) -> dict[str, Any]:
+            self.calls.append(("read_file", path, kwargs))
+            raise ConnectorPermissionError("read denied")
+
+    with pytest.raises(FindFixError) as read_exc:
+        await collect_find_fix_context(_DeniedReadAdapter(), request)
+    assert read_exc.value.error_code == "find_fix_connector_forbidden"
+
+
+async def test_defect_location_outside_changed_scope_is_not_refused() -> None:
+    proposal = {
+        **VALID_PROPOSAL,
+        "defect": {"summary": "Located elsewhere", "file": "README.md"},
+        "changes": [{"path": "tests/test_calc.py", "content": "def test(): pass\n"}],
+        "test_files": ["tests/test_calc.py"],
+        "checks": [],
+    }
+    outcome = await execute_find_and_fix_job(
+        FakeAdapter(),
+        FakeSandbox(script=_valid_script()),
+        request=_input(allowed_paths=["tests"]),
+        run_agent=_proposal_callback(proposal),
+    )
+    assert outcome.status == STATUS_PR_OPENED
+    _assert_schema_valid(outcome)

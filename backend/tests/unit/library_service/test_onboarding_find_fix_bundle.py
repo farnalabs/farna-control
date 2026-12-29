@@ -156,6 +156,7 @@ def test_pipeline_declares_find_and_fix_policy_and_sandbox_contract() -> None:
     assert node["timeout_seconds"] == onboarding_find_fix.DEFAULT_BUDGET["max_seconds"]
     assert node["wallclock_budget_seconds"] == onboarding_find_fix.DEFAULT_BUDGET["max_seconds"]
     embedded = content["agents"][0]
+    assert "output_schema" not in embedded
     refs = embedded["connector_type_refs"]
     assert all(isinstance(ref, dict) for ref in refs)
     assert [ref["connector_type"] for ref in refs] == ["github", "gitlab", "gitea", "bitbucket", "azure_repos", "filesystem"]
