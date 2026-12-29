@@ -36,6 +36,10 @@ _CO_AUTHOR_LINE_RE = re.compile(r"^[ \t]*co-authored-by:(.*)$", re.IGNORECASE | 
 _BRACKETED_EMAIL_RE = re.compile(r"<([^<>\s]+@[^<>\s]+)>")
 _BARE_EMAIL_RE = re.compile(r"[^<>\s,;]+@[^<>\s,;]+")
 
+#: Punctuation a bare (un-bracketed) address can pick up from surrounding prose
+#: or a parenthetical, e.g. ``bob@example.com.`` or ``(bob@example.com)``.
+_BARE_EMAIL_STRIP = ".,;:!?()[]{}<>\"'"
+
 #: Field/record separators for ``git log``. Chosen so a commit subject or body
 #: cannot collide with the framing.
 _FIELD_SEP = "\x1f"
@@ -118,7 +122,10 @@ def parse_co_author_emails(message: str) -> tuple[str, ...]:
     for line in _CO_AUTHOR_LINE_RE.findall(message):
         found.update(address.lower() for address in _BRACKETED_EMAIL_RE.findall(line))
         without_bracketed = _BRACKETED_EMAIL_RE.sub(" ", line)
-        found.update(address.lower() for address in _BARE_EMAIL_RE.findall(without_bracketed))
+        for address in _BARE_EMAIL_RE.findall(without_bracketed):
+            cleaned = address.strip(_BARE_EMAIL_STRIP).lower()
+            if "@" in cleaned and not cleaned.startswith("@") and not cleaned.endswith("@"):
+                found.add(cleaned)
     return tuple(sorted(found))
 
 

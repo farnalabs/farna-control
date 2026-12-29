@@ -10,6 +10,7 @@ import pytest
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.api.dependencies import require_entitlement_any_credential
 from farna.api.main import app
 from farna.api.models.problem import ProblemException
 from farna.api.routes import compliance
@@ -21,7 +22,7 @@ from farna.core.evidence_pack.signing import EvidenceSigningError
 from farna.db.models.base import Base
 from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from tests.unit.api.route_introspection import get_all_apiroutes, get_credential_kind, get_permission_tag
-from tests.unit.core.release_evidence._release_support import release_pack
+from tests.unit.core.release_evidence._release_support import release_pack, resigned
 
 _TABLES = {"accounts", "organisations", "pipelines", "pipeline_snapshots", "runs", "checks", "check_results", "hitl_claims", "audit_events", "audit_chain_heads", "release_evidence_records"}
 _ORG = uuid.UUID("aaaaaaaa-0000-0000-0000-00000000000a")
@@ -108,6 +109,22 @@ class TestReleaseRows:
         assert index.releases[0].verification_status == "invalid"
         assert "different release" in (index.releases[0].verification_detail or "")
 
+    async def test_a_ref_longer_than_the_column_is_verified_against_the_normalised_form(self, session: AsyncSession) -> None:
+        long_ref = "v" * 300
+        pack = release_pack(_PRIVATE, org=str(_ORG), from_ref=long_ref, to_ref="v2")
+
+        index = await _index(session, _record(pack=pack, from_ref=long_ref[:255], to_ref="v2"))
+
+        assert index.releases[0].verification_status == "verified"
+
+    async def test_non_string_manifest_refs_read_invalid(self, session: AsyncSession) -> None:
+        pack = resigned(release_pack(_PRIVATE, org=str(_ORG)), _PRIVATE, lambda manifest: manifest["release"].update(from_ref=None, to_ref=None))
+
+        index = await _index(session, _record(pack=pack))
+
+        assert index.releases[0].verification_status == "invalid"
+        assert "different release" in (index.releases[0].verification_detail or "")
+
     async def test_a_rotated_key_is_not_checked_rather_than_invalid(self, session: AsyncSession) -> None:
         old = release_pack(generate_keypair()[0], org=str(_ORG))
 
@@ -189,8 +206,16 @@ class TestPackExport:
         assert tag is not None
         assert tag["permission"] == "audit.manage"
         assert tag["permission_kind"] == "tenant_or_api_key"
-        gates = [dependency.dependency.__qualname__ for dependency in route.dependencies]
-        assert "_require_audit_evidence_entitlement" in gates
+        entitlement_keys: set[str] = set()
+        for dependency in route.dependencies:
+            for cell in getattr(dependency.dependency, "__closure__", None) or ():
+                try:
+                    value = cell.cell_contents
+                except ValueError:  # pragma: no cover - empty cell
+                    continue
+                if isinstance(value, str):
+                    entitlement_keys.add(value)
+        assert "audit_evidence" in entitlement_keys
         # A new read must accept the mk_ credential (the shrink-only JWT-only
         # allowlist cannot grow), while the admin permission keeps the role gate.
         assert get_credential_kind(route) == "any_credential"
@@ -209,22 +234,23 @@ class _PlanStub:
 
 
 class TestAuditEvidenceEntitlement:
-    async def test_an_entitled_plan_is_allowed(self) -> None:
-        result = await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, True))
+    def _gate(self):
+        return require_entitlement_any_credential("audit_evidence").dependency
 
-        assert result is None
+    def test_an_entitled_plan_is_allowed(self) -> None:
+        assert self._gate()(ctx=_PlanStub({"audit_evidence"}, True)) is None
 
-    async def test_a_plan_without_the_entitlement_is_refused(self) -> None:
+    def test_a_plan_without_the_entitlement_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub(set(), True))
+            self._gate()(ctx=_PlanStub(set(), True))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"
         assert "not available on your plan" in caught.value.detail
 
-    async def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
+    def test_a_plan_whose_flags_are_all_switched_off_is_refused(self) -> None:
         with pytest.raises(ProblemException) as caught:
-            await compliance._require_audit_evidence_entitlement(_PlanStub({"audit_evidence"}, False))
+            self._gate()(ctx=_PlanStub({"audit_evidence"}, False))
 
         assert caught.value.status_code == 402
         assert caught.value.problem.instance == "audit_evidence"

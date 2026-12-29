@@ -12,7 +12,7 @@ from farna.core.release_evidence.build import build_release_evidence
 from farna.core.release_evidence.collect import collect_release_records
 from farna.core.release_evidence.model import EvidenceGap
 from farna.core.release_evidence.pack import build_release_pack
-from farna.core.release_evidence.range import ReleaseRange
+from farna.core.release_evidence.range import ReleaseRange, parse_far_ids
 from farna.core.release_evidence.records import load_signoff_history, record_decision, resolve_members
 from farna.core.release_evidence.signoff import Approver, SignoffDecision, evaluate_signoff
 
@@ -52,6 +52,22 @@ async def _resolved(session: AsyncSession, org_id: uuid.UUID, approver: Approver
     return Approver(identity=approver.identity, emails=approver.emails, members=members)
 
 
+def _normalise_declared_tickets(declared: Sequence[str]) -> tuple[str, ...]:
+    """Validate and canonicalise operator-declared ticket ids.
+
+    ``declared_tickets`` can arrive from any caller, not only the CLI, so this
+    fails fast with a clear error before any database work rather than letting a
+    non-``FAR-<n>`` value raise ``ValueError`` from the sort key mid-transaction.
+    """
+    tickets: list[str] = []
+    for value in declared:
+        found = parse_far_ids(value)
+        if len(found) != 1 or found[0].lower() != value.strip().lower():
+            raise ValueError(f"declared ticket is not a ticket id: {value!r}")
+        tickets.extend(found)
+    return tuple(tickets)
+
+
 def _tickets(range_: ReleaseRange, declared: Sequence[str]) -> list[str]:
     return sorted({*range_.tickets(), *declared}, key=lambda ticket: int(ticket.split("-")[1]))
 
@@ -63,10 +79,11 @@ async def build_and_record_release(session: AsyncSession, request: ReleaseBuildR
     raised, so the caller's commit keeps the record of it. ``signing_key`` is
     only resolved for an accepted sign-off.
     """
+    declared_tickets = _normalise_declared_tickets(request.declared_tickets)
     signer = await _resolved(session, request.org_id, request.signer)
     second = await _resolved(session, request.org_id, request.second) if request.second is not None else None
     decision = evaluate_signoff(policy=request.policy, range_=request.range_, signer=signer, second=second, signed_at=request.created_at)
-    tickets = _tickets(request.range_, request.declared_tickets)
+    tickets = _tickets(request.range_, declared_tickets)
     if not decision.accepted:
         record_id = await record_decision(session, org_id=request.org_id, range_=request.range_, decision=decision, tickets=tickets)
         return ReleaseBuildResult(record_id=record_id, decision=decision)
@@ -90,7 +107,7 @@ async def build_and_record_release(session: AsyncSession, request: ReleaseBuildR
         signoff=decision.signoff,
         private_key_pem=key,
         signoff_history=history,
-        declared_tickets=request.declared_tickets,
+        declared_tickets=declared_tickets,
     )
     pack = build_release_pack(envelope, records.run_records, private_key_pem=key)
     record_id = await record_decision(

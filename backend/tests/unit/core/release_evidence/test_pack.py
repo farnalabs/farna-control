@@ -118,6 +118,7 @@ class TestKeyHolderInconsistencies:
             (lambda m: m["runs"].append({"run_id": "ghost", "record_sha256": "0" * 64}), "is missing"),
             (lambda m: m.update(runs=[]), "a run record the release does not name"),
             (lambda m: m.update(runs=["not-an-object"]), "runs are malformed"),
+            (lambda m: m.update(runs="not-a-list"), "runs are malformed"),
             (lambda m: m.update(organisation_id="another-org"), "different organisations"),
         ],
     )

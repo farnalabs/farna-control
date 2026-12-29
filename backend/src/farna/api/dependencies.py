@@ -1170,6 +1170,34 @@ def require_feature_any_credential(feature_name: str) -> DependsParameter:
     return cast("DependsParameter", Depends(_check))
 
 
+def _entitlement_gate(entitlement_key: str, plan_context_dependency: Callable[..., Any]) -> DependsParameter:
+    """Shared body of :func:`require_entitlement` and its any-credential variant.
+
+    Single-sourced so the validate/lookup/decision and 402 copy cannot drift
+    between the two credential variants: the plan context is the only thing the
+    caller chooses, and the entitlement decision is identical.
+    """
+    from farna.core.entitlements import entitlement_available, get_entitlement, plan_entitlements, validate_entitlement_key
+
+    validate_entitlement_key(entitlement_key)
+    entitlement = get_entitlement(entitlement_key)
+
+    def _check(ctx: PlanContext = Depends(plan_context_dependency)) -> None:
+        if entitlement_available(ctx, entitlement_key):
+            return
+        if entitlement_key not in plan_entitlements(ctx):
+            detail = f"{entitlement.name} is not available on your plan — it requires a Team licence installed at system or organisation scope"
+        else:
+            detail = f"{entitlement.name} is not enabled for this organisation — every feature switch for this capability is turned off"
+        raise ProblemException(
+            ProblemType.FEATURE_REQUIRED,
+            detail=detail,
+            instance=entitlement_key,
+        )
+
+    return cast("DependsParameter", Depends(_check))
+
+
 def require_entitlement(entitlement_key: str) -> DependsParameter:
     """FastAPI dependency factory — blocks a route unless the plan holds an ENTITLEMENT.
 
@@ -1202,25 +1230,31 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
 
        dependencies=[require_entitlement("identity"), require_permission("team.list")]
     """
-    from farna.core.entitlements import entitlement_available, get_entitlement, plan_entitlements, validate_entitlement_key
+    return _entitlement_gate(entitlement_key, get_plan_context)
 
-    validate_entitlement_key(entitlement_key)
-    entitlement = get_entitlement(entitlement_key)
 
-    def _check(ctx: PlanContext = Depends(get_plan_context)) -> None:
-        if entitlement_available(ctx, entitlement_key):
-            return
-        if entitlement_key not in plan_entitlements(ctx):
-            detail = f"{entitlement.name} is not available on your plan — it requires a Team licence installed at system or organisation scope"
-        else:
-            detail = f"{entitlement.name} is not enabled for this organisation — every feature switch for this capability is turned off"
-        raise ProblemException(
-            ProblemType.FEATURE_REQUIRED,
-            detail=detail,
-            instance=entitlement_key,
-        )
+def require_entitlement_any_credential(entitlement_key: str) -> DependsParameter:
+    """FastAPI dependency factory — entitlement gate for a JWT OR ``mk_`` API-key caller.
 
-    return cast("DependsParameter", Depends(_check))
+    Identical entitlement decision to :func:`require_entitlement`, but the plan
+    is resolved from :func:`get_plan_context_any_credential`, which authenticates
+    through ``get_current_tenant_user_or_api_key`` rather than the JWT-only
+    ``get_current_user``. Plain :func:`require_entitlement` therefore rejects an
+    ``mk_`` org API key with 401 *before* the handler even when the route's
+    permission gate is the any-credential variant — the same regression
+    ``require_feature_any_credential`` exists to close (FAR-2729).
+
+    Delegates to :func:`_entitlement_gate` so the entitlement decision and 402
+    copy are single-sourced with :func:`require_entitlement`.
+
+    Use this ONLY on a route that is already any-credential: paired with a
+    JWT-only ``require_permission`` it would still narrow the route.
+
+    .. code-block:: python
+
+       dependencies=[require_entitlement_any_credential("audit_evidence")]
+    """
+    return _entitlement_gate(entitlement_key, get_plan_context_any_credential)
 
 
 def require_org_feature(

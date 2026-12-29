@@ -7,13 +7,14 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, cast
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.audit_logger import append_audit_event
 from farna.core.evidence_redaction import REDACTED_SENTINEL
+from farna.core.release_evidence.model import IDENTITY_ASSURANCE
 from farna.core.release_evidence.range import ReleaseRange
 from farna.core.release_evidence.signoff import ResolvedMember, SignoffDecision
 from farna.credential_redaction import scrub_credentials
@@ -27,6 +28,7 @@ __all__ = [
     "OUTCOME_REFUSED",
     "OUTCOME_SIGNED",
     "load_signoff_history",
+    "normalise_ref",
     "record_decision",
     "resolve_members",
 ]
@@ -42,6 +44,11 @@ _HISTORY_SCAN_LIMIT = 500
 
 def _scrub(value: Any) -> Any:
     return scrub_credentials(value, sentinel=REDACTED_SENTINEL, scrub_keys=False)[0]
+
+
+def normalise_ref(ref: str) -> str:
+    """The stored form of a release ref: credentials scrubbed, truncated to the column width."""
+    return cast("str", _scrub(ref)[:255])
 
 
 def _scim_values(entries: object) -> set[str]:
@@ -138,8 +145,8 @@ async def record_decision(
     record = ReleaseEvidenceRecord(
         id=uuid.uuid4(),
         organisation_id=org_id,
-        from_ref=_scrub(range_.from_ref)[:255],
-        to_ref=_scrub(range_.to_ref)[:255],
+        from_ref=normalise_ref(range_.from_ref),
+        to_ref=normalise_ref(range_.to_ref),
         head_sha=range_.commits[0].sha[:64],
         outcome=OUTCOME_SIGNED if signed else OUTCOME_REFUSED,
         reason_code=decision.reason_code,
@@ -172,7 +179,7 @@ async def record_decision(
             "reason_code": record.reason_code,
             "signer_identity": record.signer_identity,
             "second_approver_identity": record.second_approver_identity,
-            "identity_assurance": "operator_declared",
+            "identity_assurance": IDENTITY_ASSURANCE,
         },
     )
     return record.id

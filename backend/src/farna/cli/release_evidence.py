@@ -223,17 +223,16 @@ def verify(ctx: click.Context, manifest_file: Path, public_key_path: Path, as_js
     """
     if _is_zip(manifest_file):
         _verify_pack(ctx, manifest_file, public_key_path, as_json)
-        return
+    else:
+        from farna.cli._verify_command import run_verify_command
+        from farna.core.release_evidence.verify import verify_release_manifest
 
-    from farna.cli._verify_command import run_verify_command
-    from farna.core.release_evidence.verify import verify_release_manifest
-
-    run_verify_command(
-        context=ctx,
-        artefact=manifest_file,
-        public_key_path=public_key_path,
-        as_json=as_json,
-        artefact_label="release-evidence manifest",
-        verifier=lambda document, key: verify_release_manifest(document, public_key_pem=key),
-        formatter=_format_result,
-    )
+        run_verify_command(
+            context=ctx,
+            artefact=manifest_file,
+            public_key_path=public_key_path,
+            as_json=as_json,
+            artefact_label="release-evidence manifest",
+            verifier=lambda document, key: verify_release_manifest(document, public_key_pem=key),
+            formatter=_format_result,
+        )

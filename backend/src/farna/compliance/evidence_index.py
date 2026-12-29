@@ -78,7 +78,7 @@ from farna.core.audit_logger import get_chain_head
 from farna.core.audit_logger.continuity import GAP_STATUSES, evaluate_chain_continuity
 from farna.core.evidence_pack.signing import EvidenceSigningError, configured_public_key_pem
 from farna.core.release_evidence.pack import verify_release_pack
-from farna.core.release_evidence.records import OUTCOME_SIGNED
+from farna.core.release_evidence.records import OUTCOME_SIGNED, normalise_ref
 from farna.db.crud.hitl_review_config import human_only_effective
 
 # The single UTC normaliser used for naive timestamps; imported by its private
@@ -721,7 +721,13 @@ async def _verify_stored_release(
     manifest = result.manifest or {}
     release = manifest.get("release") or {}
     stored = (str(organisation_id), row.from_ref, row.to_ref)
-    if (manifest.get("organisation_id"), release.get("from_ref"), release.get("to_ref")) != stored:
+    manifest_from = release.get("from_ref")
+    manifest_to = release.get("to_ref")
+    if isinstance(manifest_from, str):
+        manifest_from = normalise_ref(manifest_from)
+    if isinstance(manifest_to, str):
+        manifest_to = normalise_ref(manifest_to)
+    if (manifest.get("organisation_id"), manifest_from, manifest_to) != stored:
         return VERIFICATION_INVALID, "the stored pack is for a different release from this record"
     return VERIFICATION_VERIFIED, None
 

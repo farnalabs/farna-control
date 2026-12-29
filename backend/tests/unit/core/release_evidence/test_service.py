@@ -165,6 +165,22 @@ class TestAccepted:
         (audit,) = await _rows(engine, AuditEvent)
         assert audit.event_type == "release_evidence.pack_signed"
 
+    async def test_declared_tickets_are_canonicalised(self, engine: AsyncEngine) -> None:
+        private_pem, _public = generate_keypair()
+
+        result = await _build(engine, _request(declared_tickets=("far-102",)), private_pem)
+
+        assert result.pack is not None
+        assert _release_manifest(result.pack)["release"]["declared_tickets"] == ["FAR-102"]
+
+    async def test_an_invalid_declared_ticket_is_refused_before_any_record_is_written(self, engine: AsyncEngine) -> None:
+        private_pem, _public = generate_keypair()
+
+        with pytest.raises(ValueError, match="not a ticket id"):
+            await _build(engine, _request(declared_tickets=("NOT-A-TICKET",)), private_pem)
+
+        assert not await _rows(engine, ReleaseEvidenceRecord)
+
     async def test_an_author_with_an_independent_second_approver_is_recorded(self, engine: AsyncEngine) -> None:
         private_pem, _public = generate_keypair()
 

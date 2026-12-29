@@ -35,7 +35,7 @@ _FRONTEND_SRC = _REPO_ROOT / "frontend" / "src"
 _MANIFEST = _FRONTEND_SRC / "manifest.yaml"
 _FEATURE_FLAGS_PY = _BACKEND_SRC / "core" / "feature_flags.py"
 
-_ENTITLEMENT_GATE = re.compile(r'require_entitlement\("([a-z_]+)"\)')
+_ENTITLEMENT_GATE = re.compile(r'require_entitlement(?:_any_credential)?\("([a-z_]+)"\)')
 _FLAG_GATE_PATTERNS = (
     re.compile(r'require_feature\("([a-z_]+)"\)'),
     re.compile(r'feature_enabled\("([a-z_]+)"\)'),
