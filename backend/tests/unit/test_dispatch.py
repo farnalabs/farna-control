@@ -2422,7 +2422,7 @@ class TestDispatchLeapfrogPriorityGuard:
     @pytest.mark.asyncio
     async def test_resume_run_is_exempt_from_the_leapfrog_guard(self) -> None:
         session = _MockSession()
-        run = SimpleNamespace(status="awaiting_human", admission_deferred_at=None, error_code=None)
+        run = SimpleNamespace(status="pending", admission_deferred_at=None, error_code=None)
         session._run = run
         with (
             patch.object(dispatch, "get_settings", return_value=_make_settings()),
