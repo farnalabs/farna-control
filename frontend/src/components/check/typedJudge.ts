@@ -76,6 +76,15 @@ export interface TypedJudgeDraft {
   /** Optional decision-model class (``backing.model_class``), preserved as authored. */
   decisionModelClass: string
   /**
+   * Explicit opt-in to the hosted decision-model egress (ADR 066 D16).
+   *
+   * A decision-model judge is hosted and sends evaluated content off the
+   * deployment, so the wire config must carry ``backing.allow_hosted_egress:
+   * true`` before the server accepts it. Defaults false and is never inferred
+   * from a stored config without the field.
+   */
+  hostedEgressOptIn: boolean
+  /**
    * The stored cascade block, carried through the editor untouched (its
    * execution UI is a later slice, ADR 066 D7/S4). ``null`` means the config
    * had no cascade; an object is re-emitted verbatim so an author who opens and
@@ -168,6 +177,7 @@ export function createDefaultDraft(): TypedJudgeDraft {
     modelBackendId: '',
     decisionVendor: 'Jev',
     decisionModelClass: '',
+    hostedEgressOptIn: false,
     cascade: null,
     questions: [createQuestion('noul', 'verdict')],
     threshold: '0.5',
@@ -210,9 +220,13 @@ export function draftFromConfig(config: unknown): TypedJudgeDraft | null {
   draft.modelBackendId = readString(backing.model_backend_id)
   draft.decisionVendor = readString(backing.vendor, draft.decisionVendor)
   draft.decisionModelClass = readString(backing.model_class)
+  draft.hostedEgressOptIn =
+    backing.kind === 'decision_model' && backing.allow_hosted_egress === true
   // Preserve the cascade block (and any key the server schema gains later)
   // rather than silently dropping a valid definition on save.
-  draft.cascade = isRecord(config.cascade) ? structuredClone(config.cascade) : null
+  draft.cascade = isRecord(config.cascade)
+    ? (JSON.parse(JSON.stringify(config.cascade)) as Record<string, unknown>)
+    : null
 
   const questions = Array.isArray(config.questions) ? config.questions : []
   draft.questions = questions.filter(isRecord).map((raw, index) => {
@@ -288,6 +302,10 @@ function buildBacking(draft: TypedJudgeDraft): Record<string, unknown> {
     }
     const modelClass = draft.decisionModelClass.trim()
     if (modelClass !== '') backing.model_class = modelClass
+    // Emit the opt-in ONLY when explicitly ticked; omit the key otherwise so
+    // the server's strict boolean rejects an unchecked backing rather than
+    // receiving an explicit false.
+    if (draft.hostedEgressOptIn === true) backing.allow_hosted_egress = true
     return backing
   }
   const backendId = draft.modelBackendId.trim()
@@ -378,6 +396,9 @@ function validateBacking(
   if (draft.backingKind === 'decision_model') {
     if (draft.decisionVendor.trim() === '') {
       errors.push({ path: 'backing.vendor', key: 'backingVendorRequired' })
+    }
+    if (draft.hostedEgressOptIn !== true) {
+      errors.push({ path: 'backing.allow_hosted_egress', key: 'hostedEgressRequired' })
     }
     return
   }

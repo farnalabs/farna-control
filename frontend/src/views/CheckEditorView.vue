@@ -197,6 +197,24 @@
                         class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         :placeholder="$t('views.CheckEditorView.judging.decisionModelClassPlaceholder')"
                       />
+                      <Checkbox
+                        id="checkeditorview-backing-hosted-egress"
+                        v-model="typedDraft.hostedEgressOptIn"
+                        class="mt-3 flex items-start gap-2 text-xs"
+                        control-class="accent-primary"
+                        data-testid="check-editor-backing-hosted-egress"
+                        aria-describedby="checkeditorview-backing-hosted-egress-disclosure"
+                        :aria-label="$t('views.CheckEditorView.judging.hostedEgressOptInAria')"
+                      >
+                        <span>{{ $t('views.CheckEditorView.judging.hostedEgressOptIn') }}</span>
+                      </Checkbox>
+                      <p
+                        id="checkeditorview-backing-hosted-egress-disclosure"
+                        class="mt-1 text-xs text-muted-foreground"
+                        data-testid="check-editor-backing-hosted-egress-disclosure"
+                      >
+                        {{ $t('views.CheckEditorView.judging.hostedEgressDisclosure') }}
+                      </p>
                     </div>
 
                     <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="check-editor-backing-preview">

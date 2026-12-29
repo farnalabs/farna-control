@@ -6,13 +6,17 @@ The builder's payload lives in ONE shared artefact,
 * ``frontend/src/__tests__/typedJudge.spec.ts`` proves ``buildTypedJudgeConfig``
   emits each fixture exactly (a frontend-side round-trip);
 * this module proves the real write-time validator
-  (:func:`validate_typed_judge_config`) accepts those exact fixtures.
+  (:func:`validate_typed_judge_config`) accepts those exact, unmodified
+  fixtures, including the decision-model fixture's explicit
+  ``backing.allow_hosted_egress: true`` opt-in.
 
 Together they are a genuine contract round-trip rather than a hand-maintained
 mirror: a server-schema change that rejects the builder's output fails here,
 and a builder change that drifts from the accepted shape fails the frontend
-test. The fixture also pins ``cascade`` and a decision-model
-``backing.model_class`` so the editor can never silently drop them.
+test. The fixture also pins ``cascade``, a decision-model
+``backing.model_class`` and the hosted-egress opt-in, so the editor can never
+silently drop or omit them. A decision-model payload without the opt-in is
+rejected by the exact same validator (pinned below).
 """
 
 from __future__ import annotations
@@ -51,25 +55,10 @@ def test_fixture_pins_cascade_and_decision_model_class() -> None:
     assert "cascade" in payloads["decisionModelJudge"]
 
 
-def _payload_with_hosted_egress_opt_in(name: str) -> dict[str, object]:
-    """Fixture payload with the ADR 066 D16 hosted-egress opt-in selected.
-
-    The shared frontend fixture predates the opt-in field; the backend now
-    requires ``allow_hosted_egress: true`` at the selection point, so the
-    decision-model payload is exercised with that explicit selection.
-    """
-    payload = copy.deepcopy(_payloads()[name])
-    if name == "decisionModelJudge":
-        backing = payload["backing"]
-        assert isinstance(backing, dict)
-        backing["allow_hosted_egress"] = True
-    return payload
-
-
 @pytest.mark.parametrize("name", ["modelBackendJudge", "decisionModelJudge"])
 def test_frontend_builder_payload_is_accepted_by_the_write_validator(name: str) -> None:
-    """The builder payload passes the real server schema once opted in."""
-    payload = _payload_with_hosted_egress_opt_in(name)
+    """The builder payload passes the real server schema exactly as shared."""
+    payload = _payloads()[name]
     assert validate_typed_judge_config(payload) is None
     parsed = parse_typed_judge_config(payload)
     assert parsed.answer_contract == TYPED_ANSWER_CONTRACT
@@ -78,7 +67,10 @@ def test_frontend_builder_payload_is_accepted_by_the_write_validator(name: str) 
 
 def test_the_decision_model_fixture_without_the_opt_in_is_rejected() -> None:
     """Selecting a hosted decision-model backing without opting in is refused."""
-    payload = _payloads()["decisionModelJudge"]
+    payload = copy.deepcopy(_payloads()["decisionModelJudge"])
+    backing = payload["backing"]
+    assert isinstance(backing, dict)
+    del backing["allow_hosted_egress"]
 
     with pytest.raises(JudgeConfigWriteError) as exc_info:
         validate_typed_judge_config(payload)
