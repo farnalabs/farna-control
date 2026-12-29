@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Iterable
 
-_DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
+DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
 
@@ -35,7 +35,7 @@ def assert_valid_ref_name(branch: str) -> None:
         raise BranchSafetyError("branch name is not a safe repository ref")
 
 
-def assert_not_default_branch(branch: str, defaults: Iterable[str] = _DEFAULT_BRANCHES) -> None:
+def assert_not_default_branch(branch: str, defaults: Iterable[str] = DEFAULT_BRANCH_NAMES) -> None:
     """Fail closed if a branch could write to a default branch."""
     assert_valid_ref_name(branch)
     default_names = {defaults.strip().lower()} if isinstance(defaults, str) else {item.strip().lower() for item in defaults}

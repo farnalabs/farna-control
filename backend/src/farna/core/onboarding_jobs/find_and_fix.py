@@ -22,6 +22,7 @@ from farna.connectors.code_source import (
 )
 from farna.core.onboarding_jobs.audit import AuditEvent, AuditEventType, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import (
+    DEFAULT_BRANCH_NAMES,
     BranchSafetyError,
     assert_changed_paths_in_scope,
     assert_clean_start,
@@ -278,7 +279,6 @@ _VALUE_FLAGS = frozenset(
         "--features",
     }
 )
-_DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
 _GENERATED_ARTIFACT_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", "htmlcov"})
 _GENERATED_ARTIFACT_NAMES = frozenset({".coverage"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
@@ -797,7 +797,7 @@ def _validate_git_ref_args(
     *,
     default_branch: str | None = None,
 ) -> None:
-    blocked = set(_DEFAULT_BRANCH_NAMES)
+    blocked = set(DEFAULT_BRANCH_NAMES)
     configured = (default_branch or "").strip().lower()
     if configured:
         blocked.add(configured)
@@ -2137,6 +2137,29 @@ async def _verify_observed_changes(
     return changed_files
 
 
+def _recorded_branch_mismatch_outcome(
+    *,
+    proposal: FindFixProposal,
+    branch: str,
+    observed: dict[str, Any],
+    input_sha256: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    trail: _AuditTrail,
+) -> FindFixOutcome:
+    trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+    return _publish_failure_result(
+        summary="the recorded branch does not match the verified retry proposal; refusing to publish unverified changes",
+        refusal_reason="publish_failed:recorded_branch_mismatch",
+        proposal=proposal,
+        observed=observed,
+        input_sha256=input_sha256,
+        keys=keys,
+        records=records,
+        trail=trail,
+    )
+
+
 async def _deliver_recorded_branch(
     adapter: Any,
     *,
@@ -2153,12 +2176,46 @@ async def _deliver_recorded_branch(
     budget: _BudgetTracker,
     trail: _AuditTrail,
     stored_changed_files: Sequence[str] | None = None,
+    stored_agent_reported: Mapping[str, str] | None = None,
+    stored_input_sha256: str | None = None,
 ) -> FindFixOutcome:
     _assert_proposal_paths_in_scope(proposal, request)
-    changed_files = _validate_observed_changed_paths(list(stored_changed_files), request) if stored_changed_files else ()
-    observed["changed_files"] = list(changed_files)
+    effective_input_sha256 = stored_input_sha256 or context.input_sha256
     observed["commit_sha"] = branch_record.identifier
     observed["budget"] = budget.snapshot()
+    if not stored_changed_files:
+        return _recorded_branch_mismatch_outcome(
+            proposal=proposal,
+            branch=branch,
+            observed=observed,
+            input_sha256=effective_input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
+    changed_files = _validate_observed_changed_paths(list(stored_changed_files), request)
+    observed["changed_files"] = list(changed_files)
+    proposal_paths = tuple(change.path for change in proposal.changes)
+    if len(proposal_paths) != len(changed_files) or set(proposal_paths) != set(changed_files):
+        return _recorded_branch_mismatch_outcome(
+            proposal=proposal,
+            branch=branch,
+            observed=observed,
+            input_sha256=effective_input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
+    if stored_agent_reported and dict(stored_agent_reported) != _agent_report(proposal):
+        return _recorded_branch_mismatch_outcome(
+            proposal=proposal,
+            branch=branch,
+            observed=observed,
+            input_sha256=effective_input_sha256,
+            keys=keys,
+            records=records,
+            trail=trail,
+        )
     trail.add(AuditEventType.CHANGED_PATHS, {"changed_paths": list(changed_files)})
     _audit_workspace(trail, "recorded_branch_publish_recovery")
     marker = f"<!-- {MARKER_PREFIX}{keys['pr']} -->"
@@ -2175,7 +2232,7 @@ async def _deliver_recorded_branch(
         records=records,
         observed=observed,
         trail=trail,
-        input_sha256=context.input_sha256,
+        input_sha256=effective_input_sha256,
     )
 
 
@@ -2284,12 +2341,18 @@ async def execute_find_and_fix_job(
     stored_input_sha256: str | None = None,
     stored_agent_reported: Mapping[str, str] | None = None,
     stored_changed_files: Sequence[str] | None = None,
+    stored_observed: Mapping[str, Any] | None = None,
 ) -> FindFixOutcome:
     """Run one find-and-fix job with safety, evidence and idempotency guards."""
     provider, branch, keys, trail = _validate_execution_contract(adapter, request)
     current_records, branch_record = _prepare_recorded_state(records, keys=keys, request=request, trail=trail, branch=branch)
     budget = _BudgetTracker(request.max_seconds, request.max_cost_usd)
     observed = _base_observed(request, branch=branch, worktree_path=getattr(sandbox, "worktree_path", None), budget=budget)
+    if branch_record is not None and stored_observed:
+        for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path"):
+            value = stored_observed.get(key)
+            if value not in (None, [], {}):
+                observed[key] = value
 
     def _budget_failure(input_sha256: str) -> FindFixOutcome:
         observed["budget"] = budget.snapshot()
@@ -2373,6 +2436,8 @@ async def execute_find_and_fix_job(
             budget=budget,
             trail=trail,
             stored_changed_files=stored_changed_files,
+            stored_agent_reported=stored_agent_reported,
+            stored_input_sha256=stored_input_sha256,
         )
     return await _deliver_verified_change(
         adapter,

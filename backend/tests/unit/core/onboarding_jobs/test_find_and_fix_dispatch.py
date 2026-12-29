@@ -751,6 +751,7 @@ async def test_local_git_sandbox_hardens_host_git_against_repo_config(tmp_path: 
     assert "filter.lfs.clean=" in argv
     assert "filter.lfs.smudge=" in argv
     assert "filter.lfs.process=" in argv
+    assert "filter.lfs.required=false" in argv
     env = captured["env"]
     assert env["GIT_CONFIG_NOSYSTEM"] == "1"
     assert env["GIT_CONFIG_GLOBAL"] == os.devnull
@@ -788,6 +789,7 @@ async def test_local_git_sandbox_disables_repo_filter_with_real_git(tmp_path: Pa
     _run_git(tmp_path, "config", "user.name", "Test")
     marker = tmp_path / "filter-ran"
     _run_git(tmp_path, "config", "filter.lfs.clean", f"touch {marker}")
+    _run_git(tmp_path, "config", "filter.lfs.required", "true")
     (tmp_path / ".gitattributes").write_text("*.dat filter=lfs\n", encoding="utf-8")
     (tmp_path / "a.dat").write_text("hello\n", encoding="utf-8")
     sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
@@ -798,7 +800,7 @@ async def test_local_git_sandbox_disables_repo_filter_with_real_git(tmp_path: Pa
     assert not await asyncio.to_thread(marker.exists)
 
 
-async def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) -> None:
+def test_local_git_sandbox_uses_linked_worktree_common_config(tmp_path: Path) -> None:
     main = tmp_path / "main"
     main.mkdir()
     _run_git(main, "init", "-q")
@@ -934,8 +936,99 @@ async def test_run_job_passes_stored_context_to_non_replay_execution() -> None:
     assert execute_mock.await_args.kwargs["stored_changed_files"] == ("src/calc.py",)
     assert not result.agent_reported
     assert result.input_sha256 == "e" * 64
-    assert result.observed["test_runs"] == []
+    assert not result.observed["test_runs"]
     assert result.observed["branch"] == "onboarding/x"
+
+
+async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> None:
+    run_id = uuid.uuid4()
+    stored_test_runs = [{"phase": "post_fix_test", "exit_code": 0, "passed": True}]
+    stored_checks = [{"command": "ruff check", "exit_code": 0, "passed": True}]
+    stored_outputs = {
+        "node": {
+            "evidence": {
+                "input_sha256": "f" * 64,
+                "operation_records": [
+                    {
+                        "key": operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="run.create", run_id=str(run_id)),
+                        "operation": "run.create",
+                        "identifier": str(run_id),
+                    },
+                    {
+                        "key": operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="branch.push", run_id=str(run_id)),
+                        "operation": "branch.push",
+                        "identifier": "abc123def456",
+                    },
+                ],
+                "audit_events": [
+                    {
+                        "event_type": "commit_recorded",
+                        "job": "find-and-fix",
+                        "details": {"commit_sha": "abc123def456"},
+                        "occurred_at": "2026-01-01T00:00:00+00:00",
+                    }
+                ],
+            },
+            "agent_reported": {"summary": "stored claim"},
+            "observed": {
+                "test_runs": stored_test_runs,
+                "checks": stored_checks,
+                "changed_files": ["src/calc.py", "tests/test_calc.py"],
+            },
+        }
+    }
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    outcome = FindFixOutcome(
+        status="pr_opened",
+        summary="existing pull request reused",
+        observed={"branch": "onboarding/x", "commit_sha": "abc123def456", "pull_request": {"url": "https://forge.test/pr/3"}, "existing_branch": True, "failure_code": None},
+        agent_reported={},
+        input_sha256="e" * 64,
+        operation_key="k",
+        operation_records=(),
+        audits=(),
+    )
+    execute_mock = AsyncMock(return_value=outcome)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_agent", AsyncMock(return_value=AsyncMock(return_value={"found": False, "summary": "none"}))),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.execute_find_and_fix_job", execute_mock),
+    ):
+        result = await run_find_and_fix_onboarding_job(
+            run_id=str(run_id),
+            org_id=uuid.uuid4(),
+            input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+            policy=_policy(),
+            session_factory=_Factory(),
+            connector_hub=None,
+            model_backend_hub=None,
+            graph_json={"nodes": []},
+        )
+    assert execute_mock.await_args.kwargs["stored_observed"] == stored_outputs["node"]["observed"]
+    assert result.observed["test_runs"] == stored_test_runs
+    assert result.observed["checks"] == stored_checks
+    assert result.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
+    assert result.observed["pull_request"]["url"] == "https://forge.test/pr/3"
+    assert result.agent_reported == {"summary": "stored claim"}
+    assert result.input_sha256 == "f" * 64
+    assert any(audit.event_type.value == "commit_recorded" for audit in result.audits)
 
 
 async def test_executor_dispatch_reaches_find_and_fix_job() -> None:

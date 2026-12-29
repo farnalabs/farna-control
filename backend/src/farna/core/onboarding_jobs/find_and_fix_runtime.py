@@ -36,6 +36,9 @@ from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_v
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
     MAX_FILE_BYTES,
+    STATUS_BRANCH_READY,
+    STATUS_FAILED,
+    STATUS_PR_OPENED,
     CommandObservation,
     CommitObservation,
     FindFixContext,
@@ -71,6 +74,7 @@ from farna.db.rls import set_rls_org
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_COMMAND_OUTPUT_BYTES = 4096
+_SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", "dist", "build", ".cache"})
 _SCRUBBED_ENV_KEYS = (
     "PATH",
     "PATHEXT",
@@ -256,6 +260,7 @@ class _LocalGitSandbox:
                 driver = normalized.split(".", 1)[1]
             if driver is None:
                 continue
+            args.extend(["-c", f"filter.{driver}.required=false"])
             for option in parser.options(section):
                 if option.lower() in {"clean", "smudge", "process"}:
                     args.extend(["-c", f"filter.{driver}.{option.lower()}="])
@@ -280,10 +285,10 @@ class _LocalGitSandbox:
         git_dir = self._git_dir()
         if git_dir is not None:
             common_dir = self._git_common_dir(git_dir)
-            for directory in (git_dir, common_dir):
-                paths.extend([directory / "config", directory / "config.worktree", directory / "info" / "attributes"])
+            paths.extend(self._git_config_paths(git_dir))
+            paths.extend(directory / "info" / "attributes" for directory in (git_dir, common_dir))
         for dirpath, dirnames, filenames in os.walk(self._root, followlinks=False):
-            dirnames[:] = sorted(name for name in dirnames if name != ".git")
+            dirnames[:] = sorted(name for name in dirnames if name not in _SNAPSHOT_PRUNED_DIRS)
             if ".gitattributes" in filenames:
                 paths.append(Path(dirpath) / ".gitattributes")
         snapshot: dict[str, str | None] = {}
@@ -375,7 +380,7 @@ class _LocalGitSandbox:
         if timeout_seconds is not None:
             timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
-        metadata_before = self._git_metadata_snapshot()
+        metadata_before = await asyncio.to_thread(self._git_metadata_snapshot)
         scratch_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
         policy = SandboxPolicy(
             workspace_dir=str(self._root.resolve()),
@@ -404,7 +409,7 @@ class _LocalGitSandbox:
                     f"the OS sandbox for find-and-fix commands failed: {exc}",
                     error_code="find_fix_sandbox_unavailable",
                 ) from exc
-            if self._git_metadata_snapshot() != metadata_before:
+            if await asyncio.to_thread(self._git_metadata_snapshot) != metadata_before:
                 raise FindFixError(
                     "the sandboxed command modified git metadata; refusing to continue",
                     error_code="find_fix_sandbox_violation",
@@ -893,11 +898,13 @@ def _merge_stored_audits(current: Sequence[AuditEvent], stored_events: Sequence[
 def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
     if not stored:
         return dict(current)
-    merged = {key: value for key, value in stored.items() if key != "failure_code"}
+    merged = dict(current)
+    merged.update({key: value for key, value in stored.items() if key != "failure_code"})
     for key in ("branch", "commit_sha", "pull_request", "existing_branch", "provider", "target", "base_branch"):
         value = current.get(key)
         if value not in (None, [], {}):
             merged[key] = value
+    merged["failure_code"] = current.get("failure_code")
     return merged
 
 
@@ -973,6 +980,8 @@ async def run_find_and_fix_onboarding_job(
     pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
     if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
         return await _replay_recorded_outcome(request, effective_records, stored_outcome)
+    branch_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="branch.push", run_id=request.run_id)
+    branch_retry = request.source.provider is not CodeSourceProvider.LOCAL and any(record.key == branch_key and record.operation == "branch.push" for record in effective_records)
     adapter = await resolve_code_source_adapter(
         request,
         org_id=org_id,
@@ -989,7 +998,7 @@ async def run_find_and_fix_onboarding_job(
         graph_json=graph_json,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
-    return await execute_find_and_fix_job(
+    outcome = await execute_find_and_fix_job(
         adapter,
         sandbox,
         request=request,
@@ -998,7 +1007,11 @@ async def run_find_and_fix_onboarding_job(
         stored_input_sha256=stored_outcome.input_sha256,
         stored_agent_reported=stored_outcome.agent_reported,
         stored_changed_files=_stored_changed_files(stored_outcome),
+        stored_observed=stored_outcome.observed,
     )
+    if branch_retry and outcome.status in {STATUS_PR_OPENED, STATUS_BRANCH_READY, STATUS_FAILED}:
+        return _with_stored_outcome_evidence(outcome, stored_outcome)
+    return outcome
 
 
 __all__ = [

@@ -557,7 +557,7 @@ async def test_branch_push_record_prevents_duplicate_branch_and_push_on_retry() 
         request=request,
         run_agent=_proposal_callback(VALID_PROPOSAL),
         records=records,
-        stored_changed_files=["src/calc.py", "tests/test_calc.py"],
+        stored_changed_files=["tests/test_calc.py", "src/calc.py"],
     )
     assert outcome.status == STATUS_PR_OPENED
     names = _call_names(adapter)
@@ -565,7 +565,7 @@ async def test_branch_push_record_prevents_duplicate_branch_and_push_on_retry() 
     assert "push_branch" not in names
     assert names.count("create_pull_request") == 1
     assert outcome.observed["commit_sha"] == "abc123def456"
-    assert outcome.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
+    assert outcome.observed["changed_files"] == ["tests/test_calc.py", "src/calc.py"]
     audit_types = {audit.event_type.value for audit in outcome.audits}
     assert "recovery" in audit_types
     assert not sandbox.calls
@@ -608,6 +608,91 @@ async def test_recorded_branch_retry_refuses_drifted_proposal() -> None:
     assert "create_pull_request" not in names
     audit_types = {audit.event_type.value for audit in outcome.audits}
     assert "refusal" in audit_types
+
+
+async def test_recorded_branch_retry_refuses_drifted_changed_paths_or_claims() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    branch = _branch_for(request)
+    target = "github:acme/repo"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id="run-1"),
+            operation="run.create",
+            identifier="run-1",
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="branch.push", run_id="run-1"),
+            operation="branch.push",
+            identifier="abc123def456",
+        ),
+    )
+    adapter.branches.append({"name": branch, "commit_sha": "abc123def456"})
+    for change in VALID_PROPOSAL["changes"]:
+        adapter.remote_files[(branch, change["path"])] = change["content"]
+    cases: list[tuple[list[str], dict[str, str] | None]] = [
+        ([], None),
+        (["src/calc.py"], None),
+        (["src/calc.py", "tests/test_calc.py"], {"summary": "drifted claim"}),
+    ]
+    for stored_changed_files, stored_claims in cases:
+        outcome = await execute_find_and_fix_job(
+            adapter,
+            FakeSandbox(script=_valid_script()),
+            request=request,
+            run_agent=_proposal_callback(VALID_PROPOSAL),
+            records=records,
+            stored_changed_files=stored_changed_files,
+            stored_agent_reported=stored_claims,
+        )
+        assert outcome.status == STATUS_FAILED
+        assert outcome.failure_code == FAILURE_PUBLISH_FAILED
+    names = _call_names(adapter)
+    assert "push_branch" not in names
+    assert "create_pull_request" not in names
+
+
+async def test_recorded_branch_retry_seeds_observed_evidence_from_stored_outcome() -> None:
+    adapter = FakeAdapter()
+    request = _input()
+    branch = _branch_for(request)
+    target = "github:acme/repo"
+    records = (
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="run.create", run_id="run-1"),
+            operation="run.create",
+            identifier="run-1",
+        ),
+        OperationRecord(
+            key=operation_key(job=JobKind.FIND_AND_FIX, target=target, operation="branch.push", run_id="run-1"),
+            operation="branch.push",
+            identifier="abc123def456",
+        ),
+    )
+    adapter.branches.append({"name": branch, "commit_sha": "abc123def456"})
+    for change in VALID_PROPOSAL["changes"]:
+        adapter.remote_files[(branch, change["path"])] = change["content"]
+    stored_observed = {
+        "test_runs": [{"phase": "post_fix_test", "command": "pytest -q", "exit_code": 0, "passed": True, "output_excerpt": "passed"}],
+        "checks": [],
+        "inspected_files": ["src/calc.py"],
+        "model_usage": None,
+        "worktree_path": "/stored-worktree",
+    }
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        FakeSandbox(script=_valid_script()),
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=records,
+        stored_changed_files=["src/calc.py", "tests/test_calc.py"],
+        stored_observed=stored_observed,
+    )
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["test_runs"] == stored_observed["test_runs"]
+    assert outcome.observed["inspected_files"] == ["src/calc.py"]
+    assert outcome.observed["worktree_path"] == "/stored-worktree"
+    _assert_schema_valid(outcome)
 
 
 async def test_existing_matching_branch_is_reused_without_duplicate_push() -> None:
@@ -1440,7 +1525,14 @@ async def test_retry_after_pr_failure_reports_the_actual_remote_commit() -> None
     assert branch_record.identifier == "remote-commit-sha"
     adapter.create_pull_request_error = None
     pushes_before = _call_names(adapter).count("push_branch")
-    second = await execute_find_and_fix_job(adapter, FakeSandbox(script=_valid_script()), request=request, run_agent=_proposal_callback(VALID_PROPOSAL), records=records)
+    second = await execute_find_and_fix_job(
+        adapter,
+        FakeSandbox(script=_valid_script()),
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=records,
+        stored_changed_files=first.observed["changed_files"],
+    )
     assert second.status == STATUS_PR_OPENED
     assert second.observed["commit_sha"] == "remote-commit-sha"
     assert _call_names(adapter).count("push_branch") == pushes_before
@@ -1452,7 +1544,14 @@ async def test_retry_after_pr_failure_reports_the_actual_remote_commit() -> None
 
     adapter.remote_files.pop((_branch_for(request), "src/calc.py"))
     adapter.pull_requests.clear()
-    third = await execute_find_and_fix_job(adapter, FakeSandbox(script=_valid_script()), request=request, run_agent=_proposal_callback(VALID_PROPOSAL), records=first.operation_records)
+    third = await execute_find_and_fix_job(
+        adapter,
+        FakeSandbox(script=_valid_script()),
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        records=first.operation_records,
+        stored_changed_files=first.observed["changed_files"],
+    )
     assert third.status == STATUS_FAILED
     assert third.failure_code == FAILURE_PUBLISH_FAILED
     assert _call_names(adapter).count("push_branch") == pushes_before
