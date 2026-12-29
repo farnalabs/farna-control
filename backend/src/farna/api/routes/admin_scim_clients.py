@@ -183,7 +183,15 @@ async def list_clients(
 @router.post(
     "/clients",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[require_system_permission(_PERMISSION), Depends(deny_break_glass_mint), require_feature("scim"), Depends(audited("api_access_post", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True), scope="function")],
+    dependencies=[
+        require_system_permission(_PERMISSION),
+        Depends(deny_break_glass_mint),
+        require_feature("scim"),
+        Depends(
+            audited("api_access_post", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
 )
 @handle_db_errors("admin_scim_clients.create")
 async def create_client(
@@ -206,7 +214,15 @@ async def create_client(
 
 @router.post(
     "/clients/{client_row_id}/rotate",
-    dependencies=[require_system_permission(_PERMISSION), Depends(deny_break_glass_mint), require_feature("scim"), Depends(audited("api_access_post", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True), scope="function")],
+    dependencies=[
+        require_system_permission(_PERMISSION),
+        Depends(deny_break_glass_mint),
+        require_feature("scim"),
+        Depends(
+            audited("api_access_post", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
 )
 @handle_db_errors("admin_scim_clients.rotate")
 async def rotate_client(
@@ -234,7 +250,14 @@ async def rotate_client(
 # switch or target organisation now says.
 @router.delete(
     "/clients/{client_row_id}",
-    dependencies=[Depends(deny_break_glass_mint), require_feature("scim"), Depends(audited("api_access_delete", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True), scope="function")],
+    dependencies=[
+        Depends(deny_break_glass_mint),
+        require_feature("scim"),
+        Depends(
+            audited("api_access_delete", RESOURCE_TYPE, principal_dep=get_current_tenant_user, success_event_inline=True),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
 )
 @handle_db_errors("admin_scim_clients.revoke")
 async def revoke_client(

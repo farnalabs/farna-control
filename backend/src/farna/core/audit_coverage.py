@@ -861,6 +861,7 @@ def audited_system(
     *,
     actor_source: str,
     fail_closed: bool = False,
+    success_event_inline: bool = False,
 ) -> Callable[..., AsyncGenerator[None, None]]:
     """Dependency factory: record one actor-less audit event after the handler.
 
@@ -880,6 +881,10 @@ def audited_system(
             ``signature_verified`` / ...). A route may strengthen it later via
             ``bind_audit_actor_source``. REQUIRED — provenance must be stated.
         fail_closed: Re-raise an append failure instead of logging it.
+        success_event_inline: The handler records its OWN success event (or
+            deliberately records nothing on a refused request). This dependency
+            then only records an uncaught handler failure, mirroring
+            ``audited(success_event_inline=True)``.
 
     Returns:
         An async-generator dependency suitable for ``Depends(...)`` or a
@@ -920,6 +925,8 @@ def audited_system(
             )
             raise
         else:
+            if success_event_inline:
+                return
             org_id, payload = _teardown("success")
             await _emit_system(
                 session=session,

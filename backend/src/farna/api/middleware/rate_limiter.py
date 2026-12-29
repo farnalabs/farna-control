@@ -917,13 +917,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         if request.url.path == TOKEN_PATH:
             return await self._dispatch_token_request(request, call_next)
 
-        token_key = _scim_token_key(request)
-        presented_token = _bearer_token(request)
-        valid_token = self._presented_token_is_valid(presented_token)
-        oauth_claims = self._oauth_claims(presented_token)
-        if oauth_claims is not None:
-            valid_token = True
-            token_key = f"client:{oauth_claims.client_id}"
+        valid_token, token_key = self._credential_identity(request)
         ip_key = f"ip:{_request_client_ip(request)}"
         failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
 
@@ -942,7 +936,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             return self._too_many(exhausted_retry_after, "SCIM rate limit exceeded. Try again later.")
 
         response: Response = await call_next(request)
+        await self._record_outcome(response, valid_token, failure_keys)
+        return response
 
+    def _credential_identity(self, request: Request) -> tuple[bool, str | None]:
+        """The presented credential's validity and its bucket key."""
+        presented_token = _bearer_token(request)
+        oauth_claims = self._oauth_claims(presented_token)
+        if oauth_claims is not None:
+            return True, f"client:{oauth_claims.client_id}"
+        return self._presented_token_is_valid(presented_token), _scim_token_key(request)
+
+    async def _record_outcome(self, response: Response, valid_token: bool, failure_keys: list[str]) -> None:
+        """Feed the failed-auth counters from the upstream route's response."""
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)
@@ -950,7 +956,6 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
-        return response
 
     async def _dispatch_token_request(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         """Let the route check the secret first, then throttle what it refused.

@@ -29,9 +29,9 @@
           </div>
         </dl>
 
-        <p v-if="details.clients.length === 0" class="text-sm text-muted-foreground" data-testid="scim-no-clients">
-          {{ $t('views.SettingsSsoView.scim_no_clients') }}
-        </p>
+        <div v-if="details.clients.length === 0" data-testid="scim-no-clients" aria-live="polite">
+          <EmptyState variant="bare" :title="$t('views.SettingsSsoView.scim_no_clients')" />
+        </div>
         <ul v-else class="divide-y rounded-lg border">
           <li
             v-for="client in details.clients"
@@ -86,13 +86,13 @@
   </DataCard>
 
   <FormDialog
-    :model-value="pending !== null"
+    :open="pending !== null"
     :title="pending?.action === 'revoke' ? $t('views.SettingsSsoView.scim_revoke') : $t('views.SettingsSsoView.scim_rotate')"
     :confirm-text="pending?.action === 'revoke' ? $t('views.SettingsSsoView.scim_revoke') : $t('views.SettingsSsoView.scim_rotate')"
     confirm-severity="danger"
     confirm-test-id="scim-confirm"
     :loading="busy"
-    @update:model-value="pending = null"
+    @update:open="pending = null"
     @confirm="confirmPending"
   >
     <p class="text-sm text-muted-foreground">
@@ -103,11 +103,11 @@
   </FormDialog>
 
   <FormDialog
-    :model-value="createdClientId !== ''"
+    :open="createdClientId !== ''"
     :title="$t('views.SettingsSsoView.scim_secret_title')"
     :confirm-text="$t('views.SettingsSsoView.scim_secret_done')"
     confirm-test-id="scim-secret-done"
-    @update:model-value="dismissSecret"
+    @update:open="dismissSecret"
     @confirm="dismissSecret"
   >
     <div class="space-y-3">
@@ -139,6 +139,7 @@ import Button from '../ui/Button.vue'
 import DataCard from '../ui/DataCard.vue'
 import Field from '../ui/Field.vue'
 import Input from '../ui/Input.vue'
+import EmptyState from '../shared/EmptyState.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import FormDialog from '../shared/FormDialog.vue'
 import Notice from '../shared/Notice.vue'

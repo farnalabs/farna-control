@@ -33,11 +33,11 @@ const details = (over: Record<string, unknown> = {}) => ({
 
 const stubs = {
   FormDialog: {
-    props: ['modelValue', 'confirmTestId'],
-    emits: ['update:modelValue', 'confirm'],
+    props: ['open', 'confirmTestId'],
+    emits: ['update:open', 'confirm'],
     template:
-      '<div v-if="modelValue"><slot /><button :data-testid="confirmTestId" @click="$emit(\'confirm\')">ok</button>' +
-      '<button :data-testid="`${confirmTestId}-cancel`" @click="$emit(\'update:modelValue\', false)">no</button></div>',
+      '<div v-if="open"><slot /><button :data-testid="confirmTestId" @click="$emit(\'confirm\')">ok</button>' +
+      '<button :data-testid="`${confirmTestId}-cancel`" @click="$emit(\'update:open\', false)">no</button></div>',
   },
 }
 

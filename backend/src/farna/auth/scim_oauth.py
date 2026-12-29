@@ -16,7 +16,6 @@ client row and compares ``generation`` and ``revoked_at``.
 """
 
 import base64
-import binascii
 import hashlib
 import hmac
 import re
@@ -186,7 +185,7 @@ def _parse_basic(authorization: str) -> tuple[str, str]:
         raise _invalid_client("Unsupported Authorization scheme; use HTTP Basic or request body credentials")
     try:
         decoded = base64.b64decode(encoded.strip(), validate=True).decode("utf-8")
-    except (binascii.Error, ValueError):
+    except ValueError:
         raise _invalid_client("Malformed HTTP Basic credentials") from None
     client_id, separator, client_secret = decoded.partition(":")
     if not separator:

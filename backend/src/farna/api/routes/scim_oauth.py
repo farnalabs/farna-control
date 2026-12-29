@@ -39,6 +39,7 @@ from farna.auth.scim_oauth import (
     resolve_client_credentials,
     unique_form_fields,
 )
+from farna.core.audit_coverage import audited_system, bind_audit_org
 from farna.core.audit_logger import append_audit_event
 from farna.db.crud.scim_oauth import get_scim_client_by_client_id, has_minting_authority
 from farna.db.models.scim_oauth_client import ScimOAuthClient
@@ -191,6 +192,7 @@ async def _authenticate_within_cap(session: AsyncSession, org_id: uuid.UUID, cli
 async def _issue_token(request: Request, session: AsyncSession, settings: Settings) -> JSONResponse:
     client_id, client_secret = await _parse_request(request)
     org_id = configured_scim_org_id(settings)
+    bind_audit_org(request, org_id)
     client = await _authenticate_within_cap(session, org_id, client_id, client_secret)
     if client is None:
         raise TokenRequestError("invalid_client", "Client authentication failed", 401)
@@ -215,7 +217,20 @@ async def _issue_token(request: Request, session: AsyncSession, settings: Settin
     )
 
 
-@router.post("/token", openapi_extra=_OPENAPI_BODY)
+@router.post(
+    "/token",
+    openapi_extra=_OPENAPI_BODY,
+    dependencies=[
+        Depends(
+            audited_system(
+                "scim_oauth_token_requested",
+                RESOURCE_TYPE,
+                actor_source="pre_auth",
+                success_event_inline=True,
+            )
+        )
+    ],
+)
 async def issue_scim_access_token(
     request: Request,
     session: AsyncSession = Depends(get_db_session),
@@ -229,7 +244,7 @@ async def issue_scim_access_token(
     except HTTPException as exc:
         # The detail names settings; an unauthenticated caller only learns that
         # the server is not ready.
-        _log.error("scim_oauth.token_not_configured", extra={"detail": str(exc.detail)})
+        _log.exception("scim_oauth.token_not_configured", extra={"detail": str(exc.detail)})
         return _error_response(TokenRequestError("server_error", "SCIM is not configured", exc.status_code))
     except ProgrammingError:
         _log.warning("scim_oauth.token_failed_missing_table", exc_info=True)

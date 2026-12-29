@@ -126,6 +126,12 @@ async def _prepare(engine: AsyncEngine, factory: async_sessionmaker[AsyncSession
 
 @pytest.fixture
 def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None, None]:
+    # The rebuilt middleware reads the cached process settings, not the
+    # dependency override, so pin SECRET_KEY to the test settings' key (a CI
+    # SECRET_KEY would otherwise make it reject every access token this test
+    # mints) and drop the cache so the next stack build sees it.
+    monkeypatch.setenv("SECRET_KEY", VALID_32)
+    get_settings.cache_clear()
     engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'scim_oauth.db').as_posix()}")
     factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
     asyncio.run(_prepare(engine, factory))
@@ -169,6 +175,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Generator[_Env, None
         yield holder
     app.dependency_overrides.clear()
     app.dependency_overrides.update(previous)
+    get_settings.cache_clear()
     asyncio.run(engine.dispose())
 
 
