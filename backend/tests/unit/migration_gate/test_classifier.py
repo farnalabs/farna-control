@@ -415,3 +415,7 @@ def test_add_not_null_column_with_null_default_on_existing_table_is_rejected(def
 def test_add_not_null_column_with_string_literal_null_default_on_existing_table_is_allowed() -> None:
     column = SimpleNamespace(nullable=False, server_default=sa.text("'NULL'"))
     assert not gate.classify_ops([_op("add_column", "existing_table", column)], "r")
+
+
+def test_execute_only_replaces_indexes_rejects_multi_name_drop_list() -> None:
+    assert not gate._execute_only_replaces_indexes("DROP INDEX ix_a, ix_b", {"ix_a", "ix_b"})

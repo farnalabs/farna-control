@@ -10987,17 +10987,19 @@ async def _reconcile_org(
 
     PER-ORG KEYSET CURSOR: when ``limits.row_budget`` is set, the row select is
     a keyset page over this org's ``REDISPATCHABLE_STATUSES`` rows ordered by
-    ``(created_at, id)`` (``_reconcile_row_candidate_page``), backed by the
-    partial index ``ix_runs_reconcile_candidate_page``. The cursor is persisted
-    per org in Redis at ``saq:cron:reconcile:row_cursor:<org_id>`` with a 7-day
-    TTL, and only the caller ``_attempt_reconcile_org`` reads and writes it:
-    the read runs before the per-org timed slice and the write runs after this
-    pass returns normally (so the transaction has committed and the Redis call
-    is outside the per-org time bound). The cursor advances to the page tail
-    when the whole capped page was processed, to the last processed row when
-    the row loop was time-deferred mid-page, and is deleted when the page
-    reaches the end so the next tick wraps to the beginning. When each tick
-    processes its full page, every candidate is revisited within
+    ``(queue_priority, created_at, id)`` (``_reconcile_row_candidate_page``),
+    backed by the partial index ``ix_runs_reconcile_candidate_page``. The
+    cursor is the static triple persisted per org in Redis at
+    ``saq:cron:reconcile:row_cursor:<org_id>`` with a 7-day TTL, and only the
+    caller ``_attempt_reconcile_org`` reads and writes it: the read runs before
+    the per-org timed slice and the write runs after this pass returns normally
+    (so the transaction has committed and the Redis call is outside the
+    per-org time bound). A legacy cursor without the priority field is
+    discarded so the sweep restarts from the head. The cursor advances to the
+    page tail when the whole capped page was processed, to the last processed
+    row when the row loop was time-deferred mid-page, and is deleted when the
+    page reaches the end so the next tick wraps to the beginning. When each
+    tick processes its full page, every candidate is revisited within
     ``ceil(N / row_budget)`` ticks; a mid-page time deferral advances the cursor
     only to the last processed admitted row, and a tick that processes no
     admitted row keeps the prior cursor, so either case can lengthen the cycle.

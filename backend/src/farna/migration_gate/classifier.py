@@ -423,10 +423,17 @@ def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) ->
             found_contraction = True
     if not found_contraction:
         return False
-    drops = [match.group("name") for match in _DROP_INDEX_NAME_RE.finditer(sql)]
-    if not drops:
+    drop_matches = list(_DROP_INDEX_NAME_RE.finditer(sql))
+    if not drop_matches:
         return False
-    return all(_index_name_key(name) in recreated_index_names for name in drops)
+    for match in drop_matches:
+        tail = sql[match.end() :]
+        statement_end = tail.find(";")
+        if statement_end != -1:
+            tail = tail[:statement_end]
+        if "," in tail:
+            return False
+    return all(_index_name_key(match.group("name")) in recreated_index_names for match in drop_matches)
 
 
 def _find_contraction(sql: str) -> str | None:

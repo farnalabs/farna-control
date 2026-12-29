@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
@@ -206,3 +206,40 @@ async def test_parking_helper_noops_when_run_is_not_pending(run: object) -> None
         uuid.uuid4(),
     )
     assert result is None
+
+
+class _FixedRowsSession:
+    def __init__(self, results: list[list[Any]]) -> None:
+        self.results = results
+
+    async def execute(self, _statement: object) -> Any:
+        rows = self.results.pop(0)
+
+        class _Result:
+            def all(self) -> list[Any]:
+                return rows
+
+        return _Result()
+
+
+async def test_higher_priority_helper_rejects_invalid_target_priority() -> None:
+    from farna.queue_priority import QueuePriorityError
+
+    session = _FixedRowsSession([[(uuid.uuid4(), 10, datetime(2026, 1, 1, tzinfo=UTC))]])
+    with pytest.raises(QueuePriorityError, match="must be an integer between 0 and 9"):
+        await dispatch._higher_priority_queue_ahead(cast(AsyncSession, session), uuid.uuid4(), _ORG)
+
+
+async def test_higher_priority_helper_rejects_invalid_candidate_priority() -> None:
+    from farna.queue_priority import QueuePriorityError
+
+    target_id = uuid.uuid4()
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    session = _FixedRowsSession(
+        [
+            [(target_id, 5, created)],
+            [(uuid.uuid4(), 10)],
+        ]
+    )
+    with pytest.raises(QueuePriorityError, match="must be an integer between 0 and 9"):
+        await dispatch._higher_priority_queue_ahead(cast(AsyncSession, session), uuid.uuid4(), _ORG)

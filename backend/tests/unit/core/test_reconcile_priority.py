@@ -6,12 +6,12 @@ import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import Any, Self
+from typing import Any, Self, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from sqlalchemy import Column, MetaData, Table, Text, Uuid, true
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core import cron_helpers as ch
 from farna.core.cron_helpers import _ReconcileRowCursor
@@ -306,3 +306,32 @@ async def test_reconcile_expires_timed_out_queue_row_first_and_never_dispatches_
     assert summary["queue_expired_swept"] == 1
     assert terminalized == [(expired_id, org_id)]
     assert summary["scanned"] == 0
+
+
+class _InvalidPrioritySession:
+    def __init__(self, rows: list[Any]) -> None:
+        self.rows = rows
+
+    async def execute(self, _stmt: Any) -> Any:
+        rows = self.rows
+
+        class _Result:
+            def all(self) -> list[Any]:
+                return rows
+
+        return _Result()
+
+
+async def test_fetch_reconcile_org_rows_rejects_an_out_of_range_priority() -> None:
+    from farna.queue_priority import QueuePriorityError
+
+    row = SimpleNamespace(id=uuid.uuid4(), queue_priority=10)
+    with pytest.raises(QueuePriorityError, match="must be an integer between 0 and 9"):
+        await ch._fetch_reconcile_org_rows(
+            cast(AsyncSession, _InvalidPrioritySession([row])),
+            uuid.uuid4(),
+            true(),
+            _tuning(),
+            None,
+            lambda _detail: None,
+        )
