@@ -1,5 +1,6 @@
 """Unit tests for admin runtime-config route handler."""
 
+import uuid
 from collections.abc import Generator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -14,6 +15,7 @@ from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.runtime_config.store import get_runtime_config_store
 from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session, make_empty_execute_result
 
 _ORG_ID = "00000000-0000-0000-0000-000000000001"
 
@@ -22,7 +24,7 @@ def _make_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
         secret_key="a" * 32,
-        fernet_key="a" * 32,
+        fernet_key="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         admin_password="testpass",
     )
 
@@ -63,11 +65,9 @@ class _MockAsyncSession:
         return self._BeginContextManager()
 
 
-def _make_session() -> _MockAsyncSession:
-    session = _MockAsyncSession()
-    mock_result = MagicMock()
-    mock_result.scalars.return_value.first.return_value = MagicMock()
-    session.execute.return_value = mock_result
+def _make_session() -> AsyncMock:
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    session.execute = AsyncMock(return_value=make_empty_execute_result())
     return session
 
 
@@ -93,6 +93,32 @@ def admin_client() -> Generator[TestClient, None, None]:
     )
     app.dependency_overrides[get_plan_context] = override_plan_context
     yield TestClient(app)
+    app.dependency_overrides.clear()
+
+
+@pytest.fixture
+def admin_client_with_session() -> Generator[tuple[TestClient, AsyncMock], None, None]:
+    """Admin client exposing its mocked DB session for durable-override assertions."""
+    mock_session = _make_session()
+
+    async def override_session():
+        yield mock_session
+
+    async def override_plan_context():
+        return MagicMock()
+
+    app.dependency_overrides[get_settings] = _make_settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    app.dependency_overrides[get_current_user] = lambda: AuthenticatedPrincipal(
+        username="admin",
+        organisation_id=uuid.UUID("00000000-0000-0000-0000-000000000001"),
+        account_id=uuid.UUID("00000000-0000-0000-0000-000000000009"),
+        org_role="admin",
+        is_system_admin=True,
+    )
+    app.dependency_overrides[get_plan_context] = override_plan_context
+    yield TestClient(app), mock_session
     app.dependency_overrides.clear()
 
 
@@ -235,6 +261,62 @@ class TestRuntimeConfigRoute:
         resp = admin_client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_SCIM_TOKEN": rotated}})
         assert resp.status_code == 200, resp.text
         assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") == rotated
+
+    def test_put_strong_scim_token_persists_encrypted_durable_row(
+        self,
+        admin_client_with_session: tuple[TestClient, AsyncMock],
+    ) -> None:
+        """FAR-3661: the rotation is written encrypted to the deployment-wide store."""
+        client, session = admin_client_with_session
+        rotated = "scim-rotated-7d41c9a2f0b84e63a15c7d90e2b64f18"
+        resp = client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_SCIM_TOKEN": rotated}})
+        assert resp.status_code == 200, resp.text
+        assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") == rotated
+        inserts = [call.args[0] for call in session.execute.call_args_list if "INSERT INTO system_config" in str(call.args[0])]
+        assert inserts, "the SCIM rotation must be persisted to system_config"
+        compiled = [str(statement.compile().params) for statement in inserts]
+        assert all(rotated not in params for params in compiled), "the persisted payload must never contain the plaintext token"
+
+    def test_put_clear_scim_token_clears_the_durable_override(
+        self,
+        admin_client_with_session: tuple[TestClient, AsyncMock],
+    ) -> None:
+        client, session = admin_client_with_session
+        assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") is None
+        store = get_runtime_config_store()
+        store.set_override("FARNA_CONTROL_SCIM_TOKEN", "pre-cleared-token")
+        resp = client.put("/api/v1/admin/runtime-config", json={"clear": ["FARNA_CONTROL_SCIM_TOKEN"]})
+        assert resp.status_code == 200, resp.text
+        assert store.get_override("FARNA_CONTROL_SCIM_TOKEN") is None
+        assert session.execute.await_count >= 1
+
+    def test_put_scim_token_persistence_failure_returns_500_without_rotating(
+        self,
+        admin_client_with_session: tuple[TestClient, AsyncMock],
+    ) -> None:
+        from sqlalchemy.exc import SQLAlchemyError
+
+        client, session = admin_client_with_session
+        session.execute = AsyncMock(side_effect=SQLAlchemyError("db down"))
+        rotated = "scim-rotated-7d41c9a2f0b84e63a15c7d90e2b64f18"
+        resp = client.put("/api/v1/admin/runtime-config", json={"overrides": {"FARNA_CONTROL_SCIM_TOKEN": rotated}})
+        assert resp.status_code == 500
+        assert get_runtime_config_store().get_override("FARNA_CONTROL_SCIM_TOKEN") is None
+
+    def test_get_returns_200_when_durable_hydration_hits_a_database_error(
+        self,
+        admin_client_with_session: tuple[TestClient, AsyncMock],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from sqlalchemy.exc import OperationalError
+
+        client, session = admin_client_with_session
+        session.execute = AsyncMock(side_effect=OperationalError("stmt", {}, Exception("db down")))
+        with caplog.at_level("WARNING", logger="farna.api.routes.admin_runtime_config"):
+            resp = client.get("/api/v1/admin/runtime-config")
+        assert resp.status_code == 200
+        assert "items" in resp.json()
+        assert any("Runtime config durable override hydration failed" in record.getMessage() for record in caplog.records)
 
     @pytest.mark.parametrize("weak", ["short", "z" * 40, "abcdefghijklmnopqrstuvwxyz012345"])
     def test_put_weak_scim_token_override_returns_400(self, admin_client: TestClient, weak: str) -> None:

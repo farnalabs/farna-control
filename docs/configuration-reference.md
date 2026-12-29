@@ -924,7 +924,7 @@ capability status and deliberate non-goals.
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `FARNA_CONTROL_SCIM_ENABLED` | No | `false` | Mount the SCIM 2.0 router. Explicit opt-in; when false the `/scim/v2/...` routes and OpenAPI paths do not exist. |
-| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable:** an admin runtime-config override is validated against the same entropy bar and rotates the token without a restart (new token accepted, old refused); clearing the override reverts to the boot-time value. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
+| `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable and durable:** an admin runtime-config override is validated against the same entropy bar, encrypted at rest and persisted in the deployment-wide `system_config` store, so it rotates the token for every process/replica without a restart (new token accepted, old refused) and survives a restart; clearing the override reverts to the boot-time value. The token value is never logged or included in audit payloads. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
@@ -934,18 +934,19 @@ capability status and deliberate non-goals.
 
 ### Rotating the SCIM token
 
-The SCIM bearer is hot-reloadable secret material. It is seeded from the process
-environment and read through the runtime-config store, so an override set
-through the admin runtime-config API or UI takes effect immediately on the
-handling process: the new token is accepted and the previous token is refused
-without a restart. The admin route validates an override against the same
-strength bar as startup and never echoes a rejected candidate secret. To rotate
-it — for example after a leak — set a strong `FARNA_CONTROL_SCIM_TOKEN` override
-(and update the environment value for a permanent change); clearing the override
-reverts to the boot-time token, so a rotated-away token is only permanently
-retired once the environment no longer holds it. A multi-process deployment
-applies an override per process as usual for runtime-config values, and a
-restart rolls the environment value out to every process.
+The SCIM bearer is hot-reloadable, durable secret material. It is seeded from
+the process environment and a runtime-config override set through the admin API
+or UI is validated against the same strength bar as startup, encrypted with the
+instance Fernet key and persisted in the deployment-wide `system_config` store.
+Every API process refreshes that stored override on its next SCIM request, so the
+new token is accepted and the previous token is refused without a restart across
+processes and replicas, and the rotation survives a restart. The admin route
+never echoes a rejected candidate secret. To rotate it — for example after a
+leak — set a strong `FARNA_CONTROL_SCIM_TOKEN` override (and update the
+environment value for a permanent change); clearing the override deletes the
+persisted value and reverts to the boot-time token, so a rotated-away token is
+only permanently retired once the environment no longer holds it. The token
+value is never logged or written into an audit payload.
 
 The value must be at least 32 characters and pass a basic entropy check (not a
 single repeated character, a short repeated block, or a long sequential run).
@@ -1017,10 +1018,14 @@ Authentication and plan gates are SCIM errors: missing or invalid token `401`;
 `FARNA_CONTROL_SCIM_TOKEN` unset `501`; missing or malformed
 `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` `500`; a plan without the `scim` feature
 `402`. Every authenticated SCIM response with status `400` or above is audited
-with the request's `request_id` (also returned as `X-Request-ID`): an existing
-resource-specific event is reused, otherwise one `scim_request_rejected` event
-records the status for an unknown path, wrong method, malformed body or refusal
-with no resource target.
+with the request's `request_id` (also returned as `X-Request-ID`), including an
+authenticated `429` from the SCIM request ceiling: an existing resource-specific
+event is reused, otherwise one `scim_request_rejected` event records the status
+for an unknown path, wrong method, malformed body or refusal with no resource
+target. Requests refused before authentication succeeds (missing or invalid
+bearer, invalid-token lockout, or a fail-closed `503` when the configuration
+store cannot be read) have no authenticated organisation and are not audited by
+this path.
 
 ### SCIM lifecycle, `externalId` and supported attributes
 

@@ -411,8 +411,8 @@ pre/post `GET` pair for one refused mutation.
    throttled with `429`, a `Retry-After` header and a SCIM error envelope; a
    normal full cycle never reaches the throttle.
 5. Rotation through the runtime-configuration surface takes effect without a
-   restart: the new token works immediately and the old token returns `401`
-   immediately.
+   restart, is shared across processes/replicas and survives a restart: the new
+   token works immediately and the old token returns `401` immediately.
 
 **Evidence artefact.** `token-and-rate.json` fixture (including the burst and
 the rotation exchange) plus `config-check.log` showing the short-token refusal

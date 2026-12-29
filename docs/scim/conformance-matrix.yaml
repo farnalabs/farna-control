@@ -37,7 +37,7 @@ non_goals:
     summary: "changePassword.supported is false and SCIM never writes a local password."
   - id: per-tenant-tokens
     row: rfc7644-per-tenant-tokens
-    summary: "One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
+    summary: "One shared durable, hot-reloadable bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
 
 known_gaps: []
 
@@ -144,7 +144,10 @@ rows:
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestAuthenticationErrors::test_missing_token_is_a_scim_error_with_challenge
       - backend/tests/unit/scim/test_scim_media_and_errors.py::TestPlanGate::test_plan_gate_is_a_scim_error_not_a_problem_body
       - backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after
-    note: "One shared boot-configured bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced."
+      - backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_rotation_persists_encrypted_and_survives_restart_and_a_second_store
+      - backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_hydrated_override_drives_scim_auth_after_restart
+      - backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_per_request_refresh_uses_the_persisted_rotation_in_a_fresh_process
+    note: "One shared durable, hot-reloadable bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced."
 
   - id: rfc7644-filtering
     standard: RFC 7644
@@ -409,7 +412,7 @@ rows:
     requirement: "Per-tenant token isolation for multi-tenant deployments."
     status: not_supported
     tests: []
-    note: "Authentication is one shared hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
+    note: "Authentication is one shared durable, hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
 
   - id: deployment-frontdoor-routing
     standard: Deployment

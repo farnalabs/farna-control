@@ -126,13 +126,25 @@ class TestAuditedSuccessEventInline:
             client_kind="scim",
         )
 
-    def _client(self, *, handler_raises: bool, inline: bool = True) -> tuple[TestClient, AsyncMock]:
+    def _client(
+        self,
+        *,
+        handler_raises: bool,
+        inline: bool = True,
+        fail_closed: bool = True,
+        captured_markers: list[object] | None = None,
+    ) -> tuple[TestClient, AsyncMock]:
         app = FastAPI()
 
         @app.middleware("http")
         async def _correlation(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
             request.state.request_id = "rid-audited-77"
-            return await call_next(request)
+            try:
+                response = await call_next(request)
+            finally:
+                if captured_markers is not None:
+                    captured_markers.append(getattr(request.state, "scim_audit_recorded", None))
+            return response
 
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
 
@@ -152,7 +164,7 @@ class TestAuditedSuccessEventInline:
                         "scim_user_updated",
                         "scim_user",
                         principal_dep=_principal,
-                        fail_closed=True,
+                        fail_closed=fail_closed,
                         success_event_inline=inline,
                     ),
                     scope="function",
@@ -196,6 +208,35 @@ class TestAuditedSuccessEventInline:
                 raise AttributeError("state unavailable")
 
         _mark_request_audited(_StateBlocker())  # type: ignore[arg-type]
+
+    def test_success_machine_append_failure_does_not_mark_the_request_audited(self) -> None:
+        """FAR-3661: a logged append failure is not an audit event."""
+        captured: list[object] = []
+        client, _session = self._client(
+            handler_raises=False,
+            inline=False,
+            fail_closed=False,
+            captured_markers=captured,
+        )
+        with patch(
+            "farna.core.audit_coverage.append_audit_event",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            resp = client.post("/widgets")
+        assert resp.status_code == 200
+        assert captured == [None]
+
+    def test_failure_machine_append_failure_does_not_mark_the_request_audited(self) -> None:
+        """FAR-3661: the error path also marks only after a successful append."""
+        captured: list[object] = []
+        client, _session = self._client(handler_raises=True, captured_markers=captured)
+        with patch(
+            "farna.core.audit_coverage.append_audit_event",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            resp = client.post("/widgets")
+        assert resp.status_code == 404
+        assert captured == [None]
 
     def test_failure_records_a_machine_attempt_with_resource_and_reason(self) -> None:
         client, _session = self._client(handler_raises=True)
@@ -309,7 +350,7 @@ class TestLenientMachineAppend:
     async def test_swallows_and_logs_a_failure(self, caplog: pytest.LogCaptureFixture) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock(side_effect=RuntimeError("db down"))), caplog.at_level("WARNING", logger="farna.core.audit_coverage"):
-            await audit_coverage._append_machine_isolated_lenient(
+            emitted = await audit_coverage._append_machine_isolated_lenient(
                 session,
                 _machine_principal(),
                 event_type="scim_user_created",
@@ -318,7 +359,22 @@ class TestLenientMachineAppend:
                 payload={},
                 log_key="scim.audit.append_failed",
             )
+        assert emitted is False
         assert "scim.audit.append_failed" in caplog.text
+
+    async def test_reports_success_when_the_append_completes(self) -> None:
+        session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()):
+            emitted = await audit_coverage._append_machine_isolated_lenient(
+                session,
+                _machine_principal(),
+                event_type="scim_user_created",
+                resource_type="scim_user",
+                resource_id=_RESOURCE_ID,
+                payload={},
+                log_key="scim.audit.append_failed",
+            )
+        assert emitted is True
 
     async def test_propagates_cancellation(self) -> None:
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)

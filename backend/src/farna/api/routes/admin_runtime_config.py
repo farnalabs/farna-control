@@ -4,15 +4,24 @@ from __future__ import annotations
 
 import logging
 import os
+import uuid
 from dataclasses import asdict
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.api.dependencies import require_feature, require_system_permission, resolve_audit_principal
+from farna.api.dependencies import get_db_session, require_feature, require_system_permission, resolve_audit_principal
 from farna.api.middleware.sensitive_mask import is_sensitive_env_key, mask_sensitive_value
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.runtime_config.durable import (
+    DURABLE_OVERRIDE_KEYS,
+    clear_persisted_override,
+    hydrate_persisted_overrides,
+    persist_override,
+)
 from farna.core.runtime_config.key_bridge import APPLY_HOOKS
 from farna.core.runtime_config.store import (
     BOOT_ONLY_REASONS,
@@ -20,7 +29,7 @@ from farna.core.runtime_config.store import (
     RuntimeConfigStore,
     get_runtime_config_store,
 )
-from farna.settings import SCIM_TOKEN_MIN_LENGTH, scim_token_weakness
+from farna.settings import SCIM_TOKEN_MIN_LENGTH, Settings, get_settings, scim_token_weakness
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 # WARNING: system.config.manage is currently ONLY assignable to is_system_admin
@@ -109,11 +118,24 @@ def _build_response(store: RuntimeConfigStore) -> dict[str, Any]:
 
 
 @router.get("", dependencies=[require_feature("runtime_config")])
-def get_runtime_config(
+async def get_runtime_config(
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_RUNTIME_CONFIG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     try:
-        return _build_response(get_runtime_config_store())
+        store = get_runtime_config_store()
+        try:
+            async with session.begin():
+                await hydrate_persisted_overrides(store, session, settings)
+        except SQLAlchemyError:
+            # A best-effort read of the durable overrides must not take down the
+            # introspection surface when the database is unavailable; the
+            # in-memory snapshot is still returned. (A persisted value that
+            # cannot be decrypted raises DurableOverrideError, which is NOT a
+            # SQLAlchemyError and therefore surfaces as a 500 below.)
+            _log.warning("Runtime config durable override hydration failed", exc_info=True)
+        return _build_response(store)
     except HTTPException:
         raise
     except Exception as exc:
@@ -196,6 +218,42 @@ def _run_apply_hooks(touched_keys: list[str]) -> None:
                 _log.exception("Runtime config apply hook failed for %s", _sanitise_log_value(key))
 
 
+def _account_uuid(value: Any) -> uuid.UUID | None:
+    """The caller account as a UUID for ``system_config.updated_by``, else None."""
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+async def _persist_durable_override_changes(
+    session: AsyncSession,
+    settings: Settings,
+    validated_overrides: list[tuple[str, str]],
+    validated_clear: list[str],
+    *,
+    updated_by: uuid.UUID | None,
+) -> None:
+    """Persist durable overrides/clears in one transaction before applying memory.
+
+    Only keys in ``DURABLE_OVERRIDE_KEYS`` touch the database, so a request
+    that changes no durable key does no database work at all. The transaction
+    commits before the in-memory store is mutated, so a failed persistence
+    leaves both the durable store and this process unchanged.
+    """
+    durable_overrides = [(key, value) for key, value in validated_overrides if key in DURABLE_OVERRIDE_KEYS]
+    durable_clears = [key for key in validated_clear if key in DURABLE_OVERRIDE_KEYS]
+    if not durable_overrides and not durable_clears:
+        return
+    async with session.begin():
+        for key, value in durable_overrides:
+            await persist_override(session, settings, key, value, updated_by=updated_by)
+        for key in durable_clears:
+            await clear_persisted_override(session, key)
+
+
 @router.put(
     "",
     dependencies=[
@@ -203,14 +261,23 @@ def _run_apply_hooks(touched_keys: list[str]) -> None:
         require_feature("runtime_config"),
     ],
 )
-def set_runtime_config_overrides(
+async def set_runtime_config_overrides(
     req: dict[str, Any],
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_RUNTIME_CONFIG_MANAGE)],
+    session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> dict[str, Any]:
     try:
         store = get_runtime_config_store()
         validated_overrides = _validated_overrides(req.get("overrides", {}))
         validated_clear = _validated_clear_keys(req.get("clear", []))
+        await _persist_durable_override_changes(
+            session,
+            settings,
+            validated_overrides,
+            validated_clear,
+            updated_by=_account_uuid(_current_user.account_id),
+        )
         touched_keys = _apply_override_changes(store, validated_overrides, validated_clear)
         _run_apply_hooks(touched_keys)
         return _build_response(store)

@@ -2,14 +2,18 @@
 
 Separate from the JWT-based auth used by the main API. The SCIM token is a
 shared secret configured via environment variable and overridable at runtime
-through the authenticated runtime-configuration surface: the effective token is
-resolved per request (runtime override wins over the boot-time Settings value)
-so a rotation takes effect immediately, without a restart, and the old token is
-refused immediately. The boot-time value still clears the minimum strength bar
-in the boot guard (``farna.settings.validate_scim_boot_config``,
-called from the ``farna.api.main`` lifespan before the application serves
-requests), and a runtime override is held to the same strength check by the
-admin runtime-config route, so an enabled surface never serves a weak token.
+through the authenticated runtime-configuration surface. A rotation is encrypted
+and persisted in the deployment-wide ``system_config`` store (see
+``farna.core.runtime_config.store.RuntimeConfigStore``): the SCIM request path
+refreshes that durable override into the in-memory store before any token
+comparison, so the effective token is resolved per request (runtime override wins
+over the boot-time Settings value), a rotation takes effect immediately without
+a restart across processes and survives a restart, and the old token is refused
+immediately. The boot-time value still clears the minimum strength bar in the
+boot guard (``farna.settings.validate_scim_boot_config``, called from the
+``farna.api.main`` lifespan before the application serves requests), and a
+runtime override is held to the same strength check by the admin runtime-config
+route, so an enabled surface never serves a weak token.
 SCIM operates on the organisation named explicitly by
 FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no other: when SCIM is enabled without
 that setting the request fails closed rather than guessing (FAR-2956). The whole

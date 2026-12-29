@@ -29,7 +29,10 @@ import tempfile
 from pathlib import Path
 
 from farna.api.main import app
+from farna.api.middleware.correlation_id import CorrelationIdMiddleware
 from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
+from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
+from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 
 BACKEND_ROOT = Path(__file__).resolve().parents[4]
 
@@ -44,7 +47,43 @@ from fastapi.testclient import TestClient
 
 from farna.api.main import app
 from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
+from farna.core.audit_coverage import audit_session
 
+
+class _EmptyResult:
+    def scalar_one_or_none(self):
+        return None
+
+
+class _EmptyBegin:
+    async def __aenter__(self):
+        return None
+
+    async def __aexit__(self, *_exc):
+        return False
+
+
+class _EmptySession:
+    info = {}
+
+    def begin(self):
+        return _EmptyBegin()
+
+    async def execute(self, *_args, **_kwargs):
+        return _EmptyResult()
+
+    async def flush(self):
+        return None
+
+
+async def _empty_audit_session():
+    yield _EmptySession()
+
+
+# The SCIM refusal-audit middleware reads the durable token override from the
+# database before authentication; this clean interpreter has no database, so
+# override the audit session dependency with a no-persisted-override double.
+app.dependency_overrides[audit_session] = _empty_audit_session
 destination = sys.argv[1]
 registered = any(entry.cls is ScimRateLimitMiddleware for entry in app.user_middleware)
 # No ``with`` block: the request path does not need the startup lifespan, and
@@ -117,6 +156,20 @@ def _run(script: str, destination: Path | None, *, scim_token: str | None) -> su
 def test_real_app_registers_the_scim_rate_limit_middleware() -> None:
     """The limiter is on the application that actually serves requests."""
     assert any(entry.cls is ScimRateLimitMiddleware for entry in app.user_middleware)
+
+
+def test_real_app_orders_refusal_audit_outside_the_scim_limiter() -> None:
+    """FAR-3661: an authenticated 429 from the SCIM limiter still reaches refusal auditing.
+
+    ``app.user_middleware`` lists the outermost middleware first. The refusal
+    audit (and the request correlation id) must sit outside the SCIM limiter
+    and rejected-write recorder, so the limiter's 429 travels through them.
+    """
+    order = [middleware.cls for middleware in app.user_middleware]
+
+    assert order.index(CorrelationIdMiddleware) < order.index(ScimRefusalAuditMiddleware)
+    assert order.index(ScimRefusalAuditMiddleware) < order.index(ScimRejectedWriteMiddleware)
+    assert order.index(ScimRejectedWriteMiddleware) < order.index(ScimRateLimitMiddleware)
 
 
 def test_real_scim_request_reaches_a_429_once_the_lockout_trips() -> None:

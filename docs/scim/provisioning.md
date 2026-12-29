@@ -81,7 +81,7 @@ The router is mounted only when all of the following hold:
 | Requirement | Value | Notes |
 |---|---|---|
 | `FARNA_CONTROL_SCIM_ENABLED` | `true` | Default `false`. While false the router is not mounted, the `/scim/v2/...` routes do not exist, and the paths are absent from `/openapi.json`. |
-| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Hot-reloadable shared bearer seen by the identity provider. The environment seeds it; an admin runtime-config override rotates it without a restart. The shipped default is empty. |
+| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Hot-reloadable, durable shared bearer seen by the identity provider. The environment seeds it; an admin runtime-config override is validated, encrypted and persisted in the deployment-wide store so every process adopts the rotation without a restart and it survives a restart. The shipped default is empty. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | UUID of the target organisation | Required whenever SCIM is enabled. Missing or malformed values fail closed. |
 | Plan entitlement | The `scim` feature flag is granted by the Team-tier `identity` entitlement | A plan without it receives HTTP `402` with the SCIM error envelope (`scim is not available on your plan`). |
 
@@ -91,17 +91,19 @@ distinct characters, a short block repeated to fill the length, and a long
 sequential run. The token itself is never logged. Generate one with
 `openssl rand -base64 32`.
 
-`FARNA_CONTROL_SCIM_TOKEN` is **hot-reloadable**. A runtime-config override
-through the admin API or UI is validated against the same strength bar as the
-boot token and takes effect immediately on the handling process: the new token
-is accepted and the old token is refused without a restart, for both
-authentication and the rate limiter's valid-token bypass. Clearing the override
-reverts to the boot-time environment token (in-memory overrides do not survive a
-restart); update the environment value as well for a permanent rotation. A
-multi-process deployment applies the override per process as usual for
-runtime-config values; updating the environment and restarting rolls it out to
-every process. The full variable table and rotation steps are in the SCIM
-section of [`docs/configuration-reference.md`](../configuration-reference.md).
+`FARNA_CONTROL_SCIM_TOKEN` is **hot-reloadable and durable**. A runtime-config
+override through the admin API or UI is validated against the same strength bar
+as the boot token, encrypted with the instance Fernet key and persisted in the
+deployment-wide `system_config` store. Every API process refreshes that stored
+override on its next SCIM request, so the rotation is shared across processes
+and replicas and survives a restart: the new token is accepted and the old token
+is refused without a restart, for both authentication and the rate limiter's
+valid-token bypass. Clearing the override deletes the persisted value and
+reverts every process to the boot-time environment token; update the environment
+value as well for a permanent rotation. The token value is never logged or
+written into an audit payload. The full variable table and rotation steps are in
+the SCIM section of
+[`docs/configuration-reference.md`](../configuration-reference.md).
 
 ## Endpoint base and front-door routing
 
@@ -475,14 +477,19 @@ In plain terms:
 
 Every authenticated SCIM response with status `400` or above is recorded in the
 organisation audit log with the request's correlation id (`request_id`, also
-returned as the `X-Request-ID` response header). A route that already wrote its
-own resource-specific event (for example a failed `scim_user_created` or
+returned as the `X-Request-ID` response header). This includes an authenticated
+`429` from the SCIM request ceiling. A route that already wrote its own
+resource-specific event (for example a failed `scim_user_created` or
 `scim_user_updated`) is not duplicated by the middleware; otherwise an unknown
 path (including `/Bulk`), wrong method, malformed body, or refusal without a
 resource target writes one `scim_request_rejected` event on the `scim` channel
-with `outcome: "error"` and the HTTP status in the payload. Unauthenticated
-requests (missing or invalid bearer) are refused before this authenticated audit
-path.
+with `outcome: "error"` and the HTTP status in the payload.
+
+The guarantee is deliberately exact: it covers responses produced after
+authentication succeeds. Requests refused before authentication succeeds are not
+attributed to an organisation and are not audited by this path: a missing or
+invalid bearer, a failed-auth lockout (which is keyed to the invalid credential),
+and a configuration-store read failure that fails closed with `503`.
 
 ## Rejected changes and possibly wrong memberships
 

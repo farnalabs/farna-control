@@ -28,7 +28,7 @@ checks that the matrix, its cited tests and this companion agree.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
-- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared durable, hot-reloadable bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Known gaps
 
@@ -134,7 +134,10 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestAuthenticationErrors::test_missing_token_is_a_scim_error_with_challenge`
   - `backend/tests/unit/scim/test_scim_media_and_errors.py::TestPlanGate::test_plan_gate_is_a_scim_error_not_a_problem_body`
   - `backend/tests/unit/api/test_rate_limiter_scim.py::TestScimPathAndBuckets::test_ceiling_exhaustion_returns_scim_429_with_retry_after`
-- **Note:** One shared boot-configured bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_rotation_persists_encrypted_and_survives_restart_and_a_second_store`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_hydrated_override_drives_scim_auth_after_restart`
+  - `backend/tests/unit/core/runtime_config/test_scim_token_persistence.py::test_per_request_refresh_uses_the_persisted_rotation_in_a_fresh_process`
+- **Note:** One shared durable, hot-reloadable bearer targets an explicit organisation; token strength, failed-auth backoff and 429 Retry-After are enforced.
 
 ### rfc7644-filtering (implemented)
 
@@ -380,7 +383,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §6
 - **Requirement:** Per-tenant token isolation for multi-tenant deployments.
 - **Proving tests:** none (capability is not supported)
-- **Note:** Authentication is one shared hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- **Note:** Authentication is one shared durable, hot-reloadable bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Deployment
 

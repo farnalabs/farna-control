@@ -281,7 +281,7 @@ async def _append_machine_isolated_lenient(
     payload: dict[str, Any],
     log_key: str,
     request_id: str | None = None,
-) -> None:
+) -> bool:
     """Fail-open actor-less append for a MACHINE principal.
 
     ``append_audit_event_isolated`` writes ``principal.account_id`` as the
@@ -289,6 +289,9 @@ async def _append_machine_isolated_lenient(
     human account nor a user context, so its failed-attempt event is written
     ``actor_user_id=NULL`` on an org-only RLS scope. Same contract otherwise:
     a broken append is logged and never fails the request.
+
+    Returns ``True`` only when the append completed; the caller must not treat
+    a swallowed failure as evidence that an audit event exists.
     """
     try:
         async with session.begin():
@@ -315,6 +318,8 @@ async def _append_machine_isolated_lenient(
             },
             exc_info=True,
         )
+        return False
+    return True
 
 
 async def _emit(
@@ -327,12 +332,14 @@ async def _emit(
     payload: dict[str, Any],
     fail_closed: bool,
     request_id: str | None = None,
-) -> None:
+) -> bool:
     """Record the event, applying the caller's failure policy.
 
     ``fail_closed=False`` logs and continues; ``fail_closed=True`` re-raises.
     Cancellation always propagates — a cancelled request must not be turned
-    into an audit write.
+    into an audit write. Returns ``True`` only when an event was actually
+    appended (a lenient path that logged a failure returns ``False``), so a
+    caller cannot mark a request audited when nothing was written.
     """
     log_key = _log_key(event_type)
     try:
@@ -346,8 +353,9 @@ async def _emit(
                 payload=payload,
                 request_id=request_id,
             )
-        elif _is_machine(principal):
-            await _append_machine_isolated_lenient(
+            return True
+        if _is_machine(principal):
+            return await _append_machine_isolated_lenient(
                 session,
                 principal,
                 event_type=event_type,
@@ -357,17 +365,17 @@ async def _emit(
                 log_key=log_key,
                 request_id=request_id,
             )
-        else:
-            await append_audit_event_isolated(
-                session,
-                principal,
-                resource_type=resource_type,
-                resource_id=resource_id,
-                event_type=event_type,
-                payload=payload,
-                log_key=log_key,
-                request_id=request_id,
-            )
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            event_type=event_type,
+            payload=payload,
+            log_key=log_key,
+            request_id=request_id,
+        )
+        return True
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -382,6 +390,7 @@ async def _emit(
             },
             exc_info=True,
         )
+        return False
 
 
 def bind_principal_kind(request: Request, kind: str) -> None:
@@ -665,7 +674,7 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            await _emit(
+            emitted = await _emit(
                 session=session,
                 principal=principal,
                 event_type=event_type,
@@ -675,7 +684,7 @@ def audited(
                 fail_closed=False,
                 request_id=request_id,
             )
-            if _is_machine(principal):
+            if emitted and _is_machine(principal):
                 _mark_request_audited(request)
             raise
         else:
@@ -688,7 +697,7 @@ def audited(
                 # (now committed) mutation transaction.
                 return
             if getattr(request.state, "audit_no_change", None) is not True:
-                await _emit(
+                emitted = await _emit(
                     session=session,
                     principal=principal,
                     event_type=event_type,
@@ -698,7 +707,7 @@ def audited(
                     fail_closed=fail_closed,
                     request_id=request_id,
                 )
-                if _is_machine(principal):
+                if emitted and _is_machine(principal):
                     _mark_request_audited(request)
 
     return dependency

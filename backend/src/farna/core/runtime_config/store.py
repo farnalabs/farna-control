@@ -59,12 +59,14 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "FARNA_CONTROL_SAML_IDP_METADATA_XML": _KeyConfig(default="", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_ENTITY_ID": _KeyConfig(default="farna-control", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_SP_PRIVATE_KEY": _KeyConfig(default="", boot_reason=_REASON_SECRET),
-    # The SCIM shared bearer is hot-reloadable so a rotation through the
-    # authenticated runtime-config surface takes effect
-    # immediately (new token accepted, old token refused) without a restart.
-    # The consumer resolves the override per request; the boot-time Settings
-    # value stays the fallback, and the admin route holds an override to the
-    # same strength bar as the boot guard.
+    # The SCIM shared bearer is hot-reloadable AND durable: a rotation through
+    # the authenticated runtime-config surface is persisted encrypted in the
+    # deployment-wide ``system_config`` store by
+    # ``farna.core.runtime_config.durable``, so every process/replica sees it on
+    # its next SCIM request and it survives a
+    # restart. The consumer resolves the override per request; the boot-time
+    # Settings value stays the fallback, and the admin route holds an override
+    # to the same strength bar as the boot guard.
     "FARNA_CONTROL_SCIM_TOKEN": _KeyConfig(
         default="",
         hot_reloadable=True,
@@ -167,6 +169,9 @@ class RuntimeConfigStore:
     """Process-global store tracking config values with provenance.
 
     Three tiers: defaults (hardcoded) < env (from os.environ) < overrides (runtime API).
+    Durable overrides are persisted encrypted in the deployment-wide
+    ``system_config`` table by :mod:`farna.core.runtime_config.durable`; this
+    store only holds the in-process view refreshed from that module.
     """
 
     def __init__(self) -> None:

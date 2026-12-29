@@ -18,15 +18,17 @@ not passed.
 
 A: With one shared bearer token, `FARNA_CONTROL_SCIM_TOKEN`, sent as
 `Authorization: Bearer <token>`. There is no user JWT and no per-tenant
-identity. The token is hot-reloadable: it is seeded from the process environment
-and an admin runtime-config override (validated against the same strength bar)
-rotates it without a restart, with the old token refused; clearing the override
-reverts to the boot-time environment token. A configured token must be at least
-32 characters and pass an entropy check (it cannot be a repeated character, a
-short repeated block or a long sequential run); an enabled surface with a weak
-token fails at startup. The comparison runs in constant time on UTF-8 bytes, so
-a non-ASCII credential returns a clean `401`. The surface is disabled by
-default and its router is not mounted until
+identity. The token is hot-reloadable and durable: it is seeded from the process
+environment and an admin runtime-config override (validated against the same
+strength bar, encrypted at rest and persisted in the deployment-wide
+`system_config` store) rotates it without a restart across every process, with
+the old token refused and the rotation surviving a restart; clearing the override
+deletes the persisted value and reverts to the boot-time environment token. A
+configured token must be at least 32 characters and pass an entropy check (it
+cannot be a repeated character, a short repeated block or a long sequential
+run); an enabled surface with a weak token fails at startup. The comparison runs
+in constant time on UTF-8 bytes, so a non-ASCII credential returns a clean
+`401`. The surface is disabled by default and its router is not mounted until
 `FARNA_CONTROL_SCIM_ENABLED=true`.
 
 Evidence: `backend/src/farna/auth/scim_auth.py`;
@@ -53,8 +55,8 @@ account, cannot change a user's role and cannot write the account-global
 There is one shared token per install and no per-tenant token. Enabling SCIM on
 a shared or multi-tenant install is unsupported and unsafe. Mitigations for the
 single-organisation scope are: the explicit target organisation with no
-fallback, a boot-seeded hot-reloadable token, the dedicated rate limit and failed-auth lockout,
-and fail-closed success-path auditing.
+fallback, a boot-seeded hot-reloadable durable token, the dedicated rate limit
+and failed-auth lockout, and fail-closed success-path auditing.
 
 Evidence: `docs/scim/shared-deployment-prerequisites.md`;
 `backend/src/farna/auth/scim_auth.py`; `backend/src/farna/settings.py`;
@@ -168,14 +170,17 @@ Evidence: `backend/src/farna/core/audit_coverage.py`
 
 **Q: How is the SCIM token handled and protected?**
 
-A: The token is held in the process environment, is never logged, and is
-compared in constant time. The rate limiter keys its bucket by a SHA-256 digest
-of the presented token, never the raw credential, and stores no raw token in a
-cache key or log line. The token is boot-seeded but hot-reloadable through the
-admin runtime-config surface, which validates the replacement against the same
-strength bar without echoing it; clearing the override reverts to the boot-time
-environment token. Audit events carry the HTTP method, path, outcome, request id
-and provenance markers, not the token or a raw request body. The conformance harness redacts `Authorization`, `Cookie` and related
+A: The token is seeded from the process environment and never logged, and is
+compared in constant time. A runtime-config rotation is validated against the
+same strength bar without echoing it, encrypted with the instance Fernet key and
+persisted in the deployment-wide `system_config` store; every API process
+refreshes it on its next SCIM request, so the rotation is shared across processes
+and survives a restart, and clearing the override deletes the persisted value
+and reverts to the boot-time environment token. The rate limiter keys its bucket
+by a SHA-256 digest of the presented token, never the raw credential, and stores
+no raw token in a cache key or log line. Audit events carry the HTTP method,
+path, outcome, request id and provenance markers, not the token or a raw request
+body. The conformance harness redacts `Authorization`, `Cookie` and related
 headers to `[REDACTED]` and refuses to write a fixture containing the live
 token.
 

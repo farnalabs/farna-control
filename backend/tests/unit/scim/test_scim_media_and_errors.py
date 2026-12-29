@@ -604,6 +604,23 @@ class TestRefusedRequestAudit:
         assert kwargs["request_id"] == resp.headers["X-Request-ID"]
         refusal_emit.assert_not_called()
 
+    def test_route_append_failure_falls_back_to_one_refusal_event(self, scim_client: Callable[..., TestClient]) -> None:
+        """FAR-3661: a failed route-level append must not suppress the refusal fallback."""
+        client = self._client(scim_client)
+        attempts = AsyncMock(side_effect=[RuntimeError("db down"), None])
+        with patch("farna.core.audit_coverage.append_audit_event", new=attempts):
+            resp = client.post("/scim/v2/Users", json={"schemas": ["urn:ietf:params:scim:schemas:core:2.0:User"]}, headers=AUTH_HEADERS)
+        assert_scim_error(resp, 400, scim_type="invalidValue")
+        assert attempts.await_count == 2
+        route_call, refusal_call = attempts.call_args_list
+        assert route_call.kwargs["event_type"] == "scim_user_created"
+        assert route_call.kwargs["payload_json"]["outcome"] == "error"
+        assert refusal_call.kwargs["event_type"] == "scim_request_rejected"
+        assert refusal_call.kwargs["payload_json"]["outcome"] == "error"
+        assert refusal_call.kwargs["request_id"] == resp.headers["X-Request-ID"]
+        successful_events = [call for call in attempts.call_args_list if call.kwargs["event_type"] == "scim_request_rejected"]
+        assert len(successful_events) == 1
+
     def test_unauthenticated_scim_error_is_not_audited(self, scim_client: Callable[..., TestClient]) -> None:
         client = scim_client(settings=lambda: make_settings(scim_default_org_id=str(ORG_ID)), principal=False)
         with patch("farna.api.scim.refusal_audit.append_machine_audit_event", new=AsyncMock()) as emit:
@@ -640,6 +657,88 @@ class TestRefusedRequestAudit:
             pytest.raises(asyncio.CancelledError),
         ):
             await _record_refusal(request, ORG_ID, 404)
+
+
+class TestAuthenticatedThrottleRefusalAudit:
+    """FAR-3661: an authenticated 429 from the SCIM limiter is audited once."""
+
+    def test_authenticated_429_through_refusal_audit_and_limiter_records_one_event(self) -> None:
+        from collections.abc import AsyncGenerator
+        from unittest.mock import AsyncMock
+
+        from fastapi import FastAPI
+
+        from farna.api.middleware.correlation_id import CorrelationIdMiddleware
+        from farna.api.middleware.rate_limiter import ScimRateLimitMiddleware
+        from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
+        from farna.core.audit_coverage import audit_session
+        from farna.settings import get_settings
+        from tests.unit.api.mock_session import configure_mock_session
+        from tests.unit.scim.helpers import SCIM_TOKEN, make_settings
+
+        class _ExhaustedRegistry:
+            async def check(self, _key: str, _max_requests: int, _window_seconds: int) -> tuple[bool, int]:
+                return False, 30
+
+        settings = make_settings(scim_enabled=True, scim_default_org_id=str(ORG_ID))
+        app = FastAPI()
+        calls: list[str] = []
+
+        @app.get("/scim/v2/Users")
+        async def _route() -> dict[str, str]:  # pragma: no cover - the limiter refuses first
+            calls.append("route")
+            return {"ok": "true"}
+
+        app.add_middleware(ScimRateLimitMiddleware, settings=settings, registry=_ExhaustedRegistry())
+        app.add_middleware(ScimRefusalAuditMiddleware)
+        app.add_middleware(CorrelationIdMiddleware)
+        app.dependency_overrides[get_settings] = lambda: settings
+
+        async def _audit_session() -> AsyncGenerator[AsyncMock, None]:
+            yield configure_mock_session(AsyncMock(), allow_empty_execute=True)
+
+        app.dependency_overrides[audit_session] = _audit_session
+
+        with patch("farna.api.scim.refusal_audit.append_machine_audit_event", new=AsyncMock()) as emit:
+            resp = TestClient(app).get("/scim/v2/Users", headers={"Authorization": f"Bearer {SCIM_TOKEN}"})
+
+        assert_scim_error(resp, 429, scim_type="tooMany")
+        assert resp.headers["retry-after"] == "30"
+        assert not calls
+        emit.assert_awaited_once()
+        kwargs = emit.call_args.kwargs
+        assert kwargs["event_type"] == "scim_request_rejected"
+        assert kwargs["outcome"] == "error"
+        assert kwargs["extra_payload"] == {"status": "429"}
+        assert kwargs["request"].state.request_id == resp.headers["X-Request-ID"]
+        assert isinstance(kwargs["request"].state.request_id, str)
+
+    def test_unreadable_token_override_fails_closed_with_scim_503(self) -> None:
+        """FAR-3661: a persistence read failure is a 503, never a fallback to a stale token."""
+        from unittest.mock import AsyncMock
+
+        from fastapi import FastAPI
+
+        from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
+        from farna.core.runtime_config.durable import DurableOverrideError
+        from farna.settings import get_settings
+        from tests.unit.scim.helpers import AUTH_HEADERS, make_settings
+
+        settings = make_settings(scim_enabled=True)
+        app = FastAPI()
+
+        @app.get("/scim/v2/Users")
+        async def _route() -> dict[str, str]:  # pragma: no cover - refresh refuses first
+            return {"ok": "true"}
+
+        app.add_middleware(ScimRefusalAuditMiddleware)
+        app.dependency_overrides[get_settings] = lambda: settings
+        with patch(
+            "farna.api.scim.refusal_audit._refresh_scim_token_override",
+            new=AsyncMock(side_effect=DurableOverrideError("corrupt persisted override")),
+        ):
+            resp = TestClient(app).get("/scim/v2/Users", headers=AUTH_HEADERS)
+        assert_scim_error(resp, 503)
 
 
 def test_unhandled_dependency_exception_is_logged_and_rendered_as_scim(

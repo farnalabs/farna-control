@@ -99,11 +99,12 @@ Group and enterprise user extension schemas; `/ResourceTypes` lists User
 - Every SCIM request carries `Authorization: Bearer <token>`. The token is the
   shared `FARNA_CONTROL_SCIM_TOKEN`, shared by all Okta operations on this
   install.
-- The token is hot-reloadable through the admin runtime-config API or UI: a
-  strong override rotates it without a restart (new token accepted, old refused)
-  and clearing reverts to the boot-time environment token. Update the
-  environment value too for a permanent rotation. See
-  [provisioning.md](provisioning.md) and
+- The token is hot-reloadable and durable through the admin runtime-config API
+  or UI: a strong override is encrypted and persisted in the deployment-wide
+  store, rotates it without a restart across processes/replicas (new token
+  accepted, old refused), and survives a restart. Clearing reverts to the
+  boot-time environment token; update the environment value too for a permanent
+  rotation. See [provisioning.md](provisioning.md) and
   [`docs/configuration-reference.md`](../configuration-reference.md).
 - A missing or invalid token returns `401` with `WWW-Authenticate: Bearer` and
   a SCIM error document. Repeated authentication failures trigger the

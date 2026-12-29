@@ -707,6 +707,24 @@ async def _boot_seed(name: str, coro: Awaitable[Any]) -> None:
         logger.exception("startup.seed_failed", extra={"seed": name})
 
 
+async def _hydrate_persisted_runtime_overrides(settings: Settings) -> None:
+    """Load durable runtime-config overrides into this process's store at boot.
+
+    FAR-3661: the SCIM bearer rotation is persisted (encrypted) in the
+    deployment-wide ``system_config`` store, so a restart adopts the rotated
+    token rather than the boot-time environment value. Best-effort at boot;
+    the per-request SCIM refresh fails closed if the store cannot be read.
+    """
+    from farna.core.runtime_config.durable import hydrate_persisted_overrides
+    from farna.core.runtime_config.store import get_runtime_config_store
+
+    engine = get_or_create_engine(settings)
+    factory = get_or_create_session_factory(engine)
+    store = get_runtime_config_store()
+    async with factory() as session, session.begin():
+        await hydrate_persisted_overrides(store, session, settings)
+
+
 async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
     """Log a loud, non-fatal message when a fresh install has no browser bootstrap.
 
@@ -1268,6 +1286,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     from farna.core.runtime_config.store import get_runtime_config_store
 
     get_runtime_config_store()
+    try:
+        await _hydrate_persisted_runtime_overrides(settings)
+    except Exception:
+        logger.warning("startup.persisted_runtime_config_hydration_failed", exc_info=True)
 
     # NOTE: the in-process cron scheduler (run_scheduler) is intentionally NOT
     # started here. Plan F1 "single scheduler at a time": the SAQ system worker's
@@ -1537,12 +1559,6 @@ app.add_middleware(StrictQueryParameterMiddleware)
 # innermost-first: NUL guard, strict query parameters, authentication, then
 # correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
-# Audit refused/unknown SCIM requests that never reach a route dependency
-# (unknown path, 405, pre-dependency validation). Registered
-# before CorrelationIdMiddleware so it sits INSIDE the correlation id (whose
-# request_id it records) and outside the route/exception layers.
-app.add_middleware(ScimRefusalAuditMiddleware)
-app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
@@ -1553,6 +1569,15 @@ app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 # FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
 # like any other rejected one.
 app.add_middleware(ScimRejectedWriteMiddleware)
+# FAR-3661: audit refused/unknown SCIM requests AND refresh the durable SCIM
+# token override before any token comparison. Registered OUTSIDE the SCIM rate
+# limiter and rejected-write recorder so an authenticated 429 from the limiter
+# still reaches this middleware and is audited, and OUTSIDE the SCIM auth path
+# so a persisted rotation is visible immediately. It sits INSIDE
+# CorrelationIdMiddleware (registered next) so both the refusal event and the
+# rate-limit 429 carry the request correlation id.
+app.add_middleware(ScimRefusalAuditMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",

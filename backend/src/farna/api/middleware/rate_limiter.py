@@ -27,6 +27,7 @@ from farna.core.runtime_config.key_bridge import override_or
 from farna.settings import Settings, get_settings
 
 RATELIMIT_BYPASS_HEADER = "FARNA_CONTROL_RATELIMIT_BYPASS_TOKEN"
+_RETRY_AFTER_HEADER = "Retry-After"
 
 # FAR-535: process-local floor for the demo auto-login path. The demo
 # endpoint mints real sessions with zero user input, so its 10/hour cap must
@@ -371,7 +372,7 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 return ProblemDetail.from_type(
                     ProblemType.RATE_LIMITED,
                     detail="Rate limit exceeded. Try again later.",
-                ).to_response(headers={"Retry-After": str(retry_after)})
+                ).to_response(headers={_RETRY_AFTER_HEADER: str(retry_after)})
         response: Response = await call_next(request)
         return response
 
@@ -617,7 +618,7 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return ProblemDetail.from_type(
                 ProblemType.RATE_LIMITED,
                 detail="Too many login attempts. Try again later.",
-            ).to_response(headers={"Retry-After": str(retry_after)})
+            ).to_response(headers={_RETRY_AFTER_HEADER: str(retry_after)})
 
         return await call_next(request)
 
@@ -948,8 +949,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     def _presented_token_is_valid(self, presented_token: str | None) -> bool:
         """Whether *presented_token* is the configured SCIM bearer, in constant time.
 
-        The effective token is resolved per request so a runtime-config
-        rotation takes effect immediately; the boot token is the fallback.
+        The effective token is resolved per request from the runtime-config store
+        (refreshed from the durable persisted override by the outer SCIM refusal
+        audit middleware before this limiter runs); the boot token is the
+        fallback.
         """
         valid_token = override_or("FARNA_CONTROL_SCIM_TOKEN", self._boot_scim_token)
         if not presented_token or not valid_token:
@@ -1019,7 +1022,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             429,
             detail,
             scim_type=SCIM_TYPE_TOO_MANY,
-            headers={"Retry-After": str(max(1, retry_after))},
+            headers={_RETRY_AFTER_HEADER: str(max(1, retry_after))},
         )
 
 

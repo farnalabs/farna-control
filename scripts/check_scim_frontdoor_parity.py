@@ -15,10 +15,9 @@ What it asserts, per shipped front door:
   capture a SCIM path), with:
     - an exact ``location = /scim`` block that proxies the bare path (no
       trailing slash, which a ``^~ /scim/`` prefix does NOT match) to the API so
-      it answers SCIM JSON instead of falling through to the SPA; a legacy
-      redirect into ``/scim/`` is also accepted but must set
-      ``absolute_redirect off;`` so the Location preserves the client's scheme,
-      host and port (FAR-3493),
+      it answers SCIM JSON instead of falling through to the SPA, held to the
+      same directives as the prefix block below (a redirect is not accepted:
+      AC12 requires a real SCIM response on the bare path),
     - an explicit ``client_max_body_size`` (its own cap, not an inherited one),
     - ``limit_req zone=scim`` backed by a file-level
       ``limit_req_zone ... zone=scim:`` (its own bucket, never ``/api``'s),
@@ -172,17 +171,20 @@ def find_nginx_scim_bare_location(text: str) -> tuple[int, int] | None:
     return None
 
 
-def _check_nginx_bare_redirect(text: str) -> list[str]:
+def _check_nginx_bare_location(text: str) -> list[str]:
     """Problems with the exact ``location = /scim`` bare-path block (none=ok).
 
     The bare ``/scim`` path (no trailing slash) is not matched by ``^~ /scim/``,
-    so it needs its own exact location (proxied to the API, or a legacy
-    relative redirect) or it falls through to the SPA.
+    so it needs its own exact location that proxies to the API. AC12 requires a
+    SCIM response on the bare path: a redirect (to ``/scim/`` or anywhere else)
+    is HTML/3xx, not a SCIM document, so it is rejected and the bare block is
+    held to the same body-cap, rate-limit, header and no-SPA directives as the
+    prefix block.
     """
     bare = SCIM_PREFIX.rstrip("/")
     bare_locations = [match for match in _NGINX_LOCATION.finditer(text) if (match.group(1) or "") == "=" and match.group(2) == bare]
     if not bare_locations:
-        return [f"no exact `location = {bare}` proxy or redirect: the bare {bare} path (no trailing slash) would fall through to the SPA"]
+        return [f"no exact `location = {bare}` proxy: the bare {bare} path (no trailing slash) would fall through to the SPA"]
 
     problems: list[str] = []
     if len(bare_locations) != 1:
@@ -190,33 +192,35 @@ def _check_nginx_bare_redirect(text: str) -> list[str]:
     location = find_nginx_scim_bare_location(text)
     assert location is not None  # guarded by bare_locations above
     bare_block = text[location[0] : location[1]]
-    redirects = re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block)
-    proxies = re.search(r"proxy_pass\s+http://", bare_block)
-    if not redirects and not proxies:
-        problems.append(f"`location = {bare}` must redirect to {SCIM_PREFIX} or proxy to the API")
-    elif redirects and not re.search(r"absolute_redirect\s+off\s*;", bare_block):
-        problems.append(f"`location = {bare}` redirects without `absolute_redirect off;`: nginx would emit an absolute Location built from its own listen port, breaking port-mapped front doors (FAR-3493)")
+    if re.search(rf"return\s+30[1278]\s+{re.escape(SCIM_PREFIX)}\s*;", bare_block):
+        problems.append(f"`location = {bare}` must proxy to the API, not redirect to {SCIM_PREFIX} (AC12 requires a SCIM response on the bare path)")
+    problems.extend(_check_nginx_proxied_block(bare_block, location=f"bare {bare} location"))
+    return problems
+
+
+def _check_nginx_proxied_block(block: str, *, location: str) -> list[str]:
+    """Problems with the directives inside a proxied SCIM location (none=ok)."""
+    problems: list[str] = []
+    if not re.search(r"proxy_pass\s+http://", block):
+        problems.append(f"{location} does not `proxy_pass http://...` to the API upstream")
+    if not re.search(r"client_max_body_size\s+\d+[kKmMgG]?\s*;", block):
+        problems.append(f"{location} has no explicit `client_max_body_size` (its own body cap)")
+    if not _NGINX_SCIM_LIMIT_REQ.search(block):
+        problems.append(f"{location} has no `limit_req zone=scim` (its own rate-limit bucket)")
+    foreign = _NGINX_FOREIGN_ZONE.search(block)
+    if foreign:
+        problems.append(f"{location} uses the shared rate-limit zone {foreign.group(1)!r}, not `scim`")
+    if not re.search(r"limit_req_status\s+429\s*;", block):
+        problems.append(f"{location} has no `limit_req_status 429` throttle response")
+    if _NGINX_SPA_FALLBACK.search(block):
+        problems.append(f"{location} contains a SPA `try_files ... index.html` fallback")
+    problems.extend(f"{location} does not forward `{header}`" for header in FORWARDING_HEADERS if not re.search(rf"proxy_set_header\s+{re.escape(header)}\s+\S", block))
     return problems
 
 
 def _check_nginx_scim_block(block: str) -> list[str]:
     """Problems with the directives inside the ``location ^~ /scim/`` block (none=ok)."""
-    problems: list[str] = []
-    if not re.search(r"proxy_pass\s+http://", block):
-        problems.append("SCIM location does not `proxy_pass http://...` to the API upstream")
-    if not re.search(r"client_max_body_size\s+\d+[kKmMgG]?\s*;", block):
-        problems.append("SCIM location has no explicit `client_max_body_size` (its own body cap)")
-    if not _NGINX_SCIM_LIMIT_REQ.search(block):
-        problems.append("SCIM location has no `limit_req zone=scim` (its own rate-limit bucket)")
-    foreign = _NGINX_FOREIGN_ZONE.search(block)
-    if foreign:
-        problems.append(f"SCIM location uses the shared rate-limit zone {foreign.group(1)!r}, not `scim`")
-    if not re.search(r"limit_req_status\s+429\s*;", block):
-        problems.append("SCIM location has no `limit_req_status 429` throttle response")
-    if _NGINX_SPA_FALLBACK.search(block):
-        problems.append("SCIM location contains a SPA `try_files ... index.html` fallback")
-    problems.extend(f"SCIM location does not forward `{header}`" for header in FORWARDING_HEADERS if not re.search(rf"proxy_set_header\s+{re.escape(header)}\s+\S", block))
-    return problems
+    return _check_nginx_proxied_block(block, location="SCIM location")
 
 
 def _check_nginx_zone_declaration(text: str) -> list[str]:
@@ -247,7 +251,7 @@ def check_nginx(text: str) -> list[str]:
     if len(scim_locations) != 1:
         problems.append(f"expected exactly one SCIM prefix location, found {len(scim_locations)}")
 
-    problems.extend(_check_nginx_bare_redirect(text))
+    problems.extend(_check_nginx_bare_location(text))
 
     if modifier != "^~":
         problems.append(f"SCIM location {uri!r} must use the `^~` prefix modifier (found {modifier!r}) so the SPA catch-all and the static-extension regex cannot capture it")
