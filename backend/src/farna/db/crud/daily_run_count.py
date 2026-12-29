@@ -38,7 +38,6 @@ DEFAULT_BUDGET_RESERVATION_USD = Decimal("1.000000")
 DEFAULT_BUDGET_OVERSHOOT_TOLERANCE_USD = Decimal("0.000000")
 BUDGET_RESERVATION_REFUSAL_CODE = "budget.reservation_exceeded"
 BUDGET_RESERVATION_SKIP_REASON = "budget_reservation_exceeded"
-BUDGET_RESERVATION_EVENT_RESULT = "spend_limit_reached"
 BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceeded — delivery not executed"
 
 _MONEY_QUANT = Decimal("0.000001")
@@ -415,6 +414,11 @@ async def reserve_run_budget(
     team_limit = await _read_limit(session, model=Team, entity_id=team_id) if team_id is not None else None
     if org_limit is None and team_limit is None:
         return None
+    # Serialize with terminal spend recording (check_and_record_spend takes the
+    # same organisation-row lock before reading/writing the daily ledger), so a
+    # concurrent terminalisation cannot commit spend between this admission's
+    # ledger read and its commit.
+    await session.execute(select(Organisation.id).where(Organisation.id == org_id).with_for_update())
     day_start = budget_day_start(now)
     run_date = day_start.date()
     estimate, tolerance = resolve_budget_reservation_config()
