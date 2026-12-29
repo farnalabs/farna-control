@@ -874,8 +874,29 @@ async def test_do_get_run_returns_run_and_raises_run_not_found() -> None:
 
 async def test_do_get_otel_endpoint_degrades_to_empty_on_failure() -> None:
     session = _make_session(begin_exc=SQLAlchemyError("boom"))
-    endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), _ORG_ID)
+    principal = TenantPrincipal(username="t", organisation_id=_ORG_ID, account_id=_USER_ID, org_role="admin")
+    endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), principal)
     assert endpoint == ""
+
+
+async def test_do_get_otel_endpoint_sets_credential_scope_from_the_principal() -> None:
+    session = _make_session()
+    principal = TenantPrincipal(
+        username="org-key",
+        organisation_id=_ORG_ID,
+        account_id=_USER_ID,
+        org_role="operator",
+        via_api_key=True,
+        key_scope="org",
+    )
+    with (
+        patch.object(runs_module, "set_rls_credential_scope_for_principal", new=AsyncMock()) as set_scope,
+        patch.object(runs_module, "get_otel_config", new=AsyncMock(return_value={})),
+    ):
+        endpoint = await runs_module._do_get_otel_endpoint(_factory_for(session), principal)
+
+    assert endpoint == ""
+    set_scope.assert_awaited_once_with(session, principal)
 
 
 def test_select_trigger_actor_paths() -> None:

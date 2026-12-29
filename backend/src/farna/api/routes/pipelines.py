@@ -73,8 +73,8 @@ from farna.api.team_scope import (
     team_membership_exists,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, set_rls_credential_scope_for_principal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import (
     PermissionDenied,
     assert_org_role,
@@ -220,6 +220,7 @@ _CODE_PIPELINE_LIST = "pipeline.list"
 _CODE_ROUTES_PIPELINES = "routes.pipelines"
 _CODE_PIPELINE_GRAPH_UPDATE = "pipeline.graph.update"
 _CODE_PIPELINE_UPDATE = "pipeline.update"
+_CODE_PIPELINE_CREATE = "pipeline.create"
 
 _MSG_NOT_TEAM_MEMBER = "Not a member of the team that owns this resource"
 _MSG_NODE_NOT_FOUND = "Node not found"
@@ -577,6 +578,7 @@ async def _deny_hitl_review(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
+    principal: AuthenticatedPrincipal,
     request_id: str | None = None,
 ) -> None:
     """Append the denial audit event and translate to HTTP (hitl-gate-removal-guard-plan.md v19 §5).
@@ -588,6 +590,7 @@ async def _deny_hitl_review(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,
@@ -681,6 +684,7 @@ async def _handle_graph_write_denials(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
         return
     raise HTTPException(
@@ -3569,7 +3573,7 @@ async def create_pipeline_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
-    principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_CREATE),
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
@@ -5970,7 +5974,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(_CODE_PIPELINE_CREATE),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside
@@ -6133,7 +6137,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission("pipeline.create")],
+    principal: Annotated[TenantPrincipal, require_permission(_CODE_PIPELINE_CREATE)],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),
@@ -7352,6 +7356,7 @@ async def _finalize_locked_graph_save(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
     if isinstance(exc, GuardrailBindingStripDenied):
         raise HTTPException(
