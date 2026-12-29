@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "f5d1ea8f6001e56e0784f15be7cbbc216523463a",
+  "batch_head_sha": "26d84f92d92db25060afdbfa79a1901d5e4bf70c",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -177,13 +177,7 @@
       ],
       "number": 4905,
       "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3613-budget-reservation",
       "head_sha": "ecc8444d06f6cb01bf7bc97eac3e4fa5fb9d1989",
@@ -197,7 +191,13 @@
       ],
       "number": 4915,
       "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/FAR-3702-glued-label-spacing-sweep",
       "head_sha": "9be56e9261a38c2ffc38730c6b2fbce88f7d1550",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T23:09:21Z",
+  "updated_at": "2026-12-29T23:15:51Z",
   "version": 1
 }
