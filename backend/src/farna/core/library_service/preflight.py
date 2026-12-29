@@ -389,7 +389,6 @@ async def _agent_definition_issues(
 
 
 def _planned_parent_slug(agent: Mapping[str, Any], agent_name: str) -> str:
-    """Return the slug an installed bundle agent will claim, for parent lookup."""
     declared = agent.get("slug")
     if isinstance(declared, str) and declared:
         try:

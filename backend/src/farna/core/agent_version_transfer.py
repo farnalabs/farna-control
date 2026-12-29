@@ -114,15 +114,6 @@ class AgentVersionImportPlan:
 
 @dataclass(frozen=True)
 class PlannedParentVersion:
-    """In-memory published parent a bundle defines earlier in the same install.
-
-    Preflight validates bundle agents in order without writing anything. A
-    child that extends an earlier bundle-defined parent cannot resolve that
-    parent from the database, so the caller supplies its already-validated plan
-    in this shape. The composition validation then runs against the same data
-    the materialiser would publish for the parent.
-    """
-
     version_id: uuid.UUID
     agent_id: uuid.UUID
     slug: str
@@ -218,7 +209,6 @@ def _parse_parent_version_id(value: Any, agent_name: str) -> uuid.UUID:
 
 
 def _parse_extends_target(agent_name: str, raw_extends: Any) -> tuple[str, int]:
-    """Validate an ``extends`` object and return its parent slug and version."""
     if not isinstance(raw_extends, Mapping):
         raise ValueError(f"Agent '{agent_name}' extends must be an object with agent and version")
     unknown = set(raw_extends) - {"agent", "version"}
@@ -248,7 +238,6 @@ def _planned_parent_by_id(
 
 
 def _validated_planned_parent_id(planned: PlannedParentVersion, *, kind: str) -> uuid.UUID:
-    """Return the synthetic parent id when *planned* may be extended by *kind*."""
     if not planned.published:
         raise ValueError("agent_version_unpublished: parent_version_id must reference a published agent version")
     if planned.kind != kind:

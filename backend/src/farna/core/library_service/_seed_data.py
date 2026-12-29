@@ -2885,20 +2885,6 @@ _BUILTIN_PRIMITIVES.extend(
     ]
 )
 
-# ---------------------------------------------------------------------------
-# FAR-3726: Reviewer Starter — an installable reviewer-only bundle
-#
-# The passing reviewer slice packaged so a fresh organisation installs the
-# Reviewer blueprint, the Python and TypeScript/Vue reviewer specializations
-# and a valid review pipeline with only a model backend and a sandbox runner.
-# The base blueprint is a non-executable agent pin (it materialises first and
-# is never bound to a node). The review template embeds the two child agents
-# from the catalogue's single agent definitions, so each child carries the
-# pinned slug + version and `extends: {agent: reviewer-base, version: 1}`, and
-# the install resolves the parent link without duplicating the definitions.
-# No implementer/fixer agent, connector requirement, secret or hosted endpoint
-# is part of this bundle.
-# ---------------------------------------------------------------------------
 _REVIEWER_STARTER_COLLECTION_SLUG = "reviewer-starter"
 _REVIEWER_STARTER_TEMPLATE_SLUG = "reviewer-starter-review-pipeline"
 _REVIEWER_STARTER_COLLECTION_NAME = "Reviewer Starter"
@@ -2919,7 +2905,6 @@ _REVIEWER_STARTER_TEMPLATE_DESCRIPTION = (
 
 
 def _reviewer_starter_picker() -> dict[str, Any]:
-    """The documented stack picker mapping the review node's agent binding."""
     return {
         "default": {"agent_slug": "python-reviewer", "agent_version": 1},
         "choices": [
@@ -2931,12 +2916,6 @@ def _reviewer_starter_picker() -> dict[str, Any]:
 
 
 def _reviewer_template_agent(slug: str) -> dict[str, Any]:
-    """Build a template agent entry from a catalogue reviewer agent definition.
-
-    Deriving from the seeded agent primitive keeps the template agent and the
-    standalone specialization identical (one source of truth), including the
-    pinned slug/version, the parent link and every shared snippet.
-    """
     primitive = next(prim for prim in _BUILTIN_PRIMITIVES if prim.primitive_type == "agent" and prim.slug == slug)
     content = copy.deepcopy(primitive.content_json or {})
     return {"name": primitive.name, "description": primitive.description, **content}

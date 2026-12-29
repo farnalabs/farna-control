@@ -1,14 +1,4 @@
-"""FAR-3726: the Reviewer Starter bundle and its Review pipeline template.
-
-Pins the reviewer-only starter slice added to the built-in catalogue: the
-collection pins the non-executable ``reviewer-base`` blueprint plus a review
-pipeline template that embeds the two executable reviewer specializations with
-their pinned slugs and versions. Tests cover seed/catalogue metadata, seed
-drift against the agent definitions, preflight and install on a fresh
-organisation (real SQLite), idempotent reinstall, parent links, editable /
-copyable agents, bundle membership (reviewer-only, no connector/secret) and the
-installed pipeline's graph validity.
-"""
+"""FAR-3726 Reviewer Starter bundle and review pipeline tests."""
 
 from __future__ import annotations
 
@@ -698,3 +688,50 @@ class TestPlannedParentComposition:
                 uuid.uuid4(),
                 {("some-parent", 1): planned},
             )
+
+    async def test_preflight_validates_a_chained_bundle_parent_without_writing(
+        self,
+        session: AsyncSession,
+        registry: None,
+    ) -> None:
+        agents = [
+            {
+                "name": "Chain Base",
+                "slug": "chain-base",
+                "kind": "harness",
+                "is_executable": False,
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Base.",
+            },
+            {
+                "name": "Chain Mid",
+                "slug": "chain-mid",
+                "kind": "harness",
+                "is_executable": True,
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Mid.",
+                "extends": {"agent": "chain-base", "version": 1},
+            },
+            {
+                "name": "Chain Leaf",
+                "slug": "chain-leaf",
+                "kind": "harness",
+                "is_executable": True,
+                "agent_version": 1,
+                "agent_version_status": "published",
+                "harness": "opencodev1",
+                "model_class": "builder",
+                "prompt_template": "Leaf.",
+                "extends": {"agent": "chain-mid", "version": 1},
+            },
+        ]
+        issues = await preflight_mod._agent_definition_issues(session, ORG_ID, {"agents": agents})
+        assert not issues
+        created = (await session.execute(select(Agent).where(Agent.organisation_id == ORG_ID))).scalars().all()
+        assert not created
