@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
-  "batch_head_sha": "b964a59af22a5db7588bac14e2418a525bc5fe99",
+  "batch_head_sha": "19a2787df74cccf7343fa9ee26009ad7e705896f",
   "batch_id": "1798529431-9c6c00ed",
   "branch": "batch/1798529431-9c6c00ed",
-  "checkpointed_at": "2026-12-29T07:30:53Z",
+  "checkpointed_at": "2026-12-29T07:30:57Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 1,
       "pr_number": 4939
+    },
+    {
+      "checkpointed_at": "2026-12-29T07:30:57Z",
+      "head_sha": "19a2787df74cccf7343fa9ee26009ad7e705896f",
+      "included_count": 3,
+      "pending_count": 0,
+      "pr_number": 4940
     }
   ],
   "created_at": "2026-12-29T07:30:32Z",
@@ -155,13 +162,7 @@
       ],
       "number": 4939,
       "title": "feat(FAR-3564): deliver a ticket starter workflow"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3706-pin-refusals",
       "head_sha": "f8bcc3eed53155403b7d56ba832d3f38093b9750",
@@ -175,8 +176,13 @@
       "title": "fix(FAR-3706): refuse snapshot pins that cannot be honoured"
     }
   ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-29T07:30:53Z",
+  "updated_at": "2026-12-29T07:30:57Z",
   "version": 1
 }
