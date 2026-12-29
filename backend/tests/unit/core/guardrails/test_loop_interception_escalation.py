@@ -37,6 +37,7 @@ from farna.core.guardrails.loop_intercept import (
     run_loop_interception,
     tool_args_sha256,
 )
+from farna.core.guardrails.sandbox_bridge import BridgeClient
 
 _ORG_ID = uuid.uuid4()
 _SECRET = "ghp_" + "z" * 24
@@ -313,6 +314,32 @@ async def test_callback_server_records_host_escalation():
     assert recorded.reason == "human approval required"
     assert recorded.args_sha256 == tool_args_sha256(_event()["args"])
     assert _SECRET not in json.dumps(recorded.to_payload())
+
+
+async def test_callback_server_escalate_round_trip_over_http():
+    server = LoopInterceptCallbackServer(
+        CheckEngine(),
+        [_guardrail(name="esc-token")],
+        _cfg(),
+        run_id="run-1",
+    )
+    port = await server.start()
+    try:
+
+        def _call() -> tuple[bool, dict | None, str]:
+            client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
+            return client.decide_before("git push", _event()["args"])
+
+        allowed, masked, action = await asyncio.to_thread(_call)
+        assert allowed is False
+        assert masked is None
+        assert action == "escalate"
+        recorded = server.recorded_escalation()
+        assert recorded is not None
+        assert recorded.guardrail == "esc-token"
+        assert recorded.args_sha256 == tool_args_sha256(_event()["args"])
+    finally:
+        await server.close()
 
 
 async def test_callback_server_after_escalate_records_no_host_escalation():

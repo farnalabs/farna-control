@@ -189,6 +189,19 @@ async def test_host_recorded_escalation_suspends_node(monkeypatch: pytest.Monkey
     assert "close" in dispatch.events
 
 
+async def test_suspension_with_mocked_interrupt_never_falls_through(monkeypatch: pytest.MonkeyPatch, fake_file_io: FakeFileIOProvider) -> None:
+    _install_log_tail(monkeypatch)
+    _install_bridge_server(monkeypatch, _FakeBridgeServer(escalation=_host_escalation()))
+    install_fake_dispatch(monkeypatch, ref="sbx-esc-mocked-interrupt", exit_code=4)
+    monkeypatch.setattr(sandbox_entrypoint, "interrupt", MagicMock(return_value=None))
+    state = _run_state()
+
+    with pytest.raises(LoopEscalationRequiredError):
+        await sandbox_entrypoint.make_sandbox_agent_fn(_node_def())(state)
+
+    assert state["_escalation_blocked_node"] == "n1"
+
+
 async def test_approved_escalation_resumes_with_exemption(monkeypatch: pytest.MonkeyPatch, fake_file_io: FakeFileIOProvider) -> None:
     _install_log_tail(monkeypatch)
     server = _install_bridge_server(monkeypatch, _FakeBridgeServer(escalation=None))
