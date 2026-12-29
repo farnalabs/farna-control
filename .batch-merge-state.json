@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "4e35e1583260a72309a84261297c3957f59de033",
+  "batch_head_sha": "59e58c4a35fa59f0d1f2d2cf5e8b02055c93b965",
   "batch_id": "1798542035-4ac3b843",
   "branch": "batch/1798542035-4ac3b843",
   "checkpointed_at": "2026-12-29T11:00:48Z",
@@ -160,13 +160,7 @@
       ],
       "number": 4925,
       "title": "feat(FAR-3352): enforce out-of-process sandbox floor properties"
-    }
-  ],
-  "options": {
-    "batch_size": 14,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
       "head_sha": "78bff0ab53856d40aee29f2512cb21f7bcddd2d2",
@@ -179,7 +173,13 @@
       ],
       "number": 4926,
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 14,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1397-run-frozen-authored-values",
       "head_sha": "4d93ed979c42693aa828765e7dfa42c9440f2c45",
@@ -255,6 +255,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T12:20:28Z",
+  "updated_at": "2026-12-29T12:26:41Z",
   "version": 1
 }
