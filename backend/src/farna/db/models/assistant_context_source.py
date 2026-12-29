@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import Base
@@ -23,6 +23,18 @@ class AssistantContextSource(Base):
             "account_id",
             "source_key",
             name="uq_assistant_context_sources_key",
+        ),
+        # PostgreSQL treats NULLs as distinct, so the table constraint above
+        # does not protect personal rows (organisation_id IS NULL). This partial
+        # unique index closes that gap for (account_id, source_key); the
+        # organisation-scoped rows stay covered by the constraint.
+        Index(
+            "uq_assistant_context_sources_personal_key",
+            "account_id",
+            "source_key",
+            unique=True,
+            postgresql_where=text("organisation_id IS NULL"),
+            sqlite_where=text("organisation_id IS NULL"),
         ),
     )
 

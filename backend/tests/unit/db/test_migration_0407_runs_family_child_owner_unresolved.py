@@ -47,7 +47,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.revision == "0407_runs_family_child_owner_unresolved"
     assert module.down_revision == "0406_break_glass_function_ownership"
     head = assert_single_linear_head(script_directory())
-    assert head == "0409_work_item_refs_reported_backfill"
+    assert head == "0410_assistant_context_sources_personal_unique_index"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:
