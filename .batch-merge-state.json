@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "879fb55f552a91510347b2d34a435497c22f12b4",
+  "batch_head_sha": "5e8b88eb953bbc9ce012601cdd3b81155bfbe0c9",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -160,13 +160,7 @@
       ],
       "number": 4924,
       "title": "feat(FAR-1160): per-agent non-human identity with short-lived GitHub App credentials"
-    }
-  ],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3352-sandbox-floor",
       "head_sha": "070a91acb717a02a934f1aefaac9adf79394c98e",
@@ -178,7 +172,13 @@
       ],
       "number": 4925,
       "title": "feat(FAR-3352): enforce out-of-process sandbox floor properties"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-1397-run-frozen-authored-values",
       "head_sha": "4d93ed979c42693aa828765e7dfa42c9440f2c45",
@@ -355,6 +355,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T16:45:14Z",
+  "updated_at": "2026-12-29T16:46:28Z",
   "version": 1
 }
