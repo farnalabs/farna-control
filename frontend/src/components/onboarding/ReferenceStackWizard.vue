@@ -119,18 +119,20 @@
         data-testid="reference-stack-run-error"
       >
         <p class="text-sm">{{ runError }}</p>
-        <button
-          type="button"
-          class="ml-2 underline"
-          data-testid="reference-stack-run-retry"
-          @click="handleRun"
-        >
-          {{ $t('components.onboarding.ReferenceStackWizard.run_retry') }}
-        </button>
+        <template #actions>
+          <Button
+            type="button"
+            variant="link"
+            data-testid="reference-stack-run-retry"
+            @click="handleRun"
+          >
+            {{ $t('components.onboarding.ReferenceStackWizard.run_retry') }}
+          </Button>
+        </template>
       </ErrorAlert>
     </div>
 
-    <div v-if="receipt" class="space-y-3 rounded-lg border bg-muted/20 p-3" data-testid="reference-stack-receipt">
+    <DataCard v-if="receipt" padding="md" class="space-y-3" data-testid="reference-stack-receipt">
       <h4 class="text-sm font-semibold">{{ $t('components.onboarding.ReferenceStackWizard.receipt_title') }}</h4>
       <p class="text-sm" data-testid="reference-stack-receipt-outcome" :data-outcome="receipt.outcome">
         <span class="text-muted-foreground">{{ $t('components.onboarding.ReferenceStackWizard.receipt_outcome_label') }}:</span>
@@ -177,7 +179,7 @@
         </h5>
         <RunFieldProvenance :records="receipt.per_field_provenance ?? []" />
       </div>
-    </div>
+    </DataCard>
   </section>
 </template>
 
@@ -185,6 +187,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import Button from '../ui/Button.vue'
+import DataCard from '../ui/DataCard.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
 import RunFieldProvenance from '../runs/RunFieldProvenance.vue'

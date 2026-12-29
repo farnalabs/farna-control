@@ -39,6 +39,9 @@ MSG_PRIMITIVE_NOT_FOUND = "Primitive not found"
 # same instance-wide permission, so the identity-bearing string lives here once.
 PERM_SYSTEM_CONFIG_MANAGE = "system.config.manage"
 
+# Shared permission code for the onboarding routes that create the first pipeline.
+PERM_PIPELINE_CREATE = "pipeline.create"
+
 # Feature-flag names gated by more than one API module: the identity-bearing
 # string lives here once so a rename cannot leave one gate stale.
 SYSTEM_MAPS_FLAG = "system_maps"

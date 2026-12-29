@@ -1103,3 +1103,11 @@ backend/tests/architecture/test_high_availability_copy.py	1
 # graph_validator/__init__.py and already baselined in docs/agent-config.md),
 # not brand copy. Count frozen at the one occurrence in that file.
 docs/operations/farna-agents.md	1
+
+# Added for FAR-3397 (first-run wizard): `urn:problem:modulo:` is the RFC 9457
+# internal problem-type namespace pinned on the wire (the same frozen
+# `urn:problem:modulo:*` namespace as FAR-2992), not brand copy. Counts frozen
+# at the occurrences asserted by these tests.
+frontend/src/__tests__/components/ReferenceStackWizard.spec.ts	2
+frontend/src/__tests__/useReferenceStackWizard.spec.ts	2
+frontend/tests/e2e/onboarding-reference-stack.spec.ts	1
