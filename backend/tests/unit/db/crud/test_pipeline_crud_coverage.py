@@ -144,6 +144,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 folder_id=uuid.uuid4(),
             )
 
@@ -155,6 +156,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 max_concurrent_runs=0,
             )
 
@@ -166,6 +168,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 not_a_real_option=True,  # type: ignore[call-arg]
             )
 

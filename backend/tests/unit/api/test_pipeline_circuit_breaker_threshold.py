@@ -192,7 +192,7 @@ class TestCrudCreate:
     async def test_create_rejects_invalid_threshold(self) -> None:
         session = _crud_session()
         with pytest.raises(ValueError, match="greater than 0"):
-            await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID, circuit_breaker_threshold=0)
+            await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID, workspace_id=uuid.uuid4(), circuit_breaker_threshold=0)
         session.add.assert_not_called()
 
 
