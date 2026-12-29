@@ -51,6 +51,7 @@ from langchain_core.messages import HumanMessage
 from farna.core.check_engine import CheckDefinition, CheckType, ModelJudgeCallable
 from farna.core.check_engine.typed_judge import (
     TYPED_ANSWER_CONTRACT,
+    JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
@@ -64,7 +65,6 @@ from farna.core.check_engine.typed_judge.config import (
 from farna.core.check_engine.typed_judge.transport import JudgeBackendHandle, judge_questions
 from farna.core.check_engine.typed_judge_backends import (
     build_decision_model_judge_callable,
-    confidence_kind_for_backing,
     decision_model_backing,
 )
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
@@ -451,7 +451,11 @@ async def _ajudge_typed(
             identity=_typed_identity(backend_id),
             per_question_seconds=per_question,
             per_definition_seconds=per_definition,
-            confidence_kind=confidence_kind_for_backing(config.get("backing")),
+            # This transport is ALWAYS a model backend, so its verdict is
+            # model self-reported regardless of what the stored config's
+            # backing declares. Stored config never decides provenance; the
+            # hosted decision-model adapter stamps its own calibrated kind.
+            confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
         )
     except JudgeExecutionError:
         raise

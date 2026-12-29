@@ -26,7 +26,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.core.check_engine import typed_judge_jev
 from farna.core.check_engine.typed_judge import (
     TYPED_ANSWER_CONTRACT,
-    JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
@@ -36,6 +35,7 @@ from farna.core.check_engine.typed_judge.config import (
 )
 from farna.core.check_engine.typed_judge.config import typed_config_questions
 from farna.core.check_engine.typed_judge_jev import JEV_MODEL_CLASS, JEV_VENDOR
+from farna.core.feature_flags import resolve_typed_judge
 
 if TYPE_CHECKING:
     from farna.core.check_engine import CheckDefinition, ModelJudgeCallable
@@ -47,7 +47,6 @@ __all__ = [
     "DecisionModelBackendRow",
     "ResolvedDecisionModelBacking",
     "build_decision_model_judge_callable",
-    "confidence_kind_for_backing",
     "decision_model_backing",
     "load_decision_model_credentials",
     "resolve_decision_model_backend",
@@ -82,13 +81,6 @@ def decision_model_backing(config: Mapping[str, Any] | None) -> dict[str, Any] |
     if isinstance(backing, dict) and backing.get("kind") == "decision_model":
         return backing
     return None
-
-
-def confidence_kind_for_backing(backing: Any) -> JudgeConfidenceKind:
-    """Derive confidence provenance from the backing kind only, never config."""
-    if isinstance(backing, Mapping) and backing.get("kind") == "decision_model":
-        return JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED
-    return JudgeConfidenceKind.MODEL_SELF_REPORTED
 
 
 def _normalise_decision_model_name(raw: Any, *, default: str, label: str) -> str:
@@ -292,6 +284,12 @@ async def _run_decision_model_judge(
     fallback_identity = _fallback_identity(backing)
     identity = fallback_identity
     try:
+        if not await resolve_typed_judge(org_id=org_id):
+            raise JudgeExecutionError(
+                JudgeErrorCode.JUDGE_CONFIGURATION,
+                "typed_judge is not enabled for this organisation; a decision-model judge backing is refused until the typed_judge org feature flag is enabled",
+                judge=fallback_identity,
+            )
         config = dict(check_def.config or {})
         from farna.core.pipeline_engine import llm_judge
 

@@ -34,7 +34,6 @@ from farna.core.check_engine.typed_judge_backends import (
     DecisionModelBackendRow,
     ResolvedDecisionModelBacking,
     build_decision_model_judge_callable,
-    confidence_kind_for_backing,
     decision_model_backing,
     load_decision_model_credentials,
     resolve_decision_model_backend,
@@ -45,6 +44,14 @@ from farna.db.models.model_backend import ModelBackend
 from farna.db.models.typed_judge_backend import TypedJudgeBackend
 
 _SECRET = "sk-jev-secret-do-not-leak"
+
+
+@pytest.fixture(autouse=True)
+def _enable_typed_judge_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import feature_flags as ff
+
+    monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {"typed_judge": True})
+    monkeypatch.setattr(ff, "get_registry", lambda: ff.FeatureFlagRegistry(current_tier="community"))
 
 
 @pytest.fixture
@@ -93,7 +100,7 @@ def _typed_decision_config(**overrides: Any) -> dict[str, Any]:
     config: dict[str, Any] = {
         "answer_contract": "typed_questions",
         "field": "output",
-        "backing": {"kind": "decision_model", "vendor": "jev"},
+        "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True},
         "questions": [
             {
                 "id": "q1",
@@ -322,18 +329,13 @@ class TestResolveDecisionModelBackend:
 
 class TestBackingHelpers:
     def test_decision_model_backing_selects_only_typed_decision_model_configs(self) -> None:
-        backing = {"kind": "decision_model", "vendor": "jev"}
+        backing = {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}
 
         assert decision_model_backing(_typed_decision_config()) == backing
         assert decision_model_backing(_typed_decision_config(backing={"kind": "model_backend"})) is None
         assert decision_model_backing({"field": "output"}) is None
         assert decision_model_backing(_typed_decision_config(backing="not-a-dict")) is None
         assert decision_model_backing(None) is None
-
-    def test_confidence_kind_is_derived_from_backing_kind_only(self) -> None:
-        assert confidence_kind_for_backing({"kind": "decision_model"}) is JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED
-        assert confidence_kind_for_backing({"kind": "model_backend"}) is JudgeConfidenceKind.MODEL_SELF_REPORTED
-        assert confidence_kind_for_backing(None) is JudgeConfidenceKind.MODEL_SELF_REPORTED
 
 
 # --------------------------------------------------------------------------- #
@@ -585,7 +587,7 @@ class TestDecisionModelCallable:
                 "no active decision-model judge backend is registered",
             ),
         )
-        config = _typed_decision_config(backing={"kind": "decision_model"})
+        config = _typed_decision_config(backing={"kind": "decision_model", "allow_hosted_egress": True})
         check_def = _check_def(org, config)
 
         judge = build_decision_model_judge_callable(config["backing"], org_id=org)
@@ -672,6 +674,45 @@ class TestDecisionModelCallable:
         assert _SECRET not in error.detail
         assert error.judge is not None
         assert error.judge.judge_backend_id == str(row_id)
+
+    async def test_the_typed_judge_flag_off_refuses_before_credentials_or_egress(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {})
+        org = uuid.uuid4()
+        loader_calls = _patch_loader(monkeypatch, _resolved())
+        jev_calls = _patch_jev_judge(monkeypatch)
+        config = _typed_decision_config()
+        check_def = _check_def(org, config)
+
+        judge = build_decision_model_judge_callable(config["backing"], org_id=org)
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            await judge.ajudge({"output": "agent output"}, check_def)
+
+        error = exc_info.value
+        assert error.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert "typed_judge" in error.detail
+        assert "not enabled" in error.detail
+        assert not loader_calls
+        assert not jev_calls
+
+    def test_the_typed_judge_flag_off_refuses_the_sync_path_too(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {})
+        org = uuid.uuid4()
+        loader_calls = _patch_loader(monkeypatch, _resolved())
+        jev_calls = _patch_jev_judge(monkeypatch)
+        config = _typed_decision_config()
+        check_def = _check_def(org, config)
+
+        judge = build_decision_model_judge_callable(config["backing"], org_id=org)
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            judge({"output": "agent output"}, check_def)
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert not loader_calls
+        assert not jev_calls
 
     async def test_a_content_resolution_failure_gets_the_decision_identity(self, monkeypatch: pytest.MonkeyPatch) -> None:
         org = uuid.uuid4()

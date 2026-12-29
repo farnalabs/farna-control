@@ -38,6 +38,7 @@ from farna.core.check_engine.typed_judge.config import (
 from farna.db.models import Base
 from farna.db.models.check import Check
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.organisation import Organisation
 from farna.db.models.typed_judge_backend import TypedJudgeBackend
 
 BACKEND_ID = str(uuid.uuid4())
@@ -92,13 +93,21 @@ def _score(**overrides: Any) -> dict[str, Any]:
     return question
 
 
+@pytest.fixture(autouse=True)
+def _enable_typed_judge_flag(monkeypatch: pytest.MonkeyPatch):
+    from farna.core import feature_flags as ff
+
+    monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {"typed_judge": True})
+    monkeypatch.setattr(ff, "get_registry", lambda: ff.FeatureFlagRegistry(current_tier="community"))
+
+
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
         await conn.run_sync(
             Base.metadata.create_all,
-            tables=[Check.__table__, ModelBackend.__table__, TypedJudgeBackend.__table__],
+            tables=[Check.__table__, ModelBackend.__table__, Organisation.__table__, TypedJudgeBackend.__table__],
         )
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
@@ -189,7 +198,7 @@ class TestQuestionUnion:
         with pytest.raises(JudgeConfigWriteError):
             validate_typed_judge_config(_config(backing={**_config()["backing"], "vendor": "jev"}))
 
-        validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev"}))
+        validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}))
 
     def test_verdict_kind_derivation_is_rejected_with_the_reason(self) -> None:
         with pytest.raises(JudgeConfigWriteError) as exc_info:
@@ -474,6 +483,31 @@ async def _seed_judge_backend(
     return row
 
 
+class TestDecisionModelHostedEgressOptIn:
+    def test_explicit_true_opt_in_is_accepted(self) -> None:
+        assert validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True})) is None
+
+    @pytest.mark.parametrize(
+        "backing",
+        [
+            {"kind": "decision_model", "vendor": "jev"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": False},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": "true"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": 1},
+        ],
+        ids=["missing", "false", "string-true", "int-one"],
+    )
+    def test_missing_false_or_non_boolean_opt_in_is_rejected_with_the_disclosure(self, backing: dict[str, Any]) -> None:
+        with pytest.raises(JudgeConfigWriteError) as exc_info:
+            validate_typed_judge_config(_config(backing=backing))
+
+        assert exc_info.value.code == CODE_INVALID
+        message = exc_info.value.message
+        assert "hosted" in message
+        assert "off the deployment" in message
+        assert "allow_hosted_egress" in message
+
+
 class TestDecisionModelBackingResolutionAtTheChokepoint:
     async def _write(self, session, org: uuid.UUID, config: dict[str, Any]) -> Any:
         return await create_or_update_check(
@@ -491,7 +525,7 @@ class TestDecisionModelBackingResolutionAtTheChokepoint:
         )
 
     def _dm_config(self, **backing: Any) -> dict[str, Any]:
-        return _config(backing={"kind": "decision_model", **backing})
+        return _config(backing={"kind": "decision_model", "allow_hosted_egress": True, **backing})
 
     async def test_an_active_registry_row_is_accepted_without_a_model_backend_id(self, session) -> None:
         org = uuid.uuid4()
@@ -508,6 +542,20 @@ class TestDecisionModelBackingResolutionAtTheChokepoint:
         row = await self._write(session, org, self._dm_config(vendor="JEV"))
 
         assert row.check_type == "model_judge"
+
+    async def test_a_decision_model_backing_is_refused_when_typed_judge_is_off(self, session, monkeypatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {})
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_INVALID
+        assert "typed_judge" in exc_info.value.detail["detail"]
 
     async def test_a_missing_registry_row_is_a_typed_422_naming_the_registry(self, session) -> None:
         org = uuid.uuid4()

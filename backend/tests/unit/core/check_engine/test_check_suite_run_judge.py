@@ -72,6 +72,14 @@ def _tables() -> list[Any]:
     ]
 
 
+@pytest.fixture(autouse=True)
+def _enable_typed_judge_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import feature_flags as ff
+
+    monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {"typed_judge": True})
+    monkeypatch.setattr(ff, "get_registry", lambda: ff.FeatureFlagRegistry(current_tier="community"))
+
+
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
@@ -453,7 +461,7 @@ def test_judge_callable_dispatches_a_decision_model_definition_with_its_org_id(
     config = {
         "field": "output",
         "answer_contract": "typed_questions",
-        "backing": {"kind": "decision_model", "vendor": "jev"},
+        "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True},
         "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
         "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
     }

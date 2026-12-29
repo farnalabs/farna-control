@@ -30,7 +30,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_permission
+from farna.api.dependencies import get_db_session, require_org_feature, require_permission
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -50,7 +50,13 @@ from farna.settings import Settings, get_settings
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter(prefix="/api/v1/judge-backends", tags=["judge-backends"])
+# ADR 066 D20: the judge backend registry is the hosted-egress selection
+# surface, so every route requires the org-scoped typed_judge flag (default
+# off). The routes authenticate via require_permission (JWT-only), so the gate
+# reads the override for the same principal.
+_REQUIRE_TYPED_JUDGE = require_org_feature("typed_judge", principal_dependency=get_current_tenant_user)
+
+router = APIRouter(prefix="/api/v1/judge-backends", tags=["judge-backends"], dependencies=[_REQUIRE_TYPED_JUDGE])
 
 _PERM_READ = "judge.backend.read"
 _PERM_MANAGE = "judge.backend.manage"

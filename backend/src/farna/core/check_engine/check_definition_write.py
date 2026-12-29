@@ -38,10 +38,12 @@ from farna.core.check_engine.typed_judge import (
     CODE_BACKEND_NOT_ACTIVE,
     CODE_BACKEND_NOT_FOUND,
     CODE_BACKEND_NOT_ORG_OWNED,
+    CODE_INVALID,
     JudgeConfigWriteError,
     is_typed_judge_config,
     reject_legacy_judge_write,
 )
+from farna.core.feature_flags import resolve_typed_judge
 
 if TYPE_CHECKING:
     from farna.db.models.check import Check
@@ -302,6 +304,12 @@ async def _resolve_typed_backings(
 
     dm_backing = _decision_model_backing_config(config_json)
     if dm_backing is not None:
+        if not await resolve_typed_judge(org_id=org_id, session=session):
+            raise JudgeConfigWriteError(
+                CODE_INVALID,
+                "a decision-model judge backing requires the typed_judge feature flag, which is not enabled for this organisation",
+                hint="Enable the typed_judge org flag for this organisation (Admin > Features), then retry; or use a model_backend backing.",
+            )
         await _resolve_decision_model_backing(session, org_id=org_id, backing=dm_backing)
     for raw_id in _typed_backend_refs(config_json):
         try:

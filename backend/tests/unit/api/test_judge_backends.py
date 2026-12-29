@@ -54,6 +54,21 @@ def _make_settings() -> Settings:
     )
 
 
+class _PlanStub:
+    """Plan context stub: typed_judge follows the supplied default, others on."""
+
+    def __init__(self, typed_judge_enabled: bool) -> None:
+        self._typed_judge_enabled = typed_judge_enabled
+
+    def feature_enabled(self, name: str) -> bool:
+        if name == "typed_judge":
+            return self._typed_judge_enabled
+        return True
+
+    def tier(self) -> str:
+        return "community"
+
+
 def _principal(role: str, *, org_id: uuid.UUID = _ORG_A, account_id: uuid.UUID = _USER_A) -> TenantPrincipal:
     return TenantPrincipal(username=f"{role}@test", organisation_id=org_id, account_id=account_id, org_role=role)
 
@@ -123,6 +138,7 @@ async def _client(
     role: str = "operator",
     org_id: uuid.UUID = _ORG_A,
     account_id: uuid.UUID = _USER_A,
+    typed_judge_plan_enabled: bool = True,
 ) -> AsyncGenerator[AsyncClient, None]:
     async def _override_session() -> AsyncGenerator[AsyncSession, None]:
         async with maker() as session:
@@ -144,7 +160,7 @@ async def _client(
         org_role=role,
     )
     app.dependency_overrides[get_current_tenant_user] = lambda: principal
-    mock_plan = type("Plan", (), {"feature_enabled": lambda self, _name: True})()
+    mock_plan = _PlanStub(typed_judge_plan_enabled)
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
@@ -197,6 +213,17 @@ async def _make_model_backend_judge(
     return resp.json()
 
 
+async def _set_org_settings(
+    maker: async_sessionmaker[AsyncSession],
+    org_id: uuid.UUID,
+    settings_json: dict[str, Any],
+) -> None:
+    async with maker() as session, session.begin():
+        org = await session.get(Organisation, org_id)
+        assert org is not None
+        org.settings_json = settings_json
+
+
 async def _audit_events(maker: async_sessionmaker[AsyncSession], resource_id: str) -> list[AuditEvent]:
     async with maker() as session, session.begin():
         await set_rls_org(session, _ORG_A)
@@ -219,6 +246,35 @@ def test_permission_registry_keys() -> None:
         "judge.backend.read",
         "judge.backend.manage",
     ]
+
+
+@pytest.mark.asyncio
+async def test_every_route_refuses_when_typed_judge_flag_is_off(maker: async_sessionmaker[AsyncSession]) -> None:
+    missing_id = uuid.uuid4()
+    async with _client(maker, typed_judge_plan_enabled=False) as client:
+        listed = await client.get(_BASE)
+        created = await client.post(
+            _BASE,
+            json={"name": "Blocked Judge", "kind": "decision_model", "credential_secret_key": "jev-key"},
+        )
+        got = await client.get(f"{_BASE}/{missing_id}")
+        patched = await client.patch(f"{_BASE}/{missing_id}", json={"name": "Renamed"})
+        deleted = await client.delete(f"{_BASE}/{missing_id}")
+        probed = await client.post(f"{_BASE}/{missing_id}/probe")
+        activated = await client.post(f"{_BASE}/{missing_id}/activate")
+    for response in (listed, created, got, patched, deleted, probed, activated):
+        assert response.status_code == 402
+
+
+@pytest.mark.asyncio
+async def test_org_override_enables_the_typed_judge_routes(maker: async_sessionmaker[AsyncSession]) -> None:
+    await _set_org_settings(maker, _ORG_A, {"feature_overrides": {"typed_judge": True}})
+    async with _client(maker, typed_judge_plan_enabled=False) as client:
+        listed = await client.get(_BASE)
+        created = await _make_decision_model(client, name="Org Enabled Judge")
+    assert listed.status_code == 200
+    assert listed.json()["total"] == 0
+    assert created["kind"] == "decision_model"
 
 
 @pytest.mark.asyncio
