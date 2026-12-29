@@ -221,6 +221,8 @@ routes:
           trigger_type: Trigger-type filter
           search: Free-text run search
           pipeline_id: Restrict the list to one pipeline
+          time: Time-window filter (1h, 24h, 7d, 30d)
+          group_by: Grouping mode (pipeline, status, none)
         <<: *community
         deprecated: false
 
@@ -7429,6 +7431,33 @@ elements:
       - testid: page-header-right
         type: element
         dynamic_testid: false
+      - testid: runs-list-summary
+        type: element
+        dynamic_testid: false
+      - testid: runs-list-summary-active
+        type: element
+        dynamic_testid: false
+      - testid: runs-list-summary-total
+        type: element
+        dynamic_testid: false
+      - testid: runs-list-summary-queue
+        type: element
+        dynamic_testid: false
+      - testid: runs-list-clear-filters
+        type: button
+        dynamic_testid: false
+      - testid: runs-list-group-by
+        type: select
+        dynamic_testid: false
+      - testid: runs-list-no-matches
+        type: element
+        dynamic_testid: false
+      - testid: runs-list-no-matches-clear
+        type: button
+        dynamic_testid: false
+      - testid: runs-list-empty
+        type: element
+        dynamic_testid: false
     /runs/:id:
       - testid: run-detail-breadcrumb-runs
         type: link
@@ -11091,6 +11120,7 @@ features:
             - "[x] Run-frozen authored parameter values are readable from the run's immutable snapshot (FAR-1397): GET /api/v1/runs/{run_id}/authored-values (viewer run.status, JWT or org API key, org/team-clamped like run detail) and MCP get_run_authored_values return run_id, pipeline_id, snapshot_id, snapshot_version, provenance run_snapshot and per-node agent_id/parameter_schema_id/parameter_set_id/resolved_values read only from parameter_bindings_json (or the frozen graph's _resolved_parameters for legacy snapshots, never the live pipeline or live parameter set) with credential-shaped keys/values masked; snapshot detail (REST and MCP resource) exposes masked parameter_bindings_json and strips/masks _resolved_parameters in the historic graph; the composed prompt is deliberately not stored (prompt/reveal reconstructs it from frozen configuration) and prompt_pins_json keeps recording snapshot-minted template digests without read-time verification (backend/src/farna/core/run_authored_values.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/api/mcp_tools/runs.py, backend/src/farna/api/middleware/sensitive_mask.py, backend/tests/unit/core/test_run_authored_values.py, backend/tests/unit/api/test_run_authored_values_endpoint.py, backend/tests/unit/mcp/test_get_run_authored_values.py)"
             # FAR-1706: per-run governance posture record (read-time composed)
             - "[x] Run detail, MCP get_run_status and the signed evidence-pack run-record.json carry a read-time governance_posture record composed by one shared composer from the frozen snapshot pins and rendered binding snapshot (no persistence, write path or migration): every fact is a per-field provenance-typed ProvenanceRecord (observed, derived with method, reported with author, unavailable with reason) with queryable typed values — credential_scope from the frozen agent connector grants and bound connector surfaces (registry-gated agents carry no grant), run_scope from the granted connector types, bound connector instance ids and registry-gated agent ids, launched_config_verification from the frozen snapshot pins plus binding snapshot identity with a consistent/mismatch/unverifiable state (never a fabricated verified state), egress_posture from the frozen environment profile network policy and runtime tier through the FAR-1690 typed posture resolver (stating node-level overrides are not in the binding snapshot), requested_target unavailable because ADR 055 records no authorized_targets run-fact on this release, and node_start_conformance_revalidation unavailable because node-start re-validation writes run-scoped audit events and no outcome on the run-record read contract; run detail renders the fields with provenance badges and method/reason qualifiers (backend/src/farna/core/governance_posture.py, backend/src/farna/api/routes/runs.py, backend/src/farna/api/mcp_tools/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/governancePosture.ts, frontend/src/views/RunDetailView.vue; backend/tests/unit/core/test_governance_posture.py, backend/tests/unit/mcp/test_mcp_governance_posture.py, frontend/src/__tests__/RunGovernancePosture.spec.ts, frontend/src/__tests__/RunDetailGovernancePosture.spec.ts)"
+            - "[x] The runs list is legible at 20+ concurrent runs without Workspaces (FAR-3683): it groups the loaded page by pipeline by default (collapsible headers with aria-expanded and per-group active/completed/failed counts), offers status grouping and an ungrouped view, and renders a compact summary header scoped to the loaded page (active and queue counts on this page, loaded run count against the list-wide filtered total); filters cover pipeline, status, trigger type and time (time maps to the GET /api/v1/runs created_after lower bound), persisted in the URL query (a URL carrying any filter param is the complete shareable filter set) and the user's last-used filter set (localStorage), with clear-filters affordances and distinct no-runs vs no-matches empty states; loading skeleton, error retry and existing run actions are unchanged (frontend/src/views/RunsListView.vue, frontend/src/utils/runsListFilters.ts, frontend/src/utils/runGroups.ts, backend/src/farna/api/routes/runs.py, backend/src/farna/db/crud/run.py, frontend/src/__tests__/runsListFilters.spec.ts, frontend/src/__tests__/runGroups.spec.ts, frontend/src/__tests__/RunsListLegibility.spec.ts)"
     feat-runtime:
         description: Runtime configuration, rate limits, retention, sandbox concurrency, and the Runners page (D5)
         status: covered

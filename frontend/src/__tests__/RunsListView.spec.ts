@@ -677,10 +677,11 @@ describe('RunsListView', () => {
     wrapper.unmount()
   })
 
-  it('does not render a Reset button (filters clear by emptying the search box)', async () => {
+  it('hides the clear-filters control while no filter is active', async () => {
     const wrapper = mountView()
     await flushPromises()
     await nextTick()
+    expect(wrapper.find('[data-testid="runs-list-clear-filters"]').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('Reset')
     wrapper.unmount()
   })
