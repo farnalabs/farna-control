@@ -1565,7 +1565,8 @@ class TestSnapshotPinUnsupportedType(_AuthContext):
             result = await update_trigger(trigger_id=str(trigger.id), config_json={"snapshot_id": None})
 
         assert "error" not in result
-        assert trigger.config_json == {}
+        assert isinstance(trigger.config_json, dict)
+        assert not trigger.config_json
 
 
 class TestObservabilityAlertTriggerMCP(_AuthContext):
