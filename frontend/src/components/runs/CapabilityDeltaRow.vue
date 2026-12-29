@@ -1,6 +1,7 @@
 <template>
   <div :data-testid="rowTestid" class="rounded-lg border bg-muted/30 px-4 py-3 text-sm">
-    <dl class="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
+    <p v-if="sentence" class="text-sm">{{ sentence }}</p>
+    <dl v-else class="grid grid-cols-1 gap-x-6 gap-y-2 sm:grid-cols-2">
       <div>
         <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.RunDetailView.capability_delta_port') }}</dt>
         <dd>{{ delta.port || '—' }}</dd>
@@ -43,6 +44,12 @@ import type { CapabilityDelta } from './capabilityDeltas'
 defineProps<{
   delta: CapabilityDelta
   rowTestid: string
+  /**
+   * Optional plain-language summary. When set, the row renders this single
+   * sentence instead of the labelled detail grid, so a buyer-facing surface can
+   * reuse the shared row with plain wording while run views keep the detail.
+   */
+  sentence?: string
 }>()
 
 const { t } = useI18n()

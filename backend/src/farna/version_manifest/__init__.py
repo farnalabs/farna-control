@@ -15,8 +15,9 @@ supported-stack table when it records exact versions for every tuple tool, a
 support window, the repository probe and declined outcomes, and a referenced
 proof cell whose status is ``passed``. A tuple that lacks any of those stays out
 of the supported table and must state why it is not supported. A capability
-delta must carry every field that gives it meaning, and a component digest must
-be a well-formed sha256 digest.
+delta must carry every field that gives it meaning, every component must record
+an https licence or notices link, and a component digest must be a well-formed
+sha256 digest.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ import re
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, Final, Literal
+from urllib.parse import urlsplit
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
@@ -94,6 +96,7 @@ class Component(BaseModel):
     version_source: str | None = None
     digest: str | None = None
     licence: str
+    licence_url: str
     pin_source: str | None = None
     note: str | None = None
     pending_reason: str | None = None
@@ -110,7 +113,9 @@ class FarnaRouterComponent(BaseModel):
     version: str | None = None
     digest: str | None = None
     wrapped_gateway_licence: str
+    wrapped_gateway_licence_url: str
     wrapper_licence: str
+    wrapper_licence_url: str
     pin_source: str | None = None
     note: str | None = None
     pending_reason: str | None = None
@@ -333,6 +338,16 @@ def _validate_digest(label: str, digest: str | None) -> None:
         raise VersionManifestError(f"{label} digest {digest!r} must be a sha256 digest of 64 lowercase hex characters")
 
 
+def _validate_licence_link(label: str, url: str | None) -> None:
+    if url is None or not url.strip():
+        raise VersionManifestError(f"{label} must record a licence or notices link")
+    if url != url.strip() or any(character.isspace() for character in url):
+        raise VersionManifestError(f"{label} licence link must not contain whitespace")
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise VersionManifestError(f"{label} licence link {url!r} must be an https URL")
+
+
 def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None, version_source: str | None = None) -> None:
     if status == "pending":
         _require_text(pending_reason, f"pending {label} must state why it is pending")
@@ -347,6 +362,7 @@ def _validate_component(component: Component) -> None:
     _require_text(component.id, "component id must not be blank")
     _require_text(component.name, f"component {component.id!r} must record a name")
     _require_text(component.licence, f"component {component.id!r} must record a licence")
+    _validate_licence_link(f"component {component.id!r}", component.licence_url)
     if component.version_source is not None:
         _require_text(component.version_source, f"component {component.id!r} version_source must not be blank")
     _validate_digest(f"component {component.id!r}", component.digest)
@@ -359,6 +375,8 @@ def _validate_router(router: FarnaRouterComponent) -> None:
     _require_text(router.name, "the bundled router must record a name")
     _require_text(router.wrapped_gateway_licence, "the bundled router must record the wrapped gateway licence")
     _require_text(router.wrapper_licence, "the bundled router must record the wrapper licence")
+    _validate_licence_link("the bundled router wrapped gateway", router.wrapped_gateway_licence_url)
+    _validate_licence_link("the bundled router wrapper", router.wrapper_licence_url)
     _validate_digest("Farna Router", router.digest)
     _validate_presence("Farna Router", router.status, router.version, router.digest, router.pending_reason)
 

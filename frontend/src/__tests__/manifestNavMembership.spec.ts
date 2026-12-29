@@ -53,6 +53,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   controls: [
     '/governance',
     '/workspace-rules',
+    '/components',
     '/settings/guardrails',
     '/checks',
   ],
@@ -148,7 +149,7 @@ function detailRoutesInGroup(group: string): string[] {
 }
 
 describe('manifest nav membership (FAR-2605)', () => {
-  it('renders exactly the ratified 44 rows, in order, across the 6 groups', () => {
+  it('renders exactly the ratified 45 rows, in order, across the 6 groups', () => {
     for (const [group, expected] of Object.entries(EXPECTED_GROUPED_ROWS)) {
       expect(routesInGroup(group), `rendered rows of sidebar group '${group}'`).toEqual(expected)
     }
@@ -160,15 +161,15 @@ describe('manifest nav membership (FAR-2605)', () => {
     }
   })
 
-  it('carries a sidebar_group on exactly the expected 48 routes', () => {
+  it('carries a sidebar_group on exactly the expected 49 routes', () => {
     const actual = Object.entries(routes)
       .filter(([, route]) => Boolean(route.sidebar_group))
       .map(([path]) => path)
       .sort()
 
     expect(actual).toEqual([...EXPECTED_GROUPED_PATHS].sort())
-    expect(actual).toHaveLength(48)
-    expect(EXPECTED_GROUPED_PATHS).toHaveLength(48)
+    expect(actual).toHaveLength(49)
+    expect(EXPECTED_GROUPED_PATHS).toHaveLength(49)
   })
 
   it('pins exactly the Dashboard, and nothing else', () => {
@@ -213,15 +214,15 @@ describe('manifest nav membership (FAR-2605)', () => {
     expect(unresolved).toEqual([])
   })
 
-  it('accounts for every nav row: 44 grouped + 1 pinned = 45 rows, next to 48 group-carrying routes', () => {
+  it('accounts for every nav row: 45 grouped + 1 pinned = 46 rows, next to 49 group-carrying routes', () => {
     const renderedGroupedRows = Object.values(EXPECTED_GROUPED_ROWS).reduce((sum, rows) => sum + rows.length, 0)
     const detailGroupRoutes = Object.values(EXPECTED_DETAIL_GROUP_ROUTES).reduce((sum, rows) => sum + rows.length, 0)
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
 
     // FAR-2605's 51 rows, minus FAR-3300's 9 removed nav rows (FAR-3346 added
     // the feature-flags row as Features; FAR-3488 moved it to CONFIGURATION).
-    expect(renderedGroupedRows + pinnedRows).toBe(45)
-    expect(renderedGroupedRows + detailGroupRoutes).toBe(48)
+    expect(renderedGroupedRows + pinnedRows).toBe(46)
+    expect(renderedGroupedRows + detailGroupRoutes).toBe(49)
   })
 
   it('hides System Config from the sidebar until developer mode is on', () => {

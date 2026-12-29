@@ -448,6 +448,60 @@ const MOCK_PLUGINS = [
   },
 ]
 
+// GET /api/v1/components -> ComponentsInventory (the generated inventory from
+// the version manifest). The generic GET catch-all returns an {items,total}
+// envelope, which is not a valid inventory and would put the page in its
+// error state during the route sweep.
+const MOCK_COMPONENTS_INVENTORY = {
+  schema_version: 2,
+  reference_stack: {
+    id: 'beta-reference-stack',
+    name: 'Beta reference stack',
+    version: '1.0.0',
+    stack_tuple: 'python-uv-pytest',
+  },
+  supported_stack_tuples: [],
+  declared_stack_tuples: [],
+  components: [
+    {
+      id: 'control_plane',
+      name: 'Farna Control application',
+      status: 'present',
+      version: null,
+      version_source: 'backend/pyproject.toml [project].version',
+      digest: null,
+      digest_pinned: false,
+      licence: 'BUSL-1.1',
+      licence_links: [
+        {
+          licence: 'BUSL-1.1',
+          url: 'https://github.com/farnalabs/farna-control/blob/main/LICENSE',
+        },
+      ],
+      pin_source: 'published image ghcr.io/farnalabs/farna-control',
+      note: null,
+      pending_reason: null,
+      curatorial_health: { state: 'needs_attention', reasons: ['image digest is not pinned'] },
+    },
+  ],
+  capability_deltas: [
+    {
+      port: 'tracker',
+      contract_version: '1.0',
+      adapter_identifier: 'linear',
+      adapter_version: '1',
+      capability: 'work_item.list',
+      requirement: 'optional',
+      reason: 'The tracker is addressed by issue reference and does not list work items.',
+      effect: 'The run proceeds without work-item listing; ticket read, link and write remain available.',
+      reference: 'version_manifest.capability_deltas:tracker:linear:work_item.list',
+      source_identity: 'linear tracker',
+    },
+  ],
+  curatorial_health_signal: 'curation_only',
+  curatorial_health_note: 'Curatorial health is a curation signal about the component record, not a readiness assessment.',
+}
+
 // Shared date spine for the dashboard summary/trends fixtures. Kept as data
 // (rather than inlined per series) so the seven trends arrays stay the same
 // length and every series lines up on the same dates for the charts.
@@ -775,6 +829,9 @@ export async function setupLocalMockApi(page: Page) {
       // `capabilities` is undefined, so the render throws and the page has no
       // h1 or table.
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_PLUGINS) })
+    }
+    if (url.includes('/api/v1/components') && method === 'GET') {
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(MOCK_COMPONENTS_INVENTORY) })
     }
     if (method === 'GET') {
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [], total: 0 }) })

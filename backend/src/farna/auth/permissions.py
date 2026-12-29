@@ -103,6 +103,9 @@ PERMISSIONS: dict[str, str] = {
     # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
     # repository source and drift states; viewer-floor read, never a write.
     "workspace_rules.read": "viewer",
+    # Components inventory read surface (COMP-01/02/04): read-only installed
+    # components generated from the version manifest; viewer-floor read, never a write.
+    "components.read": "viewer",
     # FAR-582: the per-node artifact *listing* is a distinct read from the
     # single-artifact download — separate audit code keeps trails readable.
     "runs.list_run_artifacts": "runner",

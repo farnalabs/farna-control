@@ -34,6 +34,7 @@ const routeConfigMap: Record<string, { icon: string; labelKey: string }> = {
   dashboard: { icon: 'LayoutDashboard', labelKey: 'components.SidebarNav.item_dashboard' },
   'governance-stack': { icon: 'LayoutTemplate', labelKey: 'components.SidebarNav.item_governance_stack' },
   'workspace-rules': { icon: 'FileText', labelKey: 'components.SidebarNav.item_workspace_rules' },
+  components: { icon: 'Container', labelKey: 'components.SidebarNav.item_components' },
   analytics: { icon: 'BarChart', labelKey: 'components.SidebarNav.item_analytics' },
   evidence: { icon: 'FileText', labelKey: 'components.SidebarNav.item_evidence' },
   'risk-assessment': { icon: 'AlertTriangle', labelKey: 'components.SidebarNav.item_risk_assessment' },

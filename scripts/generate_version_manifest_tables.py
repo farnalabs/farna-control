@@ -3642,12 +3642,14 @@ def _render_components(manifest: VersionManifest) -> list[str]:
                 markdown_cell(version_text, NOT_RECORDED),
                 markdown_cell(component.digest, "not pinned"),
                 markdown_cell(component.licence, NOT_RECORDED),
+                markdown_cell(component.licence_url, NOT_RECORDED),
                 markdown_cell(component.status, "-"),
                 markdown_cell(detail, "-"),
             ]
         )
     router = manifest.farna_router
     router_licence = f"{router.wrapped_gateway_licence} (wrapped gateway); {router.wrapper_licence} (wrapper)"
+    router_licence_links = f"{router.wrapped_gateway_licence_url}; {router.wrapper_licence_url}"
     rows.append(
         [
             markdown_cell(router.name, router.id),
@@ -3655,11 +3657,12 @@ def _render_components(manifest: VersionManifest) -> list[str]:
             markdown_cell(router.version, NOT_RECORDED),
             markdown_cell(router.digest, "not pinned"),
             markdown_cell(router_licence, NOT_RECORDED),
+            markdown_cell(router_licence_links, NOT_RECORDED),
             markdown_cell(router.status, "-"),
             markdown_cell(_detail([router.pin_source, router.note, router.pending_reason]), "-"),
         ]
     )
-    return lines + markdown_table(["Component", "ID", "Version", "Digest", "Licence", "Status", "Pin source / pending reason"], rows)
+    return lines + markdown_table(["Component", "ID", "Version", "Digest", "Licence", "Licence link", "Status", "Pin source / pending reason"], rows)
 
 
 def _render_bindings(manifest: VersionManifest) -> list[str]:

@@ -129,13 +129,13 @@ def _capability(**overrides: Any) -> dict[str, Any]:
 def _hand_edit_component_row(text: str) -> str:
     lines = text.splitlines()
     for index, line in enumerate(lines):
-        if line.startswith("| Control plane |"):
+        if line.startswith("| Farna Control application |"):
             edited = line.replace(" | present |", " | edited |")
-            assert edited != line, "the Control plane row no longer contains its present status cell"
+            assert edited != line, "the Farna Control application row no longer contains its present status cell"
             lines[index] = edited
             suffix = "\n" if text.endswith("\n") else ""
             return "\n".join(lines) + suffix
-    raise AssertionError("generated tables do not contain the Control plane row")
+    raise AssertionError("generated tables do not contain the Farna Control application row")
 
 
 def test_packaged_manifest_loads_named_tuples_without_unproven_supported_rows() -> None:
@@ -202,6 +202,10 @@ def test_manifest_declares_every_required_component_and_router() -> None:
     assert manifest.farna_router.id == "farna_router"
     if manifest.farna_router.digest is not None:
         assert manifest.farna_router.digest.startswith("sha256:")
+    assert manifest.farna_router.wrapped_gateway_licence_url.startswith("https://")
+    assert manifest.farna_router.wrapper_licence_url.startswith("https://")
+    for component in manifest.components:
+        assert component.licence_url.startswith("https://")
     for component_id in ("control_plane", "worker"):
         assert components[component_id].version is None
         assert components[component_id].version_source == "backend/pyproject.toml [project].version"
@@ -385,6 +389,9 @@ def test_manifest_rejects_unexpected_component_boundary() -> None:
         ({"id": "  "}, "component id must not be blank"),
         ({"name": "  "}, "must record a name"),
         ({"licence": "  "}, "must record a licence"),
+        ({"licence_url": "  "}, "must record a licence or notices link"),
+        ({"licence_url": "javascript:alert(1)"}, "must be an https URL"),
+        ({"licence_url": "https://example.com/a b"}, "must not contain whitespace"),
     ],
 )
 def test_component_requires_identity_and_licence(mutation: dict[str, str], message: str) -> None:
@@ -453,6 +460,8 @@ def test_router_id_must_be_farna_router() -> None:
         ({"name": "  "}, "bundled router must record a name"),
         ({"wrapped_gateway_licence": "  "}, "must record the wrapped gateway licence"),
         ({"wrapper_licence": "  "}, "must record the wrapper licence"),
+        ({"wrapped_gateway_licence_url": "  "}, "bundled router wrapped gateway must record a licence or notices link"),
+        ({"wrapper_licence_url": "http://example.com/licence"}, "bundled router wrapper licence link"),
     ],
 )
 def test_router_requires_name_and_licences(mutation: dict[str, str], message: str) -> None:
@@ -608,6 +617,8 @@ def test_generated_block_renders_supported_pending_components_and_capabilities()
     assert "note with \\| pipe" in components_section
     assert "Farna Router gateway" in components_section
     assert "MIT (wrapped gateway); BUSL-1.1 (wrapper)" in components_section
+    assert "https://github.com/farnalabs/farna-control/blob/main/LICENSE" in components_section
+    assert "https://opensource.org/license/mit; https://github.com/farnalabs/farna-control/blob/main/LICENSE" in components_section
     assert "Enforcement sidecar" in components_section
     assert "| sidecar pending |" in components_section
     assert "conformance case 1" in capabilities_section
