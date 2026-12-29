@@ -29,6 +29,18 @@ def test_system_registration_includes_demo_daily_refresh() -> None:
     assert any(job.function is sw.demo_daily_refresh for job in sw._system_cron_jobs())
 
 
+def test_system_registration_includes_autonomy_shadow_sweep() -> None:
+    assert sw.autonomy_shadow_sweep in sw._system_functions()
+    jobs = {job.function.__name__: job for job in sw._system_cron_jobs()}
+    job = jobs["autonomy_shadow_sweep"]
+    assert job.cron == "0 * * * *"
+    assert job.timeout == 300
+    assert job.heartbeat == 30
+    assert job.retries == 1
+    assert job.ttl == 900
+    assert job.unique is True
+
+
 def _settings(system_url: str = "") -> SimpleNamespace:
     return SimpleNamespace(
         system_database_url=system_url,
