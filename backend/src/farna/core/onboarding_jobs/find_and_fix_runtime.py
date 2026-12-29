@@ -99,6 +99,7 @@ _GIT_TIMEOUT_SECONDS = 60.0
 _MAX_GIT_CONFIG_BYTES = 1024 * 1024
 _MAX_METADATA_PATHS = 10000
 _MAX_METADATA_FILE_BYTES = 64 * 1024 * 1024
+_MAX_IGNORED_HASH_BYTES = 1024 * 1024
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _SNAPSHOT_PRUNED_DIRS = frozenset({".git", "node_modules", ".venv", "venv", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".tox", ".nox", ".cache"})
 _SOURCE_PRUNED_DIRS = _SNAPSHOT_PRUNED_DIRS | frozenset({"dist", "build", "coverage", "htmlcov"})
@@ -260,10 +261,12 @@ class _LocalCodeSourceAdapter:
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
     def _list_files_sync(self, subfolder: str | None, limit: int, ref: str | None = None) -> CodeSourceList:
-        base = validate_path_within_root(self._root / subfolder, self._root) if subfolder else self._root
         if ref is not None:
-            subfolder_rel = base.relative_to(self._root).as_posix()
-            return self._list_ref_files(ref, "" if subfolder_rel == "." else subfolder_rel, limit)
+            subfolder_rel = (subfolder or "").strip()
+            if subfolder_rel and not is_repo_relative_path(subfolder_rel):
+                raise FindFixError("workspace subfolder is invalid", error_code=_CODE_VALIDATION_FAILED)
+            return self._list_ref_files(ref, subfolder_rel, limit)
+        base = validate_path_within_root(self._root / subfolder, self._root) if subfolder else self._root
         items: list[dict[str, Any]] = []
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             current = Path(dirpath)
@@ -517,13 +520,21 @@ class _LocalGitSandbox:
                 return f"symlink:{path.readlink()}"
             if not path.is_file():
                 return None
-            digest = hashlib.sha256()
-            size = 0
+            stat_result = path.stat()
+            if stat_result.st_size <= _MAX_IGNORED_HASH_BYTES:
+                digest = hashlib.sha256()
+                size = 0
+                with path.open("rb") as handle:
+                    while chunk := handle.read(65536):
+                        size += len(chunk)
+                        digest.update(chunk)
+                return f"{size}:{digest.hexdigest()}"
             with path.open("rb") as handle:
-                while chunk := handle.read(65536):
-                    size += len(chunk)
-                    digest.update(chunk)
-            return f"{size}:{digest.hexdigest()}"
+                head = handle.read(65536)
+                handle.seek(max(0, stat_result.st_size - 65536))
+                tail = handle.read(65536)
+            digest_hex = hashlib.sha256(head + tail).hexdigest()
+            return f"large:{stat_result.st_size}:{stat_result.st_mtime_ns}:{stat_result.st_ctime_ns}:{digest_hex}"
         except OSError:
             return "unreadable"
 
@@ -602,7 +613,12 @@ class _LocalGitSandbox:
                 if name.lower() == ".git":
                     continue
                 if name in _SNAPSHOT_PRUNED_DIRS:
-                    candidate = Path(dirpath) / name / _GITATTRIBUTES
+                    pruned_dir = Path(dirpath) / name
+                    if pruned_dir.is_symlink():
+                        continue
+                    candidate = pruned_dir / _GITATTRIBUTES
+                    if candidate.is_symlink():
+                        raise FindFixError(f"git metadata path must not be a symbolic link: {candidate}", error_code=_CODE_SANDBOX_VIOLATION)
                     if candidate.is_file():
                         counter[0] += 1
                         if counter[0] > _MAX_METADATA_PATHS:
@@ -1348,9 +1364,13 @@ def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]
     current_pr = current.get("pull_request")
     if isinstance(stored_pr, Mapping) and isinstance(current_pr, Mapping):
         merged_pr = dict(stored_pr)
+        id_only_current = current_pr.get("id") is not None and current_pr.get("id") == current_pr.get("number")
         for key, value in current_pr.items():
-            if value is not None or key not in merged_pr:
-                merged_pr[key] = value
+            if value is None and key in merged_pr:
+                continue
+            if id_only_current and key in {"id", "number"} and stored_pr.get(key) is not None:
+                continue
+            merged_pr[key] = value
         merged["pull_request"] = merged_pr
     for key in ("branch", "commit_sha", "existing_branch", "provider", "target", "base_branch"):
         value = current.get(key)

@@ -982,7 +982,31 @@ def _is_test_path(path: str) -> bool:
     if any(part.lower() in _TEST_PATH_PARTS for part in parts[:-1]):
         return True
     filename = parts[-1].lower()
-    return filename.startswith("test_") or "_test." in filename or filename.endswith((".test.ts", ".spec.ts", ".test.js", ".spec.js", ".spec.rb"))
+    if filename.startswith("test_") or "_test." in filename or "_spec." in filename:
+        return True
+    return filename.endswith(
+        (
+            ".test.ts",
+            ".spec.ts",
+            ".test.tsx",
+            ".spec.tsx",
+            ".test.js",
+            ".spec.js",
+            ".test.jsx",
+            ".spec.jsx",
+            ".test.mjs",
+            ".spec.mjs",
+            ".test.cjs",
+            ".spec.cjs",
+            ".spec.rb",
+            "test.java",
+            "tests.java",
+            "test.kt",
+            "tests.kt",
+            "test.cs",
+            "tests.cs",
+        )
+    )
 
 
 def _parse_defect_proposal_fields(payload: Mapping[str, Any], summary: str) -> FindFixProposal:
@@ -1672,13 +1696,16 @@ async def _recover_branch_push(
     remote_branch: Mapping[str, Any] | None,
 ) -> tuple[bool, str, tuple[OperationRecord, ...], str] | None:
     if branch_record is not None:
+        recorded_sha = branch_record.identifier or commit_sha
         if any(change.content for change in changes):
             remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
             if not remote_matches:
                 trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
-                return False, "recorded_branch_mismatch", tuple(records), branch_record.identifier or commit_sha
+                return False, "recorded_branch_mismatch", tuple(records), recorded_sha
+        elif remote_branch is None or str(remote_branch.get("commit_sha") or "") != str(recorded_sha):
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+            return False, "recorded_branch_mismatch", tuple(records), recorded_sha
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
-        recorded_sha = branch_record.identifier or commit_sha
         remote_sha = str((remote_branch or {}).get("commit_sha") or recorded_sha)
         records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
         observed["commit_sha"] = remote_sha
@@ -2315,7 +2342,9 @@ async def _deliver_recorded_branch(
             records=records,
             trail=trail,
         )
-    if stored_agent_reported and dict(stored_agent_reported) != _agent_report(proposal):
+    stored_claims_normalised = {key: redact_secrets(value) for key, value in (stored_agent_reported or {}).items()}
+    current_claims_normalised = {key: redact_secrets(value) for key, value in _agent_report(proposal).items()}
+    if stored_agent_reported and stored_claims_normalised != current_claims_normalised:
         return _recorded_branch_mismatch_outcome(
             proposal=proposal,
             branch=branch,

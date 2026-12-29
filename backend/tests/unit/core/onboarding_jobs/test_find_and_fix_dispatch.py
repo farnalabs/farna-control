@@ -1196,12 +1196,13 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
         audits=(),
     )
     execute_mock = AsyncMock(return_value=outcome)
+    agent_resolver = AsyncMock(return_value=AsyncMock(return_value={"found": False, "summary": "none"}))
     with (
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_agent", AsyncMock(return_value=AsyncMock(return_value={"found": False, "summary": "none"}))),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_agent", agent_resolver),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.execute_find_and_fix_job", execute_mock),
     ):
         result = await run_find_and_fix_onboarding_job(
@@ -1214,6 +1215,11 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
             model_backend_hub=None,
             graph_json={"nodes": []},
         )
+    agent_resolver.assert_not_awaited()
+    stored_agent = execute_mock.await_args.kwargs["run_agent"]
+    proposal = await stored_agent(SimpleNamespace())
+    assert proposal.summary == "stored claim"
+    assert [change.path for change in proposal.changes] == ["src/calc.py", "tests/test_calc.py"]
     assert execute_mock.await_args.kwargs["stored_observed"] == stored_outputs["node"]["observed"]
     assert result.observed["test_runs"] == stored_test_runs
     assert result.observed["checks"] == stored_checks
@@ -2941,6 +2947,18 @@ async def test_local_adapter_reads_git_ref_and_excludes_gitignored_and_dependenc
     with pytest.raises(FindFixError) as missing_file:
         await adapter.read_file("src/missing.py", ref="main")
     assert missing_file.value.error_code == "find_fix.validation_failed"
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "guide.md").write_text("guide\n", encoding="utf-8")
+    _run_git(tmp_path, "add", "docs/guide.md")
+    _run_git(tmp_path, "commit", "-q", "-m", "docs")
+    _run_git(tmp_path, "rm", "-q", "--cached", "docs/guide.md")
+    (tmp_path / "docs" / "guide.md").unlink()
+    (tmp_path / "docs").rmdir()
+    ref_sub = await adapter.list_files(ref="main", subfolder="docs", limit=20)
+    assert [item["path"] for item in ref_sub.items] == ["docs/guide.md"]
+    with pytest.raises(FindFixError) as bad_subfolder:
+        await adapter.list_files(ref="main", subfolder="../bad", limit=20)
+    assert bad_subfolder.value.error_code == "find_fix.validation_failed"
 
 
 async def test_local_git_sandbox_refuses_overwriting_untracked_workspace_file(tmp_path: Path) -> None:
@@ -3719,7 +3737,12 @@ def test_snapshot_ignored_file_covers_directory_and_large_file(tmp_path: Path) -
     large.write_bytes(b"x" * (1024 * 1024 + 10))
     digest = sandbox._snapshot_ignored_file(large)
     assert digest is not None
-    assert digest.startswith("1048586:")
+    assert digest.startswith("large:")
+    with large.open("r+b") as handle:
+        handle.seek(600000)
+        handle.write(b"mutated")
+    changed = sandbox._snapshot_ignored_file(large)
+    assert changed != digest
 
 
 def test_run_git_bounded_kills_truncating_live_process(tmp_path: Path) -> None:
@@ -3759,3 +3782,107 @@ def test_record_onboarding_outcome_zero_usage_and_timeout_register_early_return(
     executor = SimpleNamespace(_node_timeouts={"find-and-fix": 10})
     _register_onboarding_node_timeout(executor, node_id="find-and-fix", graph_nodes=[{"id": "find-and-fix", "timeout_seconds": 99}], pipeline_node_timeout_seconds=None)
     assert executor._node_timeouts == {"find-and-fix": 10}
+
+
+def test_metadata_snapshot_covers_objects_logs_and_commit_editmsg(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _run_git(repo, "init", "-q")
+    sandbox = _LocalGitSandbox(repo, timeout_seconds=5)
+    snapshot = sandbox._git_metadata_snapshot()
+    assert str(repo / ".git" / "objects") in snapshot
+    assert str(repo / ".git" / "logs") in snapshot
+    assert str(repo / ".git" / "COMMIT_EDITMSG") in snapshot
+    objects = repo / ".git" / "objects"
+    assert objects.is_dir()
+    objects.rename(tmp_path / "moved-objects")
+    objects.symlink_to(tmp_path / "moved-objects")
+    with pytest.raises(FindFixError, match="symbolic link") as exc_info:
+        sandbox._git_metadata_snapshot()
+    assert exc_info.value.error_code == "find_fix.sandbox_violation"
+
+
+def test_merge_replay_observed_preserves_stored_pr_id_and_number() -> None:
+    from farna.core.onboarding_jobs.find_and_fix_runtime import _merge_replay_observed
+
+    stored = {"pull_request": {"id": "42", "number": "7", "url": None, "existing": False}, "branch": "old"}
+    current = {"pull_request": {"id": "42", "number": "42", "url": None, "existing": True}, "branch": "new", "failure_code": None}
+    merged = _merge_replay_observed(current, stored)
+    assert merged["pull_request"]["id"] == "42"
+    assert merged["pull_request"]["number"] == "7"
+    assert merged["pull_request"]["existing"] is True
+    assert merged["branch"] == "new"
+
+
+def test_invalid_subfolder_rejected_during_input_parse() -> None:
+    policy = _policy()
+    with pytest.raises(FindFixInputError, match="subfolder"):
+        build_find_fix_input(
+            run_id="run-1",
+            input_payload={"provider": "local", "workspace": "/workspace", "subfolder": "../outside"},
+            policy=policy,
+        )
+
+
+async def test_executor_maps_generic_check_exception_with_teardown() -> None:
+    outcome = FindFixOutcome(
+        status="no_defect_found",
+        summary="none",
+        observed={"failure_code": None},
+        agent_reported={},
+        input_sha256="a" * 64,
+        operation_key="b" * 64,
+        operation_records=(),
+        audits=(),
+    )
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+    executor._session_factory = MagicMock()
+    executor._run_post_stream_and_teardown = AsyncMock(side_effect=lambda **kw: (kw["final_status"], kw["error_code"], kw["error_detail"]))
+    executor._finalize_then_publish_completed = AsyncMock(return_value=SimpleNamespace(status="failed"))
+    executor._intercept_node_output_and_run_checks = AsyncMock(side_effect=RuntimeError("check crashed"))
+    with patch(
+        "farna.core.onboarding_jobs.find_and_fix_runtime.run_find_and_fix_onboarding_job",
+        AsyncMock(return_value=outcome),
+    ):
+        await executor._execute_onboarding_job_run(
+            run_id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            graph_json={"nodes": [{"id": "find-and-fix"}]},
+            snapshot=SimpleNamespace(config_json=dict(onboarding_find_fix.ONBOARDING_JOB_CONFIG)),
+            input_payload={},
+            node_type_map={"find-and-fix": "sandbox_agent"},
+            model_backend_hub=None,
+            connector_hub=None,
+            check_defs_by_node={"find-and-fix": [MagicMock()]},
+        )
+    executor._run_post_stream_and_teardown.assert_awaited_once()
+    kwargs = executor._finalize_then_publish_completed.await_args.kwargs
+    assert kwargs["final_status"] == "failed"
+    assert kwargs["error_code"] == "harness.executor_failed"
+
+
+async def test_run_job_branch_retry_uses_stored_proposal_without_model_call() -> None:
+    from farna.core.onboarding_jobs.find_and_fix_runtime import _proposal_from_stored_outcome
+
+    stored = StoredFindFixOutcome(
+        observed={"changed_files": ["src/calc.py", "tests/test_calc.py"]},
+        agent_reported={"summary": "fixed; token = [REDACTED]", "defect": "divide bug", "reported_note": "kept"},
+    )
+    proposal = _proposal_from_stored_outcome(stored)
+    assert proposal is not None
+    assert proposal.summary == "fixed; token = [REDACTED]"
+    assert proposal.defect is not None
+    assert proposal.defect.summary == "divide bug"
+    assert [change.path for change in proposal.changes] == ["src/calc.py", "tests/test_calc.py"]
+    assert proposal.agent_reported == {"note": "kept"}
+
+
+def test_is_test_path_accepts_tsx_and_jsx_and_java_test_names() -> None:
+    from farna.core.onboarding_jobs.find_and_fix import _is_test_path
+
+    assert _is_test_path("frontend/src/App.test.tsx")
+    assert _is_test_path("frontend/src/App.spec.jsx")
+    assert _is_test_path("src/FooTest.java")
+    assert _is_test_path("src/FooTests.cs")
+    assert not _is_test_path("src/app.tsx")
