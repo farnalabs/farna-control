@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "dd99998a31d5984ad5b3186d2e9c73f46cb96991",
+  "batch_head_sha": "eaec9f8128d5fd089ccefdd2d2ecb1a5fb45da66",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -244,13 +244,7 @@
       ],
       "number": 4946,
       "title": "docs(FAR-3720): correct trigger release-channel wording"
-    }
-  ],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "feat/far-3657-scim-client-credentials",
       "head_sha": "c3c1cda72b1eccac8144532a0333bbf979c7dff7",
@@ -265,7 +259,13 @@
       ],
       "number": 4947,
       "title": "feat(FAR-3657): OAuth 2.0 client credentials for SCIM"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3718-filesystem-network-paths",
       "head_sha": "df460551fb7a9cf8f6ca4e0af659dd6e489315e0",
@@ -355,6 +355,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T17:12:24Z",
+  "updated_at": "2026-12-29T17:20:05Z",
   "version": 1
 }
