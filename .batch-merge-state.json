@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
   "batch_head_sha": "a16af54c2900c81309333ff5d034f388b12b6d16",
   "batch_id": "1798529431-9c6c00ed",
@@ -29,7 +29,6 @@
       "pr_number": 4940
     }
   ],
-  "continuation_run_id": "05dc9a19-c43e-4f35-8b56-8ce28d1c1171",
   "created_at": "2026-12-29T07:30:32Z",
   "deterministic_repair": {
     "at": "2026-12-29T08:04:37Z",
@@ -43,7 +42,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-29T07:40:10Z",
+  "dispatched_at": "2026-12-29T08:44:50Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -148,97 +147,6 @@
       "title": "feat(FAR-1397): expose run-frozen authored values to checks"
     }
   ],
-  "failed_at": "2026-12-29T08:04:02Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 162335550286,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162335550318,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162335550377,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162335550405,
-      "name": "Validation: backend unit (shard 3/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162335550631,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162335550634,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "cancelled",
-      "id": 162335550717,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162345415035,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 162335550286,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162335550318,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162335550377,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162335550405,
-        "name": "Validation: backend unit (shard 3/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162335550631,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162335550634,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "cancelled",
-        "id": 162335550717,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162345415035,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52474722315
-  },
   "included": [
     {
       "head_ref": "deliver/far-3566-onboarding-source-step",
@@ -284,9 +192,10 @@
     "batch_size": 3,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52473457298
+    52473457298,
+    52474722315
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -364,79 +273,8 @@
     }
   ],
   "repair_commit": "a16af54c2900c81309333ff5d034f388b12b6d16",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 3/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 3/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 3/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: backend unit (shard 5/6)",
-      "job:Validation: backend unit (shard 6/6)"
-    ],
-    "run_id": 52474722315
-  },
-  "run_id": 52474722315,
-  "updated_at": "2026-12-29T08:44:46Z",
-  "validation_conclusion": "failure",
+  "run_id": 52484354045,
+  "updated_at": "2026-12-29T08:45:21Z",
   "validation_pr_number": 4941,
   "version": 1
 }
