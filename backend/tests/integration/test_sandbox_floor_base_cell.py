@@ -419,10 +419,6 @@ async def test_live_base_cell_floor_properties_hold_for_job_container_and_sideca
                 assert sidecar_probes.id_uid == 1001
                 assert sidecar_probes.id_gid == 1001
 
-                # The same host listener is reachable through the gateway
-                # address of the separate non-internal control network and
-                # blocked (not a probe error) from both internal-only floor
-                # containers, which have no default route to that address.
                 assert network_snapshot["Internal"] is True
                 assert control_egress_outcome is DirectEgressProbeOutcome.ALLOWED
                 assert job_probes.direct_egress_outcome is DirectEgressProbeOutcome.BLOCKED
