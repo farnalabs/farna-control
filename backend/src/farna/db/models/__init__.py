@@ -16,6 +16,7 @@ from farna.db.models.assistant_session import ChatSession
 from farna.db.models.assistant_skill import AssistantSkill
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base, OrgScoped, TimestampMixin
+from farna.db.models.budget_reservation import DailyBudgetReservation, RunBudgetReservation
 from farna.db.models.check import Check
 from farna.db.models.check_dataset import (
     CheckCase,
@@ -179,6 +180,7 @@ __all__ = [
     "ContinuousImprovementFinding",
     "CostComponent",
     "CostComponentKind",
+    "DailyBudgetReservation",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
     "Dismissal",
@@ -244,6 +246,7 @@ __all__ = [
     "Run",
     "RunAttempt",
     "RunBindingSnapshot",
+    "RunBudgetReservation",
     "RunDailyFact",
     "RunEventRecord",
     "RunEvidence",

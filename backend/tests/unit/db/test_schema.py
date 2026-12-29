@@ -188,6 +188,8 @@ def test_initial_schema_contains_required_tables() -> None:
         "primitive_ratings",
         "publishers",
         "release_evidence_records",
+        "daily_budget_reservations",
+        "run_budget_reservations",
         "assistant_context_sources",
         "assistant_skills",
         "run_attempts",
