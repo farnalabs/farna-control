@@ -10,7 +10,7 @@
   "continuation_run_id": "52933987-bcc0-4dc4-bd33-b4e056598f9b",
   "created_at": "2026-12-29T11:00:35Z",
   "deterministic_repair": {
-    "at": "2026-12-29T14:35:57Z",
+    "at": "2026-12-29T15:28:00Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -520,23 +520,23 @@
   "repair_retries": {
     "52527740891::job:Validation: backend unit (shard 4/6)": {
       "agent_returncode": 124,
-      "attempts": 1,
+      "attempts": 2,
       "checkpointed": false,
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "n_system_factory\\\", return_value=make_session_factory()),\\ntests/unit/core/test_sweep_budget_and_error_attribution.py:939:        stack.enter_context(patch.object(ch, \\\"_open_system_factory\\\", return_value=make_session_factory()))\\ntests/unit/core/test_sweep_budget_and_error_attribution.py:940:        stack.enter_context(patch.object(ch, \\\"_run_reconcile_sweeps\\\", sweeps))\\ntests/unit/cron_helpers/test_far1728_override_resume_selfheal.py:271:        stack.enter_context(patch.object(ch, \\\"_open_system_factory\\\", return_value=factory))\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-8pds0i8t/repo/backend && grep -n \\\"_run_reconcile_sweeps\\\\|_open_system_factory\\\\|_sweep_budget\\\\|budget_reservations_released\\\" tests/unit/core/test_sweep_budget_and_error_attribution.py tests/unit/cron_helpers/test_cron_helpers_ongoing.py tests/unit/cron_helpers/test_far1728_override_resume_selfheal.py tests/unit/cron_helpers/test_fire_due_triggers_ongoing_scan.py tests/unit/test_saq_worker.py | head -80\",\"time\":{\"start\":1798558011416,\"end\":1798558011454}},\"id\":\"prt_2c2694e1d00103JpKP6mjCRh1I\",\"sessionID\":\"ses_d3da0f94effen5qywaGm1hs1vl\",\"messageID\":\"msg_2c2692b16001rGaERTI5dz6Kan\"}}\n"
+        "agent_stdout": "er_endpoint.py:248:    assert resp.json() == {\\\"challenge\\\": _CHALLENGE}\\ntests/unit/api/test_slack_trigger_endpoint.py:440:    assert resp.json() == {\\\"status\\\": \\\"paused\\\"}\\ntests/unit/api/test_slack_trigger_endpoint.py:808:    assert resp.json() == {\\\"status\\\": \\\"paused\\\"}\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-krqzawmf/repo/backend && grep -rn \\\"assert .*resp.json() ==\\\\|assert body ==\\\\|assert payload ==\\\" tests/unit/api/test_runs_*.py tests/unit/api/test_pipelines_routes_coverage.py tests/unit/api/test_webhooks_endpoint.py tests/unit/api/test_slack_trigger_endpoint.py 2>/dev/null | head -80\",\"time\":{\"start\":1798559879864,\"end\":1798559879890}},\"id\":\"prt_2c285d104001lcg7u0KYetGjQf\",\"sessionID\":\"ses_d3d92ea23ffeazkQKamVMycOXp\",\"messageID\":\"msg_2c2859e46001BK668keVJNl8ff\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798559879939,\"sessionID\":\"ses_d3d92ea23ffeazkQKamVMycOXp\",\"part\":{\"id\":\"prt_2c285d2e2001EYXIXBMQBFYEK0\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c2859e46001BK668keVJNl8ff\",\"sessionID\":\"ses_d3d92ea23ffeazkQKamVMycOXp\",\"type\":\"step-finish\",\"tokens\":{\"total\":369537,\"input\":2420,\"output\":223,\"reasoning\":558,\"cache\":{\"write\":0,\"read\":366336}},\"cost\":0}}\n"
       },
       "forbidden_paths": [],
       "group_key": "job:Validation: backend unit (shard 4/6)",
-      "last_failure_at": "2026-12-29T15:26:51Z",
+      "last_failure_at": "2026-12-29T15:58:01Z",
       "last_reason": "repair_failed_agent_timeout",
       "run_id": 52527740891,
       "timed_out": true,
-      "timeout_seconds": 676.4
+      "timeout_seconds": 1800.0
     }
   },
   "run_id": 52527740891,
-  "updated_at": "2026-12-29T15:26:54Z",
+  "updated_at": "2026-12-29T15:58:01Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4953,
   "version": 1
