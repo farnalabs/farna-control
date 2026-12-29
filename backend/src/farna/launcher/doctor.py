@@ -1105,6 +1105,8 @@ def _runner_mediation_required() -> bool:
 def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], mediated_report: "WorkspaceNetworkReport | None", probes: DoctorProbes) -> None:
     if mediated_report is None or mediated_report.state not in ("present", "created") or not probes.launcher_running() or not _runner_mediation_required():
         return
+    from farna.core.egress_mediator import LISTEN_PORT
+
     gateway = mediated_report.gateway
     if not gateway:
         results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, "mediated network has no bridge gateway - the native egress mediator cannot start and mediated Docker jobs will fail closed")))
@@ -1117,9 +1119,9 @@ def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], media
         _log.warning("runner_mediator_health probe failed", exc_info=True)
         healthy = False
     if healthy:
-        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, True, f"egress mediator healthy on {gateway}:3128")))
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, True, f"egress mediator healthy on {gateway}:{LISTEN_PORT}")))
     else:
-        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed")))
+        results.append(("mediator", CheckResult(_CHECK_RUNNER_NETWORK, False, f"egress mediator is not healthy on {gateway}:{LISTEN_PORT} - mediated Docker jobs will fail closed")))
 
 
 def _combine_runner_network_results(results: list[tuple[str, CheckResult]]) -> CheckResult:
@@ -1210,13 +1212,14 @@ def _runner_mediator_health_probe(gateway: str) -> bool:
     from ipaddress import ip_address
 
     from farna.core.egress_mediation import MEDIATOR_HEALTH_PATH, MEDIATOR_SERVICE_NAME
+    from farna.core.egress_mediator import LISTEN_PORT
 
     try:
         address = ip_address(gateway)
     except ValueError:
         return False
     host = f"[{address.compressed}]" if address.version == 6 else address.compressed
-    connection = http.client.HTTPConnection(host, port=3128, timeout=3.0)
+    connection = http.client.HTTPConnection(host, port=LISTEN_PORT, timeout=3.0)
     try:
         connection.request("GET", MEDIATOR_HEALTH_PATH)
         response = connection.getresponse()

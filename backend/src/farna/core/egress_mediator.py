@@ -280,7 +280,8 @@ class EgressMediator:
         if not reason and self._broker_origin is None:
             reason = f"{EGRESS_BROKER_URL_ENV} is not configured"
         if reason:
-            return HTTPStatus.SERVICE_UNAVAILABLE, {"service": MEDIATOR_SERVICE_NAME, "status": "unhealthy", "reason": reason}
+            _log.warning("egress_mediator.unhealthy reason=%s", reason)
+            return HTTPStatus.SERVICE_UNAVAILABLE, {"service": MEDIATOR_SERVICE_NAME, "status": "unhealthy"}
         return HTTPStatus.OK, {"service": MEDIATOR_SERVICE_NAME, "status": "ok"}
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

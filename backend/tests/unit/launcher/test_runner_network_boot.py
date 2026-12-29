@@ -14,6 +14,7 @@ from unittest.mock import MagicMock
 import pytest
 
 from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
+from farna.core.egress_broker import derive_egress_token_key
 from farna.launcher import entry as entry_module
 
 
@@ -110,7 +111,8 @@ def test_native_boot_registers_host_mediator_on_the_bridge_gateway(monkeypatch: 
     assert "BASE" not in env
     assert "DATABASE_ADMIN_URL" not in env
     assert env["PATH"] == "/usr/bin"
-    assert env["FERNET_KEY"] == "fernet-key-value"
+    assert "FERNET_KEY" not in env
+    assert env["FARNA_CONTROL_EGRESS_TOKEN_KEY"] == derive_egress_token_key("fernet-key-value")
     assert env["FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST"] == "172.29.0.1"
     assert env["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://host.docker.internal:18000"
     assert env["FARNA_CONTROL_EGRESS_BROKER_CONNECT_HOST"] == "127.0.0.1"

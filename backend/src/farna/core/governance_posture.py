@@ -83,6 +83,8 @@ REASON_MALFORMED_EGRESS_PROFILE: Final[str] = "The run's binding snapshot carrie
 REASON_NO_SNAPSHOT_FOR_EGRESS: Final[str] = "No minted binding snapshot records the run's frozen environment profile for an egress posture."
 REASON_MALFORMED_SNAPSHOT_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable slot list for an egress posture."
 REASON_NO_EXECUTION_CONFIG_FOR_EGRESS: Final[str] = "The run's binding snapshot carries no readable execution_environment binding configuration for an egress posture."
+REASON_NO_FROZEN_EGRESS_MEDIATION: Final[str] = "The run's binding snapshot carries no frozen egress mediation decision for an egress posture."
+REASON_MALFORMED_EGRESS_MEDIATION: Final[str] = "The run's binding snapshot carries a malformed frozen egress mediation decision for an egress posture."
 
 VERIFICATION_STATE_CONSISTENT: Final[str] = "consistent"
 VERIFICATION_STATE_MISMATCH: Final[str] = "mismatch"
@@ -307,6 +309,8 @@ class _ParsedBindingSnapshot:
     egress_profile_malformed: bool
     runtime_tier: str | None
     agent_presence: dict[str, bool] | None
+    egress_mediation: Mapping[str, Any] | None
+    egress_mediation_malformed: bool
 
 
 def _parse_environment_profile(config: Mapping[str, Any]) -> tuple[Mapping[str, Any] | None, str | None, str | None, bool]:
@@ -341,11 +345,16 @@ def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
             egress_profile_malformed=False,
             runtime_tier=None,
             agent_presence=None,
+            egress_mediation=None,
+            egress_mediation_malformed=False,
         )
     agents_raw = _raw_surface_entries(config, "conformance_agents", _valid_agent_surface_entry)
     connectors_raw = _raw_surface_entries(config, "conformance_connectors", _valid_connector_surface_entry)
     surfaces = _normalised_surfaces(agents_raw, connectors_raw) if agents_raw is not None and connectors_raw is not None else None
     profile, provider_type, network_policy, egress_profile_malformed = _parse_environment_profile(config)
+    egress_mediation_raw = config.get("egress_mediation")
+    egress_mediation = egress_mediation_raw if isinstance(egress_mediation_raw, Mapping) else None
+    egress_mediation_malformed = egress_mediation_raw is not None and not isinstance(egress_mediation_raw, Mapping)
     return _ParsedBindingSnapshot(
         raw=raw,
         snapshot_provided=snapshot_provided,
@@ -358,6 +367,8 @@ def _parse_binding_snapshot(binding_snapshot: Any) -> _ParsedBindingSnapshot:
         egress_profile_malformed=egress_profile_malformed,
         runtime_tier=_runtime_tier(provider_type),
         agent_presence=_agent_presence(agents_raw) if agents_raw is not None else None,
+        egress_mediation=egress_mediation,
+        egress_mediation_malformed=egress_mediation_malformed,
     )
 
 
@@ -503,24 +514,35 @@ def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
         return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_PROFILE)
     if parsed.profile is None:
         return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_EGRESS_PROFILE)
+    if parsed.egress_mediation_malformed:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_MEDIATION)
+    if parsed.egress_mediation is None:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_NO_FROZEN_EGRESS_MEDIATION)
+    raw_mode = parsed.egress_mediation.get("mode")
+    raw_network = parsed.egress_mediation.get("network")
+    valid_mode = raw_mode is None or isinstance(raw_mode, str)
+    valid_network = raw_network is None or isinstance(raw_network, str)
+    if not valid_mode or not valid_network:
+        return _unavailable(FIELD_EGRESS_POSTURE, REASON_MALFORMED_EGRESS_MEDIATION)
     provider_type = parsed.provider_type
     network_policy = parsed.network_policy
     tier = parsed.runtime_tier or "unknown"
-    from farna.core.egress_mediation import (
-        EgressMediationMisconfiguredError,
-        docker_tier_is_mediated,
-        mediated_network_name,
-    )
-    from farna.core.pipeline_engine.egress import EgressPosture, EgressResolution, resolve_egress
-
+    mode = (raw_mode or "required").strip().lower()
     mediation_error: str | None = None
-    try:
-        mediated = docker_tier_is_mediated(tier)
-        if mediated:
-            mediated_network_name()
-    except EgressMediationMisconfiguredError as exc:
-        mediated = False
-        mediation_error = str(exc)
+    mediated = False
+    network: str | None = None
+    if mode not in {"required", "unmediated"}:
+        mediation_error = "FARNA_CONTROL_EGRESS_MEDIATION must be 'required' or 'unmediated'"
+    elif mode == "required":
+        from farna.util import WorkspaceNetworkValidationError, validate_workspace_network
+
+        try:
+            network = validate_workspace_network(raw_network) or "farna-runner-mediated"
+        except WorkspaceNetworkValidationError:
+            mediation_error = "FARNA_CONTROL_EGRESS_MEDIATED_NETWORK is not a usable network name"
+        else:
+            mediated = tier == "docker"
+    from farna.core.pipeline_engine.egress import EgressPosture, EgressResolution, resolve_egress
 
     resolution = resolve_egress(
         node_egress_policy=None,
@@ -541,7 +563,9 @@ def _egress_posture_record(parsed: _ParsedBindingSnapshot) -> ProvenanceRecord:
         "provider_type": provider_type,
         "runtime_tier": tier,
         "profile_network_policy": network_policy,
+        "mediation_mode": mode,
         "mediated": mediated,
+        "mediated_network": network,
         "mediation_error": mediation_error,
         "policy": resolution.policy,
         "posture": resolution.posture.value,

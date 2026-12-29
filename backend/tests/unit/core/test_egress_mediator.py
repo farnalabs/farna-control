@@ -420,15 +420,14 @@ def test_health_reports_unhealthy_without_signing_key() -> None:
     mediator = EgressMediator(broker=_broker(signing_key=""), broker_origin=_BROKER_ORIGIN)
     status_code, body = mediator.health()
     assert status_code == HTTPStatus.SERVICE_UNAVAILABLE
-    assert body["status"] == "unhealthy"
-    assert body["reason"] == "signing key is not configured"
+    assert body == {"service": "farna-egress-mediator", "status": "unhealthy"}
 
 
 def test_health_reports_unhealthy_without_broker_origin() -> None:
     mediator = EgressMediator(broker=_broker(), broker_origin="")
     status_code, body = mediator.health()
     assert status_code == HTTPStatus.SERVICE_UNAVAILABLE
-    assert EGRESS_BROKER_URL_ENV in body["reason"]
+    assert body == {"service": "farna-egress-mediator", "status": "unhealthy"}
 
 
 def test_constructor_defaults_to_process_broker(monkeypatch: pytest.MonkeyPatch) -> None:

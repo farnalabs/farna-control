@@ -107,13 +107,13 @@ def test_overlay_adds_no_privileged_or_host_namespace_surface(overlay: dict) -> 
 def test_overlay_runs_the_mediator_on_the_internal_job_network(overlay: dict) -> None:
     mediator = overlay["services"]["egress-mediator"]
     repo_mediator = _load(_REPO_OVERLAY)["services"]["egress-mediator"]
-    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator"]
+    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator_entrypoint"]
     assert mediator["entrypoint"] == expected_mediator_argv
     assert repo_mediator["entrypoint"] == expected_mediator_argv
     assert "command" not in mediator
     assert "command" not in repo_mediator
     assert mediator["restart"] == "unless-stopped"
-    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+    assert set(mediator["networks"]) == {"farna-egress-control", "farna-runner-mediated"}
     assert "ports" not in mediator
     assert "volumes" not in mediator
     assert mediator["environment"]["FERNET_KEY"]
@@ -121,6 +121,7 @@ def test_overlay_runs_the_mediator_on_the_internal_job_network(overlay: dict) ->
     app_env = overlay["services"][_APP_SERVICE]["environment"]
     assert app_env["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://farna-control:80"
     assert "FARNA_CONTROL_EGRESS_BROKER_URL" not in app_env
+    assert "farna-egress-control" in (overlay["services"][_APP_SERVICE].get("networks") or [])
     mediated = overlay["networks"]["farna-runner-mediated"]
     assert mediated["name"] == "farna-runner-mediated"
     assert mediated["internal"] is True
@@ -131,13 +132,16 @@ def test_repo_overlay_declares_pinned_mediated_and_workspace_networks() -> None:
     services = overlay["services"]
     mediator = services["egress-mediator"]
     assert mediator["image"] == "farna-control-backend:latest"
-    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+    assert set(mediator["networks"]) == {"farna-egress-control", "farna-runner-mediated"}
     assert "ports" not in mediator
     for name in ("backend", "saq-runner", "saq-system"):
         assert services[name]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://backend:8000"
         assert "FARNA_CONTROL_EGRESS_BROKER_URL" not in services[name]["environment"]
+    assert "farna-egress-control" in (services["backend"].get("networks") or [])
     assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://backend:8000"
     mediated = overlay["networks"]["farna-runner-mediated"]
     assert mediated["name"] == "farna-runner-mediated"
     assert mediated["internal"] is True
     assert "farna-runner-mediated" not in (services[_PROXY_SERVICE].get("networks") or [])
+    workspace = overlay["networks"][_WORKSPACE_NETWORK]
+    assert workspace["name"] == _WORKSPACE_NETWORK

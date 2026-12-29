@@ -512,12 +512,12 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     mediator = services["egress-mediator"]
     assert mediator["image"] == "ghcr.io/farnalabs/farna-control:v0.4.0"
     assert mediator["restart"] == "unless-stopped"
-    assert mediator["entrypoint"] == ["python", "-m", "farna.core.egress_mediator"]
+    assert mediator["entrypoint"] == ["python", "-m", "farna.core.egress_mediator_entrypoint"]
     assert "command" not in mediator
     assert "ports" not in mediator
     assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:80"
     assert mediator["environment"]["FERNET_KEY"]
-    assert set(mediator["networks"]) == {"default", "farna-runner-mediated"}
+    assert set(mediator["networks"]) == {"farna-egress-control", "farna-runner-mediated"}
 
     networks = overlay["networks"]
     pinned = [key for key, value in networks.items() if value.get("name") == key]

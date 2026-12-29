@@ -36,6 +36,7 @@ _COMPOSE_ROLLBACK_FILENAME = "compose-rollback.sh"
 _BUNDLED_OVERLAY_FILENAME = "runner-all-in-one.yml"
 _FARNA_CONTROL_SERVICE = "farna-control"
 _MEDIATED_NETWORK = "farna-runner-mediated"
+_EGRESS_CONTROL_NETWORK = "farna-egress-control"
 
 
 def validate_release_tag(tag: str) -> str:
@@ -140,6 +141,12 @@ def _require_mediator_image(image: object) -> None:
     _require(isinstance(image, str) and image.startswith("ghcr.io/farnalabs/farna-control:") and "${" not in image, "Bundled Runner overlay must hard-pin the egress-mediator image")
 
 
+def _require_mediator_network_contract(mediator: dict[str, object], app_service: dict[str, object]) -> None:
+    mediator_nets = mediator.get("networks") or []
+    _require(_EGRESS_CONTROL_NETWORK in mediator_nets and _MEDIATED_NETWORK in mediator_nets and "default" not in mediator_nets, "Bundled Runner overlay must attach the egress mediator only to farna-egress-control and farna-runner-mediated")
+    _require(_EGRESS_CONTROL_NETWORK in (app_service.get("networks") or []), "Bundled Runner overlay must attach farna-control to farna-egress-control")
+
+
 def validate_runner_overlay(content: str) -> str:
     """Re-parse the Bundled Runner overlay and assert its packaged contract.
 
@@ -173,13 +180,12 @@ def validate_runner_overlay(content: str) -> str:
     _require_mediator_image(mediator.get("image"))
     _require(not mediator.get("ports"), "Bundled Runner overlay must not publish the egress mediator port")
     _require(mediator.get("restart") == "unless-stopped", "Bundled Runner overlay must restart the egress mediator unless stopped")
-    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator"]
-    _require(mediator.get("entrypoint") == expected_mediator_argv and not mediator.get("command"), "Bundled Runner overlay must override the egress-mediator entrypoint to run only the mediator")
+    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator_entrypoint"]
+    _require(mediator.get("entrypoint") == expected_mediator_argv and not mediator.get("command"), "Bundled Runner overlay must override the egress-mediator entrypoint to derive its token key before running the mediator")
     mediator_env = mediator.get("environment") or {}
-    _require("FERNET_KEY" in mediator_env and bool(mediator_env.get("FERNET_KEY")), "Bundled Runner overlay must pass FERNET_KEY to the egress mediator")
+    _require("FERNET_KEY" in mediator_env and bool(mediator_env.get("FERNET_KEY")), "Bundled Runner overlay must pass the master key only to the mediator entrypoint wrapper for derivation")
     _require(mediator_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'egress-mediator'")
-    mediator_nets = mediator.get("networks") or []
-    _require("default" in mediator_nets and _MEDIATED_NETWORK in mediator_nets, "Bundled Runner overlay must attach the egress mediator to default and farna-runner-mediated")
+    _require_mediator_network_contract(mediator, services[_FARNA_CONTROL_SERVICE])
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]

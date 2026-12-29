@@ -259,6 +259,10 @@ image reference in another repository survives and is not reported as drift.
 ## 5. What runs where (network shape)
 
 - Backend + SAQ + proxy: the compose default network.
+- Egress mediator: only the dedicated `farna-egress-control` network (shared
+  with the broker API) and the internal `farna-runner-mediated` network, never
+  the compose default network (so it cannot reach the Docker proxy or data
+  services).
 - Workspaces: with mediation required (the default), broker-enabled jobs join
   ONLY the internal `farna-runner-mediated` network and can reach the outside
   only through the egress mediator. A custom workspace network is refused
@@ -295,15 +299,18 @@ image reference in another repository survives and is not reported as drift.
   bridge is unreachable through the mediator; disable `loop_intercept` or use
   an unmediated tier.
 - **Running the mediator.** On a single-host compose stack the runner overlay
-  starts `egress-mediator` on the same release image with the same `FERNET_KEY`
-  and creates the internal `farna-runner-mediated` network. The overlay
-  overrides the all-in-one image entrypoint so the container runs only
-  `python -m farna.core.egress_mediator`. The app and workers set the
-  Docker-specific `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000`
-  (repo checkout) or `http://farna-control:80` (all-in-one, through nginx;
-  uvicorn's 8000 is loopback-only in that image); the mediator sets the global
-  `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and is attached to both
-  that app network and the internal job network. The proxy and mediator publish
+  starts `egress-mediator` on the same release image, derives a
+  domain-separated token-signing key from `FERNET_KEY` in its entrypoint
+  wrapper (stripping `FERNET_KEY` before exec), and creates the internal
+  `farna-runner-mediated` network plus the private `farna-egress-control`
+  network. The wrapper execs `python -m farna.core.egress_mediator`. The app
+  and workers set the Docker-specific
+  `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000` (repo checkout)
+  or `http://farna-control:80` (all-in-one, through nginx; uvicorn's 8000 is
+  loopback-only in that image); the mediator sets the global
+  `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and is attached to the
+  private app-broker control network and the internal job network only (never
+  the compose default network). The proxy and mediator publish
   no host ports. The native launcher starts the host-side mediator itself only
   when the internal network's bridge gateway is bindable on the host; Docker
   Desktop and remote engines report a VM-side gateway, so the launcher refuses
@@ -314,9 +321,10 @@ image reference in another repository survives and is not reported as drift.
   resolver; DNS lookup traffic is a known unmediated channel, not an approved
   payload path. Outside those shapes (for example a remote Docker engine) your
   deployment must run
-  `python -m farna.core.egress_mediator` (listens on `:3128`, override the
-  listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`) with the same
-  `FERNET_KEY` signing key as the control plane, on an engine that can reach
+  `python -m farna.core.egress_mediator_entrypoint` (listens on `:3128`, override the
+  listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`); it derives
+  its token-signing key from `FERNET_KEY` and strips the master key before
+  execing the mediator, on an engine that can reach
   the jobs and the broker origin, with the internal job network and a resolver
   entry for `egress-mediator` (or an explicit `FARNA_CONTROL_EGRESS_MEDIATOR_URL`).
   Make it reachable by the backend at `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`

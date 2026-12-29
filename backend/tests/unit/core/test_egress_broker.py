@@ -1090,6 +1090,21 @@ def test_assert_signing_key_available_reports_missing_key() -> None:
     assert exc_info.value.error_code == ERROR_CODE_BROKER_UNAVAILABLE
 
 
+def test_env_token_key_and_master_key_derive_to_the_same_fernet(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(egress_broker.EGRESS_TOKEN_KEY_ENV, egress_broker.derive_egress_token_key("master-key"))
+    monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_OLD_ENV, raising=False)
+    env_broker = EgressTokenBroker(clock=lambda: _NOW)
+    issued = env_broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_ENV, raising=False)
+    with (
+        patch.dict(os.environ, {"FERNET_KEY": "master-key"}, clear=False),
+        patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key="master-key", fernet_key_old="")),
+    ):
+        master_broker = EgressTokenBroker(clock=lambda: _NOW)
+        claims = master_broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, now=_NOW)
+    assert claims.run_id == _RUN_ID
+
+
 def test_build_container_egress_env_binds_node_id_claim() -> None:
     broker = _broker()
     env = build_container_egress_env(

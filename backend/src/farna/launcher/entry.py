@@ -1148,7 +1148,7 @@ def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launch
     Compose deployments configure the equivalent service themselves and never
     run this launcher path.
     """
-    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV
+    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV, EGRESS_TOKEN_KEY_ENV, EGRESS_TOKEN_KEY_OLD_ENV, derive_egress_token_key
     from farna.core.egress_mediation import (
         EGRESS_MEDIATOR_PROBE_URL_ENV,
         EGRESS_MEDIATOR_URL_ENV,
@@ -1195,9 +1195,9 @@ def _add_egress_mediator_child(supervisor: Any, composed: dict[str, str], launch
 
     def _env_builder(base: dict[str, str]) -> dict[str, str]:
         env = {key: value for key, value in base.items() if key.upper() in _MEDIATOR_ENV_SYSTEM_KEYS}
-        for key in ("FERNET_KEY", "FERNET_KEY_OLD"):
-            if composed.get(key):
-                env[key] = composed[key]
+        for source, target in (("FERNET_KEY", EGRESS_TOKEN_KEY_ENV), ("FERNET_KEY_OLD", EGRESS_TOKEN_KEY_OLD_ENV)):
+            if composed.get(source):
+                env[target] = derive_egress_token_key(composed[source])
         env[EGRESS_BROKER_URL_ENV] = broker_url
         env[EGRESS_BROKER_CONNECT_HOST_ENV] = "127.0.0.1"
         env[EGRESS_MEDIATOR_LISTEN_HOST_ENV] = gateway

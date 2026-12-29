@@ -104,8 +104,9 @@ network for a single-host stack; a remote Docker engine needs its own
 mediator and internal network on that engine (see
 `docs/operations/bundled-runner-rented-compute.md`). A deployment
 must run it and make it reachable at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`
-(default `http://egress-mediator:3128`, health at `/health`) with the same
-token-signing key as the control plane. The mediator resolves the job-facing
+(default `http://egress-mediator:3128`, health at `/health`) with a
+domain-separated token-signing key derived from the control plane's master key
+(the mediator receives the derived key, never `FERNET_KEY`). The mediator resolves the job-facing
 broker origin from `FARNA_CONTROL_EGRESS_BROKER_URL` first, then
 `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, otherwise `FARNA_CONTROL_PUBLIC_URL`
 with a loopback URL rewritten to `host.docker.internal:<port>` for Docker. The

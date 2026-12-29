@@ -244,6 +244,26 @@ def test_unmediated_mode_does_not_require_a_gateway_or_mediator_health(tmp_path:
     assert "mediator" not in result.detail
 
 
+def test_malformed_mediation_mode_fails_closed_to_requiring_the_mediator(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import egress_mediation
+
+    def _misconfigured() -> Any:
+        raise egress_mediation.EgressMediationMisconfiguredError("malformed mode")
+
+    monkeypatch.setattr(egress_mediation, "egress_mediation_mode", _misconfigured)
+    probes = _probes(
+        runner_workspace_network=lambda: _report("present", "workspace present"),
+        runner_mediated_network=lambda: _report("present", "mediated present", gateway="172.29.0.1"),
+        runner_mediator_health=lambda _gateway: False,
+        launcher_running=lambda: True,
+    )
+
+    result = check_runner_workspace_network(tmp_path, None, probes)
+
+    assert result.ok is False
+    assert "not healthy" in result.detail
+
+
 def test_mediator_health_is_not_probed_while_the_native_launcher_is_stopped(tmp_path: Path) -> None:
     probes = _probes(
         runner_workspace_network=lambda: _report("present", "workspace present"),

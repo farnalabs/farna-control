@@ -60,9 +60,20 @@ EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
 #: explicit/public URL; setting the global variable to a compose service name
 #: would leak an unresolvable hostname into those sandboxes.
 EGRESS_BROKER_URL_DOCKER_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"
+#: Domain-separated token-signing key derived from the master Fernet key.
+#: The mediator receives only these derived values, never FERNET_KEY itself.
+EGRESS_TOKEN_KEY_ENV = "FARNA_CONTROL_EGRESS_TOKEN_KEY"
+EGRESS_TOKEN_KEY_OLD_ENV = "FARNA_CONTROL_EGRESS_TOKEN_KEY_OLD"
+_EGRESS_TOKEN_KEY_DOMAIN = b"farna-egress-token-key-v1:"
 _OPENCODE_GO_PROVIDER_ID = "opencode-go"
 EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
 DOCKER_PROVIDER_TYPES = frozenset({"runner_docker", "docker", "local_docker"})
+
+
+def derive_egress_token_key(fernet_key: str) -> str:
+    """Derive the egress-token key material without exposing the master key."""
+    digest = hashlib.sha256(_EGRESS_TOKEN_KEY_DOMAIN + str(fernet_key).encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii")
 
 
 def docker_broker_url_applies(provider_type: str | None) -> bool:
@@ -481,19 +492,26 @@ class EgressTokenBroker:
         key_material = self._signing_key
         old_key_material: Any = None
         if key_material is None:
-            try:
-                from farna.settings import get_settings
+            env_token_key = os.environ.get(EGRESS_TOKEN_KEY_ENV, "").strip()
+            if env_token_key:
+                key_material = env_token_key
+                old_key_material = os.environ.get(EGRESS_TOKEN_KEY_OLD_ENV, "").strip() or None
+            else:
+                try:
+                    from farna.settings import get_settings
 
-                settings = get_settings()
-                key_material = getattr(settings, "fernet_key", None)
-                old_key_material = getattr(settings, "fernet_key_old", None)
-            except Exception:
-                key_material = None
-                old_key_material = None
-            if key_material is None:
-                key_material = os.environ.get("FERNET_KEY")
-            if old_key_material is None:
-                old_key_material = os.environ.get("FERNET_KEY_OLD")
+                    settings = get_settings()
+                    key_material = getattr(settings, "fernet_key", None)
+                    old_key_material = getattr(settings, "fernet_key_old", None)
+                except Exception:
+                    key_material = None
+                    old_key_material = None
+                if key_material is None:
+                    key_material = os.environ.get("FERNET_KEY")
+                if old_key_material is None:
+                    old_key_material = os.environ.get("FERNET_KEY_OLD")
+                key_material = derive_egress_token_key(str(key_material)) if key_material else None
+                old_key_material = derive_egress_token_key(str(old_key_material)) if old_key_material else None
         current = self._derive_fernet(key_material)
         if current is None:
             raise EgressBrokerUnavailableError("egress broker signing key is not configured")
