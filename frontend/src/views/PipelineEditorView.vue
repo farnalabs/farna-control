@@ -3383,11 +3383,11 @@ async function saveEdgeConfig() {
       nodes: rawNodes.value.map(buildNodePayload),
       edges: updatedEdges,
     })
-    await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
+    throwOnError(await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: pipelineId } },
       body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
       signal,
-    }))
+    })))
     await loadGraph()
     const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
     if (updatedEdge) {
@@ -3614,7 +3614,7 @@ async function handleSaveAsComposite() {
   saving.value = true
   saveAsError.value = null
   try {
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
       params: { path: { pipeline_id: pipelineId } },
       body: {
         name: saveAsName.value,
@@ -3622,7 +3622,7 @@ async function handleSaveAsComposite() {
         selected_node_ids: saveAsSelectedNodeIds.value,
       },
       signal,
-    }))
+    })))
     showSaveAsComposite.value = false
     router.push({ name: 'library' })
   } catch (e: unknown) {
@@ -3642,7 +3642,7 @@ async function convertToAgent() {
   convertError.value = null
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
       params: { path: { pipeline_id: pipelineId, node_id: nodeId } },
       body: {
         agent_id: pickerAgentId.value,
@@ -3661,7 +3661,7 @@ async function convertToAgent() {
         model_backend_id: selectedAgent.value?.model_backend_id ?? '',
       },
       signal,
-    }))
+    })))
     showAgentPicker.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3677,13 +3677,13 @@ async function revertToManual() {
   revertLoading.value = true
   try {
     const nodeId = selectedNodeData.value.id
-    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
+    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
       params: {
         path: { pipeline_id: pipelineId, node_id: nodeId },
         query: { snapshot_id: revertSnapshotId.value },
       },
       signal,
-    }))
+    })))
     showRevertDialog.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3735,11 +3735,11 @@ async function handleRename() {
   renaming.value = true
   renameError.value = null
   try {
-    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+    const data = throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: pipelineId } },
       body: { name: renameName.value.trim() },
       signal,
-    }))
+    })))
     pipeline.value = data
     showRenameDialog.value = false
   } catch (e: unknown) {
@@ -3806,10 +3806,10 @@ async function handleDelete() {
   if (!canDeletePipeline.value) return
   deleteError.value = null
   try {
-    await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
+    throwOnError(await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: pipelineId } },
       signal,
-    }))
+    })))
     router.push({ name: 'library' })
   } catch (e: unknown) {
     deleteError.value = formatApiError(e)
@@ -4024,21 +4024,21 @@ async function triggerRun() {
       presentRunSaveFailure(saveGraphError.value)
       return
     }
-    const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {
-      body: {
-        pipeline_id: pipelineId,
-        input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {},
-      },
+    const runResponse = await withTimeout((signal) => api.POST('/api/v1/runs', {
+      body: { pipeline_id: pipelineId, input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {} },
       signal,
     }))
-    showRunDialog.value = false
     // RunResponse's id field is run_id (POST /api/v1/runs) — reading `.id`
     // navigated to /runs/undefined (FAR-1246). Typed off the generated schema
     // so a field rename fails vue-tsc instead of silently breaking the nav.
-    if (data) {
-      track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
-      router.push({ name: 'run-detail', params: { id: data.run_id } })
+    const data = throwOnError(runResponse)
+    if (!data?.run_id) {
+      runError.value = t('views.PipelineEditorView.failed_to_start_run')
+      return
     }
+    showRunDialog.value = false
+    track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
+    router.push({ name: 'run-detail', params: { id: data.run_id } })
   } catch (e: unknown) {
     runErrorNeedsModelBackend.value = false
     runError.value = formatApiError(e)

@@ -88,6 +88,12 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
 const routePost = vi.hoisted(() => (
   url: string,
 ): Promise<{ data?: unknown; error?: unknown; response?: { status: number } }> => {
+  if (String(url).includes('/api/v1/runs')) {
+    return Promise.resolve({
+      data: { run_id: 'run-default-0001', status: 'queued', pipeline_id: 'test-pipeline-id' },
+      error: undefined,
+    })
+  }
   if (String(url).includes('/snapshot-lock/release')) {
     if (snapshotLockState.releaseError) {
       const status = snapshotLockState.releaseTransportStatus
@@ -1945,6 +1951,78 @@ describe('PipelineEditorView — run dialog', () => {
     expect(wrapper.text()).toContain('budget_exceeded')
     // dialog stays open
     expect(wrapper.find('[data-testid="pipeline-editor-run-prompt"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the run dialog open and shows the server detail when the run POST returns an error response', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline' }
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'Agent Node', description: '', position: { x: 0, y: 0 } }]
+    await nextTick()
+
+    const detail = 'Execution environment binding refused at run creation: profile not visible'
+    await wrapper.find('[data-testid="pipeline-editor-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-editor-run-prompt"]').setValue('go')
+    const pushSpy = vi.spyOn(router, 'push')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
+      data: undefined,
+      error: {
+        type: 'urn:problem:modulo:conflict',
+        title: 'Conflict',
+        status: 409,
+        detail,
+      },
+      response: { status: 409 },
+    }))
+    await wrapper.find('[data-testid="pipeline-editor-run-submit"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(vm.showRunDialog).toBe(true)
+    expect(wrapper.find('[data-testid="pipeline-editor-run-prompt"]').exists()).toBe(true)
+    expect(vm.runError).toBe(detail)
+    expect(wrapper.text()).toContain(detail)
+    expect(wrapper.findComponent({ name: 'ErrorAlert' }).exists()).toBe(true)
+    expect(pushSpy).not.toHaveBeenCalledWith(expect.objectContaining({ name: 'run-detail' }))
+    pushSpy.mockRestore()
+    wrapper.unmount()
+  })
+
+  it('falls back to the problem title when the run error detail is not a string', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Test Pipeline' }
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.rawNodes = [{ id: 'node-1', node_type: 'agent', label: 'Agent Node', description: '', position: { x: 0, y: 0 } }]
+    await nextTick()
+
+    await wrapper.find('[data-testid="pipeline-editor-run"]').trigger('click')
+    await nextTick()
+    await wrapper.find('[data-testid="pipeline-editor-run-prompt"]').setValue('go')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
+      data: undefined,
+      error: {
+        type: 'urn:problem:modulo:validation_error',
+        title: 'Validation Error',
+        status: 422,
+        detail: { field: 'not a string' },
+      },
+      response: { status: 422 },
+    }))
+    await wrapper.find('[data-testid="pipeline-editor-run-submit"]').trigger('click')
+    await flushPromises()
+    await nextTick()
+
+    expect(vm.showRunDialog).toBe(true)
+    expect(vm.runError).toBe('Validation Error')
+    expect(wrapper.text()).toContain('Validation Error')
     wrapper.unmount()
   })
 
