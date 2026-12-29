@@ -110,9 +110,10 @@ statements so a future copy edit cannot drop them silently.
 ## Onboarding starter entries
 
 **Find and Fix a Bug** (`onboarding-find-fix`) is the onboarding starter job for
-the "Find a bug" card. Its workflow is a sandbox agent pipeline with a versioned
-result schema (the platform outcome contract), an inline agent proposal output
-schema on the sandbox node, and the `find-and-fix` onboarding policy (`repository.read`,
+the "Find a bug" goal (onboarding card wiring is tracked separately in
+FAR-3588). Its workflow is a sandbox agent pipeline with a versioned result
+schema (the platform outcome contract), an inline agent proposal output schema
+on the sandbox node, and the `find-and-fix` onboarding policy (`repository.read`,
 `contents.write`, `branch.create`, `commit.create`, plus `push` and `pr.create`
 only when a pull request is permitted; never `merge`). It inspects the selected
 forge repository or local host workspace, optionally focused by a bug
@@ -122,8 +123,9 @@ and opens a pull request only when the selected forge capability and write
 credentials permit; otherwise it reports the local branch and worktree path. A
 no-confident-bug outcome is valid and carries evidence. The job keeps observed
 facts separate from agent claims, applies a bounded time and cost budget, treats
-repository and focus text as untrusted data, redacts secrets, and makes retries
-idempotent. See `backend/src/farna/core/library_service/onboarding_find_fix.py`,
+repository and focus text as untrusted data, redacts secrets, and makes recorded
+run, branch/push and PR operations idempotent. See
+`backend/src/farna/core/library_service/onboarding_find_fix.py`,
 `backend/src/farna/core/onboarding_jobs/find_and_fix.py`,
 `backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py`.

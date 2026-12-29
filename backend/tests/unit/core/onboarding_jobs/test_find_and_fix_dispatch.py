@@ -25,9 +25,11 @@ from farna.core.onboarding_jobs.find_and_fix import (
     FindFixError,
     FindFixInput,
     FindFixInputError,
+    FindFixOutcome,
     FindFixValidationError,
 )
 from farna.core.onboarding_jobs.find_and_fix_runtime import (
+    StoredFindFixOutcome,
     _extract_json_object,
     _LocalCodeSourceAdapter,
     _LocalGitSandbox,
@@ -39,13 +41,18 @@ from farna.core.onboarding_jobs.find_and_fix_runtime import (
     resolve_find_fix_agent,
     resolve_find_fix_sandbox,
     run_find_and_fix_onboarding_job,
-    stored_outcome_context_from_outputs,
+    stored_outcome_from_outputs,
 )
 from farna.core.onboarding_jobs.idempotency import OperationRecord, operation_key
 from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pipeline_engine.executor import PipelineExecutor
-from farna.core.runtime_provider import ExecResult
-from farna.core.runtime_provider.process_sandbox import ProcessSandbox, SandboxPolicy, build_sandbox_request
+from farna.core.runtime_provider import ExecResult, RuntimeProviderError
+from farna.core.runtime_provider.process_sandbox import (
+    COMMAND_TIMEOUT_STDERR_PREFIX,
+    ProcessSandbox,
+    SandboxPolicy,
+    build_sandbox_request,
+)
 from farna.core.workspace_paths import WorkspacePathValidationError
 
 _VALID_32 = "a" * 32
@@ -439,8 +446,6 @@ def test_response_text_and_json_extraction_variants() -> None:
 
 @dataclass
 class _RecordingSandbox:
-    """Test double for ProcessSandbox: records the policy/command and returns a fixed result."""
-
     result: ExecResult = field(default_factory=lambda: ExecResult(exit_code=0, stdout="ok", stderr="", duration_ms=1))
     calls: list[tuple[SandboxPolicy, list[str], str]] = field(default_factory=list)
 
@@ -455,8 +460,6 @@ class _RecordingSandbox:
 
 @dataclass
 class _BlockingSandbox:
-    """Test double for ProcessSandbox that blocks until cancelled."""
-
     started: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
 
@@ -552,14 +555,11 @@ async def test_local_git_sandbox_timeout_branches(tmp_path: Path, monkeypatch: p
     with pytest.raises(FindFixError, match="timed out"):
         await git_sandbox._git("status", wait_seconds=0.01)
 
-    blocking = _BlockingSandbox()
-    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, blocking))
-    task = asyncio.create_task(sandbox.run_command("pytest", timeout_seconds=0.05))
-    await blocking.started.wait()
-    observation = await task
+    timed_out = _RecordingSandbox(result=ExecResult(exit_code=-1, stdout="partial", stderr=f"{COMMAND_TIMEOUT_STDERR_PREFIX}5s (sandbox torn down)", duration_ms=1))
+    sandboxed_timeout = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, timed_out))
+    observation = await sandboxed_timeout.run_command("pytest", timeout_seconds=5)
     assert observation.exit_code == 124
     assert "timed out" in observation.output
-    assert blocking.cancelled is True
 
 
 async def test_local_git_sandbox_cancelled_command_reaps_process(tmp_path: Path) -> None:
@@ -692,6 +692,199 @@ async def test_local_git_sandbox_fails_closed_when_os_sandbox_unavailable(tmp_pa
     assert exc_info.value.error_code == "find_fix_sandbox_unavailable"
 
 
+async def test_local_git_sandbox_maps_provider_failure_error(tmp_path: Path) -> None:
+    class _FailingSandbox:
+        async def discover(self) -> Any:
+            return SimpleNamespace(path="fake-executor", tier="fake", needs_dacl_augmentation=False)
+
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            del policy, command, container_id, abort_event
+            raise RuntimeProviderError("sandbox teardown could not be confirmed")
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _FailingSandbox()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_unavailable"
+
+
+async def test_local_git_sandbox_rejects_git_metadata_tampering(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    config_path = tmp_path / ".git" / "config"
+    config_path.write_text("[core]\n\trepositoryformatversion = 0\n", encoding="utf-8")
+
+    class _TamperingSandbox(_RecordingSandbox):
+        async def run(self, policy: SandboxPolicy, command: list[str], *, container_id: str, abort_event: Any = None) -> ExecResult:
+            await asyncio.to_thread(config_path.write_text, "[core]\n\tfsmonitor = /bin/evil\n", "utf-8")
+            return await super().run(policy, command, container_id=container_id, abort_event=abort_event)
+
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5, sandbox=cast(Any, _TamperingSandbox()))
+    with pytest.raises(FindFixError) as exc_info:
+        await sandbox.run_command("python3 --version")
+    assert exc_info.value.error_code == "find_fix_sandbox_violation"
+
+
+async def test_local_git_sandbox_hardens_host_git_against_repo_config(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".git").mkdir()
+    (tmp_path / ".git" / "config").write_text(
+        '[core]\n\tfsmonitor = /bin/evil\n[filter "lfs"]\n\tclean = touch /tmp/evil\n\tsmudge = touch /tmp/evil\n\tprocess = touch /tmp/evil\n',
+        encoding="utf-8",
+    )
+    captured: dict[str, Any] = {}
+
+    class _OkProcess:
+        returncode = 0
+
+        async def communicate(self) -> tuple[bytes, bytes]:
+            return b"", b""
+
+        async def wait(self) -> int:
+            return 0
+
+    async def _fake_exec(*args: Any, **kwargs: Any) -> Any:
+        captured["args"] = args
+        captured["env"] = kwargs["env"]
+        return _OkProcess()
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _fake_exec)
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    code, _stdout, _stderr = await sandbox._git("status", "--porcelain")
+    assert code == 0
+    argv = list(captured["args"])
+    assert "core.fsmonitor=false" in argv
+    assert "commit.gpgsign=false" in argv
+    assert "tag.gpgsign=false" in argv
+    assert "filter.lfs.clean=false" in argv
+    assert "filter.lfs.smudge=false" in argv
+    assert "filter.lfs.process=false" in argv
+    env = captured["env"]
+    assert env["GIT_CONFIG_NOSYSTEM"] == "1"
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull
+    assert env["GIT_PAGER"] == "cat"
+
+
+def test_local_git_sandbox_git_dir_resolution_and_filter_variants(tmp_path: Path) -> None:
+    root = tmp_path / "repo"
+    root.mkdir()
+    sandbox = _LocalGitSandbox(root, timeout_seconds=5)
+    assert sandbox._git_dir() is None
+    assert sandbox._git_metadata_snapshot() == {str(root / ".gitattributes"): None}
+    marker = root / ".git"
+    marker.write_text("", encoding="utf-8")
+    assert sandbox._git_dir() is None
+    marker.write_text("not-a-gitdir-line\n", encoding="utf-8")
+    assert sandbox._git_dir() is None
+    marker.write_text("gitdir:\n", encoding="utf-8")
+    assert sandbox._git_dir() is None
+    git_dir = tmp_path / "actual-git"
+    git_dir.mkdir()
+    marker.write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+    assert sandbox._git_dir() == git_dir.resolve()
+    base_args = sandbox._git_safety_args()
+    assert "core.fsmonitor=false" in base_args
+    (git_dir / "config").write_text("[filter.lfs]\n\tclean = touch /tmp/evil\n\trequired = true\n", encoding="utf-8")
+    filter_args = sandbox._git_safety_args()
+    assert "filter.lfs.clean=false" in filter_args
+    assert "core.fsmonitor=false" in filter_args
+
+
+def test_local_git_sandbox_rejects_unsafe_git_config(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    config_path = tmp_path / ".git" / "config"
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    config_path.write_text("[include]\n\tpath = /tmp/evil.gitconfig\n", encoding="utf-8")
+    with pytest.raises(FindFixError) as include_exc:
+        sandbox._git_safety_args()
+    assert include_exc.value.error_code == "find_fix_sandbox_violation"
+    config_path.write_text("[core]\n\tworktree = /tmp/elsewhere\n", encoding="utf-8")
+    with pytest.raises(FindFixError) as worktree_exc:
+        sandbox._git_safety_args()
+    assert worktree_exc.value.error_code == "find_fix_sandbox_violation"
+
+
+async def test_local_git_sandbox_rejects_symlinked_write_target(tmp_path: Path) -> None:
+    (tmp_path / "src").mkdir()
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "src" / "link").symlink_to(tmp_path / "docs")
+    sandbox = _LocalGitSandbox(tmp_path, timeout_seconds=5)
+    with pytest.raises(FindFixValidationError, match="symbolic link"):
+        await sandbox.write_file("src/link/escape.py", "x")
+    assert not (tmp_path / "docs" / "escape.py").exists()
+
+
+async def test_run_job_passes_stored_context_to_non_replay_execution() -> None:
+    run_id = uuid.uuid4()
+    stored_outputs = {
+        "node": {
+            "evidence": {
+                "input_sha256": "d" * 64,
+                "operation_records": [
+                    {
+                        "key": operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="run.create", run_id=str(run_id)),
+                        "operation": "run.create",
+                        "identifier": str(run_id),
+                    }
+                ],
+            },
+            "agent_reported": {"summary": "prior claim"},
+            "observed": {
+                "test_runs": [{"phase": "post_fix_test", "exit_code": 0}],
+                "changed_files": ["src/calc.py"],
+            },
+        }
+    }
+
+    class _Session:
+        def begin(self) -> Any:
+            return _Begin()
+
+    class _Factory:
+        def __call__(self) -> Any:
+            return self
+
+        async def __aenter__(self) -> Any:
+            return _Session()
+
+        async def __aexit__(self, *args: object) -> None:
+            return None
+
+    outcome = FindFixOutcome(
+        status="branch_ready",
+        summary="branch ready",
+        observed={"branch": "onboarding/x", "test_runs": []},
+        agent_reported={},
+        input_sha256="e" * 64,
+        operation_key="k",
+        operation_records=(),
+        audits=(),
+    )
+    execute_mock = AsyncMock(return_value=outcome)
+    with (
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_agent", AsyncMock(return_value=AsyncMock(return_value={"found": False, "summary": "none"}))),
+        patch("farna.core.onboarding_jobs.find_and_fix_runtime.execute_find_and_fix_job", execute_mock),
+    ):
+        result = await run_find_and_fix_onboarding_job(
+            run_id=str(run_id),
+            org_id=uuid.uuid4(),
+            input_payload={"provider": "github", "owner": "acme", "repository": "repo", "workspace": "/worktrees/find-fix"},
+            policy=_policy(),
+            session_factory=_Factory(),
+            connector_hub=None,
+            model_backend_hub=None,
+            graph_json={"nodes": []},
+        )
+    assert execute_mock.await_args.kwargs["stored_input_sha256"] == "d" * 64
+    assert execute_mock.await_args.kwargs["stored_agent_reported"] == {"summary": "prior claim"}
+    assert result.agent_reported == {"summary": "prior claim"}
+    assert result.input_sha256 == "d" * 64
+    assert result.observed["test_runs"] == [{"phase": "post_fix_test", "exit_code": 0}]
+    assert result.observed["changed_files"] == ["src/calc.py"]
+    assert result.observed["branch"] == "onboarding/x"
+
+
 async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     run_id = uuid.uuid4()
     org_id = uuid.uuid4()
@@ -739,7 +932,7 @@ async def test_executor_dispatch_reaches_find_and_fix_job() -> None:
     with (
         patch(
             "farna.core.onboarding_jobs.find_and_fix_runtime._load_find_fix_persisted_state",
-            AsyncMock(return_value=((), (None, {}))),
+            AsyncMock(return_value=((), StoredFindFixOutcome())),
         ),
         patch(
             "farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter",
@@ -1325,22 +1518,36 @@ def test_operation_records_from_stored_outputs_filter_and_dedupe() -> None:
     assert not operation_records_from_stored_outputs(["not-a-mapping"])  # type: ignore[arg-type]  # intentional non-mapping input
 
 
-def test_stored_outcome_context_from_outputs_extracts_hash_and_claims() -> None:
+def test_stored_outcome_from_outputs_extracts_hash_claims_observed_and_audits() -> None:
     raw = {
         "empty": {"evidence": {"input_sha256": ""}, "agent_reported": {}},
         "not-mapping": "skip",
         "bad-evidence": {"evidence": "not-a-mapping", "agent_reported": {"ignored": "yes"}},
         "node": {
-            "evidence": {"input_sha256": "a" * 64},
+            "evidence": {
+                "input_sha256": "a" * 64,
+                "audit_events": [
+                    "not-a-mapping",
+                    {"event_type": "input_hashed", "job": "find-and-fix", "details": {"input_sha256": "a" * 64}, "occurred_at": "2026-01-01T00:00:00+00:00"},
+                ],
+            },
             "agent_reported": {"summary": "fixed", "bad-number": 3, "nested": {"x": 1}},
+            "observed": {"test_runs": [{"phase": "post_fix_test", "exit_code": 0}]},
         },
         "later": {"evidence": {"input_sha256": "b" * 64}, "agent_reported": {"summary": "later"}},
     }
-    extracted_hash, claims = stored_outcome_context_from_outputs(raw)
-    assert extracted_hash == "a" * 64
-    assert claims == {"summary": "fixed"}
-    assert stored_outcome_context_from_outputs(None) == (None, {})
-    assert stored_outcome_context_from_outputs(["not-a-mapping"]) == (None, {})  # type: ignore[arg-type]  # intentional non-mapping input
+    stored = stored_outcome_from_outputs(raw)
+    assert stored.input_sha256 == "a" * 64
+    assert stored.agent_reported == {"summary": "fixed"}
+    assert stored.observed == {"test_runs": [{"phase": "post_fix_test", "exit_code": 0}]}
+    assert len(stored.audit_events) == 1
+    assert stored.audit_events[0]["event_type"] == "input_hashed"
+    empty = stored_outcome_from_outputs(None)
+    assert empty.input_sha256 is None
+    assert not empty.agent_reported
+    assert not empty.observed
+    assert not empty.audit_events
+    assert not stored_outcome_from_outputs(["not-a-mapping"]).audit_events  # type: ignore[arg-type]  # intentional non-mapping input
 
 
 async def test_load_find_fix_operation_records_reads_persisted_outputs() -> None:
@@ -1720,11 +1927,19 @@ async def test_run_job_replay_preserves_stored_context_hash_and_claims() -> None
     pr_key = operation_key(job=JobKind.FIND_AND_FIX, target="github:acme/repo", operation="pr.create", run_id=str(run_id))
     stored_hash = "c" * 64
     stored_claims = {"summary": "fixed the divide bug", "reported_tests": "pytest passed"}
+    stored_test_runs = [
+        {"phase": "failing_test", "command": "pytest -q", "exit_code": 1, "passed": False, "output_excerpt": "failed"},
+        {"phase": "post_fix_test", "command": "pytest -q", "exit_code": 0, "passed": True, "output_excerpt": "passed"},
+    ]
     stored_outputs = {
         "find-and-fix": {
             "status": "pr_opened",
             "summary": "bug fixed",
-            "observed": {"pull_request": {"url": pr_url}},
+            "observed": {
+                "pull_request": {"url": pr_url},
+                "test_runs": stored_test_runs,
+                "changed_files": ["src/calc.py", "tests/test_calc.py"],
+            },
             "agent_reported": stored_claims,
             "evidence": {
                 "input_sha256": stored_hash,
@@ -1733,7 +1948,28 @@ async def test_run_job_replay_preserves_stored_context_hash_and_claims() -> None
                     {"key": run_key, "operation": "run.create", "identifier": str(run_id)},
                     {"key": pr_key, "operation": "pr.create", "identifier": pr_url},
                 ],
-                "audit_events": [],
+                "audit_events": [
+                    {
+                        "event_type": "changed_paths",
+                        "job": "find-and-fix",
+                        "details": {"changed_paths": ["src/calc.py", "tests/test_calc.py"]},
+                        "occurred_at": "2026-01-01T00:00:00+00:00",
+                    },
+                    {
+                        "event_type": "commit_recorded",
+                        "job": "find-and-fix",
+                        "details": {"commit_sha": "abc1234"},
+                        "occurred_at": "2026-01-01T00:00:01+00:00",
+                    },
+                    {"event_type": "not-a-real-event", "job": "find-and-fix", "details": {}, "occurred_at": "2026-01-01T00:00:02+00:00"},
+                    {"event_type": "changed_paths", "job": "find-and-fix", "details": "not-a-mapping", "occurred_at": "2026-01-01T00:00:03+00:00"},
+                    {
+                        "event_type": "changed_paths",
+                        "job": "find-and-fix",
+                        "details": {"changed_paths": ["src/calc.py"]},
+                        "occurred_at": "not-a-timestamp",
+                    },
+                ],
             },
         }
     }
@@ -1770,9 +2006,15 @@ async def test_run_job_replay_preserves_stored_context_hash_and_claims() -> None
     assert outcome.input_sha256 == stored_hash
     assert outcome.agent_reported == stored_claims
     assert outcome.observed["pull_request"]["url"] == pr_url
+    assert outcome.observed["test_runs"] == stored_test_runs
+    assert outcome.observed["changed_files"] == ["src/calc.py", "tests/test_calc.py"]
     hashed_events = [audit for audit in outcome.audits if audit.event_type.value == "input_hashed"]
     assert len(hashed_events) == 1
     assert dict(hashed_events[0].details)["input_sha256"] == stored_hash
+    audit_types = {audit.event_type.value for audit in outcome.audits}
+    assert "changed_paths" in audit_types
+    assert "commit_recorded" in audit_types
+    assert "recovery" in audit_types
 
 
 async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writable(tmp_path: Path) -> None:

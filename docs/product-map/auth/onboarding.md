@@ -107,33 +107,35 @@ contract: `POST /api/v1/onboarding/seed-examples` and
 
 ## Find a bug starter bundle (FAR-3562)
 
-The "Find a bug" card is backed by the versioned **Find and Fix a Bug** library
-collection (`onboarding-find-fix` in
-`backend/src/farna/core/library_service/onboarding_find_fix.py`): a result
-schema, an inline agent proposal output schema, a sandbox-agent pipeline
-template carrying the `find-and-fix`
-onboarding policy and the collection entry with connector, model-backend and
-sandbox-runner prerequisites. The job (`backend/src/farna/core/onboarding_jobs/find_and_fix.py`)
-inspects the selected forge repository or local host workspace, optionally
-focused by a bug description, writes a failing test before the fix, implements
-the fix and re-runs the test and checks. It leaves a reviewable change on a
-dedicated branch, opens a pull request only when the selected forge capability
-and write credentials permit, and otherwise reports the local branch and
-worktree path. It never writes the default branch, merges, force-pushes or
-deletes user work. A bounded time and cost budget applies; a no-confident-bug
-outcome is valid with evidence; observed facts stay separate from agent claims;
-repository and focus text is untrusted data; retries are idempotent. A run of
-the installed pipeline whose snapshot carries the `find-and-fix` onboarding
-policy is dispatched by `PipelineExecutor` into
-`execute_find_and_fix_job` through
+The versioned **Find and Fix a Bug** library collection (`onboarding-find-fix`
+in `backend/src/farna/core/library_service/onboarding_find_fix.py`) is the
+starter workflow for the "Find a bug" goal; wiring the onboarding "Find a bug"
+card to it is tracked separately (FAR-3588). It carries a result schema, an
+inline agent proposal output schema, a sandbox-agent pipeline template carrying
+the `find-and-fix` onboarding policy and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. The job
+(`backend/src/farna/core/onboarding_jobs/find_and_fix.py`) inspects the
+selected forge repository or local host workspace, optionally focused by a bug
+description, writes a failing test before the fix, implements the fix and
+re-runs the test and checks. It leaves a reviewable change on a dedicated
+branch, opens a pull request only when the selected forge capability and write
+credentials permit, and otherwise reports the local branch and worktree path.
+It never writes the default branch, merges, force-pushes or deletes user work.
+A bounded time and cost budget applies; a no-confident-bug outcome is valid
+with evidence; observed facts stay separate from agent claims; repository and
+focus text is untrusted data; retries are idempotent for recorded run,
+branch/push and PR operations. A run of the installed pipeline whose snapshot
+carries the `find-and-fix` onboarding policy is dispatched by
+`PipelineExecutor` into `execute_find_and_fix_job` through
 `backend/src/farna/core/onboarding_jobs/find_and_fix_runtime.py`, with the
 runtime refusing a workspace outside the organisation allowlist. A local
 workspace checkout is required for every provider (the job runs tests and
 commits there), test/check commands are validated against an executable and
-argument allowlist and run with a scrubbed environment, the cost budget is
-enforced from the model backend's reported token usage, and operation records
-are persisted in the run's node output so a retry reuses them instead of
-duplicating a branch or pull request. Pinned by
+argument allowlist and run under the OS sandbox with an explicit child
+environment allowlist, the cost budget is enforced from the model backend's
+reported token usage, and operation records are persisted in the run's node
+output so a retry reuses them instead of duplicating a branch or pull request.
+Pinned by
 `backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
 `backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.

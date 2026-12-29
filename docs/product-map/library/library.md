@@ -163,18 +163,20 @@ buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
 
 The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
-ships the find-and-fix workflow behind the "Find a bug" card: a result schema
+ships the find-and-fix workflow for the "Find a bug" goal; wiring the onboarding
+card to it is tracked separately (FAR-3588). It carries a result schema
 separating observed facts, agent claims and evidence, an inline agent proposal
-output schema on the sandbox node; a sandbox pipeline
-template carrying the `find-and-fix` onboarding policy; and the collection entry
-with connector, model-backend and sandbox-runner prerequisites. It works on a
-selected forge repository or local host workspace, writes a failing test before
-the fix, leaves a reviewable change on a dedicated branch, opens a pull request
-only when the forge capability and write credentials permit, and otherwise
-reports the local branch and worktree path. It never writes the default branch,
-merges, force-pushes or deletes user work; a no-confident-bug outcome is valid
-with evidence; retries are idempotent; and repository/focus text is treated as
-untrusted data with secrets redacted. The installed pipeline run dispatches
+output schema on the sandbox node, a sandbox pipeline template carrying the
+`find-and-fix` onboarding policy, and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. It works on a selected forge
+repository or local host workspace, writes a failing test before the fix, leaves
+a reviewable change on a dedicated branch, opens a pull request only when the
+forge capability and write credentials permit, and otherwise reports the local
+branch and worktree path. It never writes the default branch, merges,
+force-pushes or deletes user work; a no-confident-bug outcome is valid with
+evidence; retries are idempotent for recorded run, branch/push and PR
+operations; and repository/focus text is treated as untrusted data with secrets
+redacted. The installed pipeline run dispatches
 through `PipelineExecutor` into the job runtime, which requires an allowlisted
 local workspace checkout for every provider, validates test/check commands
 against an executable and argument allowlist with a scrubbed environment,

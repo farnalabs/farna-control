@@ -1137,6 +1137,34 @@ async def test_existing_pull_request_found_only_after_branch_push_is_reused() ->
     _assert_schema_valid(outcome)
 
 
+async def test_existing_pull_request_recovery_preserves_stored_context() -> None:
+    request = _input()
+    adapter = FakeAdapter()
+    adapter.pull_requests.append(
+        {
+            "id": "9",
+            "number": "3",
+            "source_branch": _branch_for(request),
+            "url": "https://forge.test/pr/3",
+        }
+    )
+    sandbox = FakeSandbox(script=_valid_script())
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        sandbox,
+        request=request,
+        run_agent=_proposal_callback(VALID_PROPOSAL),
+        stored_input_sha256="f" * 64,
+        stored_agent_reported={"summary": "stored claim"},
+    )
+    assert outcome.status == STATUS_PR_OPENED
+    assert outcome.observed["pull_request"]["url"] == "https://forge.test/pr/3"
+    assert outcome.observed["pull_request"]["existing"] is True
+    assert outcome.input_sha256 == "f" * 64
+    assert outcome.agent_reported == {"summary": "stored claim"}
+    _assert_schema_valid(outcome)
+
+
 async def test_budget_exceeded_after_post_fix_test_and_after_check() -> None:
     adapter = FakeAdapter()
     request = _input(max_seconds=60, max_cost_usd=1.0)
@@ -1834,6 +1862,7 @@ def test_find_fix_failure_codes_are_registered() -> None:
         "find_fix_git_timeout",
         "find_fix_git_failed",
         "find_fix_sandbox_unavailable",
+        "find_fix_sandbox_violation",
         "find_fix_invalid_branch",
         "find_fix_prepare_failed",
         "find_fix_wrong_branch",

@@ -1330,6 +1330,12 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="The OS-sandboxed local runner could not execute the find-and-fix test/check command (executor missing, unusable, or the sandbox failed); the command was refused rather than run unsandboxed.",
     ),
+    "find_fix_sandbox_violation": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix sandbox boundary was violated: repository git config is unsafe or a sandboxed command modified git metadata; the job refused to continue.",
+    ),
     "find_fix_invalid_branch": ErrorCodeSpec(
         error_class="sandbox",
         retryable=False,

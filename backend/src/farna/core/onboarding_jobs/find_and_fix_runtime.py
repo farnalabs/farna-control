@@ -1,15 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import configparser
 import contextlib
 import json
 import os
+import re
 import shlex
 import shutil
 import tempfile
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
@@ -26,6 +30,7 @@ from farna.connectors.code_source import (
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_find_fix import FIND_FIX_INPUT_SCHEMA, FIND_FIX_PROMPT
+from farna.core.onboarding_jobs.audit import AuditContractError, AuditEvent, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
@@ -50,6 +55,7 @@ from farna.core.onboarding_jobs.policy import OnboardingJobPolicy
 from farna.core.pricing import get_pricing
 from farna.core.runtime_provider import RuntimeProviderError
 from farna.core.runtime_provider.process_sandbox import (
+    COMMAND_TIMEOUT_STDERR_PREFIX,
     ProcessSandbox,
     SandboxExecutorUnavailableError,
     SandboxPolicy,
@@ -152,24 +158,6 @@ class _LocalCodeSourceAdapter:
 
 
 class _LocalGitSandbox:
-    """Local workspace sandbox for one find-and-fix job.
-
-    Boundary:
-
-    - Trusted, fixed workspace mechanics (``git`` plumbing with hooks disabled,
-      status/commit inspection, and writing validated repository-relative files)
-      operate directly on the selected host workspace.
-    - Agent-proposed test and check commands are untrusted repository-derived
-      input. ``run_command`` executes them through the OS-sandboxed
-      :class:`ProcessSandbox` (Microsoft Execution Containers) against the same
-      workspace path: the sandbox grants read-write access to the workspace
-      only, denies network by default, receives only the explicit child
-      environment allowlist (never host credentials), and enforces a bounded
-      timeout with process-tree termination. There is no unsandboxed host
-      fallback: an unavailable or unusable executor fails closed with a typed
-      ``find_fix_sandbox_unavailable`` error.
-    """
-
     def __init__(
         self,
         root: Path,
@@ -188,14 +176,99 @@ class _LocalGitSandbox:
     def worktree_path(self) -> str:
         return str(self._root)
 
-    async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
-        process = await asyncio.create_subprocess_exec(
-            "git",
+    def _git_dir(self) -> Path | None:
+        marker = self._root / ".git"
+        if marker.is_dir():
+            return marker
+        if not marker.is_file():
+            return None
+        try:
+            first_line = marker.read_text(encoding="utf-8").splitlines()[0]
+        except (OSError, IndexError):
+            return None
+        if not first_line.startswith("gitdir:"):
+            return None
+        raw_target = first_line.split(":", 1)[1].strip()
+        if not raw_target:
+            return None
+        target = Path(raw_target)
+        if not target.is_absolute():
+            target = self._root / target
+        return target.resolve()
+
+    def _git_safety_args(self) -> list[str]:
+        args = [
             "-c",
             f"core.hooksPath={os.devnull}",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "commit.gpgsign=false",
+            "-c",
+            "tag.gpgsign=false",
+        ]
+        git_dir = self._git_dir()
+        if git_dir is None:
+            return args
+        config_path = git_dir / "config"
+        if not config_path.is_file():
+            return args
+        parser = configparser.RawConfigParser(strict=False, interpolation=None)
+        try:
+            parser.read(config_path, encoding="utf-8")
+        except (OSError, configparser.Error) as exc:
+            raise FindFixError(f"could not inspect repository git config: {exc}", error_code="find_fix_sandbox_violation") from exc
+        for section in parser.sections():
+            normalized = section.strip()
+            lowered = normalized.lower()
+            if lowered == "include" or lowered.startswith(("include ", "includeif")):
+                raise FindFixError("repository git config includes another config file", error_code="find_fix_sandbox_violation")
+            if lowered == "core" and parser.has_option(section, "worktree"):
+                raise FindFixError("repository git config sets core.worktree", error_code="find_fix_sandbox_violation")
+            driver = None
+            match = re.match(r'^filter\s+"([^"]+)"$', normalized, re.IGNORECASE) or re.match(r"^filter\s+(\S+)$", normalized, re.IGNORECASE)
+            if match is not None:
+                driver = match.group(1)
+            elif lowered.startswith("filter.") and len(normalized) > len("filter."):
+                driver = normalized.split(".", 1)[1]
+            if driver is None:
+                continue
+            for option in parser.options(section):
+                if option.lower() in {"clean", "smudge", "process"}:
+                    args.extend(["-c", f"filter.{driver}.{option.lower()}=false"])
+        return args
+
+    def _git_metadata_snapshot(self) -> dict[str, bytes | None]:
+        snapshot: dict[str, bytes | None] = {}
+        paths: list[Path] = [self._root / ".gitattributes"]
+        git_dir = self._git_dir()
+        if git_dir is not None:
+            paths.extend([git_dir / "config", git_dir / "info" / "attributes"])
+        for path in paths:
+            try:
+                snapshot[str(path)] = path.read_bytes() if path.is_file() else None
+            except OSError:
+                snapshot[str(path)] = b"<unreadable>"
+        return snapshot
+
+    async def _git(self, *args: str, wait_seconds: float | None = None) -> tuple[int, str, str]:
+        safety_args = self._git_safety_args()
+        env = _scrubbed_command_env()
+        env.update(
+            {
+                "GIT_CONFIG_NOSYSTEM": "1",
+                "GIT_CONFIG_GLOBAL": os.devnull,
+                "GIT_PAGER": "cat",
+                "GIT_EDITOR": "true",
+                "GIT_TERMINAL_PROMPT": "0",
+            }
+        )
+        process = await asyncio.create_subprocess_exec(
+            "git",
+            *safety_args,
             *args,
             cwd=str(self._root),
-            env=_scrubbed_command_env(),
+            env=env,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
         )
@@ -235,11 +308,15 @@ class _LocalGitSandbox:
     def _safe_target(self, path: str) -> Path:
         if not _is_repo_relative_path(path):
             raise FindFixValidationError(f"path must be repository-relative: {path!r}")
-        target = self._root.joinpath(*path.split("/"))
-        resolved = target.resolve()
+        current = self._root
+        for part in path.split("/"):
+            current = current / part
+            if current.is_symlink():
+                raise FindFixValidationError(f"path must not traverse a symbolic link: {path!r}")
+        resolved = current.resolve()
         if resolved != self._root and self._root not in resolved.parents:
             raise FindFixValidationError(f"path escapes the workspace: {path!r}")
-        return target
+        return current
 
     async def write_file(self, path: str, content: str) -> None:
         await asyncio.to_thread(self._write_file_sync, path, content)
@@ -256,6 +333,7 @@ class _LocalGitSandbox:
         if timeout_seconds is not None:
             timeout = max(0.001, min(float(timeout_seconds), timeout))
         started = time.monotonic()
+        metadata_before = self._git_metadata_snapshot()
         scratch_dir = await asyncio.to_thread(tempfile.mkdtemp, prefix="farna-control-find-fix-tmp-")
         policy = SandboxPolicy(
             workspace_dir=str(self._root.resolve()),
@@ -273,13 +351,7 @@ class _LocalGitSandbox:
         container_id = f"farna-control-find-fix-{uuid.uuid4().hex[:16]}"
         try:
             try:
-                result = await asyncio.wait_for(
-                    self._sandbox.run(policy, tokens, container_id=container_id),
-                    timeout=timeout,
-                )
-            except TimeoutError:
-                exit_code = 124
-                output = "command timed out"
+                result = await self._sandbox.run(policy, tokens, container_id=container_id)
             except SandboxExecutorUnavailableError as exc:
                 raise FindFixError(
                     f"the OS sandbox for find-and-fix commands is unavailable: {exc}",
@@ -290,13 +362,20 @@ class _LocalGitSandbox:
                     f"the OS sandbox for find-and-fix commands failed: {exc}",
                     error_code="find_fix_sandbox_unavailable",
                 ) from exc
-            except asyncio.CancelledError:
-                raise
+            stderr = result.stderr or ""
+            if result.exit_code == -1 and COMMAND_TIMEOUT_STDERR_PREFIX in stderr:
+                exit_code = 124
+                output = "command timed out"
             else:
                 exit_code = int(result.exit_code)
-                output = (result.stdout or "") + (result.stderr or "")
+                output = (result.stdout or "") + stderr
         finally:
             await asyncio.to_thread(shutil.rmtree, scratch_dir, True)
+            if self._git_metadata_snapshot() != metadata_before:
+                raise FindFixError(
+                    "the sandboxed command modified git metadata; refusing to continue",
+                    error_code="find_fix_sandbox_violation",
+                )
         return CommandObservation(
             exit_code=exit_code,
             output=output[-_MAX_COMMAND_OUTPUT_BYTES:],
@@ -678,10 +757,18 @@ def operation_records_from_stored_outputs(outputs: Mapping[str, Any] | None) -> 
     return tuple(records.values())
 
 
-def stored_outcome_context_from_outputs(outputs: Mapping[str, Any] | None) -> tuple[str | None, dict[str, str]]:
-    """Extract the stored context hash and agent claims from persisted node outputs."""
+@dataclass(frozen=True, slots=True)
+class StoredFindFixOutcome:
+    input_sha256: str | None = None
+    agent_reported: dict[str, str] = field(default_factory=dict)
+    observed: dict[str, Any] = field(default_factory=dict)
+    audit_events: tuple[dict[str, Any], ...] = ()
+
+
+def stored_outcome_from_outputs(outputs: Mapping[str, Any] | None) -> StoredFindFixOutcome:
+    """Extract preserved context, claims, observed facts and audit events from persisted node outputs."""
     if not isinstance(outputs, Mapping):
-        return None, {}
+        return StoredFindFixOutcome()
     for output in outputs.values():
         if not isinstance(output, Mapping):
             continue
@@ -692,9 +779,20 @@ def stored_outcome_context_from_outputs(outputs: Mapping[str, Any] | None) -> tu
         input_sha256 = raw_hash if isinstance(raw_hash, str) and raw_hash else None
         raw_claims = output.get("agent_reported")
         claims = {key: value for key, value in raw_claims.items() if isinstance(key, str) and isinstance(value, str)} if isinstance(raw_claims, Mapping) else {}
-        if input_sha256 is not None or claims:
-            return input_sha256, claims
-    return None, {}
+        raw_observed = output.get("observed")
+        observed = dict(raw_observed) if isinstance(raw_observed, Mapping) else {}
+        events: list[dict[str, Any]] = []
+        raw_events = evidence.get("audit_events")
+        if isinstance(raw_events, Sequence) and not isinstance(raw_events, (str, bytes)):
+            events.extend(dict(item) for item in raw_events if isinstance(item, Mapping))
+        if input_sha256 is not None or claims or observed or events:
+            return StoredFindFixOutcome(
+                input_sha256=input_sha256,
+                agent_reported=claims,
+                observed=observed,
+                audit_events=tuple(events),
+            )
+    return StoredFindFixOutcome()
 
 
 async def _load_find_fix_persisted_state(
@@ -702,7 +800,7 @@ async def _load_find_fix_persisted_state(
     run_id: str,
     org_id: uuid.UUID,
     session_factory: Callable[[], Any],
-) -> tuple[tuple[OperationRecord, ...], tuple[str | None, dict[str, str]]]:
+) -> tuple[tuple[OperationRecord, ...], StoredFindFixOutcome]:
     try:
         parsed_run_id = uuid.UUID(str(run_id))
     except (ValueError, AttributeError, TypeError) as exc:
@@ -710,21 +808,84 @@ async def _load_find_fix_persisted_state(
     async with session_factory() as session, session.begin():
         await set_rls_org(session, org_id)
         outputs = await read_run_outputs(session, run_id=parsed_run_id, organisation_id=org_id)
-    return operation_records_from_stored_outputs(outputs), stored_outcome_context_from_outputs(outputs)
+    return operation_records_from_stored_outputs(outputs), stored_outcome_from_outputs(outputs)
 
 
 async def load_find_fix_operation_records(*, run_id: str, org_id: uuid.UUID, session_factory: Callable[[], Any]) -> tuple[OperationRecord, ...]:
     """Load idempotency records persisted in the run's node output evidence."""
-    records, _context = await _load_find_fix_persisted_state(run_id=run_id, org_id=org_id, session_factory=session_factory)
+    records, _stored = await _load_find_fix_persisted_state(run_id=run_id, org_id=org_id, session_factory=session_factory)
     return records
+
+
+def _restored_audit_events(raw_events: Sequence[Mapping[str, Any]]) -> list[AuditEvent]:
+    restored: list[AuditEvent] = []
+    for raw in raw_events:
+        event_type = raw.get("event_type")
+        job = raw.get("job")
+        details = raw.get("details")
+        occurred_at = raw.get("occurred_at")
+        if not isinstance(event_type, str) or not isinstance(job, str) or not isinstance(details, Mapping) or not isinstance(occurred_at, str):
+            continue
+        try:
+            timestamp = datetime.fromisoformat(occurred_at)
+            restored.append(build_audit_event(event_type, job=job, details=details, occurred_at=timestamp))
+        except (ValueError, AuditContractError):
+            continue
+    return restored
+
+
+def _merge_stored_audits(current: Sequence[AuditEvent], stored_events: Sequence[Mapping[str, Any]]) -> tuple[AuditEvent, ...]:
+    restored = _restored_audit_events(stored_events)
+    if not restored:
+        return tuple(current)
+    seen = {(event.event_type, event.details) for event in restored}
+    merged = list(restored)
+    for event in current:
+        key = (event.event_type, event.details)
+        if key not in seen:
+            merged.append(event)
+            seen.add(key)
+    return tuple(merged)
+
+
+def _merge_stored_observed(current: Mapping[str, Any], stored: Mapping[str, Any], *, replay: bool) -> dict[str, Any]:
+    if replay and stored:
+        merged = {key: value for key, value in stored.items() if key != "failure_code"}
+        for key in ("branch", "commit_sha", "pull_request", "existing_branch", "provider", "target", "base_branch"):
+            value = current.get(key)
+            if value not in (None, [], {}):
+                merged[key] = value
+        return merged
+    merged = dict(current)
+    for key in ("test_runs", "checks", "changed_files", "inspected_files", "model_usage", "worktree_path", "commit_sha", "branch", "pull_request", "existing_branch"):
+        value = stored.get(key)
+        if value in (None, [], {}):
+            continue
+        if key not in merged or merged[key] in (None, [], {}):
+            merged[key] = value
+    return merged
+
+
+def _with_stored_outcome_evidence(outcome: FindFixOutcome, stored: StoredFindFixOutcome, *, replay: bool) -> FindFixOutcome:
+    if stored.input_sha256 is None and not stored.agent_reported and not stored.observed and not stored.audit_events:
+        return outcome
+    return FindFixOutcome(
+        status=outcome.status,
+        summary=outcome.summary,
+        observed=_merge_stored_observed(outcome.observed, stored.observed, replay=replay),
+        agent_reported=stored.agent_reported or outcome.agent_reported,
+        input_sha256=stored.input_sha256 or outcome.input_sha256,
+        operation_key=outcome.operation_key,
+        operation_records=outcome.operation_records,
+        audits=_merge_stored_audits(outcome.audits, stored.audit_events),
+        failure_code=outcome.failure_code,
+    )
 
 
 async def _replay_recorded_outcome(
     request: FindFixInput,
     records: tuple[OperationRecord, ...],
-    *,
-    stored_input_sha256: str | None = None,
-    stored_agent_reported: Mapping[str, str] | None = None,
+    stored: StoredFindFixOutcome,
 ) -> FindFixOutcome:
     adapter = cast(Any, SimpleNamespace(provider=request.source.provider))
     sandbox = cast(Any, SimpleNamespace(worktree_path=None))
@@ -732,15 +893,16 @@ async def _replay_recorded_outcome(
     async def _unexpected_agent(_context: FindFixContext) -> dict[str, Any]:
         raise FindFixError("recorded recovery unexpectedly invoked the agent", error_code="find_fix_recovery_error")
 
-    return await execute_find_and_fix_job(
+    outcome = await execute_find_and_fix_job(
         adapter,
         sandbox,
         request=request,
         run_agent=_unexpected_agent,
         records=records,
-        stored_input_sha256=stored_input_sha256,
-        stored_agent_reported=stored_agent_reported,
+        stored_input_sha256=stored.input_sha256,
+        stored_agent_reported=stored.agent_reported,
     )
+    return _with_stored_outcome_evidence(outcome, stored, replay=True)
 
 
 async def run_find_and_fix_onboarding_job(
@@ -757,24 +919,18 @@ async def run_find_and_fix_onboarding_job(
     pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> FindFixOutcome:
     request = build_find_fix_input(run_id=run_id, input_payload=input_payload, policy=policy)
-    stored_input_sha256: str | None = None
-    stored_agent_reported: dict[str, str] = {}
+    stored_outcome = StoredFindFixOutcome()
     if records is not None:
         effective_records = tuple(records)
     else:
-        effective_records, (stored_input_sha256, stored_agent_reported) = await _load_find_fix_persisted_state(
+        effective_records, stored_outcome = await _load_find_fix_persisted_state(
             run_id=run_id,
             org_id=org_id,
             session_factory=session_factory,
         )
     pr_key = operation_key(job=JobKind.FIND_AND_FIX, target=_target_label(request.source), operation="pr.create", run_id=request.run_id)
     if any(record.key == pr_key and record.operation == "pr.create" for record in effective_records):
-        return await _replay_recorded_outcome(
-            request,
-            effective_records,
-            stored_input_sha256=stored_input_sha256,
-            stored_agent_reported=stored_agent_reported,
-        )
+        return await _replay_recorded_outcome(request, effective_records, stored_outcome)
     adapter = await resolve_code_source_adapter(
         request,
         org_id=org_id,
@@ -791,10 +947,20 @@ async def run_find_and_fix_onboarding_job(
         graph_json=graph_json,
         pipeline_owner_team_id=pipeline_owner_team_id,
     )
-    return await execute_find_and_fix_job(adapter, sandbox, request=request, run_agent=run_agent, records=effective_records)
+    outcome = await execute_find_and_fix_job(
+        adapter,
+        sandbox,
+        request=request,
+        run_agent=run_agent,
+        records=effective_records,
+        stored_input_sha256=stored_outcome.input_sha256,
+        stored_agent_reported=stored_outcome.agent_reported,
+    )
+    return _with_stored_outcome_evidence(outcome, stored_outcome, replay=False)
 
 
 __all__ = [
+    "StoredFindFixOutcome",
     "build_find_fix_input",
     "load_find_fix_operation_records",
     "operation_records_from_stored_outputs",
@@ -802,5 +968,5 @@ __all__ = [
     "resolve_find_fix_agent",
     "resolve_find_fix_sandbox",
     "run_find_and_fix_onboarding_job",
-    "stored_outcome_context_from_outputs",
+    "stored_outcome_from_outputs",
 ]

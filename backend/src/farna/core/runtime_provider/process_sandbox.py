@@ -111,6 +111,8 @@ _DISCOVERY_CACHE_TTL_SECONDS = 30.0
 #: Extra wall-clock headroom over ``policy.command_timeout_seconds`` so the
 #: executor's own timeout can fire first, with a hard outer kill as the bound.
 _COMMAND_TIMEOUT_GRACE_SECONDS = 15.0
+#: Prefix of the stderr line ProcessSandbox appends when its own timeout fires.
+COMMAND_TIMEOUT_STDERR_PREFIX = "Command timed out after "
 
 
 class SandboxExecutorUnavailableError(RuntimeProviderError):
@@ -978,7 +980,7 @@ class ProcessSandbox:
                 return ExecResult(
                     exit_code=-1,
                     stdout=stdout,
-                    stderr=(stderr + "\n" if stderr else "") + f"Command timed out after {policy.command_timeout_seconds:.0f}s (sandbox torn down)",
+                    stderr=(stderr + "\n" if stderr else "") + f"{COMMAND_TIMEOUT_STDERR_PREFIX}{policy.command_timeout_seconds:.0f}s (sandbox torn down)",
                     duration_ms=duration_ms,
                 )
             if aborted:

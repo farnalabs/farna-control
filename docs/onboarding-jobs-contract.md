@@ -107,18 +107,23 @@ the prepared dedicated branch before staging or committing. `prepare` reuses
 an existing dedicated branch (so a retry preserves a previously committed
 change) instead of force-resetting it. An empty `allowed_paths` list is refused
 when the policy declares a `changed_path_scope`. The local sandbox
-runner executes agent-proposed test and check commands with an argv list (no
-shell) through the OS-sandboxed local runtime (`ProcessSandbox`, Microsoft
-Execution Containers) against the selected workspace path: the sandbox grant is
-read-write for that workspace only, network is denied by default, and the child
-receives only an explicit environment allowlist (no host environment
-inheritance), so host credentials such as `SECRET_KEY`, `FERNET_KEY` and
-database URLs never reach command-derived subprocesses. An unavailable or
-unusable OS-sandbox executor fails closed with `find_fix_sandbox_unavailable` —
-there is no unsandboxed host fallback. Trusted fixed workspace mechanics (git
-plumbing with hooks disabled, status/commit inspection, and writing validated
-repository-relative files) continue to operate directly on the host workspace;
-that boundary is documented on `_LocalGitSandbox`.
+runner executes agent-proposed test and check commands from a validated argv
+list (no user-supplied shell wrapper; tokens are serialised with shell-safe
+quoting for the sandbox backend) through the OS-sandboxed local runtime
+(`ProcessSandbox`, Microsoft Execution Containers) against the selected
+workspace path. The sandbox grants read-write access to that workspace plus a
+private per-command temporary directory (created fresh per command and removed
+afterwards), denies network by default, and gives the child only an explicit
+environment allowlist (no host environment inheritance), so host credentials
+such as `SECRET_KEY`, `FERNET_KEY` and database URLs never reach command-derived
+subprocesses. An unavailable or unusable OS-sandbox executor fails closed with
+`find_fix_sandbox_unavailable` — there is no unsandboxed host fallback. Trusted
+fixed workspace mechanics operate directly on the host workspace: git plumbing
+runs with hooks, fsmonitor, repository-configured filters and gpg signing
+disabled, refuses repository config that includes another config file or sets
+`core.worktree`, and rejects any sandboxed command that modifies git config or
+attributes; file writes refuse symbolic-link path components and paths escaping
+the workspace root.
 
 The job verifies the fix with observed commands: the failing test must exit
 non-zero before the change, then exit zero after the change, followed by the
@@ -150,8 +155,9 @@ as the run's node output, `run_find_and_fix_onboarding_job` reloads those
 operation records from the run's stored node outputs when the same run is
 re-executed, and existing operation records and existing branches/pull requests
 are detected and reused instead of duplicated. A recorded-PR replay preserves
-the stored outcome's context hash and agent claims instead of replacing them
-with the request hash and empty claims. A valid no-confident-bug proposal
+the stored outcome's context hash, agent claims, observed facts and audit events
+instead of replacing them with the request hash, empty claims and an empty
+observation. A valid no-confident-bug proposal
 returns `no_defect_found` with the inspected files and input hash; it is not a
 failure.
 
