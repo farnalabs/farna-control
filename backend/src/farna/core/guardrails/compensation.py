@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
+from collections.abc import Callable
 from typing import Any, cast
 
 from sqlalchemy import select
@@ -37,6 +38,10 @@ from farna.connectors.base import (
 )
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    issued_node_connector,
+    node_capability_scope,
+)
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
@@ -194,6 +199,7 @@ async def _compensate_one_node(
     node_def: dict[str, Any],
     connector_hub: Any,
     guardrail_block: str,
+    session_factory: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Compensate one executed node's connector side effect (failure-isolated).
 
@@ -256,8 +262,20 @@ async def _compensate_one_node(
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
 
+    binding_filters = binding.get("filters")
     try:
-        result = await connector.compensate(operation, context=context, error=guardrail_block)
+        async with issued_node_connector(
+            connector=connector,
+            node_id=node_id,
+            capability_scope=node_capability_scope(node_def),
+            operation="write",
+            resources=(resource,),
+            filters=dict(binding_filters) if isinstance(binding_filters, dict) else {},
+            data=dict(data) if isinstance(data, dict) else {},
+            state={"_run_id": str(run_id)},
+            session_factory=session_factory,
+        ) as active_connector:
+            result = await active_connector.compensate(operation, context=context, error=guardrail_block)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -329,6 +347,7 @@ async def compensate_blocked_run(
     executed_nodes: dict[str, Any] | None = None,
     *,
     blocking_check_name: str = "",
+    session_factory: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Compensate a guardrail-blocked run's external side effects (FAR-213).
 
@@ -366,6 +385,7 @@ async def compensate_blocked_run(
                     node_def=node_defs.get(node_id, {}),
                     connector_hub=connector_hub,
                     guardrail_block=guardrail_block,
+                    session_factory=session_factory,
                 )
             )
 

@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import hashlib
 import uuid
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -301,6 +302,16 @@ _run_agent_identities_cv: ContextVar[Mapping[str, AgentIdentity] | None] = Conte
 
 def set_run_agent_identities(identities: Mapping[str, AgentIdentity] | None) -> None:
     _run_agent_identities_cv.set(identities or None)
+
+
+@contextmanager
+def run_agent_identities(identities: Mapping[str, AgentIdentity] | None) -> Iterator[None]:
+    """Bind the run's agent identities for the duration of the block."""
+    token = _run_agent_identities_cv.set(identities or None)
+    try:
+        yield
+    finally:
+        _run_agent_identities_cv.reset(token)
 
 
 def current_agent_identity(node_id: str) -> AgentIdentity | None:

@@ -48,7 +48,13 @@ from farna.binding_snapshot import (
     slot_snapshot,
 )
 from farna.connectors._rate_bucket import SharedBudgetUnavailableError
+from farna.connectors.credential_issuance import agent_identities_from_snapshot, run_agent_identities
 from farna.core.model_backend_hub import ModelBackendHub
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    NodeCredentialError,
+    issued_node_connector,
+    node_capability_scope,
+)
 from farna.core.pipeline_engine.terminal_publisher import (
     TerminalVerdictConfigError,
     build_terminal_write_payload,
@@ -59,6 +65,18 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 
 from .support import _log, _ref
+
+
+def _graph_node_def(graph_json: Any, node_id: str) -> dict[str, Any]:
+    if not isinstance(graph_json, dict):
+        return {}
+    nodes = graph_json.get("nodes")
+    if not isinstance(nodes, list):
+        return {}
+    for node in nodes:
+        if isinstance(node, dict) and str(node.get("id")) == node_id:
+            return node
+    return {}
 
 
 class HubsMixin:
@@ -494,6 +512,7 @@ class HubsMixin:
                     connector_hub=hub,
                     executed_nodes=executed_nodes,
                     blocking_check_name="",
+                    session_factory=self._session_factory,
                 )
         except asyncio.CancelledError:
             raise
@@ -589,7 +608,27 @@ class HubsMixin:
                 )
                 return
             connector = hub.get(target.instance_id)
-            await connector.write(payload)
+            node_def = _graph_node_def(snapshot.graph_json, target.node_id)
+            try:
+                with run_agent_identities(agent_identities_from_snapshot(snapshot)):
+                    async with issued_node_connector(
+                        connector=connector,
+                        node_id=target.node_id,
+                        capability_scope=node_capability_scope(node_def),
+                        operation="write",
+                        resources=(payload.resource,),
+                        filters=dict(target.filters),
+                        data=dict(payload.data),
+                        state={"_run_id": str(run_id)},
+                        session_factory=self._session_factory,
+                    ) as active_connector:
+                        await active_connector.write(payload)
+            except NodeCredentialError as exc:
+                _log.error(
+                    "pipeline.terminal_verdict_credential_failed",
+                    extra={"run_id": str(run_id), "node_id": target.node_id, "code": exc.code},
+                )
+                return
             _log.info(
                 "pipeline.terminal_verdict_published",
                 extra={

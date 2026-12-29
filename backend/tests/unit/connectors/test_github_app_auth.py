@@ -800,3 +800,22 @@ async def test_pr_merge_without_commit_message_does_not_add_one(private_key: str
 
     assert "commit_message" not in captured["body"]
     assert captured["body"]["merge_method"] == "squash"
+
+
+def test_github_app_credentials_reject_non_numeric_installation_id() -> None:
+    with pytest.raises(ValueError, match="numeric installation_id"):
+        GitHubAppCredentials(app_id="42", installation_id="../77", private_key="pem")
+
+
+def test_installation_scope_to_dict_matches_request_body() -> None:
+    from farna.connectors.github.app_auth import GitHubInstallationScope
+
+    scope = GitHubInstallationScope(
+        repositories=("octo/hello",),
+        permissions={"pull_requests": "read"},
+    )
+
+    body = scope.request_body()
+    assert scope.to_dict() == body
+    body["repositories"].append("mutated")
+    assert scope.to_dict()["repositories"] == ["octo/hello"]

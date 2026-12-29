@@ -644,3 +644,61 @@ async def test_issued_node_connector_shields_revoke_from_cancellation() -> None:
 
     assert connector.revoked == [_credential()]
     assert emit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_issued_node_connector_revokes_when_mint_audit_is_cancelled() -> None:
+    connector = _FakeConnector(credential=_credential())
+    emit = AsyncMock(side_effect=[asyncio.CancelledError(), None])
+    set_run_agent_identities({_NODE: _IDENTITY})
+
+    try:
+        with patch("farna.core.pipeline_engine.node_credential_lifecycle.emit_credential_audit_event", emit), pytest.raises(asyncio.CancelledError):
+            async with issued_node_connector(
+                connector=connector,
+                node_id=_NODE,
+                capability_scope={},
+                operation="query",
+                resources=("pulls",),
+                filters={},
+                data={},
+                state={"_run_id": _RUN_ID},
+                session_factory=None,
+            ):
+                pass
+    finally:
+        set_run_agent_identities(None)
+
+    assert connector.revoked == [_credential()]
+    assert emit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_issued_node_connector_revokes_when_issued_credential_attach_raises() -> None:
+    connector = _FakeConnector(credential=_credential())
+
+    def _boom(_credential: IssuedConnectorCredential) -> Any:
+        raise RuntimeError("attach failed")
+
+    connector.with_issued_credential = _boom  # type: ignore[method-assign]
+    emit = AsyncMock()
+    set_run_agent_identities({_NODE: _IDENTITY})
+
+    try:
+        with patch("farna.core.pipeline_engine.node_credential_lifecycle.emit_credential_audit_event", emit), pytest.raises(RuntimeError, match="attach failed"):
+            async with issued_node_connector(
+                connector=connector,
+                node_id=_NODE,
+                capability_scope={},
+                operation="query",
+                resources=("pulls",),
+                filters={},
+                data={},
+                state={"_run_id": _RUN_ID},
+                session_factory=None,
+            ):
+                pass
+    finally:
+        set_run_agent_identities(None)
+
+    assert connector.revoked == [_credential()]

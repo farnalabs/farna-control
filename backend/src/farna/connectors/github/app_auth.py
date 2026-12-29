@@ -89,6 +89,8 @@ class GitHubAppCredentials:
             raise ValueError("GitHub App credentials require a non-empty app_id")
         if not installation_id:
             raise ValueError("GitHub App credentials require a non-empty installation_id")
+        if not installation_id.isdigit():
+            raise ValueError("GitHub App credentials require a numeric installation_id")
         if not private_key.strip():
             raise ValueError("GitHub App credentials require a non-empty private_key")
         object.__setattr__(self, "app_id", app_id)
@@ -143,10 +145,7 @@ class GitHubInstallationScope:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        return {
-            "repositories": list(self.repositories),
-            "permissions": dict(self.permissions),
-        }
+        return self.request_body()
 
 
 def _scope_failure(code: str, detail: str) -> ConnectorCredentialScopeError:

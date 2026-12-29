@@ -93,7 +93,7 @@ async def _mint_node_credential(
         issued: IssuedConnectorCredential | None = await connector.issue_connector_credential(request)
         return issued
     except ConnectorCredentialScopeError as exc:
-        _log.error(
+        _log.exception(
             "credential.scope_unresolvable",
             extra={"node_id": node_id, "code": exc.code, "identity": identity.canonical},
         )
@@ -157,34 +157,34 @@ async def issued_node_connector(
     if identity is not None:
         connector = connector.with_agent_identity(identity)
     ttl_seconds = CONNECTOR_CREDENTIAL_TTL_SECONDS
-    credential: IssuedConnectorCredential | None = None
-    if identity is not None:
-        credential = await _mint_node_credential(
-            connector=connector,
-            identity=identity,
-            node_id=node_id,
-            capability_scope=capability_scope,
-            operation=operation,
-            resources=resources,
-            filters=filters,
-            data=data,
-            ttl_seconds=ttl_seconds,
-        )
     run_id = str(state.get("_run_id") or "") or None
-    if credential is not None and identity is not None:
-        await emit_credential_audit_event(
-            session_factory=session_factory,
-            event_type=CREDENTIAL_MINTED_EVENT,
-            identity=identity,
-            run_id=run_id,
-            credential_class=credential.credential_class,
-            issuer=credential.issuer,
-            scopes=credential.scopes,
-            expires_at=credential.expires_at,
-            ttl_seconds=ttl_seconds,
-        )
-        connector = connector.with_issued_credential(credential)
+    credential: IssuedConnectorCredential | None = None
     try:
+        if identity is not None:
+            credential = await _mint_node_credential(
+                connector=connector,
+                identity=identity,
+                node_id=node_id,
+                capability_scope=capability_scope,
+                operation=operation,
+                resources=resources,
+                filters=filters,
+                data=data,
+                ttl_seconds=ttl_seconds,
+            )
+        if credential is not None and identity is not None:
+            await emit_credential_audit_event(
+                session_factory=session_factory,
+                event_type=CREDENTIAL_MINTED_EVENT,
+                identity=identity,
+                run_id=run_id,
+                credential_class=credential.credential_class,
+                issuer=credential.issuer,
+                scopes=credential.scopes,
+                expires_at=credential.expires_at,
+                ttl_seconds=ttl_seconds,
+            )
+            connector = connector.with_issued_credential(credential)
         yield connector
     finally:
         if credential is not None and identity is not None:

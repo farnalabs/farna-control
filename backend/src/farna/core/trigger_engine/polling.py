@@ -79,7 +79,15 @@ def _build_polling_connector(
                 raise ValueError("FilesystemConnector requires 'base_path' in config_json")
             return FilesystemConnector(base_path=base_path)
         case "github":
-            return GitHubConnector(token=creds["token"])
+            token = creds.get("token")
+            if not isinstance(token, str) or not token:
+                raise ValueError(
+                    "GitHub trigger polling requires a static 'token' credential; GitHub App short-lived credentials need a run agent identity",
+                )
+            base_url = config.get("base_url")
+            if not isinstance(base_url, str) or not base_url:
+                return GitHubConnector(token=token)
+            return GitHubConnector(token=token, base_url=base_url)
         case "gitlab":
             base_url = config.get("base_url", "https://gitlab.com/api/v4")
             return GitLabConnector(token=creds["token"], base_url=base_url)

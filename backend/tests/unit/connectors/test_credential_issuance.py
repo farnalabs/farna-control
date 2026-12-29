@@ -22,6 +22,7 @@ from farna.connectors.credential_issuance import (
     connector_credential_class,
     current_agent_identity,
     github_app_config_present,
+    run_agent_identities,
     set_run_agent_identities,
 )
 
@@ -312,3 +313,27 @@ def test_agent_identities_from_snapshot_pin_without_version_is_unpinned() -> Non
     identities = agent_identities_from_snapshot(snapshot)
 
     assert identities[_NODE].agent_version == UNPINNED_AGENT_VERSION
+
+
+def test_run_agent_identities_context_binds_and_restores_previous_mapping() -> None:
+    identity = AgentIdentity(
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        node_id=_NODE,
+        agent_version=_VERSION,
+    )
+    other = AgentIdentity(
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        node_id="node-other",
+        agent_version=_VERSION,
+    )
+    set_run_agent_identities({_NODE: identity})
+    try:
+        with run_agent_identities({"node-other": other}):
+            assert current_agent_identity(_NODE) is None
+            assert current_agent_identity("node-other") == other
+        assert current_agent_identity(_NODE) == identity
+        assert current_agent_identity("node-other") is None
+    finally:
+        set_run_agent_identities(None)
