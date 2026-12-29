@@ -380,6 +380,23 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     if (mode.value === 'pick' && !needsOwnerContext.value) void loadRepositories()
   }
 
+  function clearPullRequests(): void {
+    prToken += 1
+    prLoading.value = false
+    pullRequests.value = []
+    pullRequestsLoaded.value = false
+    prError.value = null
+    selectedPrNumber.value = null
+  }
+
+  watch(usesPullRequest, (wantsPullRequest) => {
+    if (wantsPullRequest) {
+      if (selectedRepository.value) void loadPullRequests()
+      return
+    }
+    clearPullRequests()
+  })
+
   watch(
     () => options.connectorId(),
     () => {

@@ -66,15 +66,7 @@
       </div>
 
       <p
-        v-if="!needsOwnerContext && repoLoading"
-        class="text-sm text-muted-foreground"
-        aria-live="polite"
-        data-testid="first-run-wizard-source-repositories-loading"
-      >
-        {{ $t('components.onboarding.OnboardingSourceStep.picker.loading_repositories', { repository: repositoryNounLower }) }}
-      </p>
-      <p
-        v-else-if="needsOwnerContext && repoLoading"
+        v-if="repoLoading"
         class="text-sm text-muted-foreground"
         aria-live="polite"
         data-testid="first-run-wizard-source-repositories-loading"
