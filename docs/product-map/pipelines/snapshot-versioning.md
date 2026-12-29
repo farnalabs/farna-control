@@ -121,16 +121,17 @@ annotate, delete, rollback, diff) is the data layer under
 - [x] Release channels are a snapshot tag plus an unwired resolver hook
       (FAR-402 P6): a snapshot's `channel` (`none`/`stable`/`canary`) is set on
       explicit save and is a tag only; the resolver hook exists and behaves as
-      its unit tests verify — `resolve_snapshot_for_channel` returns the LATEST
-      non-draft snapshot created under a channel (newest `snapshot_version`
-      first, org/pipeline-scoped), and
+      its unit tests verify (`resolve_snapshot_for_channel` returns the LATEST
+      non-draft snapshot created under a channel, newest `snapshot_version`
+      first, org/pipeline-scoped, and
       `TriggerEngine.resolve_snapshot_id_for_trigger` maps a trigger's
       `config_json.release_channel` to that snapshot id, resolving to `None`
-      for an unbound, bogus-channel or channel-without-snapshot trigger — but
+      for an unbound, bogus-channel or channel-without-snapshot trigger), but
       no trigger fire path calls the resolver and the trigger write gate
       rejects `release_channel` as an unrecognised `config_json` key, so a
-      trigger cannot carry a channel binding through the API. Triggers pin a
-      concrete `snapshot_id` instead
+      trigger cannot bind a channel through the API and the pin-capable types
+      (cron, polling, ongoing, agent_signal) can pin a concrete `snapshot_id`
+      instead
       (`backend/src/farna/db/crud/pipeline_snapshot_versioning.py`,
       `backend/src/farna/core/trigger_engine/__init__.py::resolve_snapshot_id_for_trigger`,
       `backend/src/farna/core/trigger_validation.py::validate_trigger_config_keys`,
