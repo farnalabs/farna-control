@@ -391,6 +391,8 @@ class StreamingMixin(_ExecutorHost):
         state.segments_completed += 1
         if ctx.guard is not None:
             ctx.guard.record_step()
+        raw_data = lg_event.get("data")
+        raw_update = raw_data.get("output") if isinstance(raw_data, dict) else None
         output = _ref("_record_chain_end_output")(
             ctx.completed_node_outputs,
             name,
@@ -439,7 +441,7 @@ class StreamingMixin(_ExecutorHost):
                     state,
                     ctx,
                     node_name=name,
-                    node_output=output,
+                    node_output=raw_update if raw_update is not None else output,
                 )
         if stall_reason:
             state.stall_reason = stall_reason

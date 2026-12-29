@@ -671,7 +671,7 @@ class TestPostNodeEscalationStream:
         )
 
         assert outcome == ("awaiting_human", None, None, None)
-        assert order == ["checkpoint:n1:{'output': {}}", "gate"]
+        assert order == ["checkpoint:n1:{}", "gate"]
         assert len(captured_interrupts) == 1
         payload = captured_interrupts[0][0].value
         assert payload["review_id"].startswith("policy_gate_escalation_post_n1_")
@@ -679,6 +679,43 @@ class TestPostNodeEscalationStream:
         assert escalation["kind"] == "policy_gate"
         assert escalation["stage"] == ESCALATION_STAGE_POST_NODE
         assert escalation["check_result_id"] == "result-1"
+
+    @pytest.mark.asyncio
+    async def test_chain_end_checkpoint_receives_raw_output_without_otel_stamps(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._otel_bridge = MagicMock()
+        executor._otel_bridge.span_id_for_run.return_value = "span-abc"
+        exc = PolicyGateEscalationRequiredError(
+            node_id="n1",
+            policy_gate_id=str(_GATE_ID),
+            check_id=str(_CHECK_ID),
+            check_name="esc-check",
+            check_result_id="result-1",
+            detail="pattern did not match",
+        )
+        executor._intercept_node_output_and_run_checks = AsyncMock(side_effect=exc)  # type: ignore[method-assign]
+        captured: list[dict[str, Any]] = []
+
+        async def _checkpoint(node_name: str, node_output: dict[str, Any]) -> None:
+            captured.append(node_output)
+
+        executor._handle_graph_interrupt = AsyncMock(return_value=("awaiting_human", None, None, None))  # type: ignore[method-assign]
+        ctx = _stream_ctx(checkpoint_post_node=_checkpoint)
+        ctx.run_trace_id = "trace-xyz"
+
+        outcome = await executor._handle_chain_end_event(
+            state=_StreamState(),
+            ctx=ctx,
+            lg_event={"event": "on_chain_end", "name": "n1", "data": {"output": {"x": 1}}},
+        )
+
+        assert outcome == ("awaiting_human", None, None, None)
+        assert captured == [{"x": 1}]
+        assert "otel_span_id" not in captured[0]
+        assert "otel_trace_id" not in captured[0]
+        intercepted = executor._intercept_node_output_and_run_checks.await_args.kwargs["output"]
+        assert intercepted["otel_span_id"] == "span-abc"
+        assert intercepted["otel_trace_id"] == "trace-xyz"
 
     @pytest.mark.asyncio
     async def test_suspend_commits_completed_node_before_creating_gate(self) -> None:

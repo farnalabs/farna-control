@@ -417,15 +417,15 @@ async def _load_registered_guardrail_capabilities(
 ) -> dict[str, bool | None]:
     """Build the registered-capability map for conformance enforcement (item 7 "Plus").
 
-    A block-action guardrail's ``required_capabilities`` is checked against
-    the org's registered surfaces at dispatch time — here the active
-    EnvironmentProfiles' ``capabilities_json``. Confirmed-present capabilities
-    map True; everything else resolves to None (unreadable) so the fail-closed
-    conformance derivation blocks (absent AND unknown both block). Only queried
-    when at least one block-action guardrail carries a conformance claim, so
-    the hot path stays free of the extra query.
+    A block- or escalate-action guardrail's ``required_capabilities`` is
+    checked against the org's registered surfaces at dispatch time — here the
+    active EnvironmentProfiles' ``capabilities_json``. Confirmed-present
+    capabilities map True; everything else resolves to None (unreadable) so
+    the fail-closed conformance derivation blocks (absent AND unknown both
+    block). Only queried when at least one block/escalate-action guardrail
+    carries a conformance claim, so the hot path stays free of the extra query.
     """
-    needs_conformance = any(d.config.get("action") == "block" and (d.config.get("required_capabilities") or []) for d in definitions)
+    needs_conformance = any(d.config.get("action") in ("block", "escalate") and (d.config.get("required_capabilities") or []) for d in definitions)
     if not needs_conformance:
         return {}
     from farna.db.models.environment_profile import EnvironmentProfile
@@ -1612,9 +1612,10 @@ async def _enforce_guardrail_conformance(
 ) -> tuple[bool, str]:
     """Conformance enforcement (FAR-223 item 7 "Plus").
 
-    A block-action guardrail carrying ``required_capabilities`` that the org
-    cannot satisfy blocks (fail closed — absent AND unknown) and fires a paging
-    Notification via the alert path. Returns ``(blocked, block_message)``.
+    A block- or escalate-action guardrail carrying ``required_capabilities``
+    that the org cannot satisfy blocks (fail closed — absent AND unknown) and
+    fires a paging Notification via the alert path. Returns
+    ``(blocked, block_message)``.
     """
     from farna.core.guardrails import non_conformant_blocking_guardrails, notify_guardrail_event
 
@@ -1788,9 +1789,9 @@ async def _enforce_guardrail_definitions(
     (shadow-only — compute + log, never block, never redact). Never a
     full disable: observe mode still computes and logs.
 
-    Conformance enforcement (FAR-223 item 7 "Plus"): a block-action
-    guardrail carrying required_capabilities that the org cannot
-    satisfy blocks (fail closed — absent AND unknown) and fires a
+    Conformance enforcement (FAR-223 item 7 "Plus"): a block- or
+    escalate-action guardrail carrying required_capabilities that the org
+    cannot satisfy blocks (fail closed — absent AND unknown) and fires a
     paging Notification via the alert path. The derivation helper is
     shipped; this is its dispatch-time wiring. Only applied when a
     conformance block actually fires — a clean conformance result must
