@@ -3620,7 +3620,7 @@ async def test_local_git_sandbox_handles_ignore_check_error_and_reset_failure(tm
     assert reset_exc.value.error_code == "find_fix.prepare_failed"
 
 
-async def test_local_git_sandbox_rejects_gitdir_pointing_to_external_repository(tmp_path: Path) -> None:
+def test_local_git_sandbox_rejects_gitdir_pointing_to_external_repository(tmp_path: Path) -> None:
     external = tmp_path / "external"
     external.mkdir()
     _run_git(external, "init", "-q")
@@ -3633,7 +3633,7 @@ async def test_local_git_sandbox_rejects_gitdir_pointing_to_external_repository(
     assert exc_info.value.error_code == "find_fix.sandbox_violation"
 
 
-async def test_local_git_sandbox_rejects_common_dir_escape(tmp_path: Path) -> None:
+def test_local_git_sandbox_rejects_common_dir_escape(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     _run_git(repo, "init", "-q")
@@ -3662,7 +3662,7 @@ async def test_local_git_sandbox_literal_pathspec_blocks_wildcard_overwrite(tmp_
     assert (tmp_path / "abc*").read_text(encoding="utf-8") == "local\n"
 
 
-async def test_ignored_snapshot_skips_generated_artifacts_and_symlinks(tmp_path: Path) -> None:
+def test_ignored_snapshot_skips_generated_artifacts_and_symlinks(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     repo.mkdir()
     _run_git(repo, "init", "-q")
