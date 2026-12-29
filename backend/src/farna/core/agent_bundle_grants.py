@@ -344,6 +344,29 @@ def _is_local_or_unspecified_host(host: str) -> bool:
     return False
 
 
+def _docker_broker_control_url(provider: str) -> str:
+    if not docker_broker_url_applies(provider):
+        return ""
+    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV
+
+    return os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
+
+
+def _rewrite_local_control_url(raw: str, provider: str) -> str:
+    parsed = urlsplit(raw)
+    if not _is_local_or_unspecified_host((parsed.hostname or "").lower()):
+        return raw
+    if provider in _DOCKER_PROVIDERS:
+        netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
+        return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
+    if provider == "local":
+        return raw
+    raise AgentBundleGrantError(
+        "agent_bundle_control_url_unreachable",
+        f"loopback or unspecified control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
+    )
+
+
 def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  # NOSONAR S3776 - ordered control URL resolution across provider and environment arms
     """Resolve the runner-reachable control URL for bundle fetches."""
     from farna.core.runtime_config.key_bridge import get_public_url
@@ -353,12 +376,7 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  
     explicit = str(getattr(settings, "agent_bundle_control_url", "") or "").strip()
     egress = str(getattr(settings, "egress_broker_url", "") or "").strip()
     provider = (provider_type or "").strip().lower()
-    docker_broker = ""
-    if docker_broker_url_applies(provider):
-        from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV
-
-        docker_broker = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
-    raw = explicit or docker_broker or egress or str(get_public_url(settings) or "").strip()
+    raw = explicit or _docker_broker_control_url(provider) or egress or str(get_public_url(settings) or "").strip()
     if not raw:
         raise AgentBundleGrantError("agent_bundle_control_url_missing", "FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL or FARNA_CONTROL_PUBLIC_URL is not configured")
     parsed = urlsplit(raw)
@@ -366,17 +384,7 @@ def resolve_agent_bundle_control_url(provider_type: str | None = None) -> str:  
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must be http or https with a host")
     if parsed.username is not None or parsed.password is not None:
         raise AgentBundleGrantError("agent_bundle_control_url_invalid", "control URL must not carry credentials")
-    host = parsed.hostname.lower()
-    if _is_local_or_unspecified_host(host):
-        if provider in _DOCKER_PROVIDERS:
-            netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
-            raw = urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment))
-        elif provider != "local":
-            raise AgentBundleGrantError(
-                "agent_bundle_control_url_unreachable",
-                f"loopback or unspecified control URL is unreachable from provider {provider or 'e2b'}; set FARNA_CONTROL_AGENT_BUNDLE_CONTROL_URL to a container-reachable URL",
-            )
-    return raw.rstrip("/")
+    return _rewrite_local_control_url(raw, provider).rstrip("/")
 
 
 def _bootstrap_error_path(bootstrap: AgentBundleBootstrap) -> str:

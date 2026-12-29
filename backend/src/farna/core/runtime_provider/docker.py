@@ -592,9 +592,19 @@ class DockerRuntimeProvider(RuntimeProvider):
             host_workspace_daemon_mapped=spec.host_workspace_daemon_mapped,
         )
 
+        container = await self._launch_workspace_container(client, config, container_name, ref, mediated)
+        self._workspaces[ref] = container.id
+        if spec.host_workspace_path:
+            self._host_workspaces.add(ref)
+        if mediated is not None:
+            await self._verify_mediated_attachment(ref, container, mediated)
+        return ref
+
+    async def _launch_workspace_container(self, client: aiodocker.Docker, config: dict[str, Any], container_name: str, ref: str, mediated: Any) -> Any:
+        """Start a workspace container and map the daemon failure modes."""
         try:
-            await self._ensure_image_best_effort(client, image)
-            container = await self._create_and_start_container(client, config, container_name)
+            await self._ensure_image_best_effort(client, config["Image"])
+            return await self._create_and_start_container(client, config, container_name)
         except asyncio.CancelledError:
             raise
         except OSError as exc:
@@ -611,13 +621,6 @@ class DockerRuntimeProvider(RuntimeProvider):
                 raise EgressMediationMisconfiguredError(f"the internal mediated network '{mediated.network}' is missing; create it before dispatching (farna-control doctor checks the mediated network)") from exc
             _log.exception("Failed to create container for workspace %s", ref)
             raise
-
-        self._workspaces[ref] = container.id
-        if spec.host_workspace_path:
-            self._host_workspaces.add(ref)
-        if mediated is not None:
-            await self._verify_mediated_attachment(ref, container, mediated)
-        return ref
 
     @staticmethod
     def _deployment_identity() -> str:

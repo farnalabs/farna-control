@@ -129,6 +129,15 @@ def transform_runner_overlay_content(content: str, tag: str) -> str:
     return image_pattern.sub(rf"\1{valid_tag}", content)
 
 
+def _require(condition: object, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def _require_mediator_image(image: object) -> None:
+    _require(isinstance(image, str) and image.startswith("ghcr.io/farnalabs/farna-control:") and "${" not in image, "Bundled Runner overlay must hard-pin the egress-mediator image")
+
+
 def validate_runner_overlay(content: str) -> str:
     """Re-parse the Bundled Runner overlay and assert its packaged contract.
 
@@ -139,66 +148,46 @@ def validate_runner_overlay(content: str) -> str:
     cleanly, so fail the package build instead.
     """
     data = yaml.safe_load(content)
-    if not isinstance(data, dict):
-        raise ValueError("Bundled Runner overlay did not parse as a YAML mapping")
+    _require(isinstance(data, dict), "Bundled Runner overlay did not parse as a YAML mapping")
 
     services = data.get("services", {})
-    if "docker-socket-proxy" not in services:
-        raise ValueError("Bundled Runner overlay is missing the 'docker-socket-proxy' service")
-    if "farna-control" not in services:
-        raise ValueError("Bundled Runner overlay does not target the packaged 'farna-control' service")
-    if "egress-mediator" not in services:
-        raise ValueError("Bundled Runner overlay is missing the 'egress-mediator' service")
+    _require("docker-socket-proxy" in services, "Bundled Runner overlay is missing the 'docker-socket-proxy' service")
+    _require("farna-control" in services, "Bundled Runner overlay does not target the packaged 'farna-control' service")
+    _require("egress-mediator" in services, "Bundled Runner overlay is missing the 'egress-mediator' service")
 
     proxy = services["docker-socket-proxy"]
-    if proxy.get("ports"):
-        raise ValueError("Bundled Runner overlay publishes a proxy port; the filtered endpoint must stay private")
+    _require(not proxy.get("ports"), "Bundled Runner overlay publishes a proxy port; the filtered endpoint must stay private")
     proxy_env = proxy.get("environment") or {}
-    if proxy_env.get("LOG_LEVEL") != "info":
-        raise ValueError("Bundled Runner overlay must keep the filtered proxy at LOG_LEVEL=info")
+    _require(proxy_env.get("LOG_LEVEL") == "info", "Bundled Runner overlay must keep the filtered proxy at LOG_LEVEL=info")
 
     app_env = services["farna-control"].get("environment") or {}
     expected_endpoint = "tcp://docker-socket-proxy:2375"
-    if app_env.get("FARNA_CONTROL_DOCKER_HOST") != expected_endpoint:
-        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
+    _require(app_env.get("FARNA_CONTROL_DOCKER_HOST") == expected_endpoint, f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
     expected_broker = "http://farna-control:80"
-    if app_env.get("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER") != expected_broker:
-        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER={expected_broker} on 'farna-control'")
-    if "FARNA_CONTROL_EGRESS_BROKER_URL" in app_env:
-        raise ValueError("Bundled Runner overlay must not set the provider-global FARNA_CONTROL_EGRESS_BROKER_URL on 'farna-control'")
+    _require(app_env.get("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER={expected_broker} on 'farna-control'")
+    _require("FARNA_CONTROL_EGRESS_BROKER_URL" not in app_env, "Bundled Runner overlay must not set the provider-global FARNA_CONTROL_EGRESS_BROKER_URL on 'farna-control'")
 
     mediator = services["egress-mediator"]
-    mediator_image = mediator.get("image")
-    if not isinstance(mediator_image, str) or not mediator_image.startswith("ghcr.io/farnalabs/farna-control:") or "${" in mediator_image:
-        raise ValueError("Bundled Runner overlay must hard-pin the egress-mediator image")
-    if mediator.get("ports"):
-        raise ValueError("Bundled Runner overlay must not publish the egress mediator port")
-    if mediator.get("restart") != "unless-stopped":
-        raise ValueError("Bundled Runner overlay must restart the egress mediator unless stopped")
+    _require_mediator_image(mediator.get("image"))
+    _require(not mediator.get("ports"), "Bundled Runner overlay must not publish the egress mediator port")
+    _require(mediator.get("restart") == "unless-stopped", "Bundled Runner overlay must restart the egress mediator unless stopped")
     expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator"]
-    if mediator.get("entrypoint") != expected_mediator_argv or mediator.get("command"):
-        raise ValueError("Bundled Runner overlay must override the egress-mediator entrypoint to run only the mediator")
+    _require(mediator.get("entrypoint") == expected_mediator_argv and not mediator.get("command"), "Bundled Runner overlay must override the egress-mediator entrypoint to run only the mediator")
     mediator_env = mediator.get("environment") or {}
-    if "FERNET_KEY" not in mediator_env or not mediator_env.get("FERNET_KEY"):
-        raise ValueError("Bundled Runner overlay must pass FERNET_KEY to the egress mediator")
-    if mediator_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") != expected_broker:
-        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'egress-mediator'")
+    _require("FERNET_KEY" in mediator_env and bool(mediator_env.get("FERNET_KEY")), "Bundled Runner overlay must pass FERNET_KEY to the egress mediator")
+    _require(mediator_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'egress-mediator'")
     mediator_nets = mediator.get("networks") or []
-    if "default" not in mediator_nets or "farna-runner-mediated" not in mediator_nets:
-        raise ValueError("Bundled Runner overlay must attach the egress mediator to default and farna-runner-mediated")
+    _require("default" in mediator_nets and "farna-runner-mediated" in mediator_nets, "Bundled Runner overlay must attach the egress mediator to default and farna-runner-mediated")
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]
-    if set(pinned) != {"modulo-runner-workspace", "farna-runner-mediated"}:
-        raise ValueError("Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
+    _require(set(pinned) == {"modulo-runner-workspace", "farna-runner-mediated"}, "Bundled Runner overlay must declare both the workspace and mediated networks with explicit 'name:' pins")
     mediated_network = networks.get("farna-runner-mediated") or {}
-    if mediated_network.get("internal") is not True or mediated_network.get("name") != "farna-runner-mediated":
-        raise ValueError("Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
+    _require(mediated_network.get("internal") is True and mediated_network.get("name") == "farna-runner-mediated", "Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
 
     referenced_networks = {name for service in services.values() for name in (service.get("networks") or [])}
     missing_networks = [name for name in ("modulo-runner-workspace", "farna-runner-mediated") if name not in referenced_networks]
-    if missing_networks:
-        raise ValueError(f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
+    _require(not missing_networks, f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
 
     return content
 

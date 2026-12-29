@@ -1668,6 +1668,16 @@ def _mediated_egress_would_apply(route: Any, node_def: dict[str, Any]) -> bool:
     return spec_egress_for_canonical(resolved.policy) != "none"
 
 
+def _refuse_mediated_loop_intercept(loop_intercept: Any, route: Any, node_def: dict[str, Any], node_id: str) -> None:
+    if loop_intercept is None or not loop_intercept.enabled:
+        return
+    if not _mediated_egress_would_apply(route, node_def):
+        return
+    from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
+
+    raise SandboxTierRefusedError(f"Node '{node_id}' has loop_intercept enabled, which the egress mediator cannot expose on a mediated Docker job; use an unmediated tier or disable loop_intercept.")
+
+
 @dataclass(frozen=True)
 class _ProvisionResult:
     """Result of workspace provisioning for a Bundled Runner dispatch."""
@@ -2708,10 +2718,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
             sandbox_mode=sandbox_mode,
             runner_bindings=resolved_runner_bindings,
         )
-        if loop_intercept is not None and loop_intercept.enabled and _mediated_egress_would_apply(route, node_def):
-            from farna.core.pipeline_engine.node_runner import SandboxTierRefusedError
-
-            raise SandboxTierRefusedError(f"Node '{node_id}' has loop_intercept enabled, which the egress mediator cannot expose on a mediated Docker job; use an unmediated tier or disable loop_intercept.")
+        _refuse_mediated_loop_intercept(loop_intercept, route, node_def, node_id)
 
         # DB-atomic dispatch fence (same fenced WHERE as the E2B path).
         provision = await _provision_workspace(

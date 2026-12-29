@@ -1055,6 +1055,68 @@ def _summarise_provider_results(results: list[dict[str, Any]]) -> CheckResult:
     return CheckResult("provider-reachability", True, detail, warning=any_warning)
 
 
+def _runner_network_probes(probes: DoctorProbes) -> list[tuple[str, Any]]:
+    configured = [
+        ("workspace", probes.runner_workspace_network),
+        ("mediated", probes.runner_mediated_network),
+    ]
+    return [(label, probe) for label, probe in configured if probe is not None]
+
+
+def _probe_runner_network(label: str, probe: Any) -> tuple[CheckResult, "WorkspaceNetworkReport | None"]:
+    try:
+        report = probe()
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        _log.warning("runner_%s_network probe failed", label, exc_info=True)
+        # Never a silent pass. Only the exception type is safe to echo:
+        # the engine URL can carry credentials.
+        phrase = "workspace-network" if label == "workspace" else "mediated-network"
+        return CheckResult("runner-network", False, f"runner {phrase} probe failed: {type(exc).__name__}"), None
+    return _runner_network_result(report), report if label == "mediated" else None
+
+
+def _runner_mediation_required() -> bool:
+    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
+
+    try:
+        return egress_mediation_mode() is EgressMediationMode.REQUIRED
+    except Exception:
+        return True
+
+
+def _append_runner_mediator_result(results: list[tuple[str, CheckResult]], mediated_report: "WorkspaceNetworkReport | None", probes: DoctorProbes) -> None:
+    if mediated_report is None or mediated_report.state not in ("present", "created") or not probes.launcher_running() or not _runner_mediation_required():
+        return
+    gateway = mediated_report.gateway
+    if not gateway:
+        results.append(("mediator", CheckResult("runner-network", False, "mediated network has no bridge gateway - the native egress mediator cannot start and mediated Docker jobs will fail closed")))
+        return
+    if probes.runner_mediator_health is None:
+        return
+    try:
+        healthy = probes.runner_mediator_health(gateway)
+    except Exception:
+        _log.warning("runner_mediator_health probe failed", exc_info=True)
+        healthy = False
+    if healthy:
+        results.append(("mediator", CheckResult("runner-network", True, f"egress mediator healthy on {gateway}:3128")))
+    else:
+        results.append(("mediator", CheckResult("runner-network", False, f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed")))
+
+
+def _combine_runner_network_results(results: list[tuple[str, CheckResult]]) -> CheckResult:
+    if len(results) == 1:
+        return results[0][1]
+    detail = "; ".join(f"{label}: {result.detail}" for label, result in results)
+    if any(not result.ok for _label, result in results):
+        return CheckResult("runner-network", False, detail)
+    if any(result.warning for _label, result in results):
+        return CheckResult("runner-network", True, detail, warning=True)
+    return CheckResult("runner-network", True, detail)
+
+
 def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorProbes) -> CheckResult:
     """Check 23 (FAR-3050) - the Bundled Runner networks exist.
 
@@ -1068,80 +1130,22 @@ def check_runner_workspace_network(_data_dir: Path, _state: Any, probes: DoctorP
     Never a silent pass: a reachable engine that has no such network FAILS the
     check (that is precisely the state where every ``sandbox_agent`` run dies
     at container create with ``network ... not found``); an engine that cannot
-    be inspected, or one that is not configured at all, is an explicit WARNING
-    naming the reason instead of a green row. Only an unwired probe (test
+    be inspected, or one that is not configured at all, is an explicit
+    WARNING naming the reason instead of a green row. Only an unwired probe (test
     doubles, a not-yet-bootstrapped launcher) reports an honest skip.
     """
-    configured = [
-        ("workspace", probes.runner_workspace_network),
-        ("mediated", probes.runner_mediated_network),
-    ]
-    active = [(label, probe) for label, probe in configured if probe is not None]
+    active = _runner_network_probes(probes)
     if not active:
         return CheckResult("runner-network", True, "runner workspace-network probe not wired - check skipped")
     results: list[tuple[str, CheckResult]] = []
     mediated_report: WorkspaceNetworkReport | None = None
     for label, probe in active:
-        try:
-            report = probe()
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            _log.warning("runner_%s_network probe failed", label, exc_info=True)
-            # Never a silent pass. Only the exception type is safe to echo:
-            # the engine URL can carry credentials.
-            phrase = "workspace-network" if label == "workspace" else "mediated-network"
-            results.append((label, CheckResult("runner-network", False, f"runner {phrase} probe failed: {type(exc).__name__}")))
-            continue
-        if label == "mediated":
+        result, report = _probe_runner_network(label, probe)
+        results.append((label, result))
+        if report is not None:
             mediated_report = report
-        results.append((label, _runner_network_result(report)))
-    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
-
-    try:
-        mediation_required = egress_mediation_mode() is EgressMediationMode.REQUIRED
-    except Exception:
-        mediation_required = True
-    if mediated_report is not None and mediated_report.state in ("present", "created") and probes.launcher_running() and mediation_required:
-        gateway = mediated_report.gateway
-        if not gateway:
-            results.append(
-                (
-                    "mediator",
-                    CheckResult(
-                        "runner-network",
-                        False,
-                        "mediated network has no bridge gateway - the native egress mediator cannot start and mediated Docker jobs will fail closed",
-                    ),
-                )
-            )
-        elif probes.runner_mediator_health is not None:
-            try:
-                healthy = probes.runner_mediator_health(gateway)
-            except Exception:
-                _log.warning("runner_mediator_health probe failed", exc_info=True)
-                healthy = False
-            if healthy:
-                results.append(("mediator", CheckResult("runner-network", True, f"egress mediator healthy on {gateway}:3128")))
-            else:
-                results.append(
-                    (
-                        "mediator",
-                        CheckResult(
-                            "runner-network",
-                            False,
-                            f"egress mediator is not healthy on {gateway}:3128 - mediated Docker jobs will fail closed",
-                        ),
-                    )
-                )
-    if len(results) == 1:
-        return results[0][1]
-    detail = "; ".join(f"{label}: {result.detail}" for label, result in results)
-    if any(not result.ok for _label, result in results):
-        return CheckResult("runner-network", False, detail)
-    if any(result.warning for _label, result in results):
-        return CheckResult("runner-network", True, detail, warning=True)
-    return CheckResult("runner-network", True, detail)
+    _append_runner_mediator_result(results, mediated_report, probes)
+    return _combine_runner_network_results(results)
 
 
 def _runner_network_result(report: "WorkspaceNetworkReport") -> CheckResult:

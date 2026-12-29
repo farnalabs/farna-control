@@ -276,6 +276,30 @@ async def inspect_workspace_network(
     return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' present on the Docker engine", gateway=observation.gateway)
 
 
+async def _reobserve_after_create_error(engine: Any, network: str, *, internal: bool) -> _NetworkObservation | None:
+    try:
+        return await _observe_network(engine, network, internal=internal)
+    except Exception:
+        return None
+
+
+async def _create_conflict_or_failure(engine: Any, network: str, *, internal: bool, exc: Exception) -> WorkspaceNetworkReport:
+    if _docker_error_status(exc) == _HTTP_CONFLICT:
+        conflict_observation = await _reobserve_after_create_error(engine, network, internal=internal)
+        if conflict_observation is not None and conflict_observation.exists:
+            if not _is_usable_observation(conflict_observation, internal=internal):
+                return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network), gateway=conflict_observation.gateway)
+            return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present (created concurrently)", gateway=conflict_observation.gateway)
+    return WorkspaceNetworkReport(network=network, state="failed", detail=f"could not create network '{network}': {type(exc).__name__}: {exc}")
+
+
+async def _created_network_gateway(engine: Any, network: str, *, internal: bool) -> str:
+    if not internal:
+        return ""
+    created_observation = await _reobserve_after_create_error(engine, network, internal=True)
+    return created_observation.gateway if created_observation is not None and created_observation.exists else ""
+
+
 async def ensure_workspace_network(
     network: str = BUNDLED_RUNNER_WORKSPACE_NETWORK,
     *,
@@ -318,28 +342,8 @@ async def ensure_workspace_network(
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # Lost a create race with another process (a second launcher, an
-            # operator's `docker network create`): re-inspect, because a
-            # same-named non-internal network is not a usable mediated one.
-            if _docker_error_status(exc) == _HTTP_CONFLICT:
-                conflict_observation: _NetworkObservation | None
-                try:
-                    conflict_observation = await _observe_network(engine, network, internal=internal)
-                except Exception:
-                    conflict_observation = None
-                if conflict_observation is not None and conflict_observation.exists:
-                    if not _is_usable_observation(conflict_observation, internal=internal):
-                        return WorkspaceNetworkReport(network=network, state="misconfigured", detail=_misconfigured_detail(network), gateway=conflict_observation.gateway)
-                    return WorkspaceNetworkReport(network=network, state="present", detail=f"network '{network}' already present (created concurrently)", gateway=conflict_observation.gateway)
-            return WorkspaceNetworkReport(network=network, state="failed", detail=f"could not create network '{network}': {type(exc).__name__}: {exc}")
-        gateway = ""
-        if internal:
-            try:
-                created_observation = await _observe_network(engine, network, internal=True)
-            except Exception:
-                created_observation = None
-            if created_observation is not None and created_observation.exists:
-                gateway = created_observation.gateway
+            return await _create_conflict_or_failure(engine, network, internal=internal, exc=exc)
+        gateway = await _created_network_gateway(engine, network, internal=internal)
     finally:
         if owns_engine:
             await _close_quietly(engine)

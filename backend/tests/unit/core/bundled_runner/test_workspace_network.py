@@ -291,7 +291,7 @@ async def test_mediated_network_report_carries_bridge_gateway() -> None:
     ids=["none", "not-mapping", "bad-ipam", "bad-config", "bad-entries"],
 )
 def test_network_gateway_ignores_unusable_inspect_shapes(payload: Any) -> None:
-    assert workspace_network_module._network_gateway(payload) == ""
+    assert not workspace_network_module._network_gateway(payload)
 
 
 async def test_created_mediated_network_reports_gateway_from_reinspect() -> None:
@@ -313,7 +313,7 @@ async def test_created_mediated_network_tolerates_a_failed_reinspect() -> None:
     report = await ensure_workspace_network("farna-runner-mediated", boundary=engine, internal=True)
 
     assert report.state == "created"
-    assert report.gateway == ""
+    assert not report.gateway
 
 
 async def test_create_conflict_tolerates_a_failed_reinspect() -> None:
@@ -599,7 +599,7 @@ async def test_real_boundary_tolerates_an_inspect_object_without_show() -> None:
     boundary = _EngineNetworkBoundary(None)
     boundary._client = _Client()
 
-    assert await boundary.network_inspect(_NETWORK) == {}
+    assert not await boundary.network_inspect(_NETWORK)
 
 
 async def test_real_boundary_accepts_a_mapping_inspect_payload() -> None:
@@ -633,7 +633,7 @@ async def test_real_boundary_ignores_a_non_mapping_show_payload() -> None:
     boundary = _EngineNetworkBoundary(None)
     boundary._client = _Client()
 
-    assert await boundary.network_inspect(_NETWORK) == {}
+    assert not await boundary.network_inspect(_NETWORK)
 
 
 def test_mediated_network_inspect_without_config_error_drives_inspect(monkeypatch: pytest.MonkeyPatch) -> None:
