@@ -356,7 +356,6 @@
     "post /api/v1/pipelines/{pipeline_id}/archive",
     "post /api/v1/pipelines/{pipeline_id}/autonomy/demote",
     "post /api/v1/pipelines/{pipeline_id}/autonomy/promote",
-    "post /api/v1/pipelines/{pipeline_id}/clone",
     "post /api/v1/pipelines/{pipeline_id}/pause",
     "post /api/v1/pipelines/{pipeline_id}/resume",
     "post /api/v1/pipelines/{pipeline_id}/snapshots/diff",

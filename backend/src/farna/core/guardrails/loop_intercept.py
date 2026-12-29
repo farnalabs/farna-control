@@ -247,7 +247,7 @@ class HostEscalation:
     """A host-side ``escalate`` decision recorded by the callback server (FAR-1694 S3).
 
     Unlike :class:`BridgeEscalation` (parsed from agent-controlled stdout),
-    this record is produced by the Modulo-side callback evaluation itself when
+    this record is produced by the host-side callback evaluation itself when
     it returns an ``escalate`` verdict. It is the authenticated signal the
     node suspends on; summary-only (never raw args).
     """
