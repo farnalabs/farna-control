@@ -190,6 +190,33 @@ loudly (it never silently passes) – see `run_human_check_set`.
 than the one under test, where possible). `human_set` checks require no model –
 they are pure Python.
 
+## Reading the authored values a run gave an agent (FAR-1397)
+
+A check must compare an agent's work against the same authored value the agent
+received (ADR 055 §6), captured for the run. The reference is the run's frozen
+snapshot, never a live parameter set or live pipeline graph, so editing either
+after the run cannot change what a check reads.
+
+- `GET /api/v1/runs/{run_id}/authored-values` returns `run_id`, `pipeline_id`,
+  `snapshot_id`, `snapshot_version`, `provenance` (`"run_snapshot"`) and
+  `nodes` keyed by graph node id, each carrying `agent_id`,
+  `parameter_schema_id`, `parameter_set_id` and `resolved_values`. It requires
+  the viewer-level `run.status` permission (JWT or org API key) and applies the
+  same org/team scope clamp as run detail. The MCP tool
+  `get_run_authored_values` returns the same shape under `run.status`.
+- Values come from `pipeline_snapshots.parameter_bindings_json` (the canonical
+  frozen bindings record), falling back to the frozen graph node's
+  `_resolved_parameters` for older snapshots. Credential-shaped keys and values
+  are masked on every read, as they are on a graph read.
+- Snapshot detail (REST and the MCP snapshot resource) exposes the same frozen
+  bindings as a masked `parameter_bindings_json` field; the historic snapshot
+  graph strips `_resolved_parameters` entirely.
+- The composed/rendered prompt is deliberately not persisted: it embeds
+  resolved values, run input, prior outputs and potentially credential-bearing
+  context. The frozen authored values are the authoritative instruction record;
+  `POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal` reconstructs the
+  prompt from the frozen configuration and observed run data.
+
 ## Managed check input corpus (`CheckDataset` / `CheckCase`) – FAR-375 Phase 2
 
 The original "task-type breadth" gap was never about comparing models – it was
