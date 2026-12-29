@@ -3,21 +3,10 @@ import { effectScope, nextTick, ref, type EffectScope } from 'vue'
 import { usePipelineEditorMobileSheets } from '../composables/usePipelineEditorMobileSheets'
 import type { EditorEdge, EditorNode } from '../views/pipelineEditorTypes'
 
-// Behavioural coverage for the extracted mobile properties-sheet composable:
-// the responsive dialog semantics (FAR-1861) and the open/close focus
-// handoff (FAR-2464). The view-level spec (PipelineEditorViewMobileFit.spec.ts)
-// drives the same paths through the mounted editor; this file pins the
-// composable's own branches directly.
-
 const originalMatchMedia = window.matchMedia
 
 const DESKTOP_MEDIA_QUERY = '(min-width: 768px)'
 
-/**
- * A controllable MediaQueryList. jsdom's matchMedia is a no-op stub, and
- * `@vueuse/core`'s useMediaQuery attaches a real `change` listener on the
- * returned list, so the fake is an EventTarget (the list is one in the DOM).
- */
 class FakeMediaQueryList extends EventTarget {
   onchange: ((this: MediaQueryList, ev: MediaQueryListEvent) => unknown) | null = null
   matches: boolean
@@ -27,7 +16,6 @@ class FakeMediaQueryList extends EventTarget {
   }
   addListener(): void {}
   removeListener(): void {}
-  /** Flip the match state and notify the registered `change` listeners. */
   set(next: boolean): void {
     this.matches = next
     const event = new Event('change')
@@ -75,22 +63,23 @@ function attachCanvas(): HTMLDivElement {
   return canvas
 }
 
-function attachPanel(options: { withControls?: boolean } = {}) {
+function attachEmptyPanel(): HTMLDivElement {
   const panel = document.createElement('div')
   panel.tabIndex = -1
   document.body.appendChild(panel)
-  let firstControl: HTMLButtonElement | null = null
-  let lastControl: HTMLButtonElement | null = null
-  if (options.withControls ?? true) {
-    firstControl = document.createElement('button')
-    firstControl.type = 'button'
-    firstControl.textContent = 'first'
-    lastControl = document.createElement('button')
-    lastControl.type = 'button'
-    lastControl.textContent = 'last'
-    panel.appendChild(firstControl)
-    panel.appendChild(lastControl)
-  }
+  return panel
+}
+
+function attachPanel() {
+  const panel = attachEmptyPanel()
+  const firstControl = document.createElement('button')
+  firstControl.type = 'button'
+  firstControl.textContent = 'first'
+  const lastControl = document.createElement('button')
+  lastControl.type = 'button'
+  lastControl.textContent = 'last'
+  panel.appendChild(firstControl)
+  panel.appendChild(lastControl)
   return { panel, firstControl, lastControl }
 }
 
@@ -134,7 +123,6 @@ afterEach(() => {
 describe('usePipelineEditorMobileSheets — breakpoint and dialog attributes', () => {
   it('reacts to the desktop media query', async () => {
     const { sheets, media } = makeHarness({ desktop: true })
-    // useMediaQuery attaches its change listener in a post flush.
     await nextTick()
     expect(media.matchMedia).toHaveBeenCalledWith('(min-width: 768px)')
     expect(sheets.isMobileSheet.value).toBe(false)
@@ -233,18 +221,15 @@ describe('usePipelineEditorMobileSheets — onSheetKeydown', () => {
     const { panel, firstControl, lastControl } = attachPanel()
     sheets.nodePanelRef.value = panel
     selectedNodeData.value = makeNode('n1')
-    // Let the open watcher settle so it does not race the focus assertion.
     await nextTick()
-    expect(firstControl).not.toBeNull()
-    expect(lastControl).not.toBeNull()
 
-    lastControl?.focus()
+    lastControl.focus()
     const forward = pressKey('Tab')
     sheets.onSheetKeydown(forward)
     expect(forward.defaultPrevented).toBe(true)
     expect(document.activeElement).toBe(firstControl)
 
-    firstControl?.focus()
+    firstControl.focus()
     const backward = pressKey('Tab', { shiftKey: true })
     sheets.onSheetKeydown(backward)
     expect(backward.defaultPrevented).toBe(true)
@@ -258,7 +243,7 @@ describe('usePipelineEditorMobileSheets — onSheetKeydown', () => {
     selectedEdgeData.value = makeEdge('e1')
     await nextTick()
 
-    lastControl?.focus()
+    lastControl.focus()
     const event = pressKey('Tab')
     sheets.onSheetKeydown(event)
     expect(event.defaultPrevented).toBe(true)
@@ -291,7 +276,7 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     const { sheets, selectedNodeData } = makeHarness()
     const trigger = attachTrigger()
     trigger.focus()
-    const { panel } = attachPanel({ withControls: false })
+    const panel = attachEmptyPanel()
     sheets.nodePanelRef.value = panel
 
     selectedNodeData.value = makeNode('n1')
@@ -310,7 +295,7 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     await nextTick()
     expect(document.activeElement).toBe(firstControl)
 
-    lastControl?.focus()
+    lastControl.focus()
     selectedNodeData.value = makeNode('n1', 'changed')
     await nextTick()
     expect(document.activeElement).toBe(lastControl)
@@ -326,7 +311,6 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
 
     selectedNodeData.value = makeNode('n1')
     await nextTick()
-    // Desktop keeps the normal tab flow (docked panel).
     expect(document.activeElement).toBe(trigger)
 
     media.mediaQuery.set(false)
@@ -345,13 +329,10 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     await nextTick()
     expect(document.activeElement).toBe(firstControl)
 
-    // Closing hides the v-if'd aside (the template ref nulls) and clears the
-    // selection.
     sheets.nodePanelRef.value = null
     selectedNodeData.value = null
     await nextTick()
     expect(document.activeElement).toBe(trigger)
-    // The remembered node id was looked up but the graph node was not found.
     expect(canvasNodeElement).toHaveBeenCalledWith('n1')
   })
 
@@ -466,7 +447,6 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     expect(document.activeElement).toBe(trigger)
     expect(canvasNodeElement).not.toHaveBeenCalled()
 
-    // Closing with nothing remembered is also a no-op.
     selectedNodeData.value = null
     await nextTick()
     expect(document.activeElement).toBe(trigger)
@@ -477,7 +457,7 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     const { sheets, selectedNodeData, canvasRef } = makeHarness()
     const canvas = attachCanvas()
     canvasRef.value = canvas
-    const { panel, firstControl } = attachPanel()
+    const { panel } = attachPanel()
     sheets.nodePanelRef.value = panel
 
     const activeElementSpy = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(null)
@@ -489,6 +469,5 @@ describe('usePipelineEditorMobileSheets — focus management on open and close',
     selectedNodeData.value = null
     await nextTick()
     expect(document.activeElement).toBe(canvas)
-    expect(firstControl).not.toBeNull()
   })
 })
