@@ -25,7 +25,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_DATABASE_ERROR_OCCURRED_PLEASE, MSG_RUN_NOT_FOUND
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.checks import _PERMISSION_GATE_CREATE, _require_gate_action_permission
@@ -37,7 +37,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.check_engine import CheckDefinition as CheckDefinitionDTO
-from farna.core.exceptions import PipelineNotRunnableError
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
 from farna.core.feedback_manager import (
     ConcurrentModificationError,
     FeedbackManager,
@@ -225,6 +225,8 @@ async def create_feedback(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_ERROR_OCCURRED_PLEASE,
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the auto-spawned correction run goes through the create_run
         # choke point — an archived/soft-deleted pipeline is refused with 409
@@ -1043,6 +1045,8 @@ async def _spawn_correction_run(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the correction run goes through the create_run choke point
         # — an archived/soft-deleted pipeline is refused with 409 Conflict,

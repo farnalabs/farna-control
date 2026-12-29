@@ -603,14 +603,13 @@ class TestPollingLogging:
         args, _ = mock_warning.call_args
         assert "Connector instance" in args[0]
 
-    async def test_invalid_snapshot_id_falls_back_to_zero_uuid(
+    async def test_invalid_snapshot_id_is_refused(
         self,
         mock_db_components,
         mock_secrets_backend,
         mock_connector,
         mock_create_run,
     ) -> None:
-        """An invalid snapshot_id in config falls back to the zero UUID."""
         session = mock_db_components
         _, connector = mock_connector
         connector.query.return_value = ConnectorResult(
@@ -630,10 +629,9 @@ class TestPollingLogging:
             condition_expression="[?issue.number > `0`]",
         )
 
-        assert result["status"] == "fired"
+        assert result == {"status": "skipped", "reason": "invalid_pinned_snapshot"}
         create_run_fn, _ = mock_create_run
-        create_run_fn.assert_awaited_once()
-        assert create_run_fn.call_args.kwargs["snapshot_id"] == uuid.UUID(int=0)
+        create_run_fn.assert_not_awaited()
 
 
 # ---------------------------------------------------------------------------
@@ -724,7 +722,7 @@ class TestFirePollingTriggerSkips:
         advance happens at enqueue time in fire_due_triggers, so a future
         next_fire_at still fires when this job runs."""
         session = mock_db_components
-        trigger = _make_trigger(config={"poll_interval_seconds": 60})
+        trigger = _make_trigger(config={"snapshot_id": str(uuid.uuid4()), "poll_interval_seconds": 60})
         trigger.next_fire_at = datetime.datetime.now(datetime.UTC) + datetime.timedelta(hours=1)
         _setup_session_for_polling(session, trigger, connector_instance=MagicMock())
 
@@ -1014,31 +1012,32 @@ class TestFirePollingTriggerNoMatch:
         mock_event.assert_called_once()
         assert mock_event.call_args.kwargs["result"] == "no_match"
 
-    async def test_missing_snapshot_id_falls_back_to_zero_uuid(
+    async def test_missing_snapshot_id_snapshots_the_live_graph(
         self,
         mock_db_components,
         mock_secrets_backend,
         mock_connector,
         mock_create_run,
     ) -> None:
-        """A trigger with no snapshot_id in config must fire with the zero UUID."""
         session = mock_db_components
         trigger = _make_trigger(config={"poll_interval_seconds": 60})
         _setup_session_for_polling(session, trigger, connector_instance=MagicMock())
 
-        result = await _fire_polling_trigger(
-            trigger_id=_TRIGGER_ID,
-            org_id=_ORG_ID,
-            pipeline_id=_PIPELINE_ID,
-            connector_instance_id=_CI_ID,
-            poll_query="query",
-            condition_expression=None,
-        )
+        snapshot = MagicMock(id=uuid.uuid4())
+        with patch("farna.db.crud.pipeline_snapshot.create_snapshot_from_live_graph", new_callable=AsyncMock, return_value=snapshot):
+            result = await _fire_polling_trigger(
+                trigger_id=_TRIGGER_ID,
+                org_id=_ORG_ID,
+                pipeline_id=_PIPELINE_ID,
+                connector_instance_id=_CI_ID,
+                poll_query="query",
+                condition_expression=None,
+            )
 
         assert result["status"] == "fired"
         create_run_fn, _ = mock_create_run
         create_run_fn.assert_awaited_once()
-        assert create_run_fn.call_args.kwargs["snapshot_id"] == uuid.UUID(int=0)
+        assert create_run_fn.call_args.kwargs["snapshot_id"] == snapshot.id
 
 
 # ---------------------------------------------------------------------------

@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Generator
-from contextlib import asynccontextmanager
+from collections.abc import AsyncGenerator, Generator, Iterator
+from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -33,7 +33,8 @@ from farna.api.dependencies import get_db_session, get_plan_context
 from farna.api.main import app
 from farna.api.routes.auth import REFRESH_COOKIE
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
-from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal, create_refresh_token
+from farna.auth.jwt import CLIENT_KIND_BROWSER, AuthenticatedPrincipal, TenantPrincipal, create_access_token, create_refresh_token
+from farna.auth.login_lockout import LockoutVerdict
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -411,10 +412,46 @@ def test_accept_invite_new_account_creates_membership(client: tuple[TestClient, 
     create_membership.assert_awaited_once()
 
 
+@contextmanager
+def _password_proven() -> Iterator[None]:
+    """The request carries the existing account's current password."""
+    with (
+        patch(f"{_PREFIX}authenticate_db_user", return_value=True),
+        patch(f"{_PREFIX}begin_login_attempt", new=AsyncMock(return_value=LockoutVerdict(locked=False))),
+        patch(f"{_PREFIX}reset_account_failures", new=AsyncMock()),
+    ):
+        yield
+
+
+def _signed_in_as(account: MagicMock) -> dict[str, str]:
+    token = create_access_token(
+        "invited@example.com",
+        _VALID_32,
+        organisation_id="",
+        account_id=str(account.id),
+        org_role="",
+        ttl_minutes=5,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    refresh = create_refresh_token(
+        "invited@example.com",
+        _VALID_32,
+        organisation_id="",
+        account_id=str(account.id),
+        org_role="",
+        token_family=str(uuid.uuid4()),
+        token_sequence=0,
+        ttl_hours=1,
+        client_kind=CLIENT_KIND_BROWSER,
+    )
+    return {"Authorization": f"Bearer {token}", "Cookie": f"{REFRESH_COOKIE}={refresh}"}
+
+
 def test_accept_invite_passwordless_account_adopts_password(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     account = _make_account(password_hash=None)
     with (
+        patch(f"{_PREFIX}is_family_live", new=AsyncMock(return_value=True)),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),
@@ -424,7 +461,7 @@ def test_accept_invite_passwordless_account_adopts_password(client: tuple[TestCl
         patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
         patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
     ):
-        resp = http.post("/api/v1/auth/accept-invite", json=_INVITE_BODY)
+        resp = http.post("/api/v1/auth/accept-invite", json=_INVITE_BODY, headers=_signed_in_as(account))
 
     assert resp.status_code == 200, resp.text
     assert account.password_hash is not None
@@ -438,6 +475,7 @@ def test_accept_invite_existing_local_account_keeps_password(client: tuple[TestC
     membership = MagicMock()
     membership.deactivated_at = None
     with (
+        _password_proven(),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),
@@ -459,6 +497,7 @@ def test_accept_invite_tombstoned_membership_is_reactivated(client: tuple[TestCl
     tombstoned = MagicMock()
     tombstoned.deactivated_at = _NOW
     with (
+        _password_proven(),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),
@@ -480,6 +519,7 @@ def test_accept_invite_consumption_race_returns_400(client: tuple[TestClient, As
     membership = MagicMock()
     membership.deactivated_at = None
     with (
+        _password_proven(),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),
@@ -499,6 +539,7 @@ def test_accept_invite_audit_failure_is_fail_open(client: tuple[TestClient, Asyn
     membership = MagicMock()
     membership.deactivated_at = None
     with (
+        _password_proven(),
         patch(f"{_PREFIX}get_valid_by_token_hash", new=AsyncMock(return_value=_invitation())),
         patch(f"{_PREFIX}hash_invitation_token", return_value="hash"),
         patch(f"{_PREFIX}get_account_by_email", new=AsyncMock(return_value=account)),

@@ -83,6 +83,7 @@ def _make_snapshot() -> MagicMock:
     snap.graph_json = _SAMPLE_GRAPH
     snap.id = _SNAPSHOT_ID
     snap.run_context_defaults = {}
+    snap.config_json = {}
     return snap
 
 

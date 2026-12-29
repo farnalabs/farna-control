@@ -71,6 +71,7 @@ def _account(account_id: uuid.UUID, email: str, display_name: str, *, active: bo
         auth_provider="local",
         active=active,
         is_break_glass=is_break_glass,
+        is_system_admin=False,
         preferences={},
     )
 

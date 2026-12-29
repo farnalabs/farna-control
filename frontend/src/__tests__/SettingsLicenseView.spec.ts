@@ -1,11 +1,65 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed, nextTick as vueNextTick, ref } from 'vue'
+import type { components } from '../lib/api/schema'
+
+type LicenseStatus = components['schemas']['LicenseStatusResponse']
+type ProblemDetail = components['schemas']['ProblemDetail']
+
+/** Wire shape of the legacy admin feature-flag fixtures this spec seeds. */
+interface FeatureFlagFixture {
+  name: string
+  description: string
+  tier: string
+  currently_active: boolean
+  depends_on: string[] | null
+}
+
+interface FeatureFlagsFixture {
+  license: { tier: string; has_license_key: boolean; is_valid: boolean }
+  flags: FeatureFlagFixture[]
+  would_activate: FeatureFlagFixture[]
+}
+
+/** Options the mocked openapi-fetch methods receive. */
+interface ApiRequestInit {
+  params?: {
+    path?: { org_id?: string }
+  }
+  body?: {
+    license_key?: string
+  }
+}
+
+/** The `{ data, error, response }` envelope the generated client returns. */
+interface ApiMockEnvelope {
+  data?: unknown
+  error?: ProblemDetail | string
+  response?: { status?: number }
+}
+
+type ApiMockResult = ApiMockEnvelope
+type ApiMockCall = (url: string, init?: ApiRequestInit) => Promise<ApiMockResult>
+
+const { getMock, postMock, putMock, deleteMock } = vi.hoisted(() => {
+  const postMock = vi.fn<ApiMockCall>()
+  const putMock = vi.fn<ApiMockCall>()
+  const deleteMock = vi.fn<ApiMockCall>()
+  postMock.mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined })
+  putMock.mockResolvedValue({ data: { tier: 'team' }, error: undefined })
+  deleteMock.mockResolvedValue({ error: undefined })
+  return {
+    getMock: vi.fn<ApiMockCall>(),
+    postMock,
+    putMock,
+    deleteMock,
+  }
+})
 
 async function nextTick() { await vueNextTick(); await flushPromises() }
 
-const mockLicenseFree = {
+const mockLicenseFree: LicenseStatus = {
   has_license: false,
   tier: 'community',
   features: [],
@@ -15,7 +69,7 @@ const mockLicenseFree = {
   licence_state: 'none',
 }
 
-const mockLicenseTeam = {
+const mockLicenseTeam: LicenseStatus = {
   has_license: true,
   tier: 'team',
   features: ['parallel_branches', 'eval_system'],
@@ -25,7 +79,7 @@ const mockLicenseTeam = {
   licence_state: 'active',
 }
 
-const mockFlagsFree = {
+const mockFlagsFree: FeatureFlagsFixture = {
   license: { tier: 'community', has_license_key: false, is_valid: true },
   flags: [
     { name: 'parallel_branches', description: 'Run parallel branches', tier: 'team', currently_active: false, depends_on: null },
@@ -36,7 +90,7 @@ const mockFlagsFree = {
   ],
 }
 
-const mockFlagsTeam = {
+const mockFlagsTeam: FeatureFlagsFixture = {
   license: { tier: 'team', has_license_key: true, is_valid: true },
   flags: [
     { name: 'parallel_branches', description: 'Run parallel branches', tier: 'team', currently_active: true, depends_on: null },
@@ -47,10 +101,10 @@ const mockFlagsTeam = {
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn(),
-    POST: vi.fn().mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined }),
-    PUT: vi.fn().mockResolvedValue({ data: { tier: 'team' }, error: undefined }),
-    DELETE: vi.fn().mockResolvedValue({ error: undefined }),
+    GET: getMock,
+    POST: postMock,
+    PUT: putMock,
+    DELETE: deleteMock,
   },
   // A decodable token: the org-scoped licence controls need `org_id` from the
   // claims (FAR-2104), and the role/system flag come from the same payload.
@@ -90,12 +144,12 @@ const dialogStubObj = Object.fromEntries(dialogStubs.map((name) => [name, true])
 // licence endpoints enforce — so every mount answers that read. Default: an
 // org admin (org.license.manage), which is the page's intended audience.
 function mockApiResponses(
-  getMock: any,
-  licenseData: any,
-  flagsData: any,
+  apiGet: Mock<ApiMockCall>,
+  licenseData: LicenseStatus,
+  flagsData: FeatureFlagsFixture,
   permissions: string[] = ['org.license.manage'],
 ) {
-  getMock.mockImplementation((path: string) => {
+  apiGet.mockImplementation((path: string) => {
     if (path === '/api/v1/admin/license') {
       return Promise.resolve({ data: licenseData, error: undefined })
     }
@@ -111,6 +165,40 @@ function mockApiResponses(
 
 const SYSTEM_PERMISSIONS = ['org.license.manage', 'system.config.manage']
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
+
+/** The `SettingsLicenseView` setup bindings these specs drive directly. */
+interface SettingsLicenseVm {
+  applyKey: () => Promise<void>
+  applySystemKey: () => Promise<void>
+  removeLicense: () => Promise<void>
+}
+
+function isSettingsLicenseVm(value: unknown): value is SettingsLicenseVm {
+  if (!isRecord(value)) return false
+  return (
+    typeof value.applyKey === 'function' &&
+    typeof value.applySystemKey === 'function' &&
+    typeof value.removeLicense === 'function'
+  )
+}
+
+/**
+ * `SettingsLicenseView` is a `<script setup>` component with no `defineExpose`,
+ * so its public instance type omits the setup bindings while `wrapper.vm` (the
+ * VTU proxy over the raw setup state) does expose them. Check the proxy carries
+ * the bindings before handing it back typed.
+ */
+function settingsLicenseVm(wrapper: { vm: unknown }): SettingsLicenseVm {
+  const vm = wrapper.vm
+  if (!isSettingsLicenseVm(vm)) {
+    throw new Error('mounted SettingsLicenseView instance does not expose the expected setup bindings')
+  }
+  return vm
+}
+
 describe('SettingsLicenseView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -118,8 +206,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('renders without crashing', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseFree, mockFlagsFree)
+    mockApiResponses(getMock, mockLicenseFree, mockFlagsFree)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -131,8 +218,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('shows loading spinner initially', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockReturnValue(new Promise(() => {}))
+    getMock.mockReturnValue(new Promise<ApiMockResult>(() => {}))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -142,8 +228,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('shows error alert on API failure', async () => {
-    const { api } = await import('../lib/api/client');
-    (api.GET as any).mockImplementation(() => Promise.resolve({ data: null, error: 'License API error' }))
+    getMock.mockImplementation(() => Promise.resolve({ data: null, error: 'License API error' }))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -155,8 +240,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('displays Free Tier content', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseFree, mockFlagsFree)
+    mockApiResponses(getMock, mockLicenseFree, mockFlagsFree)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -169,8 +253,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('displays Team tier content', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -185,8 +268,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('renders a Team licence without an org id or expiry and omits those rows', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, { ...mockLicenseTeam, org_id: null, expires_at: null }, mockFlagsTeam)
+    mockApiResponses(getMock, { ...mockLicenseTeam, org_id: null, expires_at: null }, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -202,8 +284,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('renders a non-ISO expiry verbatim instead of Invalid Date', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, { ...mockLicenseTeam, expires_at: 'not-a-date' }, mockFlagsTeam)
+    mockApiResponses(getMock, { ...mockLicenseTeam, expires_at: 'not-a-date' }, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -216,8 +297,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('does not render per-feature checklist (simplified UI)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -231,8 +311,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('an org admin gets the organisation key controls and NOT the system controls', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -251,8 +330,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('a system admin gets the system-level controls as well as the org ones', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -273,8 +351,7 @@ describe('SettingsLicenseView', () => {
   // ── FAR-2142: no restart instruction; durability stated per scope ────
 
   it('never tells the operator a restart is required, and states each scope\'s durability', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -295,8 +372,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('the apply dialog states durability for the ORGANISATION scope', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -315,8 +391,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('the apply dialog states the SYSTEM scope is durable and names FARNA_CONTROL_LICENSE_KEY', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -336,10 +411,9 @@ describe('SettingsLicenseView', () => {
   })
 
   it('shows why the server refused a key inside the still-open apply dialog (FAR-3073)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
     const detail = 'This license key was issued for a different organisation'
-    ;(api.PUT as any).mockResolvedValue({
+    putMock.mockResolvedValue({
       data: undefined,
       error: { type: 'about:blank', title: 'Validation Error', status: 422, detail },
     })
@@ -359,8 +433,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('a principal without org.license.manage gets neither control section', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, [])
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, [])
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -373,8 +446,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('does not link to the removed /licence/claim page (FAR-2155)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -389,9 +461,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('has a single system licence action that installs only after confirmation (FAR-2154)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.POST as any).mockResolvedValue({ data: { tier: 'team' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    postMock.mockResolvedValue({ data: { tier: 'team' }, error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -404,24 +475,23 @@ describe('SettingsLicenseView', () => {
 
     await wrapper.find('[data-testid="license-key-input-system"]').setValue('system-key')
     // Typing and opening the confirmation are not writes.
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(postMock).not.toHaveBeenCalled()
     await wrapper.find('[data-testid="license-apply-btn-system"]').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(postMock).not.toHaveBeenCalled()
 
     // Confirming is the single write.
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
-    expect(api.POST).toHaveBeenCalledTimes(1)
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/admin/license', {
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(postMock).toHaveBeenCalledWith('/api/v1/admin/license', {
       body: { license_key: 'system-key' },
     })
   })
 
   it('shows the decoded key claims in the install confirmation before committing (FAR-2154)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.POST as any).mockResolvedValue({ data: { tier: 'team' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    postMock.mockResolvedValue({ data: { tier: 'team' }, error: undefined })
 
     // The wire format is <base64(payload)>.<base64(signature)> (license.py).
     // Midday UTC keeps the rendered date stable across host timezones.
@@ -449,12 +519,11 @@ describe('SettingsLicenseView', () => {
     expect(preview.text()).toContain('January 1, 2027')
     expect(preview.text()).toContain('December 1, 2026')
     // Nothing is written until the operator confirms the parsed details.
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(postMock).not.toHaveBeenCalled()
   })
 
   it('omits preview claims whose value is not a string (FAR-2154)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     // A well-formed payload whose claims are the wrong type must render an
     // empty review list rather than leaking a raw value into the dialog.
@@ -478,8 +547,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('treats a key with no payload segment as unreadable (FAR-2154)', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -497,12 +565,11 @@ describe('SettingsLicenseView', () => {
   })
 
   it('still installs a key whose payload cannot be decoded, and surfaces the server detail', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
     // The server is what verifies the key, so an undecodable key must still be
     // installable — and its actionable ProblemDetail detail must reach the
     // operator rather than "[object Object]" (FAR-2091).
-    ;(api.POST as any).mockResolvedValue({
+    postMock.mockResolvedValue({
       data: null,
       error: {
         type: 'urn:problem:modulo:bad_request',
@@ -524,15 +591,14 @@ describe('SettingsLicenseView', () => {
 
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
-    expect(api.POST).toHaveBeenCalledTimes(1)
+    expect(postMock).toHaveBeenCalledTimes(1)
     expect(wrapper.text()).toContain('Licence key is not signed by the configured trust anchor')
     expect(wrapper.text()).not.toContain('[object Object]')
   })
 
   it('an org admin installs the key through the org-scoped endpoint', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.PUT as any).mockResolvedValue({ data: { tier: 'team' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    putMock.mockResolvedValue({ data: { tier: 'team' }, error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -544,17 +610,16 @@ describe('SettingsLicenseView', () => {
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
 
-    expect(api.PUT).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', {
+    expect(putMock).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', {
       params: { path: { org_id: 'org-1' } },
       body: { license_key: 'org-key' },
     })
-    expect(api.POST).not.toHaveBeenCalled()
+    expect(postMock).not.toHaveBeenCalled()
   })
 
   it('a system admin installs the instance-wide key through the system endpoint', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.POST as any).mockResolvedValue({ data: { tier: 'team' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    postMock.mockResolvedValue({ data: { tier: 'team' }, error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -566,15 +631,14 @@ describe('SettingsLicenseView', () => {
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
 
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/admin/license', {
+    expect(postMock).toHaveBeenCalledWith('/api/v1/admin/license', {
       body: { license_key: 'system-key' },
     })
   })
 
   it('a system admin removes the INSTANCE-WIDE key through the system endpoint', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.DELETE as any).mockResolvedValue({ error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    deleteMock.mockResolvedValue({ error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -585,16 +649,15 @@ describe('SettingsLicenseView', () => {
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
 
-    expect(api.DELETE).toHaveBeenCalledTimes(1)
-    expect(api.DELETE).toHaveBeenCalledWith('/api/v1/admin/license')
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/admin/license')
     // The org-scoped route is NOT touched by the system control.
-    expect(api.DELETE).not.toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', expect.anything())
+    expect(deleteMock).not.toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', expect.anything())
   })
 
   it('removeSystemLicense surfaces an error when the API returns an error', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.DELETE as any).mockResolvedValue({ error: 'nope' })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    deleteMock.mockResolvedValue({ error: 'nope' })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -609,9 +672,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('removeSystemLicense surfaces an error when the API call throws', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.DELETE as any).mockRejectedValue(new Error('network-down'))
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    deleteMock.mockRejectedValue(new Error('network-down'))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -626,8 +688,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('a system admin sees the system Remove control only when a licence is installed', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseFree, mockFlagsFree, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseFree, mockFlagsFree, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -638,9 +699,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('applyKey surfaces an error when the API returns an error', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.PUT as any).mockResolvedValue({ data: null, error: 'boom' })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    putMock.mockResolvedValue({ data: null, error: 'boom' })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -655,9 +715,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('applyKey surfaces an error when the API call throws', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.PUT as any).mockRejectedValue(new Error('network-down'))
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    putMock.mockRejectedValue(new Error('network-down'))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -672,9 +731,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('removeLicense surfaces an error when the API returns an error', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.DELETE as any).mockResolvedValue({ error: 'nope' })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    deleteMock.mockResolvedValue({ error: 'nope' })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -682,7 +740,8 @@ describe('SettingsLicenseView', () => {
     await nextTick(); await nextTick(); await nextTick()
     const removeBtn = wrapper.findAll('button').find((b) => b.text() === 'Remove License')
     expect(removeBtn).toBeTruthy()
-    await removeBtn!.trigger('click')
+    if (!removeBtn) throw new Error('Remove License button is not rendered')
+    await removeBtn.trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
@@ -690,29 +749,28 @@ describe('SettingsLicenseView', () => {
   })
 
   it('an org admin removes the ORGANISATION key through the org-scoped endpoint', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.DELETE as any).mockResolvedValue({ error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    deleteMock.mockResolvedValue({ error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
     })
     await nextTick(); await nextTick(); await nextTick()
     const removeBtn = wrapper.findAll('button').find((b) => b.text() === 'Remove License')
-    await removeBtn!.trigger('click')
+    if (!removeBtn) throw new Error('Remove License button is not rendered')
+    await removeBtn.trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
 
-    expect(api.DELETE).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', {
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/admin/orgs/{org_id}/license', {
       params: { path: { org_id: 'org-1' } },
     })
   })
 
   it('removeLicense surfaces an error when the API call throws', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.DELETE as any).mockRejectedValue(new Error('network-down'))
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    deleteMock.mockRejectedValue(new Error('network-down'))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -720,7 +778,8 @@ describe('SettingsLicenseView', () => {
     await nextTick(); await nextTick(); await nextTick()
     const removeBtn = wrapper.findAll('button').find((b) => b.text() === 'Remove License')
     expect(removeBtn).toBeTruthy()
-    await removeBtn!.trigger('click')
+    if (!removeBtn) throw new Error('Remove License button is not rendered')
+    await removeBtn.trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
@@ -730,35 +789,32 @@ describe('SettingsLicenseView', () => {
   // ── Guards on the two licence scopes (FAR-2104) ─────────────────────
 
   it('applyKey does nothing when the org key field is empty', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
     })
     await nextTick(); await nextTick(); await nextTick()
 
-    await (wrapper.vm as any).applyKey()
-    expect(api.PUT).not.toHaveBeenCalled()
+    await settingsLicenseVm(wrapper).applyKey()
+    expect(putMock).not.toHaveBeenCalled()
   })
 
   it('applySystemKey does nothing when the system key field is empty', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
     })
     await nextTick(); await nextTick(); await nextTick()
 
-    await (wrapper.vm as any).applySystemKey()
-    expect(api.POST).not.toHaveBeenCalled()
+    await settingsLicenseVm(wrapper).applySystemKey()
+    expect(postMock).not.toHaveBeenCalled()
   })
 
   it('applySystemKey surfaces an error when the API returns an error', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.POST as any).mockResolvedValue({ data: null, error: 'boom' })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    postMock.mockResolvedValue({ data: null, error: 'boom' })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -770,16 +826,15 @@ describe('SettingsLicenseView', () => {
     await wrapper.find('.formdialog-confirm').trigger('click')
     await nextTick(); await flushPromises(); await nextTick()
 
-    expect(api.POST).toHaveBeenCalledWith('/api/v1/admin/license', {
+    expect(postMock).toHaveBeenCalledWith('/api/v1/admin/license', {
       body: { license_key: 'system-key' },
     })
     expect(wrapper.text()).toContain('Failed to apply')
   })
 
   it('applySystemKey surfaces an error when the API call throws', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
-    ;(api.POST as any).mockRejectedValue(new Error('network-down'))
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam, SYSTEM_PERMISSIONS)
+    postMock.mockRejectedValue(new Error('network-down'))
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -795,8 +850,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('removeLicense does nothing when the caller has no org id', async () => {
-    const { api, getAccessToken } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    const { getAccessToken } = await import('../lib/api/client')
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
     const withoutOrg = `x.${btoa(JSON.stringify({ sub: 'admin@modulo.run', org_role: 'admin' }))}.y`
     vi.mocked(getAccessToken).mockReturnValue(withoutOrg)
 
@@ -807,8 +862,8 @@ describe('SettingsLicenseView', () => {
       await nextTick(); await nextTick(); await nextTick()
 
       // Without an org there is no org-scoped endpoint to call.
-      await (wrapper.vm as any).removeLicense()
-      expect(api.DELETE).not.toHaveBeenCalled()
+      await settingsLicenseVm(wrapper).removeLicense()
+      expect(deleteMock).not.toHaveBeenCalled()
     } finally {
       vi.mocked(getAccessToken).mockReturnValue(
         `x.${btoa(JSON.stringify({ sub: 'admin@modulo.run', org_id: 'org-1', org_role: 'admin' }))}.y`,
@@ -819,9 +874,8 @@ describe('SettingsLicenseView', () => {
   // ── FAR-2075: shell-owned renewal surface ───────────────────────────
 
   it('does not render the renewal surface itself — the authenticated shell owns it', async () => {
-    const { api } = await import('../lib/api/client')
     mockApiResponses(
-      api.GET,
+      getMock,
       { ...mockLicenseTeam, licence_state: 'renewal_due', renewal_mode: 'manual', days_until_expiry: 9 },
       mockFlagsTeam,
     )
@@ -841,9 +895,8 @@ describe('SettingsLicenseView', () => {
   })
 
   it('reloads its own licence status after a key is applied when mounted without the shell', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.PUT as any).mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    putMock.mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: { ...dialogStubObj, FormDialog: formDialogStub } },
@@ -851,7 +904,7 @@ describe('SettingsLicenseView', () => {
     await nextTick(); await nextTick(); await nextTick()
 
     const licenceGets = () =>
-      (api.GET as any).mock.calls.filter(([path]: [string]) => path === '/api/v1/admin/license')
+      getMock.mock.calls.filter(([path]) => path === '/api/v1/admin/license')
     expect(licenceGets()).toHaveLength(1)
 
     await wrapper.find('textarea').setValue('some-key')
@@ -864,8 +917,7 @@ describe('SettingsLicenseView', () => {
   })
 
   it('reuses the shell-provided licence status instead of fetching it again', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
 
     const status = ref({ ...mockLicenseTeam, licence_state: 'renewal_due', days_until_expiry: 9 })
     const source = {
@@ -889,16 +941,15 @@ describe('SettingsLicenseView', () => {
     expect(wrapper.text()).toContain('Team')
     expect(wrapper.text()).toContain('#11111111')
     // …and no second GET against the endpoint the shell already read.
-    const licenceGets = (api.GET as any).mock.calls.filter(
-      ([path]: [string]) => path === '/api/v1/admin/license',
+    const licenceGets = getMock.mock.calls.filter(
+      ([path]) => path === '/api/v1/admin/license',
     )
     expect(licenceGets).toHaveLength(0)
   })
 
   it('refreshes the shared status after a licence key is applied', async () => {
-    const { api } = await import('../lib/api/client')
-    mockApiResponses(api.GET, mockLicenseTeam, mockFlagsTeam)
-    ;(api.PUT as any).mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined })
+    mockApiResponses(getMock, mockLicenseTeam, mockFlagsTeam)
+    putMock.mockResolvedValue({ data: { tier: 'team', expires_at: '2027-01-01' }, error: undefined })
 
     const source = {
       data: ref({ ...mockLicenseTeam, licence_state: 'lapsed', has_license: false, tier: 'community' }),

@@ -72,7 +72,7 @@ from farna.core.pipeline_engine.retry_policy import (
 from farna.core.pipeline_engine.sandbox_errors import SandboxCapacityExceededError
 from farna.db.models.check import Check
 from farna.db.models.hitl_claim import HitlClaim
-from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline import Pipeline, read_pipeline_config
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
@@ -313,7 +313,7 @@ def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
     from farna.core.onboarding_jobs.policy import OnboardingJobPolicyError, parse_onboarding_job_policy
 
     try:
-        policy = parse_onboarding_job_policy(getattr(snapshot, "config_json", None))
+        policy = parse_onboarding_job_policy(read_pipeline_config(snapshot))
     except OnboardingJobPolicyError as exc:
         return None, exc, True
     if policy is None:
@@ -1504,6 +1504,45 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
         return node_token_usage, final_status, error_code, error_detail
 
+    @staticmethod
+    def _onboarding_node_ids(graph_json: dict[str, Any]) -> set[str]:
+        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, Mapping) else None
+        if not isinstance(raw_nodes, list):
+            return set()
+        return {str(node.get("id")) for node in raw_nodes if isinstance(node, Mapping) and node.get("id") is not None}
+
+    async def _apply_onboarding_retry_policy(
+        self,
+        *,
+        run_id: uuid.UUID,
+        scope: _RunScope | None,
+        stream_config: _StreamConfig | None,
+        final_status: str,
+        error_code: str | None,
+        error_detail: str | None,
+        is_correction_run: bool,
+        graph_idempotent: bool,
+        model_backend_hub: ModelBackendHub | None,
+        connector_hub: Any | None,
+    ) -> tuple[str, str, str | None, str | None]:
+        retry_decision = "none"
+        if scope is not None and stream_config is not None:
+            retry_decision, final_status, error_code, error_detail = await self._execute_retry_policy(
+                scope=scope,
+                stream_config=stream_config,
+                final_status=final_status,
+                error_code=error_code,
+                error_detail=error_detail,
+                is_correction_run=is_correction_run,
+                graph_idempotent=graph_idempotent,
+                model_backend_hub=model_backend_hub,
+                connector_hub=connector_hub,
+                retry_policy_eligible=True,
+            )
+        if final_status == "failed" and retry_decision == "none" and stream_config is not None:
+            _publish_onboarding_failure_event(stream_config.broker, run_id=run_id, error_code=error_code, error_detail=error_detail)
+        return retry_decision, final_status, error_code, error_detail
+
     async def _execute_onboarding_job_run(
         self,
         *,
@@ -1527,8 +1566,7 @@ class RunExecuteMixin(_ExecutorHost):
         policy, policy_error, applies = _resolve_onboarding_policy(snapshot)
         if not applies:
             return None
-        raw_nodes = graph_json.get("nodes") if isinstance(graph_json, Mapping) else None
-        node_ids = {str(node.get("id")) for node in raw_nodes if isinstance(node, Mapping) and node.get("id") is not None} if isinstance(raw_nodes, list) else set()
+        node_ids = self._onboarding_node_ids(graph_json)
         completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
         progress = getattr(self, "on_first_progress", None)
         if progress is not None:
@@ -1548,22 +1586,18 @@ class RunExecuteMixin(_ExecutorHost):
             scope=scope,
         )
         error_code = canonicalize_onboarding_error_code(error_code)
-        retry_decision = "none"
-        if scope is not None and stream_config is not None:
-            retry_decision, final_status, error_code, error_detail = await self._execute_retry_policy(
-                scope=scope,
-                stream_config=stream_config,
-                final_status=final_status,
-                error_code=error_code,
-                error_detail=error_detail,
-                is_correction_run=is_correction_run,
-                graph_idempotent=graph_idempotent,
-                model_backend_hub=model_backend_hub,
-                connector_hub=connector_hub,
-                retry_policy_eligible=True,
-            )
-        if final_status == "failed" and retry_decision == "none" and stream_config is not None:
-            _publish_onboarding_failure_event(stream_config.broker, run_id=run_id, error_code=error_code, error_detail=error_detail)
+        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
+            run_id=run_id,
+            scope=scope,
+            stream_config=stream_config,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            is_correction_run=is_correction_run,
+            graph_idempotent=graph_idempotent,
+            model_backend_hub=model_backend_hub,
+            connector_hub=connector_hub,
+        )
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
             run_id=run_id,
             org_id=org_id,

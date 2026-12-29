@@ -630,7 +630,11 @@ below 1.
   chart README "Running multiple `saq-runner` replicas"). Run the proof locally
   with `bash scripts/helm-runner-replicas-test.sh --evidence-dir /tmp/helm-runner-replicas-evidence`
   (allow for the five-minute reconciler tick; socket-proxy mode also runs the
-  crash-induced orphan proof described below).
+  crash-induced orphan proof described below). The three kind-hosted CI jobs
+  run on `ubicloud-standard-4`: all three failed on `ubicloud-standard-2` at
+  `kind load` with `no space left on device` importing the dependency image
+  archive (observed 2026-12-28), so the smaller runner cannot hold the built
+  backend/frontend images together with the three kind nodes.
 - **TLS-only remote Docker endpoint inside the Helm runner-replica kind rehearsal**
   (`scripts/helm-runner-replicas-test.sh --mode tls`, the `runner-tls` job in
   `.github/workflows/helm-runner-replicas.yml`). Observed on dev-1
@@ -1311,11 +1315,12 @@ long-lived pods, ships on main (FAR-1051): an admin enables it with
 Profile whose `provider_type` is `kubernetes`, and agents then run as
 long-lived pods in the customer's cluster under that cluster's ServiceAccount
 (`FARNA_CONTROL_KUBERNETES_SERVICE_ACCOUNT`). The kind conformance gate is green
-(FAR-1053); the managed conformance rotation covers EKS, AKS, GKE and DOKS, but
+(FAR-1053); the managed conformance rotation covers EKS, AKS and GKE, but
 the scheduled managed-cluster leg has not run yet - its kubeconfig secrets are
 not provisioned - so no managed cluster is claimed
 (`docs/deployment/k8s-conformance-parity.md` records exactly what each leg
-proves). DOKS and Droplet operator runbooks are in
+proves). DigitalOcean live validation is parked (FAR-3637 Canceled), so DOKS is
+not in the managed rotation; the DOKS and Droplet operator runbooks are in
 `docs/operations/digitalocean.md`. Chart setup and validation status:
 `deploy/helm/farna-control/README.md`.
 The reader-facing guide covering both halves - installing the stack and

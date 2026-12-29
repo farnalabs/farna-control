@@ -1480,6 +1480,95 @@ class TestUpdateTriggerRename(_AuthContext):
         assert trigger.name == "old-name"
 
 
+class TestForeignSnapshotPinRefused(_AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role, _ctx_user_id
+
+        _ctx_role.set("operator")
+        _ctx_user_id.set(uuid.UUID(int=5))
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_trigger_refuses_foreign_snapshot_pin(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        trigger = _make_mock_trigger(config_json={})
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with _patch_fernet_settings(), patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=False)):
+            result = await update_trigger(trigger_id=str(trigger.id), config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert result["field"] == "config_json.snapshot_id"
+        assert not trigger.config_json
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_create_trigger_refuses_foreign_snapshot_pin(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        mock_sesh = _make_add_session()
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with patch("farna.core.trigger_validation.is_valid_snapshot_pin", new=AsyncMock(return_value=False)):
+            result = await create_trigger(pipeline_id=str(uuid.uuid4()), name="n", config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert result["field"] == "config_json.snapshot_id"
+        mock_sesh.add.assert_not_called()
+
+
+class TestSnapshotPinUnsupportedType(_AuthContext):
+    def setup_method(self) -> None:
+        super().setup_method()
+        from farna.api.mcp_server import _ctx_role, _ctx_user_id
+
+        _ctx_role.set("operator")
+        _ctx_user_id.set(uuid.UUID(int=5))
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_create_webhook_trigger_with_a_pin_is_refused(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        mock_sesh = _make_add_session()
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        result = await create_trigger(pipeline_id=str(uuid.uuid4()), name="n", trigger_type="webhook", config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert result["field"] == "config_json.snapshot_id"
+        assert "webhook triggers do not honour" in result["detail"]
+        mock_sesh.add.assert_not_called()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_webhook_trigger_with_a_pin_is_refused(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        trigger = _make_mock_trigger(trigger_type="webhook", config_json={})
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with _patch_fernet_settings():
+            result = await update_trigger(trigger_id=str(trigger.id), config_json={"snapshot_id": str(uuid.uuid4())})
+
+        assert result["error"] == "validation"
+        assert "snapshot_id: null" in result["detail"]
+        assert not trigger.config_json
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_update_webhook_trigger_removes_a_stored_pin(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        trigger = _make_mock_trigger(trigger_type="webhook", config_json={"snapshot_id": "stale"})
+        mock_sesh = AsyncMock()
+        mock_sesh.execute = AsyncMock(return_value=_make_execute_result(trigger))
+        mock_session.return_value = _make_session_context(mock_sesh)
+
+        with _patch_fernet_settings():
+            result = await update_trigger(trigger_id=str(trigger.id), config_json={"snapshot_id": None})
+
+        assert "error" not in result
+        assert isinstance(trigger.config_json, dict)
+        assert not trigger.config_json
+
+
 class TestObservabilityAlertTriggerMCP(_AuthContext):
     def setup_method(self) -> None:
         super().setup_method()

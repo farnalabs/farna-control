@@ -391,6 +391,28 @@ async def test_route_passes_http_exception_through() -> None:
     assert excinfo.value.status_code == 503
 
 
+async def test_route_records_snapshot_mismatch_refusal_and_returns_409() -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    org_id = uuid.uuid4()
+
+    async def _intake(**kwargs: Any) -> None:
+        kwargs["state"].org_id = org_id
+        raise SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+    recorder = AsyncMock()
+    with (
+        patch("farna.api.routes.webhooks._record_refused_delivery", new=recorder),
+        pytest.raises(webhooks.HTTPException) as excinfo,
+    ):
+        await _call_route(_intake)
+
+    assert excinfo.value.status_code == 409
+    recorder.assert_awaited_once()
+    assert recorder.call_args.kwargs["validation_result"] == "validation_failed"
+    assert recorder.call_args.kwargs["org_id"] == org_id
+
+
 async def test_route_maps_unexpected_error_to_500() -> None:
     async def _intake(**kwargs: Any) -> None:
         kwargs["state"].org_id = uuid.uuid4()

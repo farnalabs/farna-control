@@ -979,6 +979,23 @@ class TestManualNodeOutputSchemaErrorMapping:
         assert "node-123" in excinfo.value.detail
 
 
+class TestWorkItemRefsCapMapping:
+    async def test_chain_less_refusal_maps_to_422(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        refusal = WorkItemRefsCapExceededError(limit=2, submitted=3)
+
+        @handle_db_errors("test.work_item_refs_cap")
+        async def fail() -> None:
+            raise refusal
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert exc_info.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        assert str(refusal) == refusal.detail
+
+
 class TestEnvironmentProfileInUseErrorMapping:
     """A referenced environment-profile delete refusal maps to a generic 409."""
 
@@ -1052,3 +1069,17 @@ class TestInstallationBindingRefusals:
         assert exc_info.value.detail == str(error)
         assert "runtime-repository" in exc_info.value.detail
         assert "typescript-pnpm-vitest" in exc_info.value.detail
+
+
+async def test_snapshot_pipeline_mismatch_maps_to_409() -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    @handle_db_errors("test.snapshot_mismatch")
+    async def fail() -> None:
+        raise SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+    with pytest.raises(HTTPException) as exc:
+        await fail()
+
+    assert exc.value.status_code == 409
+    assert "does not belong to this pipeline" in exc.value.detail

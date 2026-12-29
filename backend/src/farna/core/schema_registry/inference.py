@@ -37,6 +37,13 @@ _INFERENCE_SYSTEM_PROMPT = (
 _MAX_SAMPLE_RECORDS = 200
 _INFER_TIMEOUT = 60.0
 
+# Connector category identifiers shared between the guidance map and the
+# connector-type category map below.
+_CATEGORY_ISSUE_TRACKER = "issue-tracker"
+_CATEGORY_GIT_HOST = "git-host"
+_CATEGORY_CI_RUNNER = "ci-runner"
+_CATEGORY_DOCUMENT_STORE = "document-store"
+
 # Connector-type-aware field-extraction guidance (PRD §8.16). Each connector
 # category steers the LLM toward the metadata fields that tool's records carry,
 # so a Jira sample proposes issue fields while a GitHub sample proposes PR
@@ -44,13 +51,13 @@ _INFER_TIMEOUT = 60.0
 # The keys are `ConnectorType` enum members, so the map stays rooted in the
 # single source of truth for connector type ids.
 _CONNECTOR_CATEGORY_GUIDANCE: dict[str, str] = {
-    "issue-tracker": (
+    _CATEGORY_ISSUE_TRACKER: (
         "This sample data comes from an issue-tracker tool (e.g. Jira, Linear). Propose fields from issue metadata: summary/title, description, priority, status, assignee, and labels. Suggest enum constraints for constrained fields like status, priority, and issue_type where values repeat."
     ),
-    "git-host": ("This sample data comes from a git host (e.g. GitHub, GitLab). Propose fields from repository and pull-request metadata: repo name, branch, PR title, PR description, and file paths. Treat PR bodies as string fields."),
-    "ci-runner": ("This sample data comes from a CI runner. Propose fields from pipeline and job metadata: pipeline ID, status, branch, commit SHA, and duration."),
+    _CATEGORY_GIT_HOST: ("This sample data comes from a git host (e.g. GitHub, GitLab). Propose fields from repository and pull-request metadata: repo name, branch, PR title, PR description, and file paths. Treat PR bodies as string fields."),
+    _CATEGORY_CI_RUNNER: ("This sample data comes from a CI runner. Propose fields from pipeline and job metadata: pipeline ID, status, branch, commit SHA, and duration."),
     "chat": ("This sample data comes from a chat tool (e.g. Slack). Propose fields derived from message and channel metadata."),
-    "document-store": ("This sample data comes from a document store (e.g. Notion, Confluence). Infer page structure; collapse block types to string fields."),
+    _CATEGORY_DOCUMENT_STORE: ("This sample data comes from a document store (e.g. Notion, Confluence). Infer page structure; collapse block types to string fields."),
     "generic": ("This connector has no specialised schema. Return a minimal field set: id, name, and type."),
 }
 
@@ -61,29 +68,30 @@ _CONNECTOR_CATEGORY_GUIDANCE: dict[str, str] = {
 # ``ci-runner`` have no connector instances and are excluded here and from
 # the route-level admission allowlist below).
 _CONNECTOR_TYPE_CATEGORY: dict[ConnectorType, str] = {
-    ConnectorType.JIRA: "issue-tracker",
-    ConnectorType.TRELLO: "issue-tracker",
-    ConnectorType.ASANA: "issue-tracker",
-    ConnectorType.MONDAY: "issue-tracker",
-    ConnectorType.SHORTCUT: "issue-tracker",
-    ConnectorType.YOUTRACK: "issue-tracker",
-    ConnectorType.GITHUB: "git-host",
-    ConnectorType.GITLAB: "git-host",
-    ConnectorType.BITBUCKET: "git-host",
-    ConnectorType.GITEA: "git-host",
-    ConnectorType.AZURE_REPOS: "git-host",
-    ConnectorType.CIRCLECI: "ci-runner",
-    ConnectorType.BUILDKITE: "ci-runner",
-    ConnectorType.JENKINS: "ci-runner",
-    ConnectorType.TEAMCITY: "ci-runner",
-    ConnectorType.AZURE_PIPELINES: "ci-runner",
+    ConnectorType.JIRA: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.TRELLO: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.ASANA: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.MONDAY: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.SHORTCUT: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.YOUTRACK: _CATEGORY_ISSUE_TRACKER,
+    ConnectorType.GITHUB: _CATEGORY_GIT_HOST,
+    ConnectorType.GITLAB: _CATEGORY_GIT_HOST,
+    ConnectorType.BITBUCKET: _CATEGORY_GIT_HOST,
+    ConnectorType.GITEA: _CATEGORY_GIT_HOST,
+    ConnectorType.FORGEJO: _CATEGORY_GIT_HOST,
+    ConnectorType.AZURE_REPOS: _CATEGORY_GIT_HOST,
+    ConnectorType.CIRCLECI: _CATEGORY_CI_RUNNER,
+    ConnectorType.BUILDKITE: _CATEGORY_CI_RUNNER,
+    ConnectorType.JENKINS: _CATEGORY_CI_RUNNER,
+    ConnectorType.TEAMCITY: _CATEGORY_CI_RUNNER,
+    ConnectorType.AZURE_PIPELINES: _CATEGORY_CI_RUNNER,
     ConnectorType.SLACK: "chat",
     ConnectorType.DISCORD: "chat",
     ConnectorType.MICROSOFT_TEAMS: "chat",
-    ConnectorType.NOTION: "document-store",
-    ConnectorType.CONFLUENCE: "document-store",
-    ConnectorType.SHAREPOINT: "document-store",
-    ConnectorType.DROPBOX_PAPER: "document-store",
+    ConnectorType.NOTION: _CATEGORY_DOCUMENT_STORE,
+    ConnectorType.CONFLUENCE: _CATEGORY_DOCUMENT_STORE,
+    ConnectorType.SHAREPOINT: _CATEGORY_DOCUMENT_STORE,
+    ConnectorType.DROPBOX_PAPER: _CATEGORY_DOCUMENT_STORE,
 }
 
 # Single source of truth for which connector type ids admit schema inference

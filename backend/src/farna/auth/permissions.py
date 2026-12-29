@@ -296,6 +296,9 @@ PERMISSIONS: dict[str, str] = {
     # admin / secondary routes
     "cost.manage": "admin",
     "sso.manage": "admin",
+    # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
+    "scim_sync.list": "admin",
+    "scim_sync.acknowledge": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",

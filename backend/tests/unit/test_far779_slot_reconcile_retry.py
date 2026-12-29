@@ -68,12 +68,13 @@ class _AsyncResult:
         return self._rows
 
 
-def _released_row(claim_count: int = 0) -> Any:
+def _released_row(claim_count: int = 0, execution_attempt_count: int = 0) -> Any:
     return SimpleNamespace(
         id=RUN_ID,
         organisation_id=ORG_ID,
         pipeline_id=PIPELINE_ID,
         claim_count=claim_count,
+        execution_attempt_count=execution_attempt_count,
     )
 
 
@@ -168,6 +169,8 @@ class TestHeartbeatStaleRetry:
         assert "dispatcher = NULL" in release_stmts[0]
         assert "heartbeat_at = NULL" in release_stmts[0]
         assert "error_code = 'harness.heartbeat_stale'" in release_stmts[0]
+        assert "execution_attempt_count" in release_stmts[0]
+        assert ":attempt_cap" in release_stmts[0]
         # The SQL CASE has both 'pending' and 'failed' as string literals;
         # the retry path is verified by released==0 + retried==1.
 
@@ -207,6 +210,42 @@ class TestHeartbeatStaleRetry:
 
         assert result["released"] == 0
         assert result["retried"] == 1
+
+    async def test_execution_attempt_count_at_class_cap_terminal_fails(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The second started execution spends the heartbeat-stale class cap."""
+        statements: list[str] = []
+        engine = _RetryEngine(
+            statements,
+            [_released_row(claim_count=1, execution_attempt_count=2)],
+        )
+        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
+        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
+            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
+
+        assert result["released"] == 1
+        assert result["retried"] == 0
+        advance.assert_awaited_once()
+        sweep_params = [params for params in engine.params_seen if "attempt_cap" in params]
+        assert len(sweep_params) == 1
+        assert sweep_params[0]["attempt_cap"] == 2
+
+    async def test_execution_attempt_count_within_class_cap_resets_to_pending(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """One started execution is below the two-attempt cap, so the reset stays."""
+        statements: list[str] = []
+        engine = _RetryEngine(
+            statements,
+            [_released_row(claim_count=1, execution_attempt_count=1)],
+        )
+        monkeypatch.setattr(ra, "get_settings", lambda: self._settings())
+        with patch.object(ra, "_advance_released_run", new_callable=AsyncMock) as advance:
+            result = await reconcile_pipeline_slots(engine)  # type: ignore[arg-type]
+
+        assert result["released"] == 0
+        assert result["retried"] == 1
+        advance.assert_not_awaited()
+        sweep_params = [params for params in engine.params_seen if "attempt_cap" in params]
+        assert len(sweep_params) == 1
+        assert sweep_params[0]["attempt_cap"] == 2
 
     async def test_retry_does_not_advance_released_rows(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Retried runs (reset to pending) must NOT get journeys + facts

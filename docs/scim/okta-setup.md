@@ -3,7 +3,11 @@
 > **Status: DRAFT. Partly checked, not validated.** A live Okta tenant drove
 > user create, update, deactivate and reactivate and group create on 2026-12-27
 > (see the [evidence manifest](evidence/2026-12-27-okta/evidence-manifest.md)).
-> Group membership updates failed then and the fix has not been re-run live.
+> Group membership updates failed then; the live re-run on 2026-12-28 passed,
+> and member removal, group rename and group delete were observed (see the
+> [second manifest](evidence/2026-12-28-okta/evidence-manifest.md)). Adding a new
+> member by `PATCH` has not been observed. A removal
+> made while pushes are failing may never be re-sent (FAR-3656, section 6).
 > Console labels and menu paths were not recorded. Any step marked **verify in
 > the FAR-3239 run** is still unconfirmed. SCIM is disabled by default and
 > planned for Beta; see [provisioning.md](provisioning.md).
@@ -240,9 +244,12 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    live `displayName` returns `409` with `scimType: uniqueness`.
 3. Okta sends the members on the create, then a member `PATCH` whose entries
    carry `display`, and a path-less `replace` echoing the group's own `id`
-   (observed). Builds without PR #4835 answered both with `400`; current builds
-   accept them, pending a live re-run. A member removal from Okta has not been
-   observed. The PATCH forms the server accepts:
+   (observed). Builds without PR #4835 answered both with `400`; the live re-run
+   on 2026-12-28 got `200` for both. Both live `add` requests named users who
+   were already members, so adding a new member by `PATCH` has **not** been
+   observed against real Okta. Okta removes a member with the value
+   selector below and renames a group with the same path-less `replace`
+   (observed). The PATCH forms the server accepts:
    - Add: `{"op": "add", "path": "members", "value": [{"value": "<user-id>"}]}`
    - Remove by value selector:
      `{"op": "remove", "path": "members[value eq \"<user-id>\"]"}`
@@ -254,7 +261,19 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    from the Okta payload.
 6. Group membership is org-scoped: one SCIM group maps to one team, with no
    fan-out to multiple teams.
-7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`.
+7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`
+   (observed from Okta).
+
+Known gaps, both observed against a live tenant:
+
+- **Check membership after a failed push (FAR-3656).** A member removed in Okta
+  while pushes were failing was not re-sent by "Retry All Groups", and stayed in
+  the Farna Control group until added and removed again in Okta
+  (operator-reported). Okta's "Push Now" has not been tested. After any failed
+  push, compare the team's members with the Okta group.
+- A group's `meta.lastModified` did not change when members were removed
+  (FAR-3658), so do not use it to confirm a removal arrived. Its behaviour when a
+  new member is added has not been observed.
 
 ## 7. Record the conformance evidence
 
@@ -284,6 +303,7 @@ Still unconfirmed against the real Okta tenant:
 - The Okta unique-identifier option and the attribute mapping UI. The recording
   shows only that Okta looks users up with `userName eq` and sends its user id as
   `externalId`.
-- A re-run of group push on a build with PR #4835, and a member removal.
+- Adding a new member to an already pushed group by `PATCH`.
+- Whether Okta's "Push Now" re-sends a removal that failed to push (FAR-3656).
 - The Okta provisioning log format.
 - The criteria in [baseline.md](baseline.md), all still **blocked**.

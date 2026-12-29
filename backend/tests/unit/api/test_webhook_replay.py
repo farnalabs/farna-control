@@ -1347,3 +1347,35 @@ def test_replay_webhook_inactive_trigger_skips_pause_precheck() -> None:
 
     assert resp.status_code == 202
     resume.assert_not_awaited()
+
+
+def test_replay_webhook_snapshot_mismatch_returns_409_and_records_validation_failed(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    event_id = uuid.uuid4()
+    session = _make_mock_session()
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    try:
+        with (
+            patch("farna.api.routes.webhooks._trigger_engine.replay_event", new_callable=AsyncMock) as m,
+            patch("farna.api.routes.webhooks._record_refused_delivery", new_callable=AsyncMock) as record,
+            patch("farna.api.routes.webhooks.set_rls_org"),
+            patch("farna.api.routes.webhooks.ensure_triggers_resumable", new_callable=AsyncMock),
+        ):
+            m.side_effect = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+            resp = client.post(
+                f"/api/v1/triggers/{_TRIGGER_ID}/webhook/replay/{event_id}",
+                headers=_auth_headers("admin"),
+            )
+    finally:
+        app.dependency_overrides.pop(get_db_session, None)
+
+    assert resp.status_code == 409, resp.text
+    record.assert_awaited_once()
+    assert record.await_args.kwargs["validation_result"] == "validation_failed"
+    assert record.await_args.kwargs["source_event_id"] == event_id
+    assert record.await_args.kwargs["payload_hash"] is None

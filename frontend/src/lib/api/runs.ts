@@ -32,6 +32,7 @@ export interface RunListItem extends Record<string, unknown> {
   heartbeat_at?: string | null
   capacity?: { active_runs: number; concurrency_limit: number | null; waiting: boolean } | null
   warnings_count?: number
+  execution_attempt_count?: number
 }
 
 export interface RunListResponse {

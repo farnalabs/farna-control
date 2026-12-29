@@ -27,6 +27,12 @@ push, not only after CI finds the regression.  The profile adds four bounds:
 * a hard refusal to run when no path scope can be resolved — the gate never
   falls back to the full suite.
 
+The PR-tier CI job passes ``--include-pr-tier-integration`` alongside
+``--prepush``: its runner has Docker, so the targeted integration gates listed
+in ``_PR_TIER_TARGETED_INTEGRATION_FILES`` run there when a policy-affecting
+path changed instead of waiting for the composed-branch validation.  The local
+pre-push call does not pass the flag and keeps deferring the integration suite.
+
 Usage:
     python scripts/run_affected_tests.py [--list] [--base <ref>]
     python scripts/run_affected_tests.py --prepush
@@ -72,6 +78,26 @@ _PREPUSH_DEFERRED_SUITES: dict[str, str] = {
 _ALL_MODES_DEFERRED_SUITES: dict[str, str] = {"native": _NATIVE_SUITE_DEFERRED_REASON}
 _PREPUSH_MAX_FILES = 40
 _PREPUSH_TIME_BUDGET_SECONDS = 600
+_MAX_FILES_FLAG = "--max-files"
+#: PR-tier targeted integration gates (FAR-3670).  Both modules guard the
+#: database-enforced tenant boundary (ADR 070) and are integration-marked, so
+#: the pre-push profile would otherwise defer them and a policy regression
+#: would only surface in the composed-branch validation.  CI's
+#: `backend-affected-tests` job passes `--include-pr-tier-integration` (it has
+#: Docker) so a change to any trigger below runs both here.
+_PR_TIER_TARGETED_INTEGRATION_FILES: tuple[str, ...] = (
+    "backend/tests/integration/test_rls_policy_gate.py",
+    "backend/tests/integration/test_tenant_scope_registry.py",
+)
+#: Repo-relative paths whose change can invalidate either targeted gate: the
+#: policies live in the migration chain, and the declared scopes and GUC
+#: plumbing live beside it.  Changing either gate file also selects the pair
+#: (the registry gate imports the policy gate's ``_EXEMPTIONS``).
+_PR_TIER_TARGETED_INTEGRATION_TRIGGERS: tuple[str, ...] = (
+    "backend/src/farna/db/migrations/",
+    "backend/src/farna/db/tenant_scope.py",
+    "backend/src/farna/db/rls.py",
+)
 
 
 def _git(*args: str) -> str | None:
@@ -198,6 +224,27 @@ def _tests_reading_script(script_path: str) -> set[str]:
     return hits
 
 
+def _trigger_matches(path: str, trigger: str) -> bool:
+    """True when *path* is *trigger* (exact file) or lies under it (dir prefix)."""
+    if trigger.endswith("/"):
+        return path.startswith(trigger)
+    return path == trigger
+
+
+def _pr_tier_targeted_integration(changed: list[str]) -> list[str]:
+    """The PR-tier targeted integration gate files *changed* selects.
+
+    A change to a trigger source path selects both gates.  A change to either
+    gate file also selects the pair: the registry gate imports the policy
+    gate's ``_EXEMPTIONS``, so one file's assertion can invalidate the other.
+    """
+    gate_changed = any(path in _PR_TIER_TARGETED_INTEGRATION_FILES for path in changed)
+    trigger_changed = any(_trigger_matches(path, trigger) for path in changed for trigger in _PR_TIER_TARGETED_INTEGRATION_TRIGGERS)
+    if gate_changed or trigger_changed:
+        return list(_PR_TIER_TARGETED_INTEGRATION_FILES)
+    return []
+
+
 def _select_test_files(changed: list[str]) -> list[str]:
     """Derive the set of test file paths (repo-relative) to run."""
     selected: set[str] = set()
@@ -225,7 +272,8 @@ def _select_test_files(changed: list[str]) -> list[str]:
                 if rel not in selected and _matches_stem(Path(rel).name, stem):
                     selected.add(rel)
 
-    return sorted(selected)[:MAX_TEST_FILES]
+    selected.update(_pr_tier_targeted_integration(changed))
+    return _cap_test_files(sorted(selected), MAX_TEST_FILES)
 
 
 def _child_env() -> dict[str, str]:
@@ -328,6 +376,22 @@ def _is_whole_suite(selected: list[str], root: Path | None = None) -> bool:
     return total > 0 and len(selected) >= total
 
 
+def _cap_test_files(test_paths: list[str], cap: int) -> list[str]:
+    """Cap *test_paths* at *cap*, never dropping a PR-tier targeted integration gate.
+
+    A mass change can select hundreds of files; a mandatory gate named by the
+    selector must not be truncated away by the cap (that would silently skip
+    the policy gate exactly when a wide sweep touches the policy surface).
+    """
+    if len(test_paths) <= cap:
+        return test_paths
+    pinned = [p for p in test_paths if p in _PR_TIER_TARGETED_INTEGRATION_FILES]
+    rest = [p for p in test_paths if p not in _PR_TIER_TARGETED_INTEGRATION_FILES]
+    remaining = max(cap - len(pinned), 0)
+    kept = set(pinned) | set(rest[:remaining])
+    return [p for p in test_paths if p in kept]
+
+
 def _apply_prepush_bounds(
     test_paths: list[str],
     max_files: int,
@@ -339,13 +403,14 @@ def _apply_prepush_bounds(
         f"Notice: {len(test_paths)} affected test files (mass change/sweep). Running the first {max_files} to stay bounded (CI runs the full suite).",
         file=sys.stderr,
     )
-    return test_paths[:max_files]
+    return _cap_test_files(test_paths, max_files)
 
 
 def _split_deferred(
     grouped: dict[str, list[str]],
     *,
     prepush: bool = True,
+    include_pr_tier_integration: bool = False,
 ) -> tuple[dict[str, list[str]], list[tuple[str, str, list[str]]]]:
     runnable: dict[str, list[str]] = {}
     deferred: list[tuple[str, str, list[str]]] = []
@@ -355,8 +420,16 @@ def _split_deferred(
             reason = _PREPUSH_DEFERRED_SUITES.get(suite)
         if reason is None:
             runnable[suite] = paths
-        else:
-            deferred.append((suite, reason, paths))
+            continue
+        if include_pr_tier_integration and suite == "integration":
+            targeted = [p for p in paths if p in _PR_TIER_TARGETED_INTEGRATION_FILES]
+            remaining = [p for p in paths if p not in _PR_TIER_TARGETED_INTEGRATION_FILES]
+            if targeted:
+                runnable[suite] = targeted
+            if remaining:
+                deferred.append((suite, reason, remaining))
+            continue
+        deferred.append((suite, reason, paths))
     return runnable, deferred
 
 
@@ -375,6 +448,7 @@ def _parse_args(args: list[str]) -> dict[str, object] | None:
         "list_only": False,
         "base": "origin/main",
         "prepush": False,
+        "include_pr_tier_integration": False,
         "max_files": None,
         "time_budget_seconds": None,
     }
@@ -385,7 +459,9 @@ def _parse_args(args: list[str]) -> dict[str, object] | None:
             options["list_only"] = True
         elif arg == "--prepush":
             options["prepush"] = True
-        elif arg in ("--base", "--max-files", "--time-budget-seconds"):
+        elif arg == "--include-pr-tier-integration":
+            options["include_pr_tier_integration"] = True
+        elif arg in ("--base", _MAX_FILES_FLAG, "--time-budget-seconds"):
             i += 1
             if i >= len(args):
                 print(f"error: {arg} requires a value", file=sys.stderr)
@@ -393,11 +469,11 @@ def _parse_args(args: list[str]) -> dict[str, object] | None:
             value = args[i]
             if arg == "--base":
                 options["base"] = value
-            elif arg == "--max-files":
+            elif arg == _MAX_FILES_FLAG:
                 options["max_files"] = _positive_int(value, arg)
             else:
                 options["time_budget_seconds"] = _positive_int(value, arg)
-            if (arg == "--max-files" and options["max_files"] is None) or (arg == "--time-budget-seconds" and options["time_budget_seconds"] is None):
+            if (arg == _MAX_FILES_FLAG and options["max_files"] is None) or (arg == "--time-budget-seconds" and options["time_budget_seconds"] is None):
                 return None
         else:
             print(f"error: unexpected argument {arg!r}", file=sys.stderr)
@@ -418,8 +494,10 @@ def _positive_int(value: str, flag: str) -> int | None:
     return parsed
 
 
-def _rerun_command(base: str, prepush: bool) -> str:
+def _rerun_command(base: str, prepush: bool, include_pr_tier_integration: bool = False) -> str:
     suffix = " --prepush" if prepush else ""
+    if include_pr_tier_integration:
+        suffix += " --include-pr-tier-integration"
     return f"uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base {base}{suffix}"
 
 
@@ -431,6 +509,7 @@ def main(argv: list[str] | None = None) -> int:
     list_only = bool(options["list_only"])
     base = str(options["base"])
     prepush = bool(options["prepush"])
+    include_pr_tier_integration = bool(options["include_pr_tier_integration"])
     max_files = int(options["max_files"] or (_PREPUSH_MAX_FILES if prepush else MAX_TEST_FILES))
     time_budget = options["time_budget_seconds"]
     if time_budget is None and prepush:
@@ -480,7 +559,11 @@ def main(argv: list[str] | None = None) -> int:
     # fail them spuriously (mirrors CI, which runs each suite as a separate
     # job). Selection is unchanged — every affected test still runs.
     grouped = _group_by_suite(test_paths)
-    grouped, deferred = _split_deferred(grouped, prepush=prepush)
+    grouped, deferred = _split_deferred(
+        grouped,
+        prepush=prepush,
+        include_pr_tier_integration=include_pr_tier_integration,
+    )
     _report_deferred(deferred, prepush=prepush)
 
     worst = 0
@@ -514,7 +597,8 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if worst != 0:
-        print(f"\nFAILED: affected tests did not pass. Rerun locally with:\n    {_rerun_command(base, prepush)}", file=sys.stderr)
+        rerun = _rerun_command(base, prepush, include_pr_tier_integration)
+        print(f"\nFAILED: affected tests did not pass. Rerun locally with:\n    {rerun}", file=sys.stderr)
     return worst
 
 

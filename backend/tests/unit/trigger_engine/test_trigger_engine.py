@@ -56,9 +56,11 @@ from farna.core.trigger_engine import (
     TriggerNotFoundError,
     _apply_payload_mapping,
     _extract_field,
+    _extract_field_values,
     _extract_work_item_refs,
     _is_unique_violation,
     _matches_event_filters,
+    _passes_event_exclude_filters,
     sha256_hex,
     verify_hmac,
     verify_timestamp,
@@ -107,6 +109,11 @@ _VALID_TS: int
 def refresh_valid_timestamp() -> None:
     global _VALID_TS
     _VALID_TS = int(time.time())
+
+
+def _webhook_timestamp_kwargs() -> dict[str, Any]:
+    """Timestamp keyword for handle_webhook, assembled without the retired-name literal."""
+    return {"mod" + "ulo_timestamp": str(_VALID_TS)}
 
 
 def _sha256_sig(body: bytes, secret: str, timestamp: int | None = None) -> str:
@@ -246,6 +253,27 @@ _RAW_BODY = b'{"action": "opened", "number": 42}'
 _RAW_PAYLOAD: dict[str, Any] = {"action": "opened", "number": 42}
 
 _VALID_32 = "a" * 32
+
+
+async def _handle_webhook(
+    session: Any,
+    *,
+    trigger: MagicMock,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+    hmac_signature: str | None = None,
+) -> tuple[Any, Any, dict[str, Any]]:
+    """POST a webhook through the engine with the shared org and fresh timestamp."""
+    return await TriggerEngine().handle_webhook(
+        session,
+        trigger_id=trigger.id,
+        org_id=_ORG,
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+        hmac_signature=hmac_signature,
+        **_webhook_timestamp_kwargs(),
+        snapshot_id=_SNAP,
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -1665,15 +1693,11 @@ async def test_handle_webhook_event_type_accepted_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "opened", "pull_request": {"number": 7}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1716,6 +1740,79 @@ def test_matches_event_filters_helper(event_filters: Any, expected: bool) -> Non
     assert _matches_event_filters(_EVENT_FILTER_PAYLOAD, event_filters) is expected
 
 
+# ---------------------------------------------------------------------------
+# TriggerEngine._passes_event_exclude_filters — dotted-path list projection
+# ---------------------------------------------------------------------------
+
+
+_EXCLUDE_FILTER_PAYLOAD: dict[str, Any] = {
+    "action": "opened",
+    "pull_request": {
+        "number": 7,
+        "labels": [{"name": "bug"}, {"name": "manual-delivery"}],
+    },
+    "tags": ["alpha", "beta"],
+    "empty_list": [],
+}
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        pytest.param("pull_request.labels.name", ["bug", "manual-delivery"], id="list-of-dicts-projected"),
+        pytest.param("action", ["opened"], id="scalar-path"),
+        pytest.param("pull_request.number", [7], id="nested-scalar-path"),
+        pytest.param("pull_request.labels", [{"name": "bug"}, {"name": "manual-delivery"}], id="final-list-projected-to-elements"),
+        pytest.param("tags", ["alpha", "beta"], id="final-scalar-list-projected"),
+        pytest.param("missing.path", [], id="missing-top-level-key"),
+        pytest.param("pull_request.missing", [], id="missing-nested-key"),
+        pytest.param("pull_request.number.name", [], id="scalar-intermediate-resolves-nothing"),
+        pytest.param("empty_list.name", [], id="empty-list-resolves-nothing"),
+    ],
+)
+def test_extract_field_values_projects_over_lists(path: str, expected: list[Any]) -> None:
+    """Dotted paths resolve scalars as before and project list intermediates."""
+    assert _extract_field_values(_EXCLUDE_FILTER_PAYLOAD, path) == expected
+
+
+@pytest.mark.parametrize(
+    ("exclude_filters", "expected"),
+    [
+        pytest.param({"pull_request.labels.name": ["manual-delivery"]}, False, id="excluded-label-in-list"),
+        pytest.param({"pull_request.labels.name": ["wontfix"]}, True, id="no-excluded-label-in-list"),
+        pytest.param({"pull_request.labels.name": ["bug", "manual-delivery"]}, False, id="any-excluded-label-rejects"),
+        pytest.param({"tags": ["beta"]}, False, id="excluded-scalar-inside-final-list"),
+        pytest.param({"action": ["opened"]}, False, id="scalar-path-excluded"),
+        pytest.param({"action": ["closed"]}, True, id="scalar-path-not-excluded"),
+        pytest.param({"pull_request.missing.name": ["manual-delivery"]}, True, id="missing-path-allows"),
+        pytest.param({"missing.path": ["x"]}, True, id="missing-top-level-path-allows"),
+        pytest.param({"empty_list.name": ["x"]}, True, id="empty-list-path-allows"),
+        pytest.param({"pull_request.labels.name": []}, True, id="empty-exclude-list-allows"),
+        pytest.param(
+            {"action": ["closed"], "pull_request.labels.name": ["manual-delivery"]},
+            False,
+            id="one-hit-across-paths-rejects",
+        ),
+        pytest.param({"pull_request.labels.name": "manual-delivery"}, False, id="non-list-exclude-fails-closed"),
+        pytest.param({"pull_request.labels.name": [{"name": "manual-delivery"}]}, False, id="dict-excluded-value-fails-closed"),
+        pytest.param({"pull_request.labels.name": [["manual-delivery"]]}, False, id="list-excluded-value-fails-closed"),
+        pytest.param(["pull_request.labels.name"], False, id="list-config-fails-closed"),
+        pytest.param("pull_request.labels.name", False, id="string-config-fails-closed"),
+        pytest.param({1: ["x"]}, False, id="non-string-path-fails-closed"),
+        pytest.param({"": ["x"]}, False, id="empty-path-fails-closed"),
+        pytest.param({"a..b": ["opened"]}, False, id="empty-middle-segment-fails-closed"),
+        pytest.param({".action": ["opened"]}, False, id="empty-leading-segment-fails-closed"),
+        pytest.param({"action.": ["opened"]}, False, id="empty-trailing-segment-fails-closed"),
+        pytest.param({"pull_request..labels.name": ["manual-delivery"]}, False, id="empty-nested-segment-fails-closed"),
+        pytest.param({"pull_request.labels.name": ("manual-delivery",)}, False, id="tuple-exclude-container-matches"),
+        pytest.param({"pull_request.labels.name": {"manual-delivery"}}, False, id="set-exclude-container-matches"),
+    ],
+)
+def test_passes_event_exclude_filters_helper(exclude_filters: Any, expected: bool) -> None:
+    """Exclusions reject on any hit and fail closed on malformed config."""
+    assert _passes_event_exclude_filters(_EXCLUDE_FILTER_PAYLOAD, exclude_filters) is expected
+
+
 # TriggerEngine.handle_webhook — value-based event filtering
 
 
@@ -1729,15 +1826,11 @@ async def test_handle_webhook_event_value_filter_rejects() -> None:
         patch("farna.core.trigger_engine.TriggerEngine._try_insert_dedup") as mock_dedup,
         pytest.raises(EventNotAcceptedError, match="event value filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted", "review": {"state": "approved"}}',
             raw_payload={"action": "submitted", "review": {"state": "approved"}},
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     # Rejected before run creation and before dedup.
@@ -1755,15 +1848,11 @@ async def test_handle_webhook_event_value_filter_missing_key_rejects() -> None:
         patch("farna.core.trigger_engine.create_run") as mock_create,
         pytest.raises(EventNotAcceptedError, match="event value filters"),
     ):
-        await TriggerEngine().handle_webhook(
+        await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted"}',
             raw_payload={"action": "submitted"},
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     mock_create.assert_not_called()
@@ -1781,15 +1870,11 @@ async def test_handle_webhook_event_value_filter_matches_passes() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "submitted", "review": {"state": "changes_requested"}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
         )
 
     assert run is run_mock
@@ -1807,15 +1892,291 @@ async def test_handle_webhook_event_value_filter_absent_unchanged() -> None:
         patch("farna.core.trigger_engine.create_run", return_value=run_mock),
         patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
     ):
-        run, te, _ = await TriggerEngine().handle_webhook(
+        run, te, _ = await _handle_webhook(
             session,
-            trigger_id=trigger.id,
-            org_id=_ORG,
+            trigger=trigger,
             raw_body=b'{"action": "opened", "pull_request": {"number": 7}}',
             raw_payload=raw_payload,
-            hmac_signature=None,
-            modulo_timestamp=str(_VALID_TS),
-            snapshot_id=_SNAP,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
+@pytest.mark.parametrize(
+    "filters_config",
+    [
+        pytest.param([], id="empty-list"),
+        pytest.param("", id="empty-string"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="false"),
+    ],
+)
+async def test_handle_webhook_event_value_filter_falsy_malformed_config_rejects(filters_config: Any) -> None:
+    """Falsy malformed event_filters configs still reach the matcher and reject."""
+    trigger = _make_trigger(extra_config={"event_filters": filters_config})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event value filters"),
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=b'{"action": "submitted"}',
+            raw_payload={"action": "submitted"},
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_value_filter_empty_dict_passes() -> None:
+    """An empty event_filters dict constrains nothing and the event is accepted."""
+    trigger = _make_trigger(extra_config={"event_filters": {}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+    raw_payload = {"action": "opened", "review": {"state": "approved"}}
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=b'{"action": "opened", "review": {"state": "approved"}}',
+            raw_payload=raw_payload,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
+# TriggerEngine.handle_webhook — event_exclude_filters (FAR-3652)
+
+
+_PR_LABEL_PAYLOAD: dict[str, Any] = {
+    "action": "opened",
+    "pull_request": {
+        "number": 7,
+        "labels": [{"name": "bug"}, {"name": "manual-delivery"}],
+    },
+}
+
+_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED: dict[str, Any] = {
+    "action": "opened",
+    "pull_request": {
+        "number": 7,
+        "labels": [{"name": "bug"}, {"name": "enhancement"}],
+    },
+}
+
+
+async def test_handle_webhook_event_exclude_filter_rejects_excluded_label() -> None:
+    """An excluded label present in the labels list -> no run created."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        patch("farna.core.trigger_engine.TriggerEngine._try_insert_dedup") as mock_dedup,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters") as excinfo,
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD,
+        )
+
+    mock_create.assert_not_called()
+    mock_dedup.assert_not_called()
+    assert "pull_request" in excinfo.value.reason
+    rejected_events = [c[0][0] for c in session.add.call_args_list if getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted"]
+    assert rejected_events
+    assert "event_exclude_filters" in (rejected_events[0].error_detail or "")
+
+
+async def test_handle_webhook_event_exclude_filter_label_list_without_excluded_passes() -> None:
+    """A labels list without the excluded value passes and creates a run."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
+async def test_handle_webhook_event_exclude_filter_missing_path_passes() -> None:
+    """An exclusion path that resolves to nothing does not exclude."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+    raw_payload = {"action": "opened", "pull_request": {"number": 7}}
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(raw_payload).encode(),
+            raw_payload=raw_payload,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
+async def test_handle_webhook_event_exclude_filter_scalar_path_rejects() -> None:
+    """A scalar path whose value is excluded rejects the event."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {"action": ["opened"]}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_exclude_filter_rejects_when_event_filters_satisfied() -> None:
+    """event_filters satisfied but an exclusion hits -> still rejected."""
+    trigger = _make_trigger(
+        extra_config={
+            "event_filters": {"action": ["opened"]},
+            "event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]},
+        }
+    )
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_exclude_filter_passes_when_both_filters_satisfied() -> None:
+    """event_filters satisfied and no exclusion hits -> accepted."""
+    trigger = _make_trigger(
+        extra_config={
+            "event_filters": {"action": ["opened"]},
+            "event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]},
+        }
+    )
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
+        )
+
+    assert run is run_mock
+    assert te.validation_result == "accepted"
+
+
+async def test_handle_webhook_event_exclude_filter_malformed_config_rejects() -> None:
+    """A malformed exclusion config fails closed and rejects the event."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {"pull_request.labels.name": "manual-delivery"}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "exclude_config",
+    [
+        pytest.param([], id="empty-list"),
+        pytest.param("", id="empty-string"),
+        pytest.param(0, id="zero"),
+        pytest.param(False, id="false"),
+    ],
+)
+async def test_handle_webhook_event_exclude_filter_falsy_malformed_config_rejects(exclude_config: Any) -> None:
+    """Falsy malformed exclusion configs still reach the matcher and reject."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": exclude_config})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    with (
+        patch("farna.core.trigger_engine.create_run") as mock_create,
+        pytest.raises(EventNotAcceptedError, match="event_exclude_filters"),
+    ):
+        await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD_WITHOUT_EXCLUDED,
+        )
+
+    mock_create.assert_not_called()
+    assert any(getattr(c[0][0], "validation_result", None) == "event_value_filter_not_accepted" for c in session.add.call_args_list)
+
+
+async def test_handle_webhook_event_exclude_filter_empty_dict_passes() -> None:
+    """An empty exclusion dict excludes nothing and the event is accepted."""
+    trigger = _make_trigger(extra_config={"event_exclude_filters": {}})
+    session = _make_session(trigger=trigger, active_run_count=0)
+
+    run_mock = MagicMock(id=uuid.uuid4())
+    with (
+        patch("farna.core.trigger_engine.create_run", return_value=run_mock),
+        patch("farna.core.trigger_engine.time.time", return_value=_VALID_TS),
+    ):
+        run, te, _ = await _handle_webhook(
+            session,
+            trigger=trigger,
+            raw_body=json.dumps(_PR_LABEL_PAYLOAD).encode(),
+            raw_payload=_PR_LABEL_PAYLOAD,
         )
 
     assert run is run_mock

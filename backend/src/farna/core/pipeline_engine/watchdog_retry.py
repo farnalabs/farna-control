@@ -13,7 +13,9 @@ in-execute retry path uses:
 2. GATES: the same ``_retry_policy_applies`` gates (correction runs excluded —
    FAR-210; non-idempotent graphs excluded — FAR-295) and the same
    ``_can_retry_after_policy`` bookkeeping (attempt budget vs ``max_retries``,
-   superseded-claim check, FAR-296 script-mode stale-lease probe).
+   superseded-claim check, FAR-296 script-mode stale-lease probe), plus the
+   killed error class's registry execution cap
+   (``cron_helpers._spent_class_attempt_cap``).
 3. RE-DISPATCH: the same fenced pending-reset (``_fenced_pending_reset``) and
    the same SAQ re-enqueue — the wrapper (``run_executor_with_watchdog``)
    re-raises ``RunRetryPolicyError`` (a ``NodeCancelledError`` subclass) so
@@ -288,7 +290,8 @@ async def _attempt_count_if_retryable(
 
     Returns ``None`` when the watchdog must terminal-fail exactly as before:
     FAR-210 correction run, FAR-295 non-idempotent graph, exhausted budget,
-    superseded claim, or (FAR-296) a failed script-mode stale-lease probe.
+    a spent registry execution cap for the killed error class, superseded
+    claim, or (FAR-296) a failed script-mode stale-lease probe.
 
     FAR-2076: the budget is measured against the durable
     ``runs.execution_attempt_count`` (via
@@ -348,6 +351,20 @@ async def _attempt_count_if_retryable(
         # pending with no owner. ``None`` (no verdict) keeps today's behaviour.
         transport_retry_available=getattr(executor, "transport_retry_available", None),
     ):
+        return None
+    from farna.core.cron_helpers import _spent_class_attempt_cap
+
+    class_attempt_cap = _spent_class_attempt_cap(error_code, attempt_count)
+    if class_attempt_cap is not None:
+        _log.warning(
+            "pipeline.watchdog_retry_class_attempt_cap_reached run=%s status=%s error_code=%s attempt=%s attempt_cap=%s budget=%s",
+            run_id,
+            final_status,
+            error_code,
+            attempt_count,
+            class_attempt_cap,
+            retry_budget,
+        )
         return None
     return attempt_count
 

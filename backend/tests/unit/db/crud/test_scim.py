@@ -136,7 +136,7 @@ class TestScimCreateUser:
         assert result is new_account
 
     async def test_existing_user_without_membership_gets_one(self, mock_session: AsyncMock) -> None:
-        existing = _make_account()
+        existing = _make_account(password_hash=None)
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
             patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
@@ -890,7 +890,7 @@ class TestScimAgainstARealSession:
         # Set the boolean flag explicitly: SQLite renders the model's string
         # server_default as text, which a Boolean read coerces to True. In
         # PostgreSQL the server default is a real boolean FALSE.
-        banned = Account(id=banned_id, email="banned@example.com", display_name="Banned", active=False, is_break_glass=False)
+        banned = Account(id=banned_id, email="banned@example.com", display_name="Banned", active=False, is_break_glass=False, is_system_admin=False)
         real_session.add_all([band, banned])
         await real_session.flush()
         await create_membership(real_session, account_id=banned_id, org_id=org_id)
@@ -940,8 +940,8 @@ class TestScimAgainstARealSession:
         suspended_id = uuid.uuid4()
         unprovisioned_id = uuid.uuid4()
         org = Organisation(id=org_id, name="SCIM Map Org", slug="scim-map-org")
-        live = Account(id=live_id, email="live@example.com", display_name="Live", active=True, is_break_glass=False)
-        suspended = Account(id=suspended_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False)
+        live = Account(id=live_id, email="live@example.com", display_name="Live", active=True, is_break_glass=False, is_system_admin=False)
+        suspended = Account(id=suspended_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False, is_system_admin=False)
         real_session.add_all([org, live, suspended])
         await real_session.flush()
         await create_membership(real_session, account_id=live_id, org_id=org_id)
@@ -973,7 +973,7 @@ class TestScimAgainstARealSession:
         org_id = uuid.uuid4()
         account_id = uuid.uuid4()
         org = Organisation(id=org_id, name="SCIM Revive Org", slug="scim-revive-org")
-        suspended = Account(id=account_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False)
+        suspended = Account(id=account_id, email="suspended@example.com", display_name="Suspended", active=True, is_break_glass=False, is_system_admin=False)
         real_session.add_all([org, suspended])
         await real_session.flush()
         membership = await create_membership(real_session, account_id=account_id, org_id=org_id, role="admin")
@@ -1009,7 +1009,7 @@ class TestScimAgainstARealSession:
         org_id = uuid.uuid4()
         account_id = uuid.uuid4()
         org = Organisation(id=org_id, name="SCIM Stale Org", slug="scim-stale-org")
-        account = Account(id=account_id, email="stale@example.com", display_name="Stale", active=True, is_break_glass=False)
+        account = Account(id=account_id, email="stale@example.com", display_name="Stale", active=True, is_break_glass=False, is_system_admin=False)
         real_session.add_all([org, account])
         await real_session.flush()
         await create_membership(real_session, account_id=account_id, org_id=org_id)
@@ -1047,7 +1047,7 @@ class TestScimAgainstARealSession:
         org_id = uuid.uuid4()
         account_id = uuid.uuid4()
         org = Organisation(id=org_id, name="SCIM Map Stale Org", slug="scim-map-stale-org")
-        account = Account(id=account_id, email="map-stale@example.com", display_name="Map Stale", active=True, is_break_glass=False)
+        account = Account(id=account_id, email="map-stale@example.com", display_name="Map Stale", active=True, is_break_glass=False, is_system_admin=False)
         real_session.add_all([org, account])
         await real_session.flush()
         await create_membership(real_session, account_id=account_id, org_id=org_id)
@@ -1089,9 +1089,9 @@ class TestScimAgainstARealSession:
         other_member_id = uuid.uuid4()
         team_id = uuid.uuid4()
         org = Organisation(id=org_id, name="SCIM Group Org", slug="scim-group-org")
-        owner = Account(id=owner_id, email="owner@example.com", display_name="Owner", active=True, is_break_glass=False)
-        member = Account(id=member_id, email="member@example.com", display_name="Member", active=True, is_break_glass=False)
-        other_member = Account(id=other_member_id, email="other@example.com", display_name="Other", active=True, is_break_glass=False)
+        owner = Account(id=owner_id, email="owner@example.com", display_name="Owner", active=True, is_break_glass=False, is_system_admin=False)
+        member = Account(id=member_id, email="member@example.com", display_name="Member", active=True, is_break_glass=False, is_system_admin=False)
+        other_member = Account(id=other_member_id, email="other@example.com", display_name="Other", active=True, is_break_glass=False, is_system_admin=False)
         team = Team(id=team_id, organisation_id=org_id, name="Engineering", account_id=owner_id)
         real_session.add_all([org, owner, member, other_member, team])
         await real_session.flush()

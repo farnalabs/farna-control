@@ -45,10 +45,13 @@ def _mocked_executor() -> PipelineExecutor:
     capacity_run = MagicMock()
     capacity_run.status = "running"
 
+    snapshot = MagicMock()
+    snapshot.config_json = {}
+
     broker = MagicMock()
 
     # --- boundary mocks: everything EXCEPT the tier-refused raise ----------
-    executor._load_execution_context = AsyncMock(return_value=(run, pipeline, MagicMock(), {}, {}))
+    executor._load_execution_context = AsyncMock(return_value=(run, pipeline, snapshot, {}, {}))
     executor._capture_execution_scalars = MagicMock(return_value=scalars)
     executor._check_capacity = AsyncMock(return_value=capacity_run)
     executor._check_spend_ceiling_gate = AsyncMock(return_value=None)
