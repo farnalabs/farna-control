@@ -42,11 +42,12 @@ def test_deliver_job_allows_writes_but_forbids_dangerous_scopes() -> None:
         assert caught.value.excess == {forbidden}
 
 
-def test_deliver_job_open_pr_false_excludes_publish_pair() -> None:
-    assert allowed_scopes_for(JobKind.DELIVER_A_TICKET, open_pr=False) == frozenset({"repository.read", "contents.write", "branch.create", "commit.create"})
+def test_deliver_job_open_pr_false_excludes_pr_create_only() -> None:
+    assert allowed_scopes_for(JobKind.DELIVER_A_TICKET, open_pr=False) == frozenset({"repository.read", "contents.write", "branch.create", "commit.create", "push"})
+    assert validate_credential_scopes(JobKind.DELIVER_A_TICKET, {"repository.read", "push"}, open_pr=False) == frozenset({"repository.read", "push"})
     with pytest.raises(CredentialScopeError) as caught:
         validate_credential_scopes(JobKind.DELIVER_A_TICKET, {"repository.read", "push", "pr.create"}, open_pr=False)
-    assert caught.value.excess == {"push", "pr.create"}
+    assert caught.value.excess == {"pr.create"}
 
 
 def test_valid_validation_returns_frozen_set_and_unknown_job_fails() -> None:

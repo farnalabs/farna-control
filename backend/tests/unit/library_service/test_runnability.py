@@ -70,16 +70,21 @@ def _scalar_result(value) -> MagicMock:
     return result
 
 
-def _graphs_result(*graphs: object) -> MagicMock:
-    """A result whose ``scalars().all()`` returns *graphs*.
+def _graphs_result(*graphs: object, configs: list[object] | None = None) -> MagicMock:
+    """A result whose ``scalars().all()`` returns *graphs* and ``all()`` returns rows.
 
     Call it with no arguments to model an install with no pipeline entity;
     call it with an empty list to model one pipeline whose graph has no nodes.
+    ``configs`` optionally supplies the per-pipeline config_json values paired
+    with *graphs* for the onboarding-job model requirement.
     """
     scalars = MagicMock()
     scalars.all = MagicMock(return_value=list(graphs))
+    config_values = list(configs) if configs is not None else [None] * len(graphs)
+    rows = list(zip(graphs, config_values, strict=True))
     result = MagicMock()
     result.scalars = MagicMock(return_value=scalars)
+    result.all = MagicMock(return_value=rows)
     return result
 
 
@@ -660,3 +665,16 @@ class TestShapeAccurateModelRequirement:
 
         assert readiness.runnable is False
         assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
+
+
+async def test_onboarding_job_manual_placeholder_requires_a_model_backend() -> None:
+    graph = [{"id": "deliver-ticket", "node_type": "manual"}]
+    config = {"onboarding_job": {"job": "deliver-a-ticket"}}
+    session = _session(
+        _install(checklist=[]),
+        _graphs_result(graph, configs=[config]),
+        _backend(False),
+    )
+    readiness = await compute_readiness(session, uuid.uuid4())
+    assert readiness.runnable is False
+    assert [requirement.code for requirement in readiness.unmet] == ["model_backend.missing"]
