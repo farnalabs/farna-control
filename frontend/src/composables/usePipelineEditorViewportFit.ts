@@ -10,6 +10,16 @@ export interface UsePipelineEditorViewportFitOptions {
   canvasRef: Ref<HTMLElement | null>
 }
 
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    } else {
+      resolve()
+    }
+  })
+}
+
 export function usePipelineEditorViewportFit({
   fitView,
   onPaneReady,
@@ -140,15 +150,6 @@ export function usePipelineEditorViewportFit({
   // (nextTick + two animation frames) so the docked toolbar's final height is
   // accounted for by the fit.
   let initialFitDone = false
-  function nextFrame(): Promise<void> {
-    return new Promise((resolve) => {
-      if (typeof requestAnimationFrame === 'function') {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-      } else {
-        resolve()
-      }
-    })
-  }
   async function runInitialFitView() {
     if (initialFitDone || displayNodes.value.length === 0) return
     await nextTick()
