@@ -360,9 +360,8 @@ def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
         raise DeliverValidationError("onboarding job placeholder node must have a non-empty id")
     if node.get("node_type") != "manual":
         raise DeliverValidationError("onboarding job placeholder node must be a manual node")
-    schema = node.get("input_schema_json")
-    if schema is not None and schema != DELIVER_INPUT_SCHEMA:
-        raise DeliverValidationError("onboarding job placeholder node carries an unexpected input schema")
+    if node.get("input_schema_json") != DELIVER_INPUT_SCHEMA:
+        raise DeliverValidationError("onboarding job placeholder node must carry the onboarding input schema")
     return node_id
 
 
