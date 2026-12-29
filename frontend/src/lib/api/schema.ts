@@ -12486,7 +12486,13 @@ export interface paths {
         /** List Messages */
         get: operations["list_messages_api_v1_assistant_sessions__session_id__messages_get"];
         put?: never;
-        /** Append Message */
+        /**
+         * Append Message
+         * @description Persist a transcript message only; it does not run a model turn.
+         *
+         *     Chat messages use ``POST /sessions/{id}/stream``, the only endpoint that
+         *     accepts and processes ``page_context``.
+         */
         post: operations["append_message_api_v1_assistant_sessions__session_id__messages_post"];
         delete?: never;
         options?: never;
@@ -14550,7 +14556,14 @@ export interface components {
             /** Expires At */
             expires_at: string | null;
         };
-        /** AppendMessageRequest */
+        /**
+         * AppendMessageRequest
+         * @description Persist one transcript message without invoking the assistant.
+         *
+         *     This is a storage-only endpoint used to backfill/import transcript rows.
+         *     Product chat turns are sent to ``POST /sessions/{id}/stream``, which accepts
+         *     the ``page_context`` field; ``page_context`` is not part of this request.
+         */
         AppendMessageRequest: {
             /** Role */
             role: string;
@@ -21652,6 +21665,11 @@ export interface components {
          * @description One browser-observed or user-typed page-context field.
          */
         PageContextValue: {
+            /**
+             * Entity
+             * @default
+             */
+            entity: string;
             /** Field */
             field: string;
             /**

@@ -19,22 +19,43 @@ const MAX_FIELD_LENGTH = 120
 const MAX_VALUE_LENGTH = 500
 const TRUNCATION_MARKER = '…[truncated]'
 
-const SENSITIVE_FIELD_PATTERN = /pass(?:word|wd|phrase)?|secret|token|api[_-]?key|credential|authorization|cookie|session|otp|one[_-]?time|mfa|private[_-]?key|bearer|card[_-]?number|cvv|cvc|ssn|iban/i
-const SECRET_VALUE_PREFIXES = ['Bearer ', 'Basic ', 'sk-', 'ghp_', 'github_pat_', 'eyJ']
-const MASKED_VALUE_MARKERS = ['\u2022\u2022\u2022', '\u25cf', '***']
-const SENSITIVE_AUTOCOMPLETE_TOKENS = ['current-password', 'new-password', 'one-time-code', 'cc-number', 'cc-csc', 'cc-exp', 'cc-exp-month', 'cc-exp-year']
-const SAFE_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'number', 'tel'])
+const CAMEL_BOUNDARY_PATTERN = /([a-z0-9])([A-Z])/g
+const NON_ALNUM_PATTERN = /[^a-zA-Z0-9]+/g
+const SENSITIVE_FIELD_PATTERN = /(?:^| )(?:pass|passwd|password|passphrase|passcode|pwd|pin)(?: |$)|secret|token|api key|apikey|access key|signing key|encryption key|credential|authorization|cookie|session|otp|one time|mfa|private key|bearer|card number|cvv|cvc|ssn|iban|oauth|jwt/
+const SECRET_VALUE_PATTERN = /(?:bearer\s|basic\s|sk-(?:live_|test_)?|sk_(?:live|test)_|AKIA[0-9A-Z]{8,}|xox[bp]-|gh[opsu]_|github_pat_|glpat-|AIza|eyJ[A-Za-z0-9_-]{8,})/i
+const MASKED_VALUE_PATTERN = /\u2022{2,}|\u25cf|\*{2,}/
+const SECRET_QUERY_PATTERN = /(?:^|[?&;\s])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*=/i
+const CONTROL_CHARS_PATTERN = /[\u0000-\u001F\u007F\u2028\u2029]/g
+const SAFE_INPUT_TYPES = new Set(['text', 'search', 'url', 'email', 'number', 'tel', 'date', 'datetime-local', 'time', 'month', 'week'])
+const SENSITIVE_AUTOCOMPLETE_TOKENS = new Set([
+  'current-password',
+  'new-password',
+  'one-time-code',
+  'cc-number',
+  'cc-csc',
+  'cc-exp',
+  'cc-exp-month',
+  'cc-exp-year',
+  'cc-name',
+])
 
 interface VisibleRegistration {
+  entity: string
   field: string
   value: string
 }
 
 interface DraftRegistration {
+  entity: string
   field: string
   value: string
-  entity: string
   dirty: boolean
+}
+
+interface DomVisibleEntry {
+  entity: string
+  field: string
+  value: string
 }
 
 type DomCollectedDraft = DraftRegistration
@@ -44,35 +65,46 @@ interface BoundText {
   truncated: boolean
 }
 
-function stripControlChars(value: string): string {
-  return value.replace(/[\u0000-\u001F\u007F]/g, ' ')
+interface BoundTextOptions {
+  trim?: boolean
 }
 
-function boundText(raw: string, max: number): BoundText {
-  const clean = stripControlChars(raw).trim()
-  if (clean.length <= max) {
-    return { value: clean, truncated: false }
+function entryKey(entity: string, field: string): string {
+  return `${entity}\u0000${field}`
+}
+
+function normalizeFieldName(name: string): string {
+  return name.replace(CAMEL_BOUNDARY_PATTERN, '$1 $2').replace(NON_ALNUM_PATTERN, ' ').trim().toLowerCase()
+}
+
+function stripControlChars(value: string): string {
+  return value.replace(CONTROL_CHARS_PATTERN, ' ')
+}
+
+function boundText(raw: string, max: number, options: BoundTextOptions = {}): BoundText {
+  const clean = stripControlChars(raw)
+  const prepared = options.trim === false ? clean : clean.trim()
+  if (prepared.length <= max) {
+    return { value: prepared, truncated: false }
   }
   const keep = Math.max(0, max - TRUNCATION_MARKER.length)
-  return { value: clean.slice(0, keep) + TRUNCATION_MARKER, truncated: true }
+  return { value: prepared.slice(0, keep) + TRUNCATION_MARKER, truncated: true }
 }
 
 export function isSensitiveFieldName(name: string): boolean {
-  return SENSITIVE_FIELD_PATTERN.test(name)
+  return SENSITIVE_FIELD_PATTERN.test(normalizeFieldName(name))
 }
 
 export function isSensitiveValue(value: string): boolean {
-  if (MASKED_VALUE_MARKERS.some(marker => value.includes(marker))) {
-    return true
-  }
-  return SECRET_VALUE_PREFIXES.some(prefix => value.startsWith(prefix))
+  return MASKED_VALUE_PATTERN.test(value) || SECRET_VALUE_PATTERN.test(value) || SECRET_QUERY_PATTERN.test(value)
 }
 
 export function isSensitivePageContextEntry(field: string, value: string): boolean {
-  if (isSensitiveFieldName(field)) {
-    return true
-  }
-  return isSensitiveValue(value)
+  return isSensitiveFieldName(field) || isSensitiveValue(value)
+}
+
+function isSensitiveEntity(entity: string): boolean {
+  return isSensitiveFieldName(entity) || isSensitiveValue(entity)
 }
 
 function boundParams(params: Record<string, string>): { params: Record<string, string>; truncated: boolean } {
@@ -83,6 +115,9 @@ function boundParams(params: Record<string, string>): { params: Record<string, s
     truncated = true
   }
   for (const [rawKey, rawValue] of entries.slice(0, MAX_PARAM_ENTRIES)) {
+    if (isSensitivePageContextEntry(rawKey, rawValue)) {
+      continue
+    }
     const key = boundText(rawKey, MAX_PARAM_KEY_LENGTH)
     const value = boundText(rawValue, MAX_PARAM_VALUE_LENGTH)
     if (key.truncated) truncated = true
@@ -100,37 +135,44 @@ function boundEntities(entities: string[]): { entities: string[]; truncated: boo
   const bounded: string[] = []
   let truncated = entities.length > MAX_ENTITIES
   for (const raw of entities.slice(0, MAX_ENTITIES)) {
+    if (isSensitiveEntity(raw)) {
+      continue
+    }
     const entity = boundText(raw, MAX_ENTITY_LENGTH)
     if (entity.truncated) truncated = true
     if (!entity.value) {
       truncated = true
       continue
     }
-    bounded.push(entity.value)
+    if (!bounded.includes(entity.value)) bounded.push(entity.value)
   }
   return { entities: bounded, truncated }
 }
 
 export function boundValueEntries(
-  entries: Array<{ field: string; value: string }>,
+  entries: Array<{ entity?: string; field: string; value: string }>,
   provenance: PageContextValue['provenance'],
 ): { entries: PageContextValue[]; truncated: boolean } {
   const seen = new Set<string>()
   const kept: PageContextValue[] = []
   let truncated = false
   for (const entry of entries) {
+    const rawEntity = entry.entity ?? ''
+    if (isSensitiveEntity(rawEntity) || isSensitivePageContextEntry(entry.field, entry.value)) {
+      continue
+    }
+    const entity = boundText(rawEntity, MAX_ENTITY_LENGTH)
     const field = boundText(entry.field, MAX_FIELD_LENGTH)
-    const value = boundText(entry.value, MAX_VALUE_LENGTH)
+    const value = boundText(entry.value, MAX_VALUE_LENGTH, { trim: false })
+    if (entity.truncated) truncated = true
     if (field.truncated) truncated = true
     if (value.truncated) truncated = true
     if (!field.value) {
       truncated = true
       continue
     }
-    if (isSensitivePageContextEntry(field.value, value.value)) {
-      continue
-    }
-    if (seen.has(field.value)) {
+    const key = entryKey(entity.value, field.value)
+    if (seen.has(key)) {
       truncated = true
       continue
     }
@@ -138,8 +180,8 @@ export function boundValueEntries(
       truncated = true
       continue
     }
-    seen.add(field.value)
-    kept.push({ field: field.value, value: value.value, provenance })
+    seen.add(key)
+    kept.push({ entity: entity.value, field: field.value, value: value.value, provenance })
   }
   return { entries: kept, truncated }
 }
@@ -149,9 +191,12 @@ export function boundDirtyEntries(entries: PageContextDirtyEntry[]): { entries: 
   const kept: PageContextDirtyEntry[] = []
   let truncated = false
   for (const entry of entries) {
+    if (isSensitiveEntity(entry.entity) || isSensitivePageContextEntry(entry.field, entry.value)) {
+      continue
+    }
     const entity = boundText(entry.entity, MAX_ENTITY_LENGTH)
     const field = boundText(entry.field, MAX_FIELD_LENGTH)
-    const value = boundText(entry.value, MAX_VALUE_LENGTH)
+    const value = boundText(entry.value, MAX_VALUE_LENGTH, { trim: false })
     if (entity.truncated) truncated = true
     if (field.truncated) truncated = true
     if (value.truncated) truncated = true
@@ -163,10 +208,7 @@ export function boundDirtyEntries(entries: PageContextDirtyEntry[]): { entries: 
       truncated = true
       continue
     }
-    if (isSensitivePageContextEntry(field.value, value.value)) {
-      continue
-    }
-    const key = `${entity.value}\u0000${field.value}`
+    const key = entryKey(entity.value, field.value)
     if (seen.has(key)) {
       truncated = true
       continue
@@ -181,40 +223,55 @@ export function boundDirtyEntries(entries: PageContextDirtyEntry[]): { entries: 
   return { entries: kept, truncated }
 }
 
-function fitSerializedSize(payload: PageContext): PageContext {
-  const next: PageContext = {
-    ...payload,
-    dirty: [...payload.dirty],
-    visible: [...payload.visible],
-    typed: [...payload.typed],
-  }
-  const removals: Array<'dirty' | 'visible' | 'typed'> = [
-    ...next.dirty.map(() => 'dirty' as const),
-    ...next.visible.map(() => 'visible' as const),
-    ...next.typed.map(() => 'typed' as const),
-  ]
-  for (const key of removals) {
-    if (serializedByteLength(JSON.stringify(next)) <= MAX_SERIALIZED_BYTES) {
-      break
-    }
-    if (key === 'dirty') {
-      next.dirty = next.dirty.slice(0, -1)
-    } else if (key === 'visible') {
-      next.visible = next.visible.slice(0, -1)
-    } else {
-      next.typed = next.typed.slice(0, -1)
-    }
-    next.truncated = true
-  }
-  return next
-}
-
 function serializedByteLength(value: string): number {
   return new TextEncoder().encode(value).length
 }
 
+function fitSerializedSize(payload: PageContext): PageContext {
+  const next: PageContext = {
+    ...payload,
+    params: { ...payload.params },
+    entities: [...payload.entities],
+    dirty: payload.dirty.map(entry => ({ ...entry })),
+    visible: payload.visible.map(entry => ({ ...entry })),
+    typed: payload.typed.map(entry => ({ ...entry })),
+  }
+  const exceeds = () => serializedByteLength(JSON.stringify(next)) > MAX_SERIALIZED_BYTES
+  const markTruncated = () => {
+    next.truncated = true
+  }
+  while (exceeds()) {
+    if (next.visible.length > 0) {
+      next.visible.pop()
+      markTruncated()
+      continue
+    }
+    if (next.typed.length > 0) {
+      next.typed.pop()
+      markTruncated()
+      continue
+    }
+    const paramKeys = Object.keys(next.params)
+    if (paramKeys.length > 0) {
+      delete next.params[paramKeys[paramKeys.length - 1]]
+      markTruncated()
+      continue
+    }
+    if (next.entities.length > 0) {
+      next.entities.pop()
+      markTruncated()
+      continue
+    }
+    next.dirty.pop()
+    markTruncated()
+  }
+  return next
+}
+
 export function boundPageContextPayload(base: PageContext): PageContext {
-  const route = boundText(base.route, MAX_ROUTE_LENGTH)
+  const route = isSensitiveValue(base.route)
+    ? { value: '', truncated: false }
+    : boundText(base.route, MAX_ROUTE_LENGTH)
   const params = boundParams(base.params)
   const entities = boundEntities(base.entities)
   const visible = boundValueEntries(base.visible, 'browser_observed')
@@ -241,89 +298,225 @@ export function boundPageContextPayload(base: PageContext): PageContext {
 }
 
 function isExcludedElement(element: Element): boolean {
-  return element.closest('[data-assistant-context="off"], [data-sensitive]') !== null
+  return element.closest('[data-assistant-context="off"], [data-sensitive], [data-assistant-ignore]') !== null
 }
 
-function readDomDraft(element: Element): DomCollectedDraft | null {
-  if (isExcludedElement(element)) return null
-  const rawField = element.getAttribute('data-assistant-field')
-  if (!rawField) return null
-  const field = rawField.trim()
-  if (!field) return null
+function isActuallyVisible(element: Element): boolean {
+  if (element.closest('[hidden], [aria-hidden="true"]') !== null) return false
+  let node: Element | null = element
+  while (node) {
+    const inlineStyle = (node as HTMLElement).style
+    if (inlineStyle && (inlineStyle.display === 'none' || inlineStyle.visibility === 'hidden' || inlineStyle.visibility === 'collapse' || inlineStyle.opacity === '0')) {
+      return false
+    }
+    const style = window.getComputedStyle(node)
+    if (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse' || style.opacity === '0') {
+      return false
+    }
+    node = node.parentElement
+  }
+  return true
+}
+
+function resolveDomScope(root: ParentNode | null | undefined): ParentNode | null {
+  if (!root) return null
+  if (root instanceof Document) {
+    const main = root.querySelector('main')
+    if (main) return main
+    return root.body
+  }
+  return root
+}
+
+function labelTextFor(element: Element, root: ParentNode): string {
+  const labels = (element as HTMLInputElement).labels
+  if (labels && labels.length > 0) {
+    return Array.from(labels).map(label => label.textContent).join(' ')
+  }
+  const labelledBy = element.getAttribute('aria-labelledby')
+  if (labelledBy) {
+    const parts: string[] = []
+    for (const id of labelledBy.trim().split(/\s+/)) {
+      const target = root.querySelector(`#${id.replace(/[^a-zA-Z0-9_-]/g, '')}`)
+      if (target) {
+        parts.push(target.textContent ?? '')
+      }
+    }
+    if (parts.length > 0) return parts.join(' ')
+  }
+  const id = element.getAttribute('id')
+  if (id) {
+    const label = Array.from(root.querySelectorAll('label')).find(item => item.getAttribute('for') === id)
+    if (label?.textContent) return label.textContent
+  }
+  return ''
+}
+
+function fieldDescriptor(element: Element, root: ParentNode, rawField: string): string {
+  return [
+    rawField,
+    labelTextFor(element, root),
+    element.getAttribute('name'),
+    element.getAttribute('id'),
+    element.getAttribute('aria-label'),
+    element.getAttribute('placeholder'),
+    element.getAttribute('title'),
+  ].join(' ')
+}
+
+function isSensitiveAutocomplete(autocomplete: string): boolean {
+  const tokens = autocomplete.toLowerCase().split(/\s+/).filter(Boolean)
+  return tokens.some(token => token.startsWith('cc-') || SENSITIVE_AUTOCOMPLETE_TOKENS.has(token))
+}
+
+function deriveFieldName(element: Element, root: ParentNode, index: number): string {
+  const explicit = element.getAttribute('data-assistant-field')
+  if (explicit?.trim()) return explicit.trim()
+  const label = labelTextFor(element, root) || element.getAttribute('aria-label') || element.getAttribute('placeholder')
+  const normalized = (label ?? '').trim().replace(/\s+/g, '_').toLowerCase()
+  if (normalized) return normalized
+  const name = element.getAttribute('name') || element.getAttribute('id')
+  if (name?.trim()) return name.trim()
+  return `field_${index}`
+}
+
+function readDraftElement(
+  element: Element,
+  root: ParentNode,
+  index: number,
+  defaultEntity: string,
+  requireExplicitField = false,
+): DomCollectedDraft | null {
+  if (isExcludedElement(element) || !isActuallyVisible(element)) return null
+  if (requireExplicitField && !element.getAttribute('data-assistant-field')?.trim()) return null
   const tag = element.tagName.toLowerCase()
   let rawValue = ''
   if (tag === 'input') {
     const input = element as HTMLInputElement
     if (!SAFE_INPUT_TYPES.has(input.type)) return null
+    if (input.disabled || input.readOnly) return null
     rawValue = input.value
   } else if (tag === 'textarea') {
-    rawValue = (element as HTMLTextAreaElement).value
+    const textarea = element as HTMLTextAreaElement
+    if (textarea.disabled || textarea.readOnly) return null
+    rawValue = textarea.value
   } else if (tag === 'select') {
-    rawValue = (element as HTMLSelectElement).value
+    const select = element as HTMLSelectElement
+    if (select.disabled) return null
+    rawValue = select.value
   } else {
     return null
   }
-  const descriptor = [
-    field,
-    element.getAttribute('name'),
-    element.getAttribute('id'),
-    element.getAttribute('aria-label'),
-  ].join(' ')
-  const autocomplete = (element.getAttribute('autocomplete') ?? '').toLowerCase()
-  if (SENSITIVE_AUTOCOMPLETE_TOKENS.some(token => autocomplete.includes(token))) return null
-  if (isSensitivePageContextEntry(descriptor, rawValue)) return null
+  const field = deriveFieldName(element, root, index)
+  const autocomplete = element.getAttribute('autocomplete') ?? ''
+  if (isSensitiveAutocomplete(autocomplete)) return null
+  if (isSensitivePageContextEntry(fieldDescriptor(element, root, field), rawValue)) return null
   const rawEntity = element.getAttribute('data-assistant-entity')
+  const entity = rawEntity?.trim() || defaultEntity
+  if (isSensitiveEntity(entity)) return null
   return {
+    entity,
     field,
     value: rawValue,
-    entity: rawEntity ? rawEntity.trim() : '',
     dirty: element.getAttribute('data-assistant-dirty') === 'true',
   }
 }
 
-export function collectOptInDomState(root: ParentNode | null | undefined): {
-  visible: Array<{ field: string; value: string }>
+export function collectOptInDomState(root: ParentNode | null | undefined, defaultEntity = ''): {
+  visible: DomVisibleEntry[]
   drafts: DomCollectedDraft[]
 } {
-  if (!root) {
-    return { visible: [], drafts: [] }
-  }
-  const visible: Array<{ field: string; value: string }> = []
-  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="visible"]'))) {
-    if (isExcludedElement(element)) continue
+  const scope = resolveDomScope(root)
+  if (!scope) return { visible: [], drafts: [] }
+  const visible: DomVisibleEntry[] = []
+  for (const element of Array.from(scope.querySelectorAll('[data-assistant-context="visible"]'))) {
+    if (isExcludedElement(element) || !isActuallyVisible(element)) continue
     const rawField = element.getAttribute('data-assistant-field')
-    if (!rawField) continue
-    const field = rawField.trim()
-    if (!field) continue
+    if (!rawField?.trim()) continue
     const rawText = element.textContent
     if (!rawText) continue
-    const value = rawText.trim()
-    if (!value) continue
-    visible.push({ field, value })
+    const rawValue = rawText.replace(/\s+/g, ' ').trim()
+    if (!rawValue) continue
+    const field = rawField.trim()
+    const entity = element.getAttribute('data-assistant-entity')?.trim() || defaultEntity
+    if (isSensitiveEntity(entity) || isSensitivePageContextEntry(field, rawValue)) continue
+    visible.push({ entity, field, value: rawValue })
   }
   const drafts: DomCollectedDraft[] = []
-  for (const element of Array.from(root.querySelectorAll('[data-assistant-context="draft"]'))) {
-    const draft = readDomDraft(element)
+  for (const element of Array.from(scope.querySelectorAll('[data-assistant-context="draft"]'))) {
+    const draft = readDraftElement(element, scope, drafts.length, defaultEntity, true)
+    if (draft) drafts.push(draft)
+  }
+  return { visible, drafts }
+}
+
+function collectDefaultDomState(root: ParentNode | null | undefined, defaultEntity: string): {
+  visible: DomVisibleEntry[]
+  drafts: DomCollectedDraft[]
+} {
+  const scope = resolveDomScope(root)
+  if (!scope) return { visible: [], drafts: [] }
+  const visible: DomVisibleEntry[] = []
+  let headingIndex = 0
+  for (const element of Array.from(scope.querySelectorAll('h1, h2, h3'))) {
+    if (isExcludedElement(element) || !isActuallyVisible(element)) continue
+    const rawText = (element.textContent as string).replace(/\s+/g, ' ').trim()
+    if (!rawText) continue
+    if (isSensitiveValue(rawText)) continue
+    const level = element.tagName.toLowerCase()
+    visible.push({ entity: defaultEntity, field: `heading.${level}.${headingIndex}`, value: rawText })
+    headingIndex += 1
+    if (headingIndex >= 8) break
+  }
+  const drafts: DomCollectedDraft[] = []
+  const controls = Array.from(scope.querySelectorAll('input, textarea, select'))
+  for (const element of controls) {
+    if (element.closest('[data-assistant-context="draft"]') !== null) continue
+    const draft = readDraftElement(element, scope, drafts.length, defaultEntity)
     if (draft) drafts.push(draft)
   }
   return { visible, drafts }
 }
 
 function defaultEntityFor(base: PageContext): string {
-  return base.entities[0] ?? ''
+  return base.entities[0] ?? base.dirty[0]?.entity ?? ''
+}
+
+function mergeEntities(base: PageContext, registry: DraftRegistration[], visible: DomVisibleEntry[], drafts: DomCollectedDraft[]): string[] {
+  const entities: string[] = []
+  const add = (entity: string): void => {
+    const trimmed = entity.trim()
+    if (!trimmed) return
+    if (!entities.includes(trimmed)) entities.push(trimmed)
+  }
+  for (const entity of base.entities) add(entity)
+  for (const entry of base.dirty) add(entry.entity)
+  for (const entry of base.visible) add(entry.entity)
+  for (const entry of base.typed) add(entry.entity)
+  for (const entry of registry) add(entry.entity)
+  for (const entry of visible) add(entry.entity)
+  for (const entry of drafts) add(entry.entity)
+  return entities
 }
 
 function mergeVisibleEntries(
-  baseEntries: Array<{ field: string; value: string }>,
+  baseEntries: PageContextValue[],
   registry: VisibleRegistration[],
-  dom: Array<{ field: string; value: string }>,
-): Array<{ field: string; value: string }> {
-  const merged: Array<{ field: string; value: string }> = []
+  domEntries: DomVisibleEntry[],
+  defaultEntity: string,
+): PageContextValue[] {
+  const merged: PageContextValue[] = []
   const seen = new Set<string>()
-  for (const entry of [...baseEntries, ...registry, ...dom]) {
-    if (seen.has(entry.field)) continue
-    seen.add(entry.field)
-    merged.push({ field: entry.field, value: entry.value })
+  const all = [
+    ...baseEntries.map(entry => ({ entity: entry.entity || defaultEntity, field: entry.field, value: entry.value })),
+    ...registry.map(entry => ({ entity: entry.entity || defaultEntity, field: entry.field, value: entry.value })),
+    ...domEntries.map(entry => ({ entity: entry.entity || defaultEntity, field: entry.field, value: entry.value })),
+  ]
+  for (const entry of all) {
+    const key = entryKey(entry.entity, entry.field)
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push({ entity: entry.entity, field: entry.field, value: entry.value, provenance: 'browser_observed' })
   }
   return merged
 }
@@ -332,19 +525,21 @@ function mergeDraftEntries(
   base: PageContext,
   registry: DraftRegistration[],
   dom: DomCollectedDraft[],
+  defaultEntity: string,
 ): DraftRegistration[] {
-  const defaultEntity = defaultEntityFor(base)
   const merged: DraftRegistration[] = []
   const seen = new Set<string>()
   const baseDrafts: DraftRegistration[] = base.typed.map(entry => ({
+    entity: entry.entity || defaultEntity,
     field: entry.field,
     value: entry.value,
-    entity: defaultEntity,
     dirty: false,
   }))
-  for (const entry of [...baseDrafts, ...registry, ...dom]) {
-    if (seen.has(entry.field)) continue
-    seen.add(entry.field)
+  const normalizedRegistry = registry.map(entry => ({ ...entry, entity: entry.entity || defaultEntity }))
+  for (const entry of [...baseDrafts, ...normalizedRegistry, ...dom]) {
+    const key = entryKey(entry.entity, entry.field)
+    if (seen.has(key)) continue
+    seen.add(key)
     merged.push(entry)
   }
   return merged
@@ -355,7 +550,7 @@ function buildDirtyEntries(drafts: DraftRegistration[], defaultEntity: string, l
   for (const draft of drafts) {
     const entity = draft.entity || defaultEntity
     if (!entity) continue
-    const baseline = lastSent[draft.field]
+    const baseline = lastSent[entryKey(entity, draft.field)]
     const changed = baseline === undefined || baseline !== draft.value
     if (!draft.dirty && !changed) continue
     dirty.push({ entity, field: draft.field, value: draft.value })
@@ -367,54 +562,112 @@ export const useAssistantPageContextStore = defineStore('assistant-page-context'
   const visibleRegistrations = ref<Record<string, VisibleRegistration>>({})
   const draftRegistrations = ref<Record<string, DraftRegistration>>({})
   const lastSent = ref<Record<string, string>>({})
+  const scopeRoute = ref<string | null>(null)
+  const scopeEntities = ref<string[]>([])
+  const sessionId = ref<string | null>(null)
 
-  function setVisibleField(field: string, value: string | null): void {
-    if (value === null) {
-      const next = { ...visibleRegistrations.value }
-      delete next[field]
-      visibleRegistrations.value = next
-      return
+  function dropStaleRegistrations(allowedEntities: string[]): void {
+    const allowed = new Set(allowedEntities)
+    const nextVisible = { ...visibleRegistrations.value }
+    for (const [key, entry] of Object.entries(nextVisible)) {
+      if (entry.entity && !allowed.has(entry.entity)) delete nextVisible[key]
     }
+    visibleRegistrations.value = nextVisible
+    const nextDrafts = { ...draftRegistrations.value }
+    for (const [key, entry] of Object.entries(nextDrafts)) {
+      if (entry.entity && !allowed.has(entry.entity)) delete nextDrafts[key]
+    }
+    draftRegistrations.value = nextDrafts
+  }
+
+  function syncScope(base: PageContext, currentSessionId?: string): void {
+    const entities = [...base.entities].sort()
+    if (scopeRoute.value === null) {
+      scopeRoute.value = base.route
+      scopeEntities.value = entities
+    } else if (scopeRoute.value !== base.route) {
+      visibleRegistrations.value = {}
+      draftRegistrations.value = {}
+      lastSent.value = {}
+      scopeRoute.value = base.route
+      scopeEntities.value = entities
+    } else if (scopeEntities.value.join('\u0000') !== entities.join('\u0000')) {
+      lastSent.value = {}
+      dropStaleRegistrations(entities)
+      scopeEntities.value = entities
+    }
+    if (currentSessionId !== undefined) {
+      if (sessionId.value === null) {
+        sessionId.value = currentSessionId
+      } else if (sessionId.value !== currentSessionId) {
+        lastSent.value = {}
+        sessionId.value = currentSessionId
+      }
+    }
+  }
+
+  function clearRegistration(registry: typeof visibleRegistrations | typeof draftRegistrations, key: string): void {
+    if (!(key in registry.value)) return
+    const next = { ...registry.value }
+    delete next[key]
+    registry.value = next
+  }
+
+  function setVisibleField(field: string, value: string | null, options: { entity?: string } = {}): void {
     const trimmed = field.trim()
     if (!trimmed) return
-    if (isSensitivePageContextEntry(trimmed, value)) return
-    visibleRegistrations.value = { ...visibleRegistrations.value, [trimmed]: { field: trimmed, value } }
+    const entity = options.entity?.trim() ?? ''
+    const key = entryKey(entity, trimmed)
+    if (value === null || isSensitiveEntity(entity) || isSensitivePageContextEntry(trimmed, value)) {
+      clearRegistration(visibleRegistrations, key)
+      return
+    }
+    visibleRegistrations.value = {
+      ...visibleRegistrations.value,
+      [key]: { entity, field: trimmed, value },
+    }
   }
 
   function setDraftField(field: string, value: string, options: { entity?: string; dirty?: boolean } = {}): void {
     const trimmed = field.trim()
     if (!trimmed) return
-    if (isSensitivePageContextEntry(trimmed, value)) return
     const entity = options.entity?.trim() ?? ''
+    const key = entryKey(entity, trimmed)
+    if (isSensitiveEntity(entity) || isSensitivePageContextEntry(trimmed, value)) {
+      clearRegistration(draftRegistrations, key)
+      return
+    }
     draftRegistrations.value = {
       ...draftRegistrations.value,
-      [trimmed]: { field: trimmed, value, entity, dirty: options.dirty === true },
+      [key]: { entity, field: trimmed, value, dirty: options.dirty === true },
     }
   }
 
-  function clearDraftField(field: string): void {
+  function clearDraftField(field: string, entity = ''): void {
     const trimmed = field.trim()
-    if (!(trimmed in draftRegistrations.value)) return
-    const next = { ...draftRegistrations.value }
-    delete next[trimmed]
-    draftRegistrations.value = next
+    const trimmedEntity = entity.trim()
+    clearRegistration(draftRegistrations, entryKey(trimmedEntity, trimmed))
   }
 
-  function collect(base: PageContext, root?: ParentNode | null): PageContext {
-    const dom = collectOptInDomState(root === undefined ? document : root)
+  function collect(base: PageContext, root?: ParentNode | null, options: { sessionId?: string } = {}): PageContext {
+    syncScope(base, options.sessionId)
+    const scopedRoot = root === undefined ? document : root
     const defaultEntity = defaultEntityFor(base)
-    const visible = mergeVisibleEntries(base.visible, Object.values(visibleRegistrations.value), dom.visible)
-    const drafts = mergeDraftEntries(base, Object.values(draftRegistrations.value), dom.drafts)
+    const optIn = collectOptInDomState(scopedRoot, defaultEntity)
+    const defaults = collectDefaultDomState(scopedRoot, defaultEntity)
+    const domVisible = [...optIn.visible, ...defaults.visible]
+    const domDrafts = [...optIn.drafts, ...defaults.drafts]
+    const entities = mergeEntities(base, Object.values(draftRegistrations.value), domVisible, domDrafts)
+    const visible = mergeVisibleEntries(base.visible, Object.values(visibleRegistrations.value), domVisible, defaultEntity)
+    const drafts = mergeDraftEntries(base, Object.values(draftRegistrations.value), domDrafts, defaultEntity)
     const dirtyFromDrafts = buildDirtyEntries(drafts, defaultEntity, lastSent.value)
     return boundPageContextPayload({
       ...base,
       schema_version: PAGE_CONTEXT_SCHEMA_VERSION,
-      visible: visible.map(entry => ({
-        field: entry.field,
-        value: entry.value,
-        provenance: 'browser_observed' as const,
-      })),
+      entities,
+      visible,
       typed: drafts.map(draft => ({
+        entity: draft.entity,
         field: draft.field,
         value: draft.value,
         provenance: 'user_typed' as const,
@@ -426,7 +679,7 @@ export const useAssistantPageContextStore = defineStore('assistant-page-context'
   function markSent(snapshot: PageContext): void {
     const next = { ...lastSent.value }
     for (const entry of snapshot.typed) {
-      next[entry.field] = entry.value
+      next[entryKey(entry.entity, entry.field)] = entry.value
     }
     lastSent.value = next
   }

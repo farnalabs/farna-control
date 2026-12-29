@@ -2,6 +2,7 @@
   <div
     v-if="store.panelState !== 'closed'"
     class="assistant-panel"
+    data-assistant-context="off"
     :class="panelClasses"
     :style="panelStyle"
   >
@@ -233,21 +234,7 @@ import Button from "../ui/Button.vue";
 import AssistantChat from "./AssistantChat.vue";
 
 const store = useAssistantStore();
-const { pageContext } = useAssistantContext();
-watch(
-  pageContext,
-  (ctx) => {
-    store.setPageContext({
-      ...ctx,
-      params: { ...ctx.params },
-      entities: [...ctx.entities],
-      visible: [...ctx.visible],
-      typed: [...ctx.typed],
-      dirty: [...ctx.dirty],
-    });
-  },
-  { immediate: true },
-);
+useAssistantContext();
 const { canReadUi } = useAssistantCapabilities();
 watch(
   canReadUi,

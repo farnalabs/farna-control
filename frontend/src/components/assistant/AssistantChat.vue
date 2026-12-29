@@ -1,5 +1,5 @@
 <template>
-  <div class="assistant-chat flex flex-col flex-1 overflow-hidden">
+  <div class="assistant-chat flex flex-col flex-1 overflow-hidden" data-assistant-context="off">
     <div
       ref="scrollRef"
       class="assistant-messages flex-1 overflow-y-auto p-3 space-y-3"
@@ -302,21 +302,7 @@ import type { ChatMessage, ToolResult } from "@/types/assistant";
 const store = useAssistantStore();
 const router = useRouter();
 const props = defineProps<{ assistantOnly?: boolean }>();
-const { pageContext } = useAssistantContext();
-watch(
-  pageContext,
-  (ctx) => {
-    store.setPageContext({
-      ...ctx,
-      params: { ...ctx.params },
-      entities: [...ctx.entities],
-      visible: [...ctx.visible],
-      typed: [...ctx.typed],
-      dirty: [...ctx.dirty],
-    });
-  },
-  { immediate: true },
-);
+useAssistantContext();
 const { connectStream, disconnectStream } = useAssistantStream();
 const scrollRef = ref<HTMLDivElement | null>(null);
 const inputText = ref("");

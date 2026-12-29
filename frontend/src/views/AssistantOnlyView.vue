@@ -1,5 +1,5 @@
 <template>
-  <div class="assistant-only-view flex h-screen h-screen-dvh flex-col overflow-hidden bg-background" data-testid="assistant-only-view">
+  <div class="assistant-only-view flex h-screen h-screen-dvh flex-col overflow-hidden bg-background" data-testid="assistant-only-view" data-assistant-context="off">
     <h1 class="sr-only">{{ $t('components.assistant.AssistantOnlyView.assistant_title') }}</h1>
 
     <div

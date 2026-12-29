@@ -2,18 +2,20 @@
   "schema_version": 1,
   "route": "pipeline-editor",
   "params": {
-    "pipelineId": "11111111-1111-1111-1111-111111111111"
+    "id": "11111111-1111-1111-1111-111111111111"
   },
   "entities": [
     "pipeline:11111111-1111-1111-1111-111111111111"
   ],
   "visible": [
     {
+      "entity": "pipeline:11111111-1111-1111-1111-111111111111",
       "field": "pipeline.name",
       "value": "Deploy Pipeline",
       "provenance": "browser_observed"
     },
     {
+      "entity": "pipeline:11111111-1111-1111-1111-111111111111",
       "field": "pipeline.status",
       "value": "Running 2 of 5 nodes",
       "provenance": "browser_observed"
@@ -21,6 +23,7 @@
   ],
   "typed": [
     {
+      "entity": "pipeline:11111111-1111-1111-1111-111111111111",
       "field": "name",
       "value": "Deploy Pipeline v2",
       "provenance": "user_typed"

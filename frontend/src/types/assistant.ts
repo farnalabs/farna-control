@@ -35,6 +35,7 @@ export interface ChatMessage {
 export type PageContextProvenance = 'browser_observed' | 'user_typed'
 
 export interface PageContextValue {
+  entity: string
   field: string
   value: string
   provenance: PageContextProvenance

@@ -3,62 +3,67 @@ import { createPinia, setActivePinia } from 'pinia'
 import fixture from './fixtures/assistantPageContextPayload.json'
 import { useAssistantPageContextStore } from '../composables/usePageContextCollector'
 import type { components } from '@/lib/api/schema'
+import type { PageContext, PageContextDirtyEntry, PageContextValue } from '../types/assistant'
 
 type SchemaPageContext = components['schemas']['AssistantPageContext']
+type SchemaPageContextValue = NonNullable<SchemaPageContext['visible']>[number]
+type SchemaPageContextDirtyEntry = NonNullable<SchemaPageContext['dirty']>[number]
+type Expect<T extends true> = T
+type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 
-const SCHEMA_KEYS: Array<keyof SchemaPageContext> = [
-  'schema_version',
-  'route',
-  'params',
-  'entities',
-  'visible',
-  'typed',
-  'dirty',
-  'truncated',
-]
+export type ContextKeysMatchGeneratedSchema = Expect<Equal<keyof PageContext, keyof SchemaPageContext>>
+export type ValueKeysMatchGeneratedSchema = Expect<Equal<keyof PageContextValue, keyof SchemaPageContextValue>>
+export type DirtyKeysMatchGeneratedSchema = Expect<Equal<keyof PageContextDirtyEntry, keyof SchemaPageContextDirtyEntry>>
+export type ContextAssignableToGeneratedSchema = Expect<PageContext extends SchemaPageContext ? true : false>
 
 describe('assistant page-context wire contract', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
   })
 
-  it('fixture keys match the generated backend schema keys', () => {
-    expect(Object.keys(fixture).sort()).toEqual([...SCHEMA_KEYS].sort())
-  })
-
-  it('fixture shape is assignable to the generated schema and stream request body', () => {
-    const payload = fixture as unknown as SchemaPageContext
-    const streamBody: components['schemas']['StreamRequest'] = {
-      content: 'hi',
-      provider: 'openai',
-      model: 'gpt-4o',
-      page_context: payload,
-    }
-    expect(streamBody.page_context?.route).toBe('pipeline-editor')
-
-    const entryKeys: Array<keyof NonNullable<SchemaPageContext['visible']>[number]> = ['field', 'value', 'provenance']
-    expect(Object.keys(fixture.visible[0]).sort()).toEqual([...entryKeys].sort())
-
-    const dirtyKeys: Array<keyof NonNullable<SchemaPageContext['dirty']>[number]> = ['entity', 'field', 'value']
-    expect(Object.keys(fixture.dirty[0]).sort()).toEqual([...dirtyKeys].sort())
-  })
-
-  it('collector builder output matches the shared fixture exactly', () => {
+  function buildFixturePayload(): SchemaPageContext {
     const store = useAssistantPageContextStore()
     store.setVisibleField('pipeline.name', 'Deploy Pipeline')
     store.setVisibleField('pipeline.status', 'Running 2 of 5 nodes')
     store.setDraftField('name', 'Deploy Pipeline v2', { entity: 'pipeline:11111111-1111-1111-1111-111111111111' })
-    const base = {
+    const base: PageContext = {
       schema_version: 1,
       route: fixture.route,
-      params: fixture.params,
-      entities: fixture.entities,
+      params: { ...fixture.params },
+      entities: [...fixture.entities],
       visible: [],
       typed: [],
       dirty: [],
       truncated: false,
     }
-    const built = store.collect(base, null)
+    const built: SchemaPageContext = store.collect(base, null)
+    return built
+  }
+
+  it('collector output validates against the generated schema and matches the shared fixture', () => {
+    const built = buildFixturePayload()
+    const visible = built.visible ?? []
+    const typed = built.typed ?? []
+    const dirty = built.dirty ?? []
+    expect(visible[0]).toBeDefined()
+    expect(typed[0]).toBeDefined()
+    expect(dirty[0]).toBeDefined()
     expect(built).toEqual(fixture)
+    expect(Object.keys(built).sort()).toEqual(Object.keys(fixture).sort())
+    expect(Object.keys(visible[0]).sort()).toEqual(Object.keys(fixture.visible[0]).sort())
+    expect(Object.keys(typed[0]).sort()).toEqual(Object.keys(fixture.typed[0]).sort())
+    expect(Object.keys(dirty[0]).sort()).toEqual(Object.keys(fixture.dirty[0]).sort())
+  })
+
+  it('collector output is accepted by the generated stream request body', () => {
+    const built = buildFixturePayload()
+    const streamBody: components['schemas']['StreamRequest'] = {
+      content: 'hi',
+      provider: 'openai',
+      model: 'gpt-4o',
+      page_context: built,
+    }
+    expect(streamBody.page_context?.route).toBe('pipeline-editor')
+    expect(streamBody.page_context?.entities).toEqual(fixture.entities)
   })
 })

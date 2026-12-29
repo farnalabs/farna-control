@@ -371,9 +371,17 @@ def test_stream_accepts_frontend_shaped_page_context_payload(client: TestClient)
     page_context = captured["page_context"]
     assert page_context is not None
     assert page_context.route == "pipeline-editor"
-    assert page_context.params == {"pipelineId": "11111111-1111-1111-1111-111111111111"}
+    assert page_context.params == {"id": "11111111-1111-1111-1111-111111111111"}
     assert page_context.typed[0].value == "Deploy Pipeline v2"
     assert page_context.dirty[0].field == "name"
+
+
+def test_append_message_is_storage_only_and_does_not_accept_page_context() -> None:
+    append_schema = assistant_routes.AppendMessageRequest.model_json_schema()
+    stream_schema = assistant_routes.StreamRequest.model_json_schema()
+    assert "page_context" not in append_schema.get("properties", {})
+    assert "page_context" in stream_schema["properties"]
+    assert "does not run a model turn" in (assistant_routes.append_message.__doc__ or "")
 
 
 @pytest.mark.parametrize(
@@ -842,15 +850,44 @@ def test_build_stream_system_prompt_uses_skill_loader() -> None:
     ctx = _stream_ctx()
     loader = MagicMock()
     loader.build_system_prompt = AsyncMock(return_value="System prompt text")
-    with patch("farna.api.routes.assistant.SkillLoader", return_value=loader):
+    with (
+        patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.set_rls_user_context", new_callable=AsyncMock) as set_user_context,
+        patch(
+            "farna.api.routes.assistant._load_stream_context_sources",
+            new=AsyncMock(return_value={"page_context": "always_on"}),
+        ),
+        patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
+    ):
         prompt = asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
     assert prompt == "System prompt text"
+    set_user_context.assert_awaited_once_with(ctx.db_session, _USER_ID, ctx.principal.org_role)
     loader.build_system_prompt.assert_awaited_once_with(
         org_id=_ORG_ID,
         user_id=_USER_ID,
         page_context=None,
         system_prompt_override=None,
+        ctx_sources={"page_context": "always_on"},
     )
+
+
+def test_build_stream_system_prompt_skips_page_context_when_mode_not_always_on() -> None:
+    ctx = _stream_ctx(req=assistant_routes.StreamRequest(content="hello", provider="openai", model="gpt-4o", api_key="sk", page_context=assistant_routes.AssistantPageContext.model_validate(_frontend_page_context_fixture())))
+    loader = MagicMock()
+    loader.build_system_prompt = AsyncMock(return_value="System prompt text")
+    for mode in ("off", "tool"):
+        with (
+            patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+            patch("farna.api.routes.assistant.set_rls_user_context", new_callable=AsyncMock),
+            patch(
+                "farna.api.routes.assistant._load_stream_context_sources",
+                new=AsyncMock(return_value={"page_context": mode}),
+            ),
+            patch("farna.api.routes.assistant.build_page_context_section", new=AsyncMock()) as build_page_context,
+            patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
+        ):
+            asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
+        build_page_context.assert_not_awaited()
 
 
 def test_initialise_stream_full_flow() -> None:

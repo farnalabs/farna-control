@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { setActivePinia, createPinia } from 'pinia'
 import { defineComponent, h } from 'vue'
-import { mount } from '@vue/test-utils'
+import { mount, flushPromises } from '@vue/test-utils'
 import { useAssistantStore } from '../composables/useAssistantStore'
 import { useAssistantStream } from '../composables/useAssistantStream'
 import { useAssistantPageContextStore } from '../composables/usePageContextCollector'
@@ -17,9 +17,27 @@ interface FetchOptions {
   body?: string
 }
 
+const apiMocks = vi.hoisted(() => ({
+  GET: vi.fn(),
+}))
+
+function capabilityResponse(uiRead: boolean) {
+  return {
+    data: {
+      tier: uiRead ? 'ui_read' : 'chat_only',
+      enabled: true,
+      capabilities: uiRead ? ['chat', 'ui_read'] : ['chat'],
+      ui_read: uiRead,
+      edits: false,
+    },
+    error: undefined,
+  }
+}
+
 vi.mock('@/lib/api/client', () => ({
   getAccessToken: vi.fn(() => 'mock-token'),
   getAuthHeaders: vi.fn(() => ({ Authorization: 'Bearer mock-token' })),
+  api: { GET: apiMocks.GET },
 }))
 
 function createMockSSEStream(events: Array<{ event: string; data: unknown }>): ReadableStream<Uint8Array> {
@@ -38,6 +56,8 @@ function createMockSSEStream(events: Array<{ event: string; data: unknown }>): R
 beforeEach(() => {
   setActivePinia(createPinia())
   vi.restoreAllMocks()
+  apiMocks.GET.mockReset()
+  apiMocks.GET.mockResolvedValue(capabilityResponse(false))
 })
 
 afterEach(() => {
@@ -277,7 +297,7 @@ describe('useAssistantStream', () => {
     store.pageContext = {
       schema_version: 1,
       route: 'pipeline-editor',
-      params: { pipelineId: 'p1' },
+      params: { id: 'p1' },
       entities: ['pipeline:p1'],
       visible: [],
       typed: [],
@@ -297,17 +317,17 @@ describe('useAssistantStream', () => {
 
     const { connectStream } = useAssistantStream()
     await connectStream('session-1')
-    expect(bodies[0].page_context?.visible).toEqual([{ field: 'status', value: 'Running', provenance: 'browser_observed' }])
-    expect(bodies[0].page_context?.typed).toEqual([{ field: 'name', value: 'First draft', provenance: 'user_typed' }])
+    expect(bodies[0].page_context?.visible).toEqual([{ entity: 'pipeline:p1', field: 'status', value: 'Running', provenance: 'browser_observed' }])
+    expect(bodies[0].page_context?.typed).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'First draft', provenance: 'user_typed' }])
     expect(bodies[0].page_context?.dirty).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'First draft' }])
 
     await connectStream('session-1')
-    expect(bodies[1].page_context?.typed).toEqual([{ field: 'name', value: 'First draft', provenance: 'user_typed' }])
+    expect(bodies[1].page_context?.typed).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'First draft', provenance: 'user_typed' }])
     expect(bodies[1].page_context?.dirty).toEqual([])
 
     collector.setDraftField('name', 'Second draft')
     await connectStream('session-1')
-    expect(bodies[2].page_context?.typed).toEqual([{ field: 'name', value: 'Second draft', provenance: 'user_typed' }])
+    expect(bodies[2].page_context?.typed).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'Second draft', provenance: 'user_typed' }])
     expect(bodies[2].page_context?.dirty).toEqual([{ entity: 'pipeline:p1', field: 'name', value: 'Second draft' }])
   })
 
@@ -331,7 +351,7 @@ describe('useAssistantStream', () => {
     expect(store.isStreaming).toBe(false)
   })
 
-  it('abort-then-send is serialized â€” replacement stream runs cleanly (identity guard)', async () => {
+  it('abort-then-send is serialized — replacement stream runs cleanly (identity guard)', async () => {
     const store = setupStore()
     let releaseFirst!: (value: unknown) => void
     const firstFetch = new Promise<unknown>((resolve) => { releaseFirst = resolve })
@@ -562,7 +582,7 @@ describe('useAssistantStream', () => {
     const { connectStream } = useAssistantStream()
     await connectStream('session-1')
 
-    // Only the original user message remains â€” no assistant/summary noise.
+    // Only the original user message remains — no assistant/summary noise.
     expect(store.messages).toHaveLength(1)
     expect(store.messages[0].role).toBe('user')
   })
@@ -586,11 +606,192 @@ describe('useAssistantStream', () => {
 
     expect(bodies[0].page_context).toBeUndefined()
   })
+
+  it('fails open when page-context collection throws and still finalizes streaming', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = true
+    store.pageContext = {
+      schema_version: 1,
+      route: 'run-detail',
+      params: { id: 'r1' },
+      entities: ['run:r1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    const collector = useAssistantPageContextStore()
+    const collectSpy = vi.spyOn(collector, 'collect').mockImplementation(() => {
+      throw new Error('collector boom')
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+
+    expect(collectSpy).toHaveBeenCalledTimes(1)
+    expect(warnSpy).toHaveBeenCalled()
+    expect(bodies).toHaveLength(1)
+    expect('page_context' in bodies[0]).toBe(false)
+    expect(store.isStreaming).toBe(false)
+  })
+
+  it('fails open when updating the sent baseline throws', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = true
+    store.pageContext = {
+      schema_version: 1,
+      route: 'pipeline-editor',
+      params: { id: 'p1' },
+      entities: ['pipeline:p1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    const collector = useAssistantPageContextStore()
+    const markSpy = vi.spyOn(collector, 'markSent').mockImplementation(() => {
+      throw new Error('mark failed')
+    })
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]),
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+
+    expect(markSpy).toHaveBeenCalledTimes(1)
+    expect(warnSpy).toHaveBeenCalled()
+    expect(store.error).toBeNull()
+    expect(store.isStreaming).toBe(false)
+  })
+
+  it('awaits capability resolution before the first message and sends context for ui_read', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = false
+    store.pageContext = {
+      schema_version: 1,
+      route: 'pipeline-editor',
+      params: { id: 'p1' },
+      entities: ['pipeline:p1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    const collector = useAssistantPageContextStore()
+    collector.setDraftField('name', 'Draft', { entity: 'pipeline:p1' })
+    let resolveCapabilities!: (value: unknown) => void
+    apiMocks.GET.mockImplementationOnce(() => new Promise((resolve) => { resolveCapabilities = resolve }))
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    const pending = connectStream('session-1')
+    await flushPromises()
+    expect(bodies).toHaveLength(0)
+
+    resolveCapabilities(capabilityResponse(true))
+    await pending
+
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+    expect(store.uiReadEnabled).toBe(true)
+    expect(bodies[0].page_context?.typed).toEqual([
+      { entity: 'pipeline:p1', field: 'name', value: 'Draft', provenance: 'user_typed' },
+    ])
+    expect(bodies[0].page_context?.dirty).toEqual([
+      { entity: 'pipeline:p1', field: 'name', value: 'Draft' },
+    ])
+  })
+
+  it('does not collect or read the DOM below ui_read', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = false
+    store.pageContext = {
+      schema_version: 1,
+      route: 'run-detail',
+      params: { id: 'r1' },
+      entities: ['run:r1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    apiMocks.GET.mockResolvedValue(capabilityResponse(false))
+    const collector = useAssistantPageContextStore()
+    const collectSpy = vi.spyOn(collector, 'collect')
+    const querySpy = vi.spyOn(document, 'querySelectorAll')
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+    expect(store.uiReadEnabled).toBe(false)
+    expect(collectSpy).not.toHaveBeenCalled()
+    expect(querySpy).not.toHaveBeenCalled()
+    expect('page_context' in bodies[0]).toBe(false)
+  })
+
+  it('loads capabilities once across repeated messages', async () => {
+    const store = setupStore()
+    store.uiReadEnabled = false
+    store.pageContext = {
+      schema_version: 1,
+      route: 'pipeline-editor',
+      params: { id: 'p1' },
+      entities: ['pipeline:p1'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    apiMocks.GET.mockResolvedValue(capabilityResponse(true))
+    const bodies: StreamRequestBody[] = []
+    global.fetch = vi.fn().mockImplementation((url: string, opts?: FetchOptions) => {
+      if (url.includes('/stream')) {
+        bodies.push(JSON.parse(opts?.body || '{}') as StreamRequestBody)
+        return Promise.resolve({ ok: true, body: createMockSSEStream([{ event: 'done', data: { message_id: 'm1' } }]) })
+      }
+      return Promise.reject(new Error(`Unexpected fetch: ${url}`))
+    })
+
+    const { connectStream } = useAssistantStream()
+    await connectStream('session-1')
+    await connectStream('session-1')
+
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+    expect(bodies).toHaveLength(2)
+    expect(bodies[1].page_context?.route).toBe('pipeline-editor')
+  })
 })
 
 // Sonar S9383: the composable fires `void disconnectStream()` from onUnmounted.
 // Mounting a component that uses it and then unmounting exercises that cleanup
-// path â€” the direct (non-component) calls elsewhere in this spec never do.
+// path — the direct (non-component) calls elsewhere in this spec never do.
 describe('useAssistantStream unmount cleanup', () => {
   it('disconnects the stream when its component unmounts', () => {
     const Comp = defineComponent({

@@ -1,5 +1,6 @@
 import { getCurrentInstance, ref, onUnmounted } from 'vue'
 import { useAssistantStore } from './useAssistantStore'
+import { useAssistantCapabilities } from './useAssistantPermissions'
 import { useAssistantPageContextStore } from './usePageContextCollector'
 import type { PageContext, ChatSession } from '@/types/assistant'
 import { getAuthHeaders, type components } from '@/lib/api/client'
@@ -176,10 +177,26 @@ export function useAssistantStream() {
 
     const headers = getAuthHeaders()
     const collector = useAssistantPageContextStore()
-    const pageContext = store.uiReadEnabled && store.pageContext.route ? collector.collect(store.pageContext) : null
+    let pageContext: PageContext | null = null
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
     try {
+      // The UI-read decision must settle before the first stream so a ui_read
+      // user's first message carries context and a below-tier user never reads
+      // the DOM. A failure fails closed (no page_context).
+      if (!store.uiReadEnabled) {
+        const capabilities = useAssistantCapabilities({ autoLoad: false })
+        await capabilities.ensureLoaded()
+        store.setUiReadEnabled(capabilities.canReadUi.value)
+      }
+      if (store.uiReadEnabled && store.pageContext.route) {
+        try {
+          pageContext = collector.collect(store.pageContext, undefined, { sessionId })
+        } catch (collectionError: unknown) {
+          console.warn('[AssistantStream] page-context collection failed; sending without page context', collectionError)
+          pageContext = null
+        }
+      }
       const response = await fetch(`/api/v1/assistant/sessions/${sessionId}/stream`, {
         method: 'POST',
         headers: {
@@ -198,7 +215,11 @@ export function useAssistantStream() {
         return
       }
       if (pageContext) {
-        collector.markSent(pageContext)
+        try {
+          collector.markSent(pageContext)
+        } catch (markError: unknown) {
+          console.warn('[AssistantStream] page-context baseline update failed', markError)
+        }
       }
 
       reader = response.body.getReader()

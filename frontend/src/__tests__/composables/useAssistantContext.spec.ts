@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { reactive } from 'vue'
+import { createPinia, setActivePinia } from 'pinia'
 import { useRoute } from 'vue-router'
 import type { RouteLocationNormalizedLoaded } from 'vue-router'
 
@@ -26,6 +27,7 @@ function setRoute(patch: Partial<LooseRouteState>) {
 
 beforeEach(() => {
   vi.resetModules()
+  setActivePinia(createPinia())
   route = reactive<LooseRouteState>({
     name: null,
     params: {},
@@ -54,29 +56,51 @@ describe('useAssistantContext', () => {
     })
   })
 
-  it('captures the route name, params and derived entities', async () => {
+  it('captures the route name, params and derived entities from the real run route', async () => {
     setRoute({
       name: 'run-detail',
-      params: { id: 'run-123', teamId: 'team-7' },
+      params: { id: 'run-123' },
       path: '/runs/run-123',
     })
 
     const ctx = await setupContext()
     expect(ctx.pageContext.value.route).toBe('run-detail')
-    expect(ctx.pageContext.value.params).toEqual({ id: 'run-123', teamId: 'team-7' })
-    expect(ctx.pageContext.value.entities).toContain('run:run-123')
-    expect(ctx.pageContext.value.entities).toContain('team:team-7')
+    expect(ctx.pageContext.value.params).toEqual({ id: 'run-123' })
+    expect(ctx.pageContext.value.entities).toEqual(['run:run-123'])
   })
 
-  it('derives pipeline entities from the pipelineId param', async () => {
+  it('derives run entities from the real run-agent-activity route', async () => {
     setRoute({
-      name: 'pipeline-editor',
-      params: { pipelineId: 'pipe-1' },
-      path: '/pipelines/pipe-1',
+      name: 'run-agent-activity',
+      params: { id: 'run-456' },
+      path: '/runs/run-456/activity',
     })
 
     const ctx = await setupContext()
-    expect(ctx.pageContext.value.entities).toContain('pipeline:pipe-1')
+    expect(ctx.pageContext.value.entities).toEqual(['run:run-456'])
+  })
+
+  it('derives pipeline entities from the real pipeline-editor id param', async () => {
+    setRoute({
+      name: 'pipeline-editor',
+      params: { id: 'pipe-1' },
+      path: '/pipelines/pipe-1/editor',
+    })
+
+    const ctx = await setupContext()
+    expect(ctx.pageContext.value.params).toEqual({ id: 'pipe-1' })
+    expect(ctx.pageContext.value.entities).toEqual(['pipeline:pipe-1'])
+  })
+
+  it('does not invent an entity for routes with no id', async () => {
+    setRoute({
+      name: 'settings-teams',
+      params: {},
+      path: '/settings/teams',
+    })
+
+    const ctx = await setupContext()
+    expect(ctx.pageContext.value.entities).toEqual([])
   })
 
   it('omits entity prefixes for params it does not know', async () => {
@@ -115,7 +139,7 @@ describe('useAssistantContext', () => {
     expect(ctx.pageContext.value.entities).toEqual([])
   })
 
-  it('falls back to the route path when the route name is null', async () => {
+  it('falls back to the route path when the route name is null without guessing an entity kind', async () => {
     setRoute({
       name: null,
       params: { id: 'run-9' },
@@ -124,7 +148,7 @@ describe('useAssistantContext', () => {
 
     const ctx = await setupContext()
     expect(ctx.pageContext.value.route).toBe('/runs/run-9')
-    expect(ctx.pageContext.value.entities).toEqual(['run:run-9'])
+    expect(ctx.pageContext.value.entities).toEqual([])
   })
 
   it('recomputes the context when the route changes', async () => {
@@ -138,8 +162,8 @@ describe('useAssistantContext', () => {
 
     setRoute({
       name: 'pipeline-editor',
-      params: { pipelineId: 'pipe-2' },
-      path: '/pipelines/pipe-2',
+      params: { id: 'pipe-2' },
+      path: '/pipelines/pipe-2/editor',
     })
 
     await vi.waitFor(() => {
