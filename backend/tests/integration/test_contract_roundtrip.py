@@ -387,6 +387,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "run_attempt",
     },
     {
+        # FAR-1397 exposes the run-frozen authored parameter values a check can
+        # read, sourced only from the run's immutable snapshot.
+        "path": "/api/v1/runs/{run_id}/authored-values",
+        "method": "get",
+        "operation_id": "get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get",
+        "seed": "run",
+    },
+    {
         "path": "/api/v1/runs/{run_id}/agent-activity",
         "method": "get",
         "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
@@ -1082,16 +1090,9 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_notification_rules_api_v1_errors_notification_rules_get",
     },
     {
-        "path": "/api/v1/runs/{run_id}/attempts",
+        "path": "/api/v1/errors/{error_id}/events",
         "method": "get",
-        "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
-        "seed": "run_attempt",
-    },
-    {
-        "path": "/api/v1/runs/{run_id}/authored-values",
-        "method": "get",
-        "operation_id": "get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get",
-        "seed": "run",
+        "operation_id": "list_error_events_api_v1_errors__error_id__events_get",
     },
     # FAR-3009 bounded the last caller-controlled ``offset`` on
     # ``GET /admin/run-retention/candidates``; the handler change demands a case.
