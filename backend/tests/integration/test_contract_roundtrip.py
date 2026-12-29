@@ -618,6 +618,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
     },
     {
+        "path": "/api/v1/onboarding/runner-preflight",
+        "method": "post",
+        "operation_id": "runner_preflight_api_v1_onboarding_runner_preflight_post",
+    },
+    {
         # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
         # invitation and consumes it, so the wire shape is pinned
         # deterministically against ``AcceptInviteResponse``.
@@ -2172,6 +2177,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    "/api/v1/onboarding/runner-preflight": {
+        "state": "ready",
+        "profile_id": "00000000-0000-0000-0000-000000000031",
+        "profile_name": "Local runner",
+        "provider_type": "local",
+        "runner": "Local runner",
+        "workspace": {
+            "selected": True,
+            "folder_id": "00000000-0000-0000-0000-000000000032",
+            "name": "Project",
+            "read_only": False,
+            "is_default": False,
+        },
+        "capabilities": ["workspace.exec"],
+        "missing_capabilities": [],
+        "source": {"ref": "main", "sha": "abc123", "state": "supplied_unverified"},
+        "model": {"id": "00000000-0000-0000-0000-000000000033", "status": "active", "provider": "openai"},
+        "error_code": None,
+        "detail": None,
+    },
     "/api/v1/onboarding/repository-probe": {
         "outcome": "decline",
         "stack_id": "python-uv-pytest",
