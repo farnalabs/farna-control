@@ -32,6 +32,7 @@ from farna.api.constants import (
     MSG_FEATURE_NOT_AVAILABLE,
     MSG_INTERNAL_SERVER_ERROR,
     MSG_TRIGGER_NOT_FOUND,
+    RETRY_AFTER_HEADER,
 )
 from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
@@ -145,7 +146,6 @@ _CODE_TRACKER_RECEIVE = "webhooks.receive_tracker_event"
 _GUARDRAIL_BLOCKED_DETAIL = "Delivery rejected: payload violates a bound guardrail (run created as check_failed for visibility)"
 
 _FARNA_TIMESTAMP_HEADER = "X-Farna-Control-Timestamp"
-_RETRY_AFTER_HEADER = "Retry-After"
 
 # Body-shape refusal shared by the generic webhook parse and the tracker parse.
 _MSG_BODY_MUST_BE_JSON_OBJECT = "Request body must be a JSON object"
@@ -1394,7 +1394,7 @@ async def _raise_receive_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     if isinstance(exc, PipelineBackpressureError):
         # FAR-604: the pipeline's pending queue is over the depth/age
@@ -1480,7 +1480,7 @@ async def _raise_replay_refusal(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=f"Concurrent run limit of {exc.limit} reached",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     # FAR-1916: the pipeline's configured rate limit refused the replay. The
     # engine's in-transaction ``rate_limited`` write rolls back with the
@@ -1506,7 +1506,7 @@ async def _raise_replay_refusal(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail=str(exc),
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from exc
 
 
@@ -1549,7 +1549,7 @@ async def _receive_busy_ack(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -1637,7 +1637,7 @@ async def _handle_replay_dispatch_failure(
     raise HTTPException(
         status_code=status.HTTP_429_TOO_MANY_REQUESTS,
         detail="Pipeline busy — delivery not accepted; retry",
-        headers={_RETRY_AFTER_HEADER: "5"},
+        headers={RETRY_AFTER_HEADER: "5"},
     ) from None
 
 
@@ -2229,7 +2229,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Tracker delivery refused (concurrency, backpressure or rate limit); retry later",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     except PipelineNotRunnableError as exc:
         raise pipeline_not_runnable_http(exc) from None
@@ -2261,7 +2261,7 @@ async def _run_tracker_intake(
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Pipeline busy - delivery not accepted; retry",
-            headers={_RETRY_AFTER_HEADER: "5"},
+            headers={RETRY_AFTER_HEADER: "5"},
         ) from exc
     except (UnboundSlotError, BindingRefusedError) as exc:
         raise mint_refusal_http(exc) from None

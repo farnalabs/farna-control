@@ -1322,6 +1322,67 @@ def test_list_runs_execution_origin_null_when_absent(client: TestClient) -> None
     assert resp.json()["items"][0]["execution_origin"] is None
 
 
+def test_run_response_exposes_execution_attempt_count(client: TestClient) -> None:
+    """The run DETAIL response carries the execution attempt count."""
+    run = _make_run(status="failed")
+    run.execution_attempt_count = 4
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    assert resp.json()["execution_attempt_count"] == 4
+
+
+def test_list_runs_includes_execution_attempt_count(client: TestClient) -> None:
+    """The runs LIST item exposes the execution attempt count."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+    run.execution_attempt_count = 3
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ),
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    item = resp.json()["items"][0]
+    assert item["run_id"] == str(run_id)
+    assert item["execution_attempt_count"] == 3
+
+
+def test_execution_attempt_count_contract_matches_generated_frontend_schema() -> None:
+    """The execution attempt count is an integer on the response schema and in
+    the generated frontend type."""
+    from farna.api.routes.runs import RunResponse
+
+    repo_root = Path(__file__).resolve().parents[4]
+    props = RunResponse.model_json_schema()["properties"]
+    assert props["execution_attempt_count"]["type"] == "integer"
+
+    schema_ts = (repo_root / "frontend" / "src" / "lib" / "api" / "schema.ts").read_text(encoding="utf-8")
+    resp_block = schema_ts.split("/** RunResponse */", 1)[1].split("\n        };", 1)[0]
+    assert "execution_attempt_count: number;" in resp_block
+
+
 def test_cancel_reason_contract_matches_generated_frontend_schema() -> None:
     """Contract round-trip (FAR-1233): the backend response field and the
     generated OpenAPI->TypeScript type carry the SAME name and nullability.

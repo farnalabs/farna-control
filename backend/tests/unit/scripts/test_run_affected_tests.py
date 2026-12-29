@@ -535,3 +535,149 @@ def test_run_pytest_reports_a_wall_clock_kill_as_a_failure(monkeypatch, capsys):
     assert mod._run_pytest(["tests/unit/x.py"], wall_timeout=30) == 1
 
     assert "wall-clock bound" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# PR-tier targeted integration selection (FAR-3670)
+# ---------------------------------------------------------------------------
+def test_targeted_integration_gates_are_selected_for_policy_paths(tmp_path, monkeypatch):
+    """A policy-surface change selects both ADR 070 gate modules on the PR tier."""
+    monkeypatch.chdir(tmp_path)
+    expected = [
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+    ]
+    changed_paths = (
+        "backend/src/farna/db/migrations/versions/9999_policy_change.py",
+        "backend/src/farna/db/tenant_scope.py",
+        "backend/src/farna/db/rls.py",
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+    )
+
+    for changed in changed_paths:
+        assert sorted(mod._select_test_files([changed])) == expected, changed
+
+
+def test_targeted_integration_gates_are_not_selected_for_unrelated_paths(tmp_path, monkeypatch):
+    """An unrelated source change must not drag the integration gates into the PR tier."""
+    _make_backend_tree(tmp_path)
+    monkeypatch.chdir(tmp_path)
+
+    assert not mod._select_test_files(["backend/src/farna/api/me.py"])
+
+
+def test_prepush_without_the_flag_still_defers_the_targeted_integration_gates(tmp_path, monkeypatch, capsys):
+    """The local pre-push profile keeps the integration deferral unchanged."""
+    monkeypatch.chdir(tmp_path)
+    gates = [
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+    ]
+    run_calls: list[list[str]] = []
+    monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/farna/db/tenant_scope.py"])
+    monkeypatch.setattr(mod, "_select_test_files", lambda changed: list(gates))
+    monkeypatch.setattr(mod, "_group_by_suite", lambda paths: {"integration": list(paths)})
+    monkeypatch.setattr(mod, "_is_whole_suite", lambda selected, root=None: False)
+    monkeypatch.setattr(mod, "_run_pytest", lambda paths, **kwargs: run_calls.append(paths) or 0)
+
+    assert mod.main(["--prepush"]) == 0
+
+    assert not run_calls
+    err = capsys.readouterr().err
+    assert "deferred to CI: suite [integration]" in err
+
+
+def test_pr_tier_integration_flag_splits_targeted_gates_from_other_integration_files():
+    """With the flag, only the named PR-tier gates bypass the integration deferral."""
+    grouped = {
+        "integration": [
+            "backend/tests/integration/test_other.py",
+            "backend/tests/integration/test_rls_policy_gate.py",
+            "backend/tests/integration/test_tenant_scope_registry.py",
+        ],
+        "unit": ["backend/tests/unit/db/test_tenant_scope.py"],
+    }
+
+    runnable, deferred = mod._split_deferred(grouped, prepush=True, include_pr_tier_integration=True)
+
+    assert runnable["unit"] == ["backend/tests/unit/db/test_tenant_scope.py"]
+    assert runnable["integration"] == [
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+    ]
+    assert len(deferred) == 1
+    assert deferred[0][0] == "integration"
+    assert deferred[0][2] == ["backend/tests/integration/test_other.py"]
+
+
+def test_pr_tier_integration_flag_runs_the_gate_files_in_the_integration_suite(tmp_path, monkeypatch, capsys):
+    """End to end: the flag runs the selected gates and still reports the deferred remainder."""
+    monkeypatch.chdir(tmp_path)
+    selected = [
+        "backend/tests/integration/test_other.py",
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+        "backend/tests/unit/db/test_tenant_scope.py",
+    ]
+    run_calls: list[list[str]] = []
+    monkeypatch.setattr(mod, "_collect_changed_files", lambda base: ["backend/src/farna/db/tenant_scope.py"])
+    monkeypatch.setattr(mod, "_select_test_files", lambda changed: list(selected))
+    monkeypatch.setattr(mod, "_is_whole_suite", lambda value, root=None: False)
+    monkeypatch.setattr(mod, "_run_pytest", lambda paths, **kwargs: run_calls.append(paths) or 0)
+
+    assert mod.main(["--prepush", "--include-pr-tier-integration"]) == 0
+
+    assert run_calls == [
+        [
+            "tests/integration/test_rls_policy_gate.py",
+            "tests/integration/test_tenant_scope_registry.py",
+        ],
+        ["tests/unit/db/test_tenant_scope.py"],
+    ]
+    err = capsys.readouterr().err
+    assert "deferred to CI: suite [integration] (1 file(s))" in err
+
+
+def test_parse_args_accepts_the_pr_tier_integration_flag():
+    options = mod._parse_args(["--prepush", "--include-pr-tier-integration"])
+
+    assert options is not None
+    assert options["include_pr_tier_integration"] is True
+    assert options["prepush"] is True
+
+
+def test_rerun_command_keeps_the_pr_tier_integration_flag():
+    command = mod._rerun_command("origin/main", True, include_pr_tier_integration=True)
+
+    assert "--prepush --include-pr-tier-integration" in command
+
+
+def test_ci_pr_tier_affected_tests_job_passes_the_targeted_integration_flag():
+    """The PR-tier job must pass the flag, or the selected gates are deferred away."""
+    import yaml
+
+    ci_path = script_path.parent.parent / ".github" / "workflows" / "ci.yml"
+    workflow = yaml.safe_load(ci_path.read_text(encoding="utf-8"))
+    steps = workflow["jobs"]["backend-affected-tests"]["steps"]
+    run_step = next(step for step in steps if "run_affected_tests.py" in str(step.get("run") or ""))
+
+    assert "--prepush" in run_step["run"]
+    assert "--include-pr-tier-integration" in run_step["run"]
+    assert run_step["env"]["TESTCONTAINERS_RYUK_DISABLED"] == "true"
+
+
+def test_max_files_cap_never_drops_a_targeted_integration_gate(capsys):
+    """A mass change that selects the gates must still run them under the cap."""
+    gates = [
+        "backend/tests/integration/test_rls_policy_gate.py",
+        "backend/tests/integration/test_tenant_scope_registry.py",
+    ]
+    paths = sorted([f"backend/tests/bdd/test_{index}.py" for index in range(10)] + gates)
+
+    bounded = mod._apply_prepush_bounds(paths, 3)
+
+    assert len(bounded) == 3
+    for gate in gates:
+        assert gate in bounded
+    assert "12 affected test files" in capsys.readouterr().err

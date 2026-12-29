@@ -561,6 +561,13 @@ async def restore_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             group = await restore_variant_group(session, group_id)
+            if group is not None:
+                await _require_variant_snapshot_pins(
+                    session,
+                    org_id=principal.organisation_id,
+                    pipeline_id=group.pipeline_id,
+                    snapshot_ids=_collect_snapshot_ids(group.variants),
+                )
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_RESTORE_GROUP)
         raise HTTPException(

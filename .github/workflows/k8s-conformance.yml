@@ -22,16 +22,15 @@ name: "K8s conformance (kind + managed)"
 #      stamp asserts the conformance suite ran.
 #
 #   2. managed (weekly schedule Monday 04:00 UTC; workflow_dispatch
-#      job=managed): rotates ONE of EKS/AKS/GKE/DOKS per ISO week so all
-#      four cycle over four weeks, runs the same suite against that cluster.
+#      job=managed): rotates ONE of EKS/AKS/GKE per ISO week so all
+#      three cycle over three weeks, runs the same suite against that cluster.
 #
 #      *** NEEDS-HUMAN - THE CLOUD SECRETS ARE NOT YET PROVISIONED ***
-#      This leg requires four repository secrets, each holding the RAW
+#      This leg requires three repository secrets, each holding the RAW
 #      kubeconfig YAML of a dedicated conformance cluster:
 #        - K8S_CONFORMANCE_EKS_KUBECONFIG
 #        - K8S_CONFORMANCE_AKS_KUBECONFIG
 #        - K8S_CONFORMANCE_GKE_KUBECONFIG
-#        - K8S_CONFORMANCE_DOKS_KUBECONFIG
 #      The kubeconfig's user must be able to create/delete namespaces and
 #      use pods/exec and pods/log (cluster-conformance RBAC, not readonly).
 #      Until a secret exists this leg FAILS LOUDLY with that exact message -
@@ -410,7 +409,7 @@ jobs:
     outputs:
       matrix: ${{ steps.pick.outputs.matrix }}
     steps:
-      - name: Rotate EKS -> AKS -> GKE -> DOKS by ISO week
+      - name: Rotate EKS -> AKS -> GKE by ISO week
         id: pick
         shell: bash
         timeout-minutes: 3
@@ -418,22 +417,20 @@ jobs:
           set -euo pipefail
           WEEK="$(date -u +%V)"
           # 10# forces base-10 so weeks like "08" are not read as octal.
-          case $(( 10#$WEEK % 4 )) in
+          case $(( 10#$WEEK % 3 )) in
             0) CLOUD="eks" ;;
             1) CLOUD="aks" ;;
             2) CLOUD="gke" ;;
-            3) CLOUD="doks" ;;
             *) echo "::error::unexpected ISO-week rotation value" >&2; exit 1 ;;
           esac
           case "$CLOUD" in
             eks) SECRET="K8S_CONFORMANCE_EKS_KUBECONFIG" ;;
             aks) SECRET="K8S_CONFORMANCE_AKS_KUBECONFIG" ;;
             gke) SECRET="K8S_CONFORMANCE_GKE_KUBECONFIG" ;;
-            doks) SECRET="K8S_CONFORMANCE_DOKS_KUBECONFIG" ;;
             *) echo "::error::unexpected managed cloud '${CLOUD}'" >&2; exit 1 ;;
           esac
           echo "matrix={\"include\":[{\"cloud\":\"$CLOUD\",\"kubeconfig_secret\":\"$SECRET\"}]}" >> "$GITHUB_OUTPUT"
-          echo "Managed conformance target this week: ${CLOUD} (ISO week ${WEEK}: week % 4 rotates one cloud per week, all four cycle every four weeks)."
+          echo "Managed conformance target this week: ${CLOUD} (ISO week ${WEEK}: week % 3 rotates one cloud per week, all three cycle every three weeks)."
 
   managed:
     name: managed conformance (${{ matrix.cloud }})
@@ -842,7 +839,7 @@ jobs:
           fi
 
           if [ -n "${MANAGED_DATE}" ] && [ -z "${MANAGED_GREEN_DATE}" ]; then
-            echo "::warning::The managed leg has run but has NEVER been green - EKS/AKS/GKE/DOKS are not claimed conformant (FAR-1053 needs-human: provision the K8S_CONFORMANCE_*_KUBECONFIG secrets, or investigate the latest managed run)."
+            echo "::warning::The managed leg has run but has NEVER been green - EKS/AKS/GKE are not claimed conformant (FAR-1053 needs-human: provision the K8S_CONFORMANCE_*_KUBECONFIG secrets, or investigate the latest managed run)."
           fi
 
           echo "::notice::Kubernetes conformance last green ${ANY_AGE}d ago (${ANY_GREEN_DATE}) - within the ${ANY_GRACE}-day grace window."

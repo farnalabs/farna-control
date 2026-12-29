@@ -147,6 +147,7 @@ FIRE_JOB_TTL = 300
 # Advisory-lock SQL and paused-trigger skip log message (S1192). Pure aliases.
 _SQL_TRY_ADVISORY_LOCK = "SELECT pg_try_advisory_xact_lock(:key1, :key2)"
 _LOG_TRIGGERS_PAUSED_SKIP = "triggers.paused.skip trigger=%s org=%s"
+_SNAPSHOT_PIPELINE_MISSING_DETAIL = "Pipeline not found when trying to auto-create snapshot"
 # FAR-1528 companion: the pipeline-state gate refusal (archived / soft-deleted
 # pipeline) seen by a per-item fire job. Same quiet, typed-skip treatment as
 # the pause race backstop above — logged, never raised out of the job.
@@ -1726,7 +1727,7 @@ async def _auto_create_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         # Finding 2 (review PR #982): record the attempt (skip-not-defer)
         # so the catch-up scan does not re-fire a pipeline-missing epoch
@@ -2035,7 +2036,7 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     backpressured, bp_reason = await evaluate_backpressure(session, pipeline_id=pipeline_id)
     if backpressured:
         return trigger, await _backpressure_skip(session, trigger, org_id, bp_reason)
-    skip = await _cron_spend_gate_skip(session, trigger, org_id)
+    skip = await _cron_snapshot_pin_skip(session, trigger, org_id) or await _cron_spend_gate_skip(session, trigger, org_id)
     if skip is not None:
         return trigger, skip
     return trigger, None
@@ -2060,6 +2061,29 @@ async def _cron_environment_or_budget_refusal(
     await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
     await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
     return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+
+
+def _has_malformed_snapshot_pin(trigger: Any) -> bool:
+    return bool((trigger.config_json or {}).get("snapshot_id")) and _resolve_snapshot_id(trigger, {}) is None
+
+
+async def _cron_snapshot_pin_skip(session: AsyncSession, trigger: Any, org_id: uuid.UUID) -> dict[str, Any] | None:
+    from sqlalchemy import update
+
+    from farna.db.models.trigger import Trigger
+
+    if not _has_malformed_snapshot_pin(trigger):
+        return None
+    pinned = trigger.config_json["snapshot_id"]
+    await _log_event(
+        session,
+        trigger=trigger,
+        org_id=org_id,
+        result="no_pipeline",
+        error_detail=f"Invalid snapshot_id pinned in cron trigger config: {pinned!r}",
+    )
+    await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
+    return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
 
 
 async def _fire_cron_trigger_in_session(
@@ -2439,6 +2463,27 @@ async def _polling_pre_fire_gate(
     return trigger, None
 
 
+async def _snapshot_live_graph_for_poll(
+    session: AsyncSession,
+    trigger: Any,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+) -> uuid.UUID | None:
+    from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
+
+    new_snapshot = await create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    if new_snapshot is None:
+        await _log_poll_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="no_pipeline",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
+        )
+        return None
+    return new_snapshot.id
+
+
 async def _run_poll_fire(
     session: AsyncSession,
     *,
@@ -2479,12 +2524,17 @@ async def _run_poll_fire(
         )
         return {"status": "no_match"}
 
-    config = trigger.config_json or {}
-    snapshot_id_str = config.get("snapshot_id")
-    try:
-        snapshot_id = uuid.UUID(str(snapshot_id_str)) if snapshot_id_str else uuid.UUID(int=0)
-    except (ValueError, TypeError):
-        snapshot_id = uuid.UUID(int=0)
+    if _has_malformed_snapshot_pin(trigger):
+        pinned = trigger.config_json["snapshot_id"]
+        await _log_poll_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="no_pipeline",
+            error_detail=f"Invalid snapshot_id pinned in polling trigger config: {pinned!r}",
+        )
+        return {"status": "skipped", "reason": "invalid_pinned_snapshot"}
+    snapshot_id = _resolve_snapshot_id(trigger, {})
 
     input_payload: dict[str, Any] = {
         "records": query_result.records,
@@ -2493,15 +2543,20 @@ async def _run_poll_fire(
     }
 
     try:
-        run = await create_run(
-            session,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            trigger_type="polling",
-            trigger_id=trigger_id,
-            input_payload=input_payload,
-        )
+        async with session.begin_nested():
+            if snapshot_id is None:
+                snapshot_id = await _snapshot_live_graph_for_poll(session, trigger, org_id, pipeline_id)
+                if snapshot_id is None:
+                    return {"status": "skipped", "reason": "pipeline_not_found"}
+            run = await create_run(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                trigger_type="polling",
+                trigger_id=trigger_id,
+                input_payload=input_payload,
+            )
     except TriggersPausedError:
         _log.info(_LOG_TRIGGERS_PAUSED_SKIP, trigger_id, org_id)
         return {"status": "skipped", "reason": PAUSE_SKIP_REASON}
@@ -2519,6 +2574,10 @@ async def _run_poll_fire(
         _log.info("polling trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
         await _log_poll_event(session, trigger=trigger, org_id=org_id, result=BUDGET_RESERVATION_EVENT_RESULT, error_detail=exc.event_detail())
         return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("polling trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
     event = await _log_poll_event(
         session,
@@ -3167,7 +3226,7 @@ async def _resolve_ongoing_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
         return None, {"status": "skipped", "reason": "pipeline_not_found"}

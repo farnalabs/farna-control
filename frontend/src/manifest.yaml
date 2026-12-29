@@ -2557,6 +2557,9 @@ elements:
       - testid: accept-invite-sign-in
         type: link
         dynamic_testid: false
+      - testid: accept-invite-toggle-existing
+        type: button
+        dynamic_testid: false
     /admin/air-gap:
       - testid: air-gap-mode-live
         type: element
@@ -9998,14 +10001,16 @@ features:
             - "[x] Pending-invitation listing and revocation are org-scoped — an admin only sees and can only revoke invitations owned by their own organisation"
 
             # Accept-invite (unauthenticated)
-            - "[x] accept-invite is unauthenticated by design — the invitation token IS the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
+            - "[x] accept-invite is unauthenticated by design for a new account — the invitation token is the credential; IP-based rate limiting fails CLOSED, recording a failure on every denial path and clearing accumulated failures (record_success) once enrollment commits"
             - "[x] Token lookup hashes the presented token (SHA-256), filters to still-live rows and row-locks; consumption is single-use compare-and-swap — a raced consumer matches zero rows and its whole transaction aborts, so an invitation can never enroll twice"
             - "[x] RLS context is set to the invitation's organisation before any membership write; the invitations table itself deliberately carries no RLS policy (pre-auth lookup)"
 
             # Account resolution
             - "[x] No existing account: a local account is created with the chosen password plus the invited membership"
             - "[x] Non-local (SSO/SCIM) account: rejected with 409 — a local password is never set for a federated account"
-            - "[x] Local account without a password: adopts the chosen password and gains the invited membership"
+            - "[x] An existing local account is enrolled only with proof it is the holder's — a signed-in session of it or its current password (guesses count towards the per-account login lockout); otherwise 403 and an invite_refused audit event"
+            - "[x] Local account without a password: only a signed-in session of that account can accept, which sets the chosen password and gains the invited membership"
+            - "[x] An org admin cannot reset the password of, or adopt through create-user, an account that another organisation also has; only a system admin can"
             - "[x] Local account with a password: the existing password is left untouched; a membership is added only when absent, and the response carries existing_account=true so the UI directs the user to sign in"
 
             # Audit
@@ -10725,7 +10730,7 @@ features:
         status: covered
         behaviours:
             - "[x] Each run records an immutable per-slot binding snapshot at mint (adapter identity, capabilities and deltas, model identity with per-field provenance, frozen binding configuration) and historical reads — the run record API and page, the first-run receipt and the signed evidence-pack run record — render those frozen snapshot values from the immutable rows only, never a live adapter, binding or configuration row (backend/src/farna/binding_snapshot/, backend/src/farna/api/routes/runs.py, backend/src/farna/core/evidence_pack/run_record.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
-            - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and secret-named argument values) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
+            - "[x] The agent runtime slot records, per sandbox agent node, the skills and MCP servers its pinned agent bundle offers: source, revision, provenance class and a content digest derived from the bundle bytes (skills) or an explicit unavailable content digest (MCP server implementations), with the bundled client configuration digest (excluding URL userinfo, query strings, fragments and the values of secret-named arguments and of -u and -p where not clearly non-secret) and the reported tool-definition digest as of agent version publish; MCP URLs, commands, headers and environment values are not recorded, and use, unpinned nodes and image or workspace configuration are recorded as not observed (backend/src/farna/binding_snapshot/agent_components.py, backend/src/farna/binding_snapshot/mint.py, backend/tests/unit/core/binding_snapshot/test_agent_components.py)"
             - "[x] The rendered binding snapshot carries its snapshot-level identity (owning run id, mint timestamp and derived canonical snapshot digest) and per-field provenance alongside each slot's model identity provenance; the digest is sealed over the masked rendered bytes and resealed after evidence redaction, the run record and first-run receipt display the identity and provenance, and the signed evidence-pack run record verifies offline with the same snapshot identity and provenance as the run record (backend/src/farna/binding_snapshot_identity.py, backend/src/farna/canonical_json.py, backend/src/farna/core/binding_snapshot_render.py, backend/src/farna/binding_snapshot/historical.py, backend/src/farna/core/evidence_pack/redaction.py, frontend/src/components/runs/RunBindingSnapshot.vue)"
     feat-runs:
         description: Run execution, history, detail, and output diffs

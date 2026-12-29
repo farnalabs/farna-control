@@ -18,7 +18,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, PrimaryKeyConstraint, String, Uuid, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, PrimaryKeyConstraint, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import Base
@@ -46,6 +46,7 @@ class RunEvidence(Base):
     # run of an org-level pipeline and for rows of a legacy-unowned run. ON DELETE
     # RESTRICT mirrors ``runs.owner_team_id``.
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
+    owner_unresolved: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # FAR-644: no FK to nodes.id — ``nodes`` is the deprecated composite-template
     # store; this node id is a JSON-graph id (pipelines.graph_nodes_json) that
     # never materialises as a ``nodes`` row (see migration 0170's correction),

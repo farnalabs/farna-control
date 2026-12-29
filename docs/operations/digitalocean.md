@@ -8,12 +8,12 @@
 > **Validation status: live DigitalOcean validation NOT executed as of
 > 2026-12-27.** No DigitalOcean credentials are present in this workspace (vault
 > entry names, root `.env` key names and repository secret names were checked
-> without printing values). Live validation is tracked as the human-gated
-> follow-up FAR-3637. DOKS is now in the weekly managed Kubernetes conformance
-> rotation, but the `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret is not
-> provisioned, so no DOKS conformance claim exists yet. Treat every command
-> below as expected-correct but unverified live. Record the validation date and
-> results here when the run happens.
+> without printing values). Live validation FAR-3637 was parked and moved to
+> Canceled because DigitalOcean would not accept payment details and the account
+> could not be activated. DOKS is NOT in the managed Kubernetes conformance
+> rotation, so no DOKS conformance claim exists. Treat every command below as
+> expected-correct but unverified live. Record the validation date and results
+> here when the run happens.
 
 ## 1. Assessment summary
 
@@ -315,8 +315,13 @@ DigitalOcean steps.
 
 ## 5. Human-gated follow-up
 
-**FAR-3637** tracks the live validation that cannot be run here: provision a
-DOKS cluster, store its raw kubeconfig under the
-`K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret so the managed conformance
-rotation covers DOKS, execute the Droplet walkthrough above, record outcomes
-and update the validation banner and the managed conformance notes.
+**FAR-3637** is parked and moved to Canceled because DigitalOcean would not
+accept payment details and the account could not be activated, so live
+DigitalOcean validation cannot run here. DOKS is not in the managed Kubernetes
+conformance rotation, so no `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret
+is required or stored. The DOKS and Droplet runbooks above remain
+expected-correct but unverified live. If a working DigitalOcean account is
+restored, re-open validation (provision a DOKS cluster, store its raw kubeconfig
+under the `K8S_CONFORMANCE_DOKS_KUBECONFIG` repository secret, re-add the DOKS
+conformance arm to the managed rotation, execute the Droplet walkthrough) and
+record the outcomes in the validation banner and the managed conformance notes.

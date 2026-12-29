@@ -157,8 +157,9 @@ A skill has its source (`agent_bundle`), revision (the bundle digest), declaring
 version ids and a `derived` content digest over its bundled files. An MCP server
 has its transport and bundle id; its implementation content and revision are
 `unavailable`. The bundled client configuration digest is `derived` and excludes
-URL userinfo, query strings and fragments and the values of secret-named
-arguments, so it cannot be used to confirm a guessed secret there; URL paths are
+URL userinfo, query strings and fragments, the values of secret-named
+arguments, and `-u` and `-p` values other than a port mapping, script path, flag
+or runner package name, so it cannot be used to confirm a guessed secret there; URL paths are
 included. The tool-definition digest is `reported` because Farna receives it from
 whoever submits the tool observation, and it dates from when the agent version
 was published, not from the run. Endpoints, commands, arguments, headers and
