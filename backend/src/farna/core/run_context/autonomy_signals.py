@@ -51,6 +51,9 @@ from typing import Any
 import sqlalchemy as sa
 
 from farna.core.analytics.guardrails import (
+    _AI_CORRECTION_HANDLER_TYPES,
+    _EVENT_CORRECTION_ESCALATED,
+    _VERDICT_BUDGET_EXHAUSTED,
     evasion_drift_indicator,
     json_int_field,
     json_text_field,
@@ -107,9 +110,6 @@ DECISION_INSUFFICIENT = "insufficient_evidence"
 MODE_SHADOW = "shadow"
 
 _BYPASS_OUTCOMES = (GATE_OUTCOME_SKIPPED, GATE_OUTCOME_AUTO_APPROVED)
-_AI_CORRECTION_HANDLER_TYPES = ("ai_correction", "ai_correction_with_human_review")
-_EVENT_CORRECTION_ESCALATED = "guardrail.correction_escalated"
-_VERDICT_BUDGET_EXHAUSTED = "budget_exhausted"
 _RESOURCE_FEEDBACK = "feedback"
 _RESOURCE_RUN = "run"
 _RESOURCE_PIPELINE = "pipeline"
@@ -765,11 +765,10 @@ async def run_autonomy_shadow_evaluation(
     if session_factory is None or org_id is None or pipeline_id is None:
         return None
     try:
-        from farna.db.rls import set_rls_execution_context, set_rls_org
+        from farna.db.background import apply_background_grant
 
         async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
-            await set_rls_execution_context(session)
+            await apply_background_grant(session, org_id)
             if not await _shadow_evaluation_enabled(session, org_id):
                 return None
             return await evaluate_pipeline_in_session(session, org_id=org_id, pipeline_id=pipeline_id, now=now)
