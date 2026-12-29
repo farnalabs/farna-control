@@ -75,6 +75,20 @@ def json_list(response: httpx.Response) -> list[Any] | None:
     return body if isinstance(body, list) else None
 
 
+def optional_string_field(data: Mapping[str, Any], key: str, *, forge: str, resource: str = "commit_status") -> str | None:
+    """Return *data[key]* when present and a string, else ``None`` when absent.
+
+    A present key holding a non-string value raises, so a malformed payload is
+    rejected before any network call.
+    """
+    if key not in data:
+        return None
+    value = data[key]
+    if not isinstance(value, str):
+        raise ValueError(f"{forge} {resource} '{key}' must be a string")
+    return value
+
+
 def validate_commit_sha(sha: str, *, forge: str, resource: str) -> str:
     """Validate a full Git object id before it enters a URL path."""
     if COMMIT_SHA_RE.fullmatch(sha) is None:

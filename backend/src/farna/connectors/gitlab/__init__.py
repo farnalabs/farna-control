@@ -42,6 +42,7 @@ from farna.connectors.required_check import (
     build_enforcement_record,
     json_list,
     json_object,
+    optional_string_field,
     unreadable_protection_record,
     validate_commit_sha,
 )
@@ -425,6 +426,29 @@ def _rule_matches_branch(rule_name: str, branch: str) -> bool:
     return re.fullmatch(pattern, branch) is not None
 
 
+def _parse_external_status_check(entry: Any) -> tuple[str, list[str]] | None:
+    """Parse one External Status Check entry into (name, rule_names).
+
+    Returns ``None`` when the entry shape cannot be interpreted.
+    """
+    if not isinstance(entry, dict):
+        return None
+    name = entry.get("name")
+    if not isinstance(name, str) or not name:
+        return None
+    protected_branches = entry.get("protected_branches")
+    if protected_branches is None:
+        protected_branches = []
+    if not isinstance(protected_branches, list):
+        return None
+    rule_names: list[str] = []
+    for rule in protected_branches:
+        if not isinstance(rule, dict) or not isinstance(rule.get("name"), str):
+            return None
+        rule_names.append(rule["name"])
+    return name, rule_names
+
+
 def _applicable_external_status_checks(body: list[Any], branch: str) -> list[str] | None:
     """Names of GitLab External Status Checks that gate *branch*, or ``None``.
 
@@ -436,19 +460,10 @@ def _applicable_external_status_checks(body: list[Any], branch: str) -> list[str
     """
     names: list[str] = []
     for entry in body:
-        if not isinstance(entry, dict):
+        parsed = _parse_external_status_check(entry)
+        if parsed is None:
             return None
-        name = entry.get("name")
-        if not isinstance(name, str) or not name:
-            return None
-        protected_branches = entry.get("protected_branches")
-        if protected_branches is None:
-            protected_branches = []
-        if not isinstance(protected_branches, list):
-            return None
-        if any(not isinstance(rule, dict) or not isinstance(rule.get("name"), str) for rule in protected_branches):
-            return None
-        rule_names = [rule["name"] for rule in protected_branches]
+        name, rule_names = parsed
         if not rule_names or any(_rule_matches_branch(rule_name, branch) for rule_name in rule_names):
             names.append(name)
     return list(dict.fromkeys(names))
@@ -1819,14 +1834,12 @@ class GitLabConnector(ConnectorBase):
                 raise ValueError("GitLab commit_status 'branch' must be a non-empty string when supplied")
             branch = validate_code_source_ref(branch.strip())
         body: dict[str, Any] = {"name": context, "state": _GITLAB_STATUS_STATES[state]}
-        if "description" in data:
-            if not isinstance(data["description"], str):
-                raise ValueError("GitLab commit_status 'description' must be a string")
-            body["description"] = data["description"]
-        if "target_url" in data:
-            if not isinstance(data["target_url"], str):
-                raise ValueError("GitLab commit_status 'target_url' must be a string")
-            body["target_url"] = data["target_url"]
+        description = optional_string_field(data, "description", forge="GitLab")
+        if description is not None:
+            body["description"] = description
+        target_url = optional_string_field(data, "target_url", forge="GitLab")
+        if target_url is not None:
+            body["target_url"] = target_url
         enforcement: dict[str, Any] | None = None
         if branch is not None:
             enforcement = await self._read_required_check_enforcement(encoded, branch, context)

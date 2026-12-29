@@ -28,6 +28,7 @@ from farna.connectors.required_check import (
     VERDICT_STATES,
     build_enforcement_record,
     json_object,
+    optional_string_field,
     unreadable_protection_record,
     validate_commit_sha,
     validate_owner_repo,
@@ -97,6 +98,20 @@ def _read_glob_class_char(pattern: str, index: int) -> tuple[str, int] | None:
     return pattern[index], index + 1
 
 
+def _translate_glob_class_range(pattern: str, index: int, start_char: str) -> tuple[str, int] | None:
+    """Translate a character or ``start-end`` range inside a glob class."""
+    has_range = index + 1 < len(pattern) and pattern[index] == "-" and pattern[index + 1] != "]"
+    if not has_range:
+        return re.escape(start_char), index
+    second = _read_glob_class_char(pattern, index + 1)
+    if second is None:
+        return None
+    end_char, index = second
+    if ord(start_char) > ord(end_char):
+        return None
+    return f"{re.escape(start_char)}-{re.escape(end_char)}", index
+
+
 def _translate_glob_class(pattern: str, index: int) -> tuple[str, int] | None:
     """Translate one gobwas ``[...]`` character class starting after ``[``.
 
@@ -113,16 +128,11 @@ def _translate_glob_class(pattern: str, index: int) -> tuple[str, int] | None:
         if first is None:
             return None
         start_char, index = first
-        if index < len(pattern) and pattern[index] == "-" and index + 1 < len(pattern) and pattern[index + 1] != "]":
-            second = _read_glob_class_char(pattern, index + 1)
-            if second is None:
-                return None
-            end_char, index = second
-            if ord(start_char) > ord(end_char):
-                return None
-            parts.append(f"{re.escape(start_char)}-{re.escape(end_char)}")
-        else:
-            parts.append(re.escape(start_char))
+        range_part = _translate_glob_class_range(pattern, index, start_char)
+        if range_part is None:
+            return None
+        component, index = range_part
+        parts.append(component)
     if index >= len(pattern) or not parts:
         return None
     return "[" + ("^" if negated else "") + "".join(parts) + "]", index + 1
@@ -154,6 +164,31 @@ def _translate_glob_bracket(pattern: str, index: int, depth: int) -> tuple[str, 
     return None
 
 
+def _translate_glob_escape(pattern: str, index: int) -> tuple[str, int] | None:
+    """Translate a backslash escape; ``None`` for a trailing backslash."""
+    index += 1
+    if index >= len(pattern):
+        return None
+    return re.escape(pattern[index]), index + 1
+
+
+def _translate_glob_char(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
+    """Translate one non-terminator glob character at *index*."""
+    char = pattern[index]
+    if char == "\\":
+        return _translate_glob_escape(pattern, index)
+    if char == "*":
+        # In no-separator mode '*' matches across separators, and '**' matches the same.
+        while index < len(pattern) and pattern[index] == "*":
+            index += 1
+        return ".*", index
+    if char == "?":
+        return ".", index + 1
+    if char in "[{":
+        return _translate_glob_bracket(pattern, index, depth)
+    return re.escape(char), index + 1
+
+
 def _translate_glob_segment(pattern: str, index: int, depth: int) -> tuple[str, int] | None:
     """Translate one gobwas glob segment, stopping at ``,``/``}`` inside a group."""
     out: list[str] = []
@@ -163,32 +198,11 @@ def _translate_glob_segment(pattern: str, index: int, depth: int) -> tuple[str, 
             return "".join(out), index
         if char == "}":
             return None
-        if char == "\\":
-            index += 1
-            if index >= len(pattern):
-                return None
-            out.append(re.escape(pattern[index]))
-            index += 1
-            continue
-        if char == "*":
-            # In no-separator mode '*' matches across separators, and '**' matches the same.
-            while index < len(pattern) and pattern[index] == "*":
-                index += 1
-            out.append(".*")
-            continue
-        if char == "?":
-            out.append(".")
-            index += 1
-            continue
-        if char in "[{":
-            translated_bracket = _translate_glob_bracket(pattern, index, depth)
-            if translated_bracket is None:
-                return None
-            out.append(translated_bracket[0])
-            index = translated_bracket[1]
-            continue
-        out.append(re.escape(char))
-        index += 1
+        token = _translate_glob_char(pattern, index, depth)
+        if token is None:
+            return None
+        out.append(token[0])
+        index = token[1]
     if depth > 0:
         return None
     return "".join(out), index
@@ -685,14 +699,12 @@ class GiteaConnector(ConnectorBase):
                 raise ValueError(f"{label} commit_status 'branch' must be a non-empty string when supplied")
             branch = validate_code_source_ref(branch.strip())
         body: dict[str, Any] = {"state": state, "context": context}
-        if "description" in data:
-            if not isinstance(data["description"], str):
-                raise ValueError(f"{label} commit_status 'description' must be a string")
-            body["description"] = data["description"]
-        if "target_url" in data:
-            if not isinstance(data["target_url"], str):
-                raise ValueError(f"{label} commit_status 'target_url' must be a string")
-            body["target_url"] = data["target_url"]
+        description = optional_string_field(data, "description", forge=label)
+        if description is not None:
+            body["description"] = description
+        target_url = optional_string_field(data, "target_url", forge=label)
+        if target_url is not None:
+            body["target_url"] = target_url
         enforcement: dict[str, Any] | None = None
         if branch is not None:
             enforcement = await self._read_required_check_enforcement(client, owner_repo, branch, context)
