@@ -239,6 +239,21 @@ def _run_git_bounded(args: list[str], *, root: Path, env: dict[str, str], max_by
             stderr_pipe.close()
 
 
+def _parse_ref_listing(text: str, limit: int) -> tuple[list[dict[str, Any]], bool]:
+    items: list[dict[str, Any]] = []
+    found_subfolder_path = False
+    for raw in text.split("\0"):
+        if not raw or not is_repo_relative_path(raw):
+            continue
+        found_subfolder_path = True
+        if any(part in _SOURCE_PRUNED_DIRS for part in raw.split("/")):
+            continue
+        items.append({"path": raw})
+        if len(items) >= limit:
+            break
+    return items, found_subfolder_path
+
+
 class _LocalCodeSourceAdapter:
     provider = CodeSourceProvider.LOCAL
 
@@ -283,17 +298,7 @@ class _LocalCodeSourceAdapter:
         text = stdout.decode("utf-8", errors="replace")
         if truncated and not text.endswith("\0"):
             text = text.rsplit("\0", 1)[0]
-        items: list[dict[str, Any]] = []
-        found_subfolder_path = False
-        for raw in text.split("\0"):
-            if not raw or not is_repo_relative_path(raw):
-                continue
-            found_subfolder_path = True
-            if any(part in _SOURCE_PRUNED_DIRS for part in raw.split("/")):
-                continue
-            items.append({"path": raw})
-            if len(items) >= limit:
-                break
+        items, found_subfolder_path = _parse_ref_listing(text, limit)
         if truncated and len(items) < limit:
             raise FindFixError("repository file listing is too large to inspect safely", error_code=_CODE_GIT_FAILED)
         if subfolder_rel and not found_subfolder_path:
