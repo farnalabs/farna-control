@@ -6417,7 +6417,7 @@ export interface paths {
         };
         /**
          * List Runner Workspace Folders Route
-         * @description List the organisation's allowlisted host workspace folders + capability.
+         * @description List the organisation's allowlisted host run directories + capability.
          *
          *     Admin-gated because the response returns resolved absolute host paths;
          *     operators read the path-free folder summaries and capability from the
@@ -6427,7 +6427,7 @@ export interface paths {
         put?: never;
         /**
          * Add Runner Workspace Folder Route
-         * @description Add one canonical host folder to the runner workspace allowlist (admin).
+         * @description Add one canonical host folder to the runner run directory allowlist (admin).
          */
         post: operations["add_runner_workspace_folder_route_api_v1_runners_workspaces_post"];
         delete?: never;
@@ -6472,7 +6472,7 @@ export interface paths {
         post?: never;
         /**
          * Remove Runner Workspace Folder Route
-         * @description Remove one folder from the runner workspace allowlist (admin).
+         * @description Remove one folder from the runner run directory allowlist (admin).
          *
          *     Only the allowlist entry is removed; the host folder and its contents are
          *     never deleted.
@@ -25281,7 +25281,7 @@ export interface components {
         };
         /**
          * RunnerWorkspaceCapabilityResponse
-         * @description Runner readiness + workspace-selection capability for onboarding.
+         * @description Runner readiness + run-directory selection capability for onboarding.
          *
          *     Non-sensitive only: carries path-free allowlist summaries (id, name and
          *     flags — never an absolute host path), so an operator with
@@ -29081,7 +29081,7 @@ export interface components {
         };
         /**
          * WorkspaceRulesResponse
-         * @description The read-only Workspace rules state with drift, source and provenance.
+         * @description The read-only Instance rules state with drift, source and provenance.
          */
         WorkspaceRulesResponse: {
             /** Stack Tuple */

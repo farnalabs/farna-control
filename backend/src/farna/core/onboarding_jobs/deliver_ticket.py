@@ -142,7 +142,7 @@ DELIVER_INPUT_SCHEMA: dict[str, Any] = {
         "provider": {"type": "string", "enum": list(SUPPORTED_CODE_SOURCE_PROVIDERS)},
         "owner": {"type": "string", "description": "Repository owner, workspace or project for a forge provider."},
         "repository": {"type": "string", "description": "Repository or project name for a forge provider."},
-        "workspace": {"type": "string", "description": "Allowlisted host workspace path for a local code source."},
+        "workspace": {"type": "string", "description": "Allowlisted host run directory path for a local code source."},
         "ref": {"type": "string", "description": "Base branch or ref to branch from (default main)."},
         "tracker_reference": {
             "type": "string",
@@ -560,12 +560,12 @@ def _parse_coordinates(payload: Mapping[str, Any]) -> tuple[CodeSourceProvider, 
     workspace = _optional_string(payload, "workspace")
     if provider is CodeSourceProvider.LOCAL:
         if not workspace:
-            raise DeliverRepositoryContextError("a local code source requires a workspace path", reason="missing_repository_context")
+            raise DeliverRepositoryContextError("a local code source requires a run directory path", reason="missing_repository_context")
         if owner or repository:
             raise DeliverRepositoryContextError("a local code source cannot also carry a repository owner/name", reason="ambiguous_repository_context")
         return provider, None, None, workspace
     if workspace:
-        raise DeliverRepositoryContextError("a forge code source cannot also carry a local workspace path", reason="ambiguous_repository_context")
+        raise DeliverRepositoryContextError("a forge code source cannot also carry a local run directory path", reason="ambiguous_repository_context")
     if not repository:
         raise DeliverRepositoryContextError(f"{provider.value} code source requires a repository", reason="missing_repository_context")
     if provider is not CodeSourceProvider.GITLAB and not owner:
@@ -762,11 +762,11 @@ def _resolve_location(
     if deliver_input.provider is CodeSourceProvider.LOCAL:
         if selected_workspace is None:
             raise DeliverRepositoryContextError(
-                "a local code source requires a workspace selected from the organisation's runner workspace allowlist",
+                "a local code source requires a run directory selected from the organisation's run directory allowlist",
                 reason="workspace_not_allowlisted",
             )
         if selected_workspace.read_only:
-            raise DeliverRepositoryContextError("the selected local workspace folder is read-only", reason="workspace_read_only")
+            raise DeliverRepositoryContextError("the selected local run directory is read-only", reason="workspace_read_only")
         try:
             resolved = validate_host_workspace_path(deliver_input.workspace)
             allowed = validate_host_workspace_path(selected_workspace.path)
@@ -774,7 +774,7 @@ def _resolve_location(
             raise DeliverRepositoryContextError(str(exc), reason="invalid_workspace_path") from exc
         if resolved != allowed:
             raise DeliverRepositoryContextError(
-                "the local workspace is not the selected allowlisted workspace folder",
+                "the local run directory is not the selected allowlisted run directory",
                 reason="workspace_not_allowlisted",
             )
         return str(resolved), resolved
@@ -821,7 +821,7 @@ def _pr_payload(data: Mapping[str, Any], *, branch: str, target_ref: str) -> dic
 def _validate_local_worktree(preparation: DeliverWorkspacePreparation, workspace_root: Path) -> str:
     raw = preparation.worktree_path
     if raw is None or not raw.strip():
-        raise DeliverJobError("local workspace preparation did not return a worktree path", error_code="missing_worktree_path")
+        raise DeliverJobError("local run directory preparation did not return a worktree path", error_code="missing_worktree_path")
     try:
         resolved = validate_path_within_root(raw, workspace_root)
     except WorkspacePathValidationError as exc:

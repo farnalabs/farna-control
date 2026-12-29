@@ -686,7 +686,7 @@ describe('analytics store', () => {
             type: 'urn:problem:modulo:feature_required',
             title: 'Feature Not Available',
             status: 402,
-            detail: 'Analytics is not enabled for your workspace',
+            detail: 'Analytics is not enabled for your organisation',
           },
         })
       }
@@ -995,7 +995,7 @@ describe('AnalyticsView', () => {
             type: 'urn:problem:modulo:feature_required',
             title: 'Feature Not Available',
             status: 402,
-            detail: 'Analytics is not enabled for your workspace',
+            detail: 'Analytics is not enabled for your organisation',
           },
         })
       }
@@ -1011,7 +1011,7 @@ describe('AnalyticsView', () => {
     const wrapper = mount(AnalyticsView)
     await flushPromises()
     expect(wrapper.find('[data-testid="analytics-not-enabled"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('Analytics is not enabled for your workspace')
+    expect(wrapper.text()).toContain('Analytics is not enabled for your organisation')
   })
 
   it('renders trend arrows in the table', async () => {

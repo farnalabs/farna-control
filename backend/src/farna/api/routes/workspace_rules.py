@@ -1,6 +1,6 @@
-"""Read-only Workspace rules surface (RULES-01/02/03).
+"""Read-only Instance rules surface (RULES-01/02/03).
 
-The Workspace rules surface serves the read-only compiled rule artefact and
+The Instance rules surface serves the read-only compiled rule artefact and
 its repository source, names the drift state between them and labels projected
 files and hook outputs as reported detection-only data. The compiled artefact
 is never editable in the product: only GET routes are registered here, so a
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -36,11 +36,10 @@ from farna.detection_only import (
 from farna.provenance_classes import ProvenanceClass
 
 router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
+DetectionOnlyLabel = Literal["detection-only"]
 
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
-_DetectionOnlyLabel = Literal["detection-only"]
-_DETECTION_ONLY_LABEL: _DetectionOnlyLabel = cast(_DetectionOnlyLabel, DETECTION_ONLY_LABEL)
 
 
 class WorkspaceRuleSourceFile(BaseModel):
@@ -58,7 +57,7 @@ class WorkspaceRuleRepositorySource(BaseModel):
     files: list[WorkspaceRuleSourceFile] = Field(default_factory=list)
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesCompiledArtefact(BaseModel):
@@ -72,7 +71,7 @@ class WorkspaceRulesCompiledArtefact(BaseModel):
     read_only: Literal[True] = True
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesDriftState(BaseModel):
@@ -94,7 +93,7 @@ class WorkspaceRulesProjectedFile(BaseModel):
     author: str
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesProvenance(BaseModel):
@@ -103,11 +102,11 @@ class WorkspaceRulesProvenance(BaseModel):
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     author: str
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
 
 
 class WorkspaceRulesResponse(BaseModel):
-    """The read-only Workspace rules state with drift, source and provenance."""
+    """The read-only Instance rules state with drift, source and provenance."""
 
     stack_tuple: str
     repository_source: WorkspaceRuleRepositorySource | None = None
@@ -119,7 +118,7 @@ class WorkspaceRulesResponse(BaseModel):
     provenance: WorkspaceRulesProvenance
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 
@@ -134,7 +133,7 @@ class WorkspaceRulesRunSnapshotResponse(BaseModel):
     digest_provenance: Literal["derived", "unavailable"] = "unavailable"
     provenance_class: Literal[ProvenanceClass.REPORTED] = ProvenanceClass.REPORTED
     detection_only: Literal[True] = True
-    label: _DetectionOnlyLabel = _DETECTION_ONLY_LABEL
+    label: DetectionOnlyLabel = DETECTION_ONLY_LABEL
     disclosure: str = Field(default=DETECTION_ONLY_DISCLOSURE)
 
 

@@ -177,7 +177,7 @@ async def _resolve_selected_workspace(
     for folder in folders:
         if folder.path == str(candidate):
             if folder.read_only:
-                raise DeliverRepositoryContextError("the selected local workspace folder is read-only", reason="workspace_read_only")
+                raise DeliverRepositoryContextError("the selected local run directory is read-only", reason="workspace_read_only")
             return SelectedWorkspaceFolder(
                 id=folder.id,
                 name=folder.name,
@@ -185,7 +185,7 @@ async def _resolve_selected_workspace(
                 read_only=folder.read_only,
                 is_default=folder.is_default,
             )
-    raise DeliverRepositoryContextError("local workspace is not in the organization runner workspace allowlist", reason="workspace_not_allowlisted")
+    raise DeliverRepositoryContextError("local run directory is not in the organization run directory allowlist", reason="workspace_not_allowlisted")
 
 
 def _visible_connector_rows(rows: Sequence[Any], *, pipeline_owner_team_id: uuid.UUID | None) -> list[Any]:
@@ -574,7 +574,7 @@ def _safe_target(root: Path, path: str) -> Path:
         raise DeliverValidationError(f"changed path must not be a symlink: {path!r}")
     resolved = target.resolve()
     if resolved != base and base not in resolved.parents:
-        raise DeliverValidationError(f"path escapes the workspace: {path!r}")
+        raise DeliverValidationError(f"path escapes the run directory: {path!r}")
     current = base
     for part in path.split("/")[:-1]:
         current = current / part
@@ -685,7 +685,7 @@ async def _materialize_forge_item(
         return written, total_bytes
     encoded_size = len(content.encode("utf-8"))
     if encoded_size > _MAX_WORKSPACE_FILE_BYTES or written >= _MAX_WORKSPACE_FILES or total_bytes + encoded_size > _MAX_WORKSPACE_TOTAL_BYTES:
-        raise DeliverJobError("forge workspace exceeds the materialisation bounds", error_code="deliver_validation_failed")
+        raise DeliverJobError("forge run directory exceeds the materialisation bounds", error_code="deliver_validation_failed")
     target = _safe_target(root, path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
@@ -714,7 +714,7 @@ async def _materialize_forge_workspace(
     total_bytes = 0
     while True:
         if started_at is not None and max_runtime_seconds is not None and _now() - started_at > max_runtime_seconds:
-            raise DeliverJobError("workspace preparation exceeded the time budget", error_code="budget_exceeded")
+            raise DeliverJobError("run directory preparation exceeded the time budget", error_code="budget_exceeded")
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         items = raw_items if isinstance(raw_items, list) else []
@@ -856,15 +856,15 @@ class _WorkspaceDeliverSandbox:
             return DeliverWorkspacePreparation(clean=True, worktree_path=None)
         code, stdout, _stderr = await self._git("rev-parse", "--is-inside-work-tree")
         if code != 0 or stdout.strip() != "true":
-            raise DeliverJobError("the local workspace is not a git repository", error_code="deliver_workspace_not_git")
+            raise DeliverJobError("the local run directory is not a git repository", error_code="deliver_workspace_not_git")
         code, toplevel, _stderr = await self._git("rev-parse", "--show-toplevel")
         top_path = await asyncio.to_thread(Path, toplevel.strip()) if toplevel.strip() else None
         resolved_top = await asyncio.to_thread(top_path.resolve) if top_path is not None else None
         if code != 0 or resolved_top != self._root:
-            raise DeliverJobError("the local workspace must be the repository root", error_code="deliver_workspace_not_git")
+            raise DeliverJobError("the local run directory must be the repository root", error_code="deliver_workspace_not_git")
         code, status, _stderr = await self._git("status", "--porcelain")
         if code != 0:
-            raise DeliverJobError("could not inspect workspace status", error_code="deliver_git_failed")
+            raise DeliverJobError("could not inspect run directory status", error_code="deliver_git_failed")
         if status.strip():
             return DeliverWorkspacePreparation(clean=False, worktree_path=str(self._root))
         try:
@@ -1019,7 +1019,7 @@ async def run_deliver_ticket_onboarding_job(
     try:
         if local:
             if selected_workspace is None:
-                raise DeliverRepositoryContextError("a local code source requires a selected allowlisted workspace", reason="workspace_not_allowlisted")
+                raise DeliverRepositoryContextError("a local code source requires a selected allowlisted run directory", reason="workspace_not_allowlisted")
             root = Path(selected_workspace.path)
         else:
             temp_dir = tempfile.TemporaryDirectory(prefix="farna-deliver-")

@@ -701,6 +701,30 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
     assert calls == 2
 
 
+async def test_materialize_forge_workspace_rejects_file_over_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._MAX_WORKSPACE_FILE_BYTES", 10)
+    adapter = _ForgeReadAdapter(
+        pages=[_Page([{"path": "src/large.py"}], None)],
+        responses={"src/large.py": {"content": "x" * 100}},
+    )
+    with pytest.raises(DeliverJobError, match="materialisation bounds") as excinfo:
+        await _materialize_forge_workspace(cast("Any", adapter), "main", root)
+    assert excinfo.value.error_code == "deliver_validation_failed"
+
+
+async def test_materialize_forge_workspace_enforces_time_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._now", lambda: 10.0)
+    adapter = _ForgeReadAdapter(pages=[], responses={})
+    with pytest.raises(DeliverJobError, match="time budget") as excinfo:
+        await _materialize_forge_workspace(cast("Any", adapter), "main", root, started_at=0.0, max_runtime_seconds=1)
+    assert excinfo.value.error_code == "budget_exceeded"
+    assert not adapter.calls
+
+
 def test_render_agent_prompt_preserves_source_identifiers_while_masking_secret_values(tmp_path: Path) -> None:
     request = _request(tmp_path)
     token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"

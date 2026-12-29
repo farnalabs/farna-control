@@ -589,13 +589,13 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
 
 ### What it enforces and what it does not
 
-- **Filesystem:** only the workspace directory (read-write), a private per-run
+- **Filesystem:** only the run directory (read-write), a private per-run
   control directory on host-backed runs (read-write, mode `0700`, outside the
   selected host folder), a temp directory (read-write), and any explicitly
   configured read-only tool paths are granted. A write outside those grants is
-  denied by the OS. On an ephemeral workspace the control files live in the
-  workspace as before; on a host-backed run the selected host folder is the
-  code workspace (`/workspace` logical root and command cwd) and contains none
+  denied by the OS. On an ephemeral run directory the control files live in the
+  run directory as before; on a host-backed run the selected host folder is the
+  code run directory (`/workspace` logical root and command cwd) and contains none
   of the control artefacts (prompt, input, output.json, agent.log, schemas,
   bridge/config or bootstrap files), which stay in the private control
   directory and are removed at teardown — the host folder is never deleted or
@@ -626,15 +626,15 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   scrubbed launcher environment.
 - **Commands:** node_runner asks the provider how to wrap the command and where
   its log goes. The provider maps logical paths into the right grant: on an
-  ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
-  workspace `/home/user/...` (and the log file) maps to the private control
+  ephemeral run directory `/home/user/...` maps to the run directory; on a host-backed
+  run directory `/home/user/...` (and the log file) maps to the private control
   directory and `/workspace/...` (plus relative paths / cwd) maps to the
   selected host folder. Agent-visible paths follow the same mapping on
   host-backed local runs: schema paths injected into the prompt, the runner
   manifest `prompt_path`, environment values and the command text (including
   the loop-intercept bridge and runner-bundle command files) carry the mapped
   host paths, and an `output.json` written at that mapped control path or
-  relative to the workspace cwd lands in the private control directory and is
+  relative to the run directory cwd lands in the private control directory and is
   read back from there. On a Docker host-backed run a cwd-relative
   `output.json` newly written under `/workspace` is likewise moved into
   `/home/user/output.json` after a command execution, leaving a pre-existing

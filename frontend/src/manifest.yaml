@@ -76,7 +76,7 @@ routes:
 
     /workspace-rules:
         name: workspace-rules
-        breadcrumb: Workspace rules
+        breadcrumb: Instance rules
         parent: /
         product_map: [feat-core-workspace-rules]
         sidebar_group: controls
@@ -11048,10 +11048,10 @@ features:
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
     feat-core-workspace-rules:
-        description: Read-only Workspace rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
+        description: Read-only Instance rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
         status: covered
         behaviours:
-            - "[x] RULES-01: The Workspace rules page renders the read-only compiled rule artefact and links its repository source; the API does not accept edit attempts to the compiled artefact and answers 405 (backend/src/farna/api/routes/workspace_rules.py, backend/src/farna/composition_root/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
+            - "[x] RULES-01: The Instance rules page renders the read-only compiled rule artefact and links its repository source; the API does not accept edit attempts to the compiled artefact and answers 405 (backend/src/farna/api/routes/workspace_rules.py, backend/src/farna/composition_root/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
             - "[x] RULES-02: The four named drift states (in sync, source changed, compiled stale, source missing) are displayed by the interface and computed by the rules-projection port; the compiled artefact digest is recorded in the run snapshot and historical reads resolve from that snapshot (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/binding_snapshot/build.py, backend/src/farna/binding_snapshot/mint.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
             - "[x] RULES-03: Projected rule files and hook outputs carry reported provenance and detection-only wording in interface and API, and a prevention claim attached to projected rules or hooks fails the copy and audit checks (backend/src/farna/composition_root/workspace_rules.py, backend/src/farna/api/routes/workspace_rules.py, frontend/src/views/WorkspaceRulesView.vue, backend/tests/architecture/test_workspace_rules_copy.py, backend/tests/unit/api/test_workspace_rules_endpoint.py, frontend/src/__tests__/WorkspaceRulesView.spec.ts)"
     feat-core-run-binding-snapshot:
@@ -11140,7 +11140,7 @@ features:
         deferrals:
             - "The node-editor sandbox-agent panel slices its runner-health display against this cache (D5 node-editor slice — follow-up: pipeline editor consume)"
             - "Housekeeping is NOT exempt from the concurrency cap (dispatch gate unchanged); the Runners page surfaces the cap only (follow-up: housekeeping exemption decision)"
-            - "The strip does not surface the org-wide ACTIVE workspace count (probe cache carries engine state only; follow-up: extend the cache row)"
+            - "The strip does not surface the org-wide ACTIVE run directory count (probe cache carries engine state only; follow-up: extend the cache row)"
             - "Compose-file e2e coverage of the probe is deferred (unit + integration crud tests pin the contract; follow-up: compose e2e)"
     feat-schemas:
         description: Typed JSON schemas, schema editor, inference, parameter schemas, and schema enforcement

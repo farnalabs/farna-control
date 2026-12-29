@@ -107,7 +107,7 @@
 
 <script setup lang="ts">
 /*
- * Reusable allowlisted-host-workspace-folder selector.
+ * Reusable allowlisted-host-run-directory selector.
  *
  * Contract:
  * - Drive it with `useWorkspaceCapability()` from
@@ -120,7 +120,7 @@
  *   be offered; `workspaceSelectionIssue()` mirrors the backend save-time
  *   validation for the caller's submit guard.
  *
- * The control is rendered only for providers that support host workspace
+ * The control is rendered only for providers that support host run directory
  * selection (local and runner_docker). It never displays host paths: the
  * capability endpoint returns path-free folder summaries only.
  */
