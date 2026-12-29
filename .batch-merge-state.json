@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "5720fa0bd622e9d4634c9527ab67c3f33261a3a6",
+  "batch_head_sha": "4d5ce5e6d669d7dfe7ff3a7a3042baf817274177",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -214,13 +214,7 @@
       ],
       "number": 4923,
       "title": "fix(FAR-3707): check MCP details against the version digest"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-1160-agent-nhi",
       "head_sha": "57bf95753f62ca1dd8bff2353fe7d05844ce121d",
@@ -234,7 +228,13 @@
       ],
       "number": 4924,
       "title": "feat(FAR-1160): per-agent non-human identity with short-lived GitHub App credentials"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3352-sandbox-floor",
       "head_sha": "070a91acb717a02a934f1aefaac9adf79394c98e",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T23:16:26Z",
+  "updated_at": "2026-12-29T23:20:44Z",
   "version": 1
 }
