@@ -1,5 +1,165 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-29T07:22:31Z",
+  "attempt": 0,
+  "base_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
+  "batch_head_sha": "142197716f7d6af9fd5a205039aaafe9f3f1c250",
+  "batch_id": "1798529431-9c6c00ed",
+  "branch": "batch/1798529431-9c6c00ed",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-29T07:30:32Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "04ad66a5d69526dd2c6cf967db74510a347e6f98",
+      "number": 4857,
+      "reason": "not approved",
+      "title": "feat(FAR-3568): onboarding runner preflight and immutable run snapshot"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "039fd6186e720cec22127e0eb33f6f9ed7f035a2",
+      "number": 4901,
+      "reason": "not approved",
+      "title": "feat(FAR-2922): release-scoped signed evidence pack with sign-off policy and index rows"
+    },
+    {
+      "head_sha": "2031743bca973cf9e72c0d68e8188825a04f9f68",
+      "number": 4905,
+      "reason": "not approved",
+      "title": "feat(FAR-3668): add the credential-scope GUC and team-blind org reads"
+    },
+    {
+      "head_sha": "4e21cc42edc1d48a5a771e2709b697716ad19499",
+      "number": 4915,
+      "reason": "not approved",
+      "title": "feat(FAR-3613): reserve run budget at admission and reconcile at finalisation"
+    },
+    {
+      "head_sha": "3e2f1dea865c2872df5776a1070f9b6a7d98c326",
+      "number": 4916,
+      "reason": "not approved",
+      "title": "fix(FAR-3702): add space between glued label and value in Vue templates"
+    },
+    {
+      "head_sha": "ce2e8e5300121ef1e56651c5acb54f86053571d2",
+      "number": 4918,
+      "reason": "not approved",
+      "title": "feat(FAR-3667): add owner_unresolved markers to the run child tables"
+    },
+    {
+      "head_sha": "9bbfa9d86e599d93d8677492720cbf576a704298",
+      "number": 4923,
+      "reason": "not approved",
+      "title": "fix(FAR-3707): check MCP details against the version digest"
+    },
+    {
+      "head_sha": "16ce0ea57221bd2e5c7ffeffd3c46ad9a714c896",
+      "number": 4924,
+      "reason": "not approved",
+      "title": "feat(FAR-1160): per-agent non-human identity with short-lived GitHub App credentials"
+    },
+    {
+      "head_sha": "1202700b87f103f9902a9a321e86ecf9987f56ca",
+      "number": 4925,
+      "reason": "not approved",
+      "title": "feat(FAR-3352): enforce out-of-process sandbox floor properties"
+    },
+    {
+      "head_sha": "7968bcb5a42022bac067ffac6eba663addac2328",
+      "number": 4926,
+      "reason": "not approved",
+      "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
+    },
+    {
+      "head_sha": "a9083cc8ca381943b806258efae0fb84df4fc683",
+      "number": 4936,
+      "reason": "not approved",
+      "title": "feat(FAR-1397): expose run-frozen authored values to checks"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3566-onboarding-source-step",
+      "head_sha": "ac978155c87d723bbb6c6da23071ef8a21487b09",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4937,
+      "title": "feat(FAR-3566): onboarding source step with forge connection and source picker"
+    },
+    {
+      "head_ref": "deliver/far-3564-starter-deliver-ticket",
+      "head_sha": "ba0d7dbe05bdbaf975eb6390a4379861fcf532b1",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4939,
+      "title": "feat(FAR-3564): deliver a ticket starter workflow"
+    },
+    {
+      "head_ref": "deliver/far-3706-pin-refusals",
+      "head_sha": "f8bcc3eed53155403b7d56ba832d3f38093b9750",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4940,
+      "title": "fix(FAR-3706): refuse snapshot pins that cannot be honoured"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-29T07:30:32Z",
   "version": 1
 }
