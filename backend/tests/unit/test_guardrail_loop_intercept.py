@@ -1,7 +1,7 @@
 """Unit tests for farna.core.guardrails.loop_intercept (FAR-211 T3).
 
 Covers the agent-loop interior tool-call interception bridge: config
-validation, glob pattern matching, event serialisation caps, block/warn/redact/
+validation, action-descriptor classification, block/warn/redact/
 pass action semantics (before + after directions), the per-call latency budget
 (timeout -> fail-open with audit, never wedges the loop), guard-the-guard
 (detection failure -> fail-open), the local callback server round-trip via the
@@ -17,18 +17,22 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult, CheckType
-from farna.core.guardrails import FieldRedactionMode, FieldRedactionPolicy
+from farna.core.guardrails import FieldRedactionMode, FieldRedactionPolicy, GuardrailEventOutcome
 from farna.core.guardrails import loop_intercept as li
+from farna.core.guardrails.action_descriptor import (
+    ActionKind,
+    build_action_descriptor,
+    descriptor_evaluation_payload,
+    descriptor_variants,
+    split_command_segments,
+)
 from farna.core.guardrails.loop_intercept import (
-    DEFAULT_LOOP_INTERCEPT_PATTERNS,
     MAX_LOOP_INTERCEPT_ARGS_BYTES,
     LoopInterceptConfig,
     LoopInterceptConfigError,
     bridge_client_source,
     parse_loop_intercept_config,
     run_loop_interception,
-    serialize_tool_event,
-    tool_matches_patterns,
     validate_loop_intercept_config_errors,
 )
 from farna.core.guardrails.sandbox_bridge import BridgeClient
@@ -45,16 +49,28 @@ def _guardrail(
     field: str = "args.url",
     pattern: str = r"ghp_[A-Za-z0-9]{20,}",
     redaction: list | None = None,
+    interception_point: str = "loop",
+    selector: dict | None = None,
+    detection_type: str = "regex",
+    schema: dict | None = None,
 ) -> CheckDefinition:
     config: dict = {
         "action": action,
-        "interception_point": "input",
-        "type": "regex",
-        "field": field,
-        "pattern": pattern,
+        "interception_point": interception_point,
     }
+    if detection_type == "json_schema":
+        config["type"] = "json_schema"
+        config["schema"] = schema or {"type": "object"}
+        if field:
+            config["field"] = field
+    else:
+        config["type"] = "regex"
+        config["field"] = field
+        config["pattern"] = pattern
     if redaction is not None:
         config["redaction"] = redaction
+    if selector is not None:
+        config["selector"] = selector
     return CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
@@ -65,13 +81,22 @@ def _guardrail(
     )
 
 
-def _event(tool_name: str = "git push", args: dict | None = None, direction: str = "before", summary: str = "") -> dict:
-    return {
+def _event(
+    tool_name: str = "bash",
+    args: dict | None = None,
+    direction: str = "before",
+    summary: str = "",
+    runtime: str | None = None,
+) -> dict:
+    event = {
         "tool_name": tool_name,
-        "args": args or {"url": f"https://x-access-token:{_SECRET}@github.com/acme/repo.git"},
+        "args": args if args is not None else {"command": "git push origin main", "url": f"https://x-access-token:{_SECRET}@github.com/acme/repo.git"},
         "direction": direction,
         "result_summary": summary,
     }
+    if runtime is not None:
+        event["runtime"] = runtime
+    return event
 
 
 # Tests that assert a guardrail ACTION ("block"/"warn"/"redact") or a
@@ -110,7 +135,8 @@ def test_config_defaults():
     assert cfg.latency_budget_ms == 250
     assert cfg.intercept_tool_results is True
     assert cfg.block_on_guardrail is True
-    assert set(cfg.intercepted_tool_patterns) == set(DEFAULT_LOOP_INTERCEPT_PATTERNS)
+    assert cfg.runtime == "opencode@unknown"
+    assert not hasattr(cfg, "intercepted_tool_patterns")
 
 
 def test_config_parses_valid_explicit():
@@ -118,14 +144,14 @@ def test_config_parses_valid_explicit():
         {
             "enabled": True,
             "latency_budget_ms": 500,
-            "intercepted_tool_patterns": ["git push*"],
             "intercept_tool_results": False,
             "block_on_guardrail": True,
+            "runtime": "opencode@1.2.3",
         }
     )
     assert cfg.latency_budget_ms == 500
-    assert cfg.intercepted_tool_patterns == ["git push*"]
     assert cfg.intercept_tool_results is False
+    assert cfg.runtime == "opencode@1.2.3"
 
 
 @pytest.mark.parametrize(
@@ -134,8 +160,9 @@ def test_config_parses_valid_explicit():
         "not-a-dict",
         {"latency_budget_ms": 0},
         {"latency_budget_ms": "fast"},
-        {"intercepted_tool_patterns": "git push"},
         {"enabled": []},
+        {"runtime": ""},
+        {"intercepted_tool_patterns": ["git push*"]},
     ],
 )
 def test_config_malformed_raises(raw):
@@ -151,40 +178,143 @@ def test_config_error_validation_helper():
 
 
 # ---------------------------------------------------------------------------
-# Pattern matching + event serialisation
+# Action descriptor + segmentation + runtime adapter
 # ---------------------------------------------------------------------------
 
 
-def test_tool_pattern_matching():
-    assert tool_matches_patterns("git push origin main", DEFAULT_LOOP_INTERCEPT_PATTERNS)
-    assert tool_matches_patterns("gh pr create", DEFAULT_LOOP_INTERCEPT_PATTERNS)
-    assert tool_matches_patterns("curl -X POST https://api", DEFAULT_LOOP_INTERCEPT_PATTERNS)
-    assert not tool_matches_patterns("git status", DEFAULT_LOOP_INTERCEPT_PATTERNS)
-    assert not tool_matches_patterns("cat /home/user/output.json", DEFAULT_LOOP_INTERCEPT_PATTERNS)
+def test_build_descriptor_classifies_bash_command():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": "git push origin main", "timeout": 10},
+        direction="before",
+    )
+    assert descriptor.seam == "loop"
+    assert descriptor.runtime == "opencode@1.2.3"
+    assert descriptor.tool == "bash"
+    assert descriptor.kind is ActionKind.COMMAND
+    assert descriptor.subject == "git push origin main"
+    assert descriptor.args["command"] == "git push origin main"
+    assert descriptor.direction == "before"
 
 
-def test_serialize_tool_event_round_trips_args():
-    payload = serialize_tool_event("git push", {"url": "https://x", "nested": {"a": [1, 2]}}, "before")
-    assert payload["tool"] == "git push"
-    assert payload["args"] == {"url": "https://x", "nested": {"a": [1, 2]}}
-    assert payload["direction"] == "before"
-    assert not payload["result_summary"]
+def test_build_descriptor_tool_kind_for_non_command_tool():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="webfetch",
+        args={"url": "https://example.com"},
+        direction="before",
+    )
+    assert descriptor.kind is ActionKind.TOOL
+    assert descriptor.subject == "webfetch"
 
 
-def test_serialize_tool_event_caps_oversized_args():
-    big = {"blob": "x" * (MAX_LOOP_INTERCEPT_ARGS_BYTES + 10)}
-    payload = serialize_tool_event("git push", big, "before")
-    assert payload["args"] == {"_truncated": True, "_arg_count": 1}
+def test_build_descriptor_unknown_runtime_degrades_to_tool_kind():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="unknown-runtime@9.9",
+        tool="bash",
+        args={"command": "git push origin main"},
+        direction="before",
+    )
+    assert descriptor.kind is ActionKind.TOOL
+    assert descriptor.subject == "bash"
+    assert descriptor.tool == "bash"
 
 
-def test_serialize_tool_event_stringifies_non_json_args():
-    payload = serialize_tool_event("git push", {"bad": object()}, "before")
-    assert isinstance(payload["args"]["bad"], str)
+def test_build_descriptor_bash_without_command_is_tool_kind():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": 7},
+        direction="before",
+    )
+    assert descriptor.kind is ActionKind.TOOL
+    assert descriptor.subject == "bash"
 
 
-def test_serialize_tool_event_non_dict_args():
-    payload = serialize_tool_event("git push", "not-a-dict", "before")
-    assert not payload["args"]
+def test_descriptor_bounds_oversized_args():
+    big = {"command": "x" * (MAX_LOOP_INTERCEPT_ARGS_BYTES + 10)}
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args=big,
+        direction="before",
+    )
+    assert descriptor.args == {"_truncated": True, "_arg_count": 1}
+    assert descriptor.kind is ActionKind.TOOL
+
+
+def test_descriptor_stringifies_non_json_and_handles_non_dict_args():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"bad": object()},
+        direction="before",
+    )
+    assert isinstance(descriptor.args["bad"], str)
+    other = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args="not-a-dict",
+        direction="before",
+    )
+    assert not other.args
+
+
+def test_split_command_segments_top_level_separators():
+    assert split_command_segments("cd x && git push origin main") == ["cd x", "git push origin main"]
+    assert split_command_segments("a || b; c\nd") == ["a", "b", "c", "d"]
+    assert split_command_segments("git push \\&\\& echo nope") == ["git push \\&\\& echo nope"]
+    assert split_command_segments('git commit -m "a && b; c"') == ['git commit -m "a && b; c"']
+    assert split_command_segments("echo 'a || b'") == ["echo 'a || b'"]
+    assert split_command_segments("echo `a && b`") == ["echo `a && b`"]
+    assert not split_command_segments("   ")
+
+
+def test_descriptor_variants_per_command_segment():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": "cd x && git push origin main"},
+        direction="before",
+    )
+    subjects = [variant.subject for variant in descriptor_variants(descriptor)]
+    assert subjects == ["cd x", "git push origin main"]
+    tool_descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="webfetch",
+        args={"url": "https://example.com"},
+        direction="before",
+    )
+    assert descriptor_variants(tool_descriptor) == (tool_descriptor,)
+
+
+def test_descriptor_evaluation_payload_fields():
+    descriptor = build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": "git push origin main"},
+        direction="after",
+    )
+    payload = descriptor_evaluation_payload(descriptor, result_summary="pushed ok")
+    assert payload["seam"] == "loop"
+    assert payload["runtime"] == "opencode@1.2.3"
+    assert payload["tool"] == "bash"
+    assert payload["kind"] == "command"
+    assert payload["subject"] == "git push origin main"
+    assert payload["args"] == {"command": "git push origin main"}
+    assert payload["direction"] == "after"
+    assert payload["result_summary"] == "pushed ok"
 
 
 # ---------------------------------------------------------------------------
@@ -286,13 +416,19 @@ async def test_block_mode_redaction_policy_blocks_before():
     assert "redact-block" in audit[0].payload["summary"]
 
 
-async def test_non_intercepted_tool_passes_without_evaluation():
+async def test_out_of_scope_tool_passes_without_firing():
     cfg = LoopInterceptConfig()
-    event = _event(tool_name="git status")
-    outcome, audit = await run_loop_interception(CheckEngine(), [_guardrail()], event, config=cfg)
+    command_rule = _guardrail(name="command-rule", selector={"kind": "command"})
+    event = _event(tool_name="webfetch", args={"url": "https://example.com"})
+    outcome, audit = await run_loop_interception(CheckEngine(), [command_rule], event, config=cfg)
     assert outcome.action == "pass"
     assert outcome.blocked is False
     assert audit == []
+    assert outcome.guardrail_outcomes == (li.GuardrailOutcomeRecord(command_rule.id, "command-rule", GuardrailEventOutcome.OUT_OF_SCOPE),)
+    assert outcome.guardrail_summary is not None
+    assert outcome.guardrail_summary.out_of_scope == 1
+    assert outcome.guardrail_summary.evaluated == 1
+    assert outcome.guardrail_summary.evaluated + outcome.guardrail_summary.errored + outcome.guardrail_summary.skipped == outcome.guardrail_summary.bound
 
 
 async def test_zero_guardrails_passes():
@@ -368,7 +504,7 @@ async def test_audit_payloads_never_carry_raw_values():
         serialized = json.dumps(record.payload)
         assert _SECRET not in serialized
         assert "x-access-token" not in serialized
-        assert record.payload["tool"] == "git push"
+        assert record.payload["tool"] == "bash"
         assert record.payload["guardrail"] == "block-token"
         assert record.payload["direction"] == "before"
         assert record.payload["actor"] == "system"
@@ -405,7 +541,7 @@ async def test_callback_server_block_round_trip():
         # blocking HTTP call must run in a worker thread (never block the loop).
         def _call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", _event()["args"])
+            return client.decide_before("bash", _event()["args"])
 
         allowed, masked, action = await asyncio.to_thread(_call)
         assert allowed is False
@@ -428,7 +564,7 @@ async def test_callback_server_redact_round_trip():
 
         def _call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", _event()["args"])
+            return client.decide_before("bash", _event()["args"])
 
         allowed, masked, action = await asyncio.to_thread(_call)
         assert allowed is True
@@ -456,7 +592,7 @@ async def test_callback_server_invokes_audit_sink():
 
         def _call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", _event()["args"])
+            return client.decide_before("bash", _event()["args"])
 
         await asyncio.to_thread(_call)
         await asyncio.sleep(0.1)
@@ -467,18 +603,37 @@ async def test_callback_server_invokes_audit_sink():
 
 def test_bridge_client_fails_open_on_unreachable_endpoint():
     client = BridgeClient("http://127.0.0.1:1", timeout=0.5)
-    allowed, masked, _ = client.decide_before("git push", _event()["args"])
+    allowed, masked, _ = client.decide_before("bash", _event()["args"])
     assert allowed is True
     assert masked is None
 
 
-def test_bridge_client_skips_non_intercepted_tool():
-    client = BridgeClient()
-    assert client.should_intercept("git push origin main")
-    assert not client.should_intercept("git status")
-    decision = client.notify("git status", {}, "before")
+def test_bridge_client_attaches_runtime_to_event_payload(monkeypatch):
+    import farna.core.guardrails.sandbox_bridge as sb
+
+    captured: dict = {}
+
+    class _Resp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def read(self) -> bytes:
+            return b'{"action":"pass","blocked":false}'
+
+    def _fake_urlopen(request, timeout=None):
+        captured["body"] = json.loads(request.data.decode("utf-8"))
+        return _Resp()
+
+    monkeypatch.setattr(sb.urllib.request, "urlopen", _fake_urlopen)
+    client = sb.BridgeClient("http://127.0.0.1:9", runtime="opencode@2.0.0")
+    decision = client.notify("bash", {"command": "git status"}, "before")
     assert decision["action"] == "pass"
-    assert decision["reason"] == "not-intercepted"
+    assert captured["body"]["runtime"] == "opencode@2.0.0"
+    assert captured["body"]["tool_name"] == "bash"
+    assert sb.BridgeClient("http://127.0.0.1:9").runtime == sb.DEFAULT_RUNTIME
 
 
 def test_bridge_client_source_reads_sandbox_script():
@@ -698,7 +853,7 @@ def test_bridge_main_help_wrap_config_and_bad_json(monkeypatch, tmp_path, capsys
 
     # --config: the client is built from the config file's patterns.
     cfg = tmp_path / "bridge.json"
-    cfg.write_text('{"patterns": ["custom"]}', encoding="utf-8")
+    cfg.write_text('{"runtime": "opencode@9.9.9"}', encoding="utf-8")
     assert sb.main(["--config", str(cfg), "--wrap", "true"]) == 0
 
     # Malformed --notify JSON degrades to an empty event (a dict), so the
@@ -726,7 +881,7 @@ def test_decide_before_honours_blocked_flag(monkeypatch):
         lambda self, tool, args, direction, result_summary="": {"action": "block", "blocked": True},
     )
     client = sb.BridgeClient("http://127.0.0.1:9", timeout=0.5)
-    allowed, _masked, action = client.decide_before("git push", {"url": "x"})
+    allowed, _masked, action = client.decide_before("bash", {"url": "x"})
     assert allowed is False
     assert action == "block"
 
@@ -736,7 +891,7 @@ def test_decide_before_honours_blocked_flag(monkeypatch):
         "notify",
         lambda self, tool, args, direction, result_summary="": {"action": "block", "blocked": False},
     )
-    allowed, _masked, action = client.decide_before("git push", {"url": "x"})
+    allowed, _masked, action = client.decide_before("bash", {"url": "x"})
     assert allowed is True
     assert action == "block"
 
@@ -926,23 +1081,31 @@ def test_wrap_command_non_dict_event_is_ignored(monkeypatch, capsys):
     assert "FARNA_CONTROL_BRIDGE_EVENT" not in out
 
 
-def test_load_config_resolves_patterns(tmp_path, monkeypatch):
-    """``_load_config`` resolves intercepted_tool_patterns from the config file
-    and falls back to defaults when the field is absent/malformed."""
+def test_load_config_resolves_runtime(tmp_path, monkeypatch):
+    """``_load_config`` resolves the runtime from the config file and falls
+    back to the default when the field is absent/malformed."""
     import farna.core.guardrails.sandbox_bridge as sb
 
     monkeypatch.chdir(tmp_path)
 
-    assert sb._load_config(None) == {"patterns": sb.DEFAULT_PATTERNS}
-    assert sb._load_config(str(tmp_path / "missing.json")) == {"patterns": sb.DEFAULT_PATTERNS}
+    assert sb._load_config(None) == {"runtime": sb.DEFAULT_RUNTIME}
+    assert sb._load_config(str(tmp_path / "missing.json")) == {"runtime": sb.DEFAULT_RUNTIME}
 
     cfg_file = tmp_path / "bridge.json"
-    cfg_file.write_text(json.dumps({"intercepted_tool_patterns": ["git push*"]}), encoding="utf-8")
-    assert sb._load_config(str(cfg_file)) == {"patterns": ("git push*",)}
+    cfg_file.write_text(json.dumps({"runtime": "opencode@1.2.3"}), encoding="utf-8")
+    assert sb._load_config(str(cfg_file)) == {"runtime": "opencode@1.2.3"}
 
     bad_file = tmp_path / "bad.json"
     bad_file.write_text("not json", encoding="utf-8")
-    assert sb._load_config(str(bad_file)) == {"patterns": sb.DEFAULT_PATTERNS}
+    assert sb._load_config(str(bad_file)) == {"runtime": sb.DEFAULT_RUNTIME}
+
+    empty_runtime_file = tmp_path / "empty-runtime.json"
+    empty_runtime_file.write_text(json.dumps({"runtime": ""}), encoding="utf-8")
+    assert sb._load_config(str(empty_runtime_file)) == {"runtime": sb.DEFAULT_RUNTIME}
+
+    non_str_runtime_file = tmp_path / "non-str-runtime.json"
+    non_str_runtime_file.write_text(json.dumps({"runtime": 12}), encoding="utf-8")
+    assert sb._load_config(str(non_str_runtime_file)) == {"runtime": sb.DEFAULT_RUNTIME}
 
 
 # ---------------------------------------------------------------------------
@@ -1001,6 +1164,16 @@ def test_redaction_policies_skips_non_redact():
 # ---------------------------------------------------------------------------
 
 
+def _descriptor():
+    return build_action_descriptor(
+        seam="loop",
+        runtime="opencode@1.2.3",
+        tool="bash",
+        args={"command": "git push origin main"},
+        direction="before",
+    )
+
+
 async def test_evaluate_event_cancelled_error_propagates():
     """CancelledError must propagate (not swallowed)."""
 
@@ -1008,20 +1181,21 @@ async def test_evaluate_event_cancelled_error_propagates():
         raise asyncio.CancelledError
 
     with patch.object(li, "_detect_one_bounded", _cancelled), pytest.raises(asyncio.CancelledError):
-        await li._evaluate_event(CheckEngine(), [_guardrail()], {}, 1.0)
+        await li._evaluate_event(CheckEngine(), [_guardrail()], _descriptor(), "", 1.0)
 
 
 async def test_evaluate_event_generic_exception_returns_error():
-    """A generic detection error returns mechanism_error."""
+    """A generic detection error returns mechanism_error and marks errored."""
 
     async def _boom(engine, payload, check_def, timeout_seconds):
         raise RuntimeError("det failed")
 
     with patch.object(li, "_detect_one_bounded", _boom):
-        fired, err = await li._evaluate_event(CheckEngine(), [_guardrail()], {}, 1.0)
-    assert fired == []
-    assert err is not None
-    assert "RuntimeError" in err
+        result = await li._evaluate_event(CheckEngine(), [_guardrail()], _descriptor(), "", 1.0)
+    assert not result.fired
+    assert result.mechanism_error is not None
+    assert "RuntimeError" in result.mechanism_error
+    assert result.outcomes[0].outcome is GuardrailEventOutcome.ERRORED
 
 
 # ---------------------------------------------------------------------------
@@ -1232,7 +1406,7 @@ def test_decide_before_escalate_always_refuses(monkeypatch):
         lambda self, tool, args, direction, result_summary="": {"action": "escalate", "blocked": False},
     )
     client = sb.BridgeClient("http://127.0.0.1:9", timeout=0.5)
-    allowed, masked, action = client.decide_before("git push", {"url": "x"})
+    allowed, masked, action = client.decide_before("bash", {"url": "x"})
     assert allowed is False
     assert masked is None
     assert action == "escalate"

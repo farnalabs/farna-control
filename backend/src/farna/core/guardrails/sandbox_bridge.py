@@ -43,7 +43,6 @@ never wedge the agent loop). The Modulo side records the failure as a
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -54,20 +53,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PATTERNS = (
-    "git push*",
-    "gh pr create*",
-    "gh issue create*",
-    "gh repo create*",
-    "gh api*",
-    "curl*",
-    "wget*",
-    "fly deploy*",
-    "flyctl deploy*",
-    "docker push*",
-    "npm publish*",
-    "pip install*",
-)
+DEFAULT_RUNTIME = "opencode@unknown"
 
 EVENT_MARKER = "FARNA_CONTROL_BRIDGE_EVENT:"
 BLOCKED_MARKER = "FARNA_CONTROL_BRIDGE_BLOCKED:"
@@ -160,11 +146,11 @@ class BridgeClient:
         endpoint: str = DEFAULT_ENDPOINT,
         *,
         timeout: float = 1.0,
-        patterns: tuple[str, ...] = DEFAULT_PATTERNS,
+        runtime: str = DEFAULT_RUNTIME,
     ) -> None:
         self._endpoint = endpoint.rstrip("/")
         self._timeout = timeout
-        self._patterns = tuple(patterns)
+        self._runtime = runtime or DEFAULT_RUNTIME
         self._last_decision: dict[str, Any] | None = None
 
     @property
@@ -176,6 +162,10 @@ class BridgeClient:
         return self._timeout
 
     @property
+    def runtime(self) -> str:
+        return self._runtime
+
+    @property
     def last_decision(self) -> dict[str, Any]:
         """The most recent server decision (``{}`` before any event).
 
@@ -185,9 +175,6 @@ class BridgeClient:
         reason) from the server's decision without a second POST.
         """
         return self._last_decision or {}
-
-    def should_intercept(self, tool_name: str) -> bool:
-        return any(fnmatch.fnmatch(tool_name, pattern) for pattern in self._patterns)
 
     def notify(
         self,
@@ -202,14 +189,13 @@ class BridgeClient:
         malformed response returns ``{"action": "pass"}`` (fail-open). The
         Modulo side is responsible for auditing the failure.
         """
-        if not self.should_intercept(tool_name):
-            return {"action": "pass", "blocked": False, "masked_args": None, "reason": "not-intercepted"}
         payload = json.dumps(
             {
                 "tool_name": tool_name,
                 "args": args,
                 "direction": direction,
                 "result_summary": result_summary,
+                "runtime": self._runtime,
             }
         ).encode("utf-8")
         request = urllib.request.Request(  # noqa: S310 - trusted Modulo-side endpoint (loopback/config)
@@ -294,16 +280,16 @@ def _load_config(config_path: str | None) -> dict[str, Any]:
                 raw = loaded
         except (OSError, ValueError):
             pass
-    patterns = raw.get("intercepted_tool_patterns")
-    resolved = tuple(str(p) for p in patterns if isinstance(p, str)) if isinstance(patterns, list) else DEFAULT_PATTERNS
-    return {"patterns": resolved}
+    runtime = raw.get("runtime")
+    resolved = runtime if isinstance(runtime, str) and runtime else DEFAULT_RUNTIME
+    return {"runtime": resolved}
 
 
 def _build_client() -> tuple[BridgeClient, dict[str, Any]]:
     endpoint = os.environ.get("FARNA_CONTROL_BRIDGE_ENDPOINT") or DEFAULT_ENDPOINT
     config_path = os.environ.get("FARNA_CONTROL_BRIDGE_CONFIG")
     config = _load_config(config_path)
-    return BridgeClient(endpoint, patterns=config.get("patterns", DEFAULT_PATTERNS)), config
+    return BridgeClient(endpoint, runtime=config.get("runtime", DEFAULT_RUNTIME)), config
 
 
 def _wrap_command(argv: list[str], client: BridgeClient) -> int:
@@ -434,7 +420,7 @@ def _build_cli_client(args: argparse.Namespace) -> BridgeClient:
     if args.config:
         config = _load_config(args.config)
         endpoint = args.endpoint or os.environ.get("FARNA_CONTROL_BRIDGE_ENDPOINT") or DEFAULT_ENDPOINT
-        return BridgeClient(endpoint, patterns=config.get("patterns", DEFAULT_PATTERNS))
+        return BridgeClient(endpoint, runtime=config.get("runtime", DEFAULT_RUNTIME))
     if args.endpoint:
         return BridgeClient(args.endpoint)
     client, _ = _build_client()

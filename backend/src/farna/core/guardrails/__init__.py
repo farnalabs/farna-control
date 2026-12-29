@@ -194,6 +194,20 @@ class FieldRedactionPolicy(BaseModel):
     mode: FieldRedactionMode = FieldRedactionMode.TRANSFORM
 
 
+class GuardrailLoopSelector(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    kind: Literal["command", "tool"] | None = None
+    tool: str | None = Field(default=None, min_length=1)
+
+
+class GuardrailEventOutcome(StrEnum):
+    OUT_OF_SCOPE = "out_of_scope"
+    EVALUATED_NO_MATCH = "evaluated_no_match"
+    EVALUATED_MATCH = "evaluated_match"
+    ERRORED = "errored"
+
+
 class GuardrailConfig(BaseModel):
     """The ``config_json`` shape of an check_type='guardrail' definition.
 
@@ -204,10 +218,11 @@ class GuardrailConfig(BaseModel):
     conformance claim.
     """
 
-    interception_point: Literal["input", "output"] = "input"
+    interception_point: Literal["input", "output", "loop"] = "input"
     action: GuardrailAction = GuardrailAction.OBSERVE
     redaction: list[FieldRedactionPolicy] = Field(default_factory=list)
     required_capabilities: list[str] = Field(default_factory=list)
+    selector: GuardrailLoopSelector | None = None
     max_guardrails_per_node: int = Field(default=DEFAULT_MAX_GUARDRAILS_PER_NODE, ge=0)
     guardrail_timeout_seconds: float = Field(default=DEFAULT_GUARDRAIL_TIMEOUT_SECONDS, gt=0)
 
@@ -596,7 +611,10 @@ def _validate_guardrail_definition(check_def: CheckDefinition) -> GuardrailConfi
         # FAR-1700: a present-but-uncompilable pattern is the same
         # "detector cannot run" failure — fail closed for block/redact.
         _validate_guarding_regex_pattern(check_def, effective_config.get("pattern"))
-    return GuardrailConfig.from_check_config(check_def.config)
+    config = GuardrailConfig.from_check_config(check_def.config)
+    if config.selector is not None and config.interception_point != "loop":
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} declares a selector but is not loop-scoped")
+    return config
 
 
 def _interpret_violation(detection_type: str, result: CheckResult) -> bool:
@@ -1609,6 +1627,21 @@ GUARDRAIL_SKIP_EXPECTED_REASONS: frozenset[str] = frozenset({"soft_deleted"})
 # malformed config). The summary derivation recognises an errored row by this
 # marker; it is a stable substring of the persisted detail (no raw payload).
 GUARDRAIL_MECHANISM_ERROR_MARKER = "mechanism error:"
+GUARDRAIL_OUT_OF_SCOPE_MARKER = "out of scope: "
+
+
+def _out_of_scope_result(check_def: CheckDefinition, reason: str) -> CheckResult:
+    return CheckResult(
+        run_id=uuid.uuid4(),
+        node_id=check_def.node_id or "",
+        check_id=check_def.id,
+        passed=False,
+        detail=f"{GUARDRAIL_OUT_OF_SCOPE_MARKER}{reason}",
+    )
+
+
+def _is_out_of_scope_result(result: CheckResult) -> bool:
+    return bool(result.detail) and result.detail.startswith(GUARDRAIL_OUT_OF_SCOPE_MARKER)
 
 
 @dataclass(frozen=True)
@@ -1637,6 +1670,7 @@ class GuardrailSummary:
     redacted: int
     skipped: int
     expected_skips: int
+    out_of_scope: int = 0
 
     @property
     def unexpected_skips(self) -> int:
@@ -1655,6 +1689,7 @@ class GuardrailSummary:
             "skipped": self.skipped,
             "expected_skips": self.expected_skips,
             "unexpected_skips": self.unexpected_skips,
+            "out_of_scope": self.out_of_scope,
         }
 
     @classmethod
@@ -1676,6 +1711,7 @@ class GuardrailSummary:
                 redacted=int(data["redacted"]),
                 skipped=int(data["skipped"]),
                 expected_skips=int(data["expected_skips"]),
+                out_of_scope=int(data.get("out_of_scope", 0)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"malformed guardrail summary: {exc}") from exc
@@ -1717,8 +1753,9 @@ def build_guardrail_summary(
     guaranteeing ``evaluated + errored + skipped == bound``.
     """
     detection_types = {d.id: _resolve_detection(d)[0] for d in definitions}
-    clean = [r for r in results if not _is_mechanism_error_result(r)]
-    evaluated = len(clean)
+    out_of_scope_results = [r for r in results if _is_out_of_scope_result(r)]
+    clean = [r for r in results if not _is_mechanism_error_result(r) and not _is_out_of_scope_result(r)]
+    evaluated = len(clean) + len(out_of_scope_results)
     violations = [r for r in clean if _result_is_violation(r, detection_types)]
     observed = sum(1 for r in clean if observed_by_check and observed_by_check.get(r.check_id, False))
     skipped_count = len(skipped)
@@ -1728,13 +1765,14 @@ def build_guardrail_summary(
     return GuardrailSummary(
         bound=bound,
         evaluated=evaluated,
-        passed=evaluated - len(violations),
+        passed=len(clean) - len(violations),
         violated=len(violations),
         observed=observed,
         errored=errored,
         redacted=redacted,
         skipped=skipped_count,
         expected_skips=expected_skips,
+        out_of_scope=len(out_of_scope_results),
     )
 
 
@@ -1931,6 +1969,7 @@ __all__ = [
     "GUARDRAIL_DETECTION_TYPES",
     "GUARDRAIL_FORBIDDEN_FAILURE_BEHAVIOURS",
     "GUARDRAIL_NEVER_TOUCH_FIELDS",
+    "GUARDRAIL_OUT_OF_SCOPE_MARKER",
     "GUARDRAIL_SKIP_EXPECTED_REASONS",
     "REDACTION_MASK",
     "SEAM_INGESTION_EDGE",
@@ -1943,7 +1982,9 @@ __all__ = [
     "GuardrailBlockedError",
     "GuardrailConfig",
     "GuardrailConfigError",
+    "GuardrailEventOutcome",
     "GuardrailInterceptionOutcome",
+    "GuardrailLoopSelector",
     "GuardrailMisroutedError",
     "GuardrailPassResult",
     "GuardrailRedactionMechanismError",

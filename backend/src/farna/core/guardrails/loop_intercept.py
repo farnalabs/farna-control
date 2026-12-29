@@ -38,31 +38,43 @@ never wedge the agent loop.
 from __future__ import annotations
 
 import asyncio
-import fnmatch
 import json
 import logging
 import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.check_engine import CheckDefinition, CheckEngine, CheckResult
 from farna.core.guardrails import (
     GuardrailAction,
     GuardrailBlockedError,
+    GuardrailEventOutcome,
+    GuardrailSummary,
     _detect_one,
     _interpret_violation,
+    _mechanism_fail_result,
+    _out_of_scope_result,
     _resolve_action,
     _resolve_detection,
     apply_redaction_masks,
+    build_guardrail_summary,
     resolve_guardrail_timeout,
 )
+from farna.core.guardrails.action_descriptor import (
+    SEAM_LOOP,
+    ActionDescriptor,
+    build_action_descriptor,
+    descriptor_evaluation_payload,
+    descriptor_variants,
+)
+from farna.core.guardrails.output_intercept import filter_loop_interception_definitions, is_loop_interception
 
 # The sandbox-side bridge client owns the protocol constants (it is the file
 # written into the sandbox and therefore cannot import from Modulo). The host
@@ -82,25 +94,7 @@ _log = logging.getLogger(__name__)
 # A slow bridge never blocks the agent — on timeout the call is ALLOWED with a
 # log + audit (best-effort fail-open).
 DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS = 250
-
-# Default tool-name glob patterns the bridge intercepts. Connector-mediated
-# writes (git push, gh PR creation, gh API writes), sandbox filesystem writes,
-# and network egress are intercepted. Read-only/local-only calls (file reads
-# within the workspace, ``git status``) are low-risk and pass through.
-DEFAULT_LOOP_INTERCEPT_PATTERNS: tuple[str, ...] = (
-    "git push*",
-    "gh pr create*",
-    "gh issue create*",
-    "gh repo create*",
-    "gh api*",
-    "curl*",
-    "wget*",
-    "fly deploy*",
-    "flyctl deploy*",
-    "docker push*",
-    "npm publish*",
-    "pip install*",
-)
+DEFAULT_LOOP_RUNTIME = "opencode@unknown"
 
 # Cap on the serialised tool-args payload handed to the guardrail engine. The
 # cap is a DoS-amplification guard (regex/json_schema detection over bounded
@@ -121,18 +115,23 @@ class LoopInterceptConfigError(ValueError):
 class LoopInterceptConfig(BaseModel):
     """The ``loop_intercept`` config on a ``sandbox_agent`` node (config_json).
 
-    ``intercepted_tool_patterns`` is a list of glob patterns matched (with
-    ``fnmatch``) against the tool-call name. ``intercept_tool_results`` enables
-    the ``after`` (tool-result) interception. ``block_on_guardrail`` makes a
-    ``block``-action guardrail REFUSE the tool call on the ``before``
-    direction; when False a block is recorded as a warn (never refuse).
+    ``intercept_tool_results`` enables the ``after`` (tool-result)
+    interception. ``block_on_guardrail`` makes a ``block``-action guardrail
+    REFUSE the tool call on the ``before`` direction; when False a block is
+    recorded as a warn (never refuse). ``runtime`` names the agent runtime and
+    version (``opencode@<version>``) whose adapter classifies the action
+    descriptor. Guardrail scope lives on the guardrail row
+    (``interception_point: "loop"`` plus an optional
+    ``selector: {kind, tool}``), never on the node config.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool = True
     latency_budget_ms: int = Field(default=DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS, ge=1, le=5000)
-    intercepted_tool_patterns: list[str] = Field(default_factory=lambda: [*DEFAULT_LOOP_INTERCEPT_PATTERNS])
     intercept_tool_results: bool = True
     block_on_guardrail: bool = True
+    runtime: str = Field(default=DEFAULT_LOOP_RUNTIME, min_length=1)
 
 
 def parse_loop_intercept_config(raw: Any) -> LoopInterceptConfig:
@@ -162,38 +161,11 @@ def validate_loop_intercept_config_errors(raw: Any) -> list[str]:
     return []
 
 
-def tool_matches_patterns(tool_name: str, patterns: Sequence[str]) -> bool:
-    """True when *tool_name* matches any glob *patterns* (fnmatch)."""
-    return any(fnmatch.fnmatch(tool_name, pattern) for pattern in patterns)
-
-
-def serialize_tool_event(
-    tool_name: str,
-    args: Any,
-    direction: str,
-    result_summary: str = "",
-) -> dict[str, Any]:
-    """Build the JSON-safe guardrail payload for a tool-call event.
-
-    Args are round-tripped through JSON so only JSON-serialisable values reach
-    the deterministic regex/json_schema detection (a non-serialisable arg can
-    never crash the engine), and capped at :data:`MAX_LOOP_INTERCEPT_ARGS_BYTES`
-    so a huge tool argument never amplifies detection cost. The event payload
-    is NEVER written to audit — audit records are summary-only.
-    """
-    args_out: dict[str, Any] = {}
-    if isinstance(args, dict):
-        try:
-            blob = json.dumps(args, separators=(",", ":"), default=str)
-            args_out = {"_truncated": True, "_arg_count": len(args)} if len(blob) > MAX_LOOP_INTERCEPT_ARGS_BYTES else json.loads(blob)
-        except (TypeError, ValueError):
-            args_out = {"_unserializable": True}
-    return {
-        "tool": tool_name,
-        "args": args_out,
-        "direction": direction,
-        "result_summary": result_summary,
-    }
+@dataclass(frozen=True)
+class GuardrailOutcomeRecord:
+    check_id: uuid.UUID
+    name: str
+    outcome: GuardrailEventOutcome
 
 
 @dataclass(frozen=True)
@@ -204,7 +176,7 @@ class LoopInterceptOutcome:
     ``blocked`` is
     True only when the bridge client must REFUSE the call (a ``before`` block
     with ``block_on_guardrail``) — an ``after`` block is recorded but cannot
-    refuse an already-executed call. ``masked_args`` carries the post-redaction
+    refuse an already-executed call.     ``masked_args`` carries the post-redaction
     args when ``action == "redact"``. ``bridge_failed`` is True when the
     evaluation itself failed (timeout / mechanism error) and the call was
     ALLOWED (fail-open with audit).
@@ -220,6 +192,9 @@ class LoopInterceptOutcome:
     latency_ms: int = 0
     bridge_failed: bool = False
     reason: str = ""
+    descriptor: ActionDescriptor | None = None
+    guardrail_outcomes: tuple[GuardrailOutcomeRecord, ...] = ()
+    guardrail_summary: GuardrailSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -345,24 +320,73 @@ async def _detect_one_bounded(
     return await asyncio.wait_for(future, timeout=timeout_seconds)
 
 
+@dataclass(frozen=True)
+class _EventEvaluation:
+    fired: tuple[tuple[CheckDefinition, CheckResult], ...]
+    outcomes: tuple[GuardrailOutcomeRecord, ...]
+    results: tuple[CheckResult, ...]
+    mechanism_error: str | None
+
+
+def _guardrail_in_scope(check_def: CheckDefinition, descriptor: ActionDescriptor) -> bool:
+    if not is_loop_interception(check_def):
+        return False
+    selector = check_def.config.get("selector")
+    if not isinstance(selector, dict):
+        return True
+    kind = selector.get("kind")
+    if kind is not None and str(kind) != str(descriptor.kind):
+        return False
+    tool = selector.get("tool")
+    return not (tool is not None and str(tool) != descriptor.tool)
+
+
+async def _evaluate_definition(
+    engine: CheckEngine,
+    check_def: CheckDefinition,
+    descriptor: ActionDescriptor,
+    result_summary: str,
+    timeout_seconds: float,
+) -> CheckResult:
+    detection_type, _ = _resolve_detection(check_def)
+    last_result: CheckResult | None = None
+    for variant in descriptor_variants(descriptor):
+        payload = descriptor_evaluation_payload(variant, result_summary=result_summary)
+        result = await _detect_one_bounded(engine, payload, check_def, timeout_seconds)
+        last_result = result
+        if _interpret_violation(detection_type, result):
+            return result
+    assert last_result is not None
+    return last_result
+
+
 async def _evaluate_event(
     engine: CheckEngine,
     definitions: Sequence[CheckDefinition],
-    payload: dict[str, Any],
+    descriptor: ActionDescriptor,
+    result_summary: str,
     timeout_seconds: float,
-) -> tuple[list[tuple[CheckDefinition, CheckResult]], str | None]:
-    """Evaluate ALL bound guardrails against the tool-call payload.
+) -> _EventEvaluation:
+    """Evaluate ALL bound guardrails against the canonical action descriptor.
 
-    Returns ``(fired, mechanism_error)``. ``fired`` lists ``(def, result)``
-    pairs where detection flagged a violation. ``mechanism_error`` is a
-    summary reason string when ANY guardrail's detection failed (timeout,
-    malformed config, misrouting) — the caller then FAILS OPEN (allows the
-    call) because the interior interception must never wedge the agent loop.
+    Returns an ``_EventEvaluation`` carrying fired ``(def, result)`` pairs,
+    the per-bound-guardrail outcome records, the result rows used for the
+    summary snapshot, and a mechanism-error reason when ANY in-scope
+    guardrail's detection failed (timeout, malformed config, misrouting) — the
+    caller then FAILS OPEN (allows the call) because the interior interception
+    must never wedge the agent loop.
     """
     fired: list[tuple[CheckDefinition, CheckResult]] = []
+    outcomes: list[GuardrailOutcomeRecord] = []
+    results: list[CheckResult] = []
+    mechanism_error: str | None = None
     for check_def in definitions:
+        if not _guardrail_in_scope(check_def, descriptor):
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.OUT_OF_SCOPE))
+            results.append(_out_of_scope_result(check_def, f"guardrail does not cover {descriptor.kind} tool {descriptor.tool!r}"))
+            continue
         try:
-            result = await _detect_one_bounded(engine, payload, check_def, timeout_seconds)
+            result = await _evaluate_definition(engine, check_def, descriptor, result_summary, timeout_seconds)
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -371,25 +395,25 @@ async def _evaluate_event(
                 "guardrail.loop_detection_mechanism_error",
                 extra={"guardrail": check_def.name, "reason": reason},
             )
-            return fired, reason
+            if mechanism_error is None:
+                mechanism_error = reason
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.ERRORED))
+            results.append(_mechanism_fail_result(check_def, reason))
+            continue
         detection_type, _ = _resolve_detection(check_def)
+        results.append(result)
         if _interpret_violation(detection_type, result):
             fired.append((check_def, result))
-    return fired, None
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.EVALUATED_MATCH))
+        else:
+            outcomes.append(GuardrailOutcomeRecord(check_def.id, check_def.name, GuardrailEventOutcome.EVALUATED_NO_MATCH))
+    return _EventEvaluation(tuple(fired), tuple(outcomes), tuple(results), mechanism_error)
 
 
-def _should_pass_without_evaluation(
-    config: LoopInterceptConfig,
-    definitions: Sequence[CheckDefinition],
-    tool_name: str,
-    direction: str,
-) -> bool:
-    if not config.enabled or not definitions:
-        return True
-    if not tool_matches_patterns(tool_name, config.intercepted_tool_patterns):
-        # Read-only/local-only calls pass through (ADR 044 amendment).
-        return True
-    return direction == "after" and not config.intercept_tool_results
+def _all_errored(definitions: Sequence[CheckDefinition], reason: str) -> _EventEvaluation:
+    outcomes = tuple(GuardrailOutcomeRecord(d.id, d.name, GuardrailEventOutcome.ERRORED) for d in definitions)
+    results = tuple(_mechanism_fail_result(d, reason) for d in definitions)
+    return _EventEvaluation((), outcomes, results, reason)
 
 
 def _redaction_policies(definitions: Sequence[CheckDefinition]) -> tuple[list[Any], str]:
@@ -428,73 +452,91 @@ async def run_loop_interception(
     """Evaluate one tool-call/result event against the bound guardrails.
 
     *event* is the bridge's POST body: ``{tool_name, args, direction,
-    result_summary}``. Returns ``(outcome, audit_records)``. The outcome's
-    ``blocked`` flag tells the bridge client whether to refuse the call.
+    result_summary, runtime?}``. Returns ``(outcome, audit_records)``. The
+    outcome's ``blocked`` flag tells the bridge client whether to refuse the
+    call.
 
     Guarantees:
       * The per-call latency budget is enforced with ``asyncio.wait_for``; a
         timeout or detection mechanism error ALLOWS the call (fail-open) and
         emits a ``guardrail.loop_bridge_timeout`` audit record — the
         interception never wedges the agent loop.
-      * Low-risk tools outside ``intercepted_tool_patterns`` pass through
-        without any evaluation cost.
+      * Every bound loop guardrail gets one of four outcomes per event
+        (``out_of_scope`` / ``evaluated_no_match`` / ``evaluated_match`` /
+        ``errored``); out-of-scope rows are counted in the summary, never
+        silently skipped.
       * Audit records are summary-only (tool, guardrail, direction, reason) —
         NEVER raw args/payloads.
     """
     tool_name = str(event.get("tool_name") or "")
-    direction: str = "after" if event.get("direction") == "after" else "before"
+    direction: Literal["before", "after"] = "after" if event.get("direction") == "after" else "before"
     raw_args = event.get("args")
     args = raw_args if isinstance(raw_args, dict) else {}
     result_summary = str(event.get("result_summary") or "")
+    runtime = str(event.get("runtime") or config.runtime)
 
     start = time.monotonic()
+    descriptor = build_action_descriptor(
+        seam=SEAM_LOOP,
+        runtime=runtime,
+        tool=tool_name,
+        args=args,
+        direction=direction,
+        max_args_bytes=MAX_LOOP_INTERCEPT_ARGS_BYTES,
+    )
 
-    if _should_pass_without_evaluation(config, definitions, tool_name, direction):
-        return _pass_outcome(tool_name, direction, start), []
+    if not config.enabled or not definitions:
+        return replace(_pass_outcome(tool_name, direction, start), descriptor=descriptor), []
 
-    payload = serialize_tool_event(tool_name, args, direction, result_summary)
+    if direction == "after" and not config.intercept_tool_results:
+        return replace(_pass_outcome(tool_name, direction, start), descriptor=descriptor), []
+
+    payload = descriptor_evaluation_payload(descriptor, result_summary=result_summary)
     budget_seconds = config.latency_budget_ms / 1000.0
     guardrail_timeout = resolve_guardrail_timeout(definitions)
 
     try:
-        fired, mechanism_error = await asyncio.wait_for(
-            _evaluate_event(engine, definitions, payload, guardrail_timeout),
+        evaluation = await asyncio.wait_for(
+            _evaluate_event(engine, definitions, descriptor, result_summary, guardrail_timeout),
             timeout=budget_seconds,
         )
     except asyncio.CancelledError:
         raise
     except TimeoutError:
-        fired = []
-        mechanism_error = "latency budget exceeded"
+        evaluation = _all_errored(definitions, "latency budget exceeded")
     except Exception as exc:
-        fired = []
-        mechanism_error = f"bridge error: {type(exc).__name__}"
+        evaluation = _all_errored(definitions, f"bridge error: {type(exc).__name__}")
 
     latency_ms = int((time.monotonic() - start) * 1000)
+    summary = build_guardrail_summary(bound=len(definitions), definitions=definitions, results=evaluation.results)
+    outcomes = evaluation.outcomes
 
-    if mechanism_error:
-        return _bridge_failure_outcome(tool_name, direction, latency_ms, mechanism_error)
+    if evaluation.mechanism_error:
+        outcome, records = _bridge_failure_outcome(tool_name, direction, latency_ms, evaluation.mechanism_error)
+        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), records
 
+    fired = list(evaluation.fired)
     blocking = [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.BLOCK]
     muted_records = _muted_finding_records(tool_name, direction, fired)
     if blocking:
         outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
-        return outcome, [*muted_records, *records]
+        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
 
+    in_scope_defs = [check_def for check_def in definitions if _guardrail_in_scope(check_def, descriptor)]
     redaction_outcome = _redaction_outcome(
         _RedactionContext(tool_name, direction, args, payload, latency_ms, config),
-        definitions,
+        in_scope_defs,
     )
     if redaction_outcome is not None:
         outcome, records = redaction_outcome
-        return outcome, [*muted_records, *records]
+        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
 
     warned = sorted({check_def.name for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == GuardrailAction.WARN})
     if warned:
         outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
-        return outcome, [*muted_records, *records]
+        return replace(outcome, descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), [*muted_records, *records]
 
-    return _pass_outcome(tool_name, direction, start), muted_records
+    return replace(_pass_outcome(tool_name, direction, start), descriptor=descriptor, guardrail_outcomes=outcomes, guardrail_summary=summary), muted_records
 
 
 def _pass_outcome(
@@ -935,12 +977,12 @@ async def load_loop_intercept_guardrails(
     org_id: Any,
     pipeline_id: Any,
 ) -> list[CheckDefinition]:
-    """Load the pipeline's bound guardrails as engine DTOs (org-scoped).
+    """Load the pipeline's loop-scoped guardrails as engine DTOs (org-scoped).
 
-    Reuses the T1 row-loading (``load_pipeline_guardrail_rows``) so the loop
-    interception evaluates the SAME guardrail rows as the ingestion-edge seam.
-    Zero guardrails bound -> empty list (the bridge is inert). Returns empty
-    when no session factory is available (no DB context — fail-open).
+    Reuses the T1 row-loading (``load_pipeline_guardrail_rows``) and keeps the
+    rows whose ``interception_point`` is ``"loop"``. Zero guardrails bound ->
+    empty list (the bridge is inert). Returns empty when no session factory is
+    available (no DB context — fail-open).
     """
     if session_factory is None:
         return []
@@ -966,7 +1008,8 @@ async def load_loop_intercept_guardrails(
     except Exception:
         _log.exception("guardrail.loop_load_failed", extra={"org_id": str(org_uuid)})
         return []
-    return [to_engine_definition(row) for row in rows]
+    definitions = [to_engine_definition(row) for row in rows]
+    return filter_loop_interception_definitions(definitions)
 
 
 async def persist_loop_interception_audit(
@@ -1028,9 +1071,10 @@ __all__ = [
     "BRIDGE_ESCALATED_EXIT_CODE",
     "BRIDGE_ESCALATED_MARKER",
     "DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS",
-    "DEFAULT_LOOP_INTERCEPT_PATTERNS",
+    "DEFAULT_LOOP_RUNTIME",
     "MAX_LOOP_INTERCEPT_ARGS_BYTES",
     "BridgeEscalation",
+    "GuardrailOutcomeRecord",
     "LoopInterceptAuditRecord",
     "LoopInterceptCallbackServer",
     "LoopInterceptConfig",
@@ -1042,7 +1086,5 @@ __all__ = [
     "parse_loop_intercept_config",
     "persist_loop_interception_audit",
     "run_loop_interception",
-    "serialize_tool_event",
-    "tool_matches_patterns",
     "validate_loop_intercept_config_errors",
 ]

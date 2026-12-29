@@ -1347,14 +1347,12 @@ async def test_loop_intercept_malformed_field_is_hard_error():
     assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
 
 
-async def test_loop_intercept_empty_patterns_is_warning_not_error():
-    """An empty intercepted_tool_patterns list is valid shape (no error) but
-    warns that nothing will actually be intercepted."""
+async def test_loop_intercept_removed_patterns_field_is_hard_error():
+    """A removed intercepted_tool_patterns field fails closed at graph-save."""
     graph = {"nodes": [_sandbox_node(loop_intercept={"intercepted_tool_patterns": []})], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
-    assert result.is_valid
-    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS" for i in result.issues)
-    assert not any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
+    assert not result.is_valid
+    assert any(i.code == "SANDBOX_LOOP_INTERCEPT_MALFORMED" for i in result.issues)
 
 
 # ---------------------------------------------------------------------------

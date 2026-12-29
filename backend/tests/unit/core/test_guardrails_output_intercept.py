@@ -50,8 +50,10 @@ from farna.core.guardrails.config import (
     validate_config_set,
 )
 from farna.core.guardrails.output_intercept import (
-    exclude_output_interception_definitions,
+    exclude_non_input_interception_definitions,
+    filter_loop_interception_definitions,
     filter_output_interception_definitions,
+    is_loop_interception,
     is_output_interception,
     read_output_interception_flags,
     run_output_interception_async,
@@ -298,21 +300,42 @@ def test_engine_guardrail_config_accepts_output_interception_point():
     assert config.interception_point == "output"
 
 
+def test_engine_guardrail_config_accepts_loop_interception_point_and_selector():
+    config = GuardrailConfig.model_validate(
+        {
+            "action": "block",
+            "interception_point": "loop",
+            "type": "regex",
+            "selector": {"kind": "command", "tool": "bash"},
+        }
+    )
+    assert config.interception_point == "loop"
+    assert config.selector is not None
+    assert config.selector.kind == "command"
+    assert config.selector.tool == "bash"
+
+
 def test_output_interception_filter_semantics_unknown_point_is_not_output():
     output_def = _guardrail(interception_point="output")
     input_def = _guardrail(name="gr-in", interception_point="input")
+    loop_def = _guardrail(name="gr-loop", interception_point="loop")
     unknown_def = _guardrail(name="gr-unknown", interception_point="midstream")
 
     assert is_output_interception(output_def) is True
     assert is_output_interception(input_def) is False
+    assert is_output_interception(loop_def) is False
     assert is_output_interception(unknown_def) is False
+    assert is_loop_interception(loop_def) is True
+    assert is_loop_interception(input_def) is False
+    assert is_loop_interception(unknown_def) is False
 
-    assert filter_output_interception_definitions([output_def, unknown_def]) == [output_def]
+    assert filter_output_interception_definitions([output_def, loop_def, unknown_def]) == [output_def]
+    assert filter_loop_interception_definitions([output_def, loop_def, input_def]) == [loop_def]
     assert not filter_output_interception_definitions([input_def, unknown_def])
 
     # D5: an UNKNOWN point value KEEPS the input pass (strict validation there
     # fails closed) — it is never silently unbound from both passes.
-    kept = exclude_output_interception_definitions([input_def, unknown_def])
+    kept = exclude_non_input_interception_definitions([input_def, loop_def, unknown_def])
     assert kept == [input_def, unknown_def]
 
 
@@ -367,8 +390,10 @@ def test_validate_config_set_destroy_requires_configured_pepper_fail_closed():
 
 def test_output_filter_unknown_value_stays_on_input_pass():
     unknown = _guardrail(name="gr-unknown", interception_point="midstream")
-    assert exclude_output_interception_definitions([unknown]) == [unknown]
+    loop_def = _guardrail(name="gr-loop", interception_point="loop")
+    assert exclude_non_input_interception_definitions([unknown]) == [unknown]
     assert not filter_output_interception_definitions([unknown])
+    assert not exclude_non_input_interception_definitions([loop_def])
 
 
 # ---------------------------------------------------------------------------
@@ -563,6 +588,7 @@ async def test_chain_end_splits_guardrail_typed_defs_from_node_checks(
     envelope = {"body": "plain text", "summary": "ok"}
     output_def = _guardrail(name="gr-out", action="block", interception_point="output")
     input_def = _guardrail(name="gr-in", action="block", interception_point="input")
+    loop_def = _guardrail(name="gr-loop", action="block", interception_point="loop")
     non_guardrail = CheckDefinition(
         id=uuid.uuid4(),
         org_id=_ORG_ID,
@@ -572,7 +598,7 @@ async def test_chain_end_splits_guardrail_typed_defs_from_node_checks(
         failure_behaviour="warn",
     )
     harness = _RecordingHarness()
-    ctx = _stream_ctx([output_def, input_def, non_guardrail])
+    ctx = _stream_ctx([output_def, input_def, loop_def, non_guardrail])
     ctx.completed_node_outputs = {"n1": envelope}
     harness._wire(monkeypatch, ctx)
     state = executor_mod._StreamState()
@@ -1074,3 +1100,70 @@ async def test_chain_end_redaction_without_completed_outputs_map(
 
     # No crash: the write-back was simply skipped.
     assert ctx.completed_node_outputs is None
+
+
+async def test_create_or_update_check_allows_loop_point_with_selector():
+    session = _RecordingSession()
+    config = {
+        "action": "block",
+        "interception_point": "loop",
+        "type": "regex",
+        "field": "subject",
+        "pattern": r"^git\s+push\b",
+        "selector": {"kind": "command", "tool": "bash"},
+    }
+    row = await create_or_update_check(
+        session,
+        org_id=_ORG_ID,
+        account_id=uuid.uuid4(),
+        pipeline_id=uuid.uuid4(),
+        node_id=None,
+        name="gr-loop",
+        check_type="guardrail",
+        config_json=config,
+        failure_behaviour="warn",
+        pass_threshold=None,
+        suite_id=None,
+    )
+    assert row.node_id is None
+    assert len(session.added) == 1
+
+
+@pytest.mark.parametrize(
+    ("config", "fragment"),
+    [
+        ({"action": "block", "interception_point": "loop", "selector": "command"}, "selector must be an object"),
+        ({"action": "block", "interception_point": "loop", "selector": {"kind": "command", "extra": 1}}, "unknown keys"),
+        ({"action": "block", "interception_point": "loop", "selector": {"kind": "shell"}}, "kind must be command|tool"),
+        ({"action": "block", "interception_point": "loop", "selector": {"tool": ""}}, "tool must be a non-empty string"),
+        ({"action": "block", "interception_point": "input", "selector": {"kind": "command"}}, "requires interception_point='loop'"),
+    ],
+)
+async def test_create_or_update_check_rejects_invalid_loop_selector(config, fragment):
+    session = _RecordingSession()
+    with pytest.raises(HTTPException) as excinfo:
+        await create_or_update_check(
+            session,
+            org_id=_ORG_ID,
+            account_id=uuid.uuid4(),
+            pipeline_id=uuid.uuid4(),
+            node_id=None,
+            name="gr-bad-selector",
+            check_type="guardrail",
+            config_json=config,
+            failure_behaviour="warn",
+            pass_threshold=None,
+            suite_id=None,
+        )
+    assert excinfo.value.status_code == 422
+    assert fragment in str(excinfo.value.detail)
+    assert not session.added
+
+
+def test_engine_rejects_selector_on_non_loop_guardrail():
+    from farna.core.guardrails import evaluate_guardrails
+
+    guardrail = _guardrail(name="gr-bad-selector", interception_point="input")
+    guardrail.config["selector"] = {"kind": "command"}
+    with pytest.raises(GuardrailConfigError, match="selector"):
+        evaluate_guardrails(CheckEngine(), [guardrail], {"body": "value"})

@@ -123,6 +123,25 @@ compensation, and single-node self-correction. Built on the check engine
       and each tool result before it re-enters model context, REUSING the T1
       guardrail rows + engine – detection is never reimplemented
       <!-- behaviour: guardrails-09 | tests: none -->
+- [x] The loop seam evaluates one canonical action descriptor produced at the
+      loop edge (`seam: "loop"`, `runtime: "opencode@<version>"`, `tool`,
+      `kind: "command" | "tool"`, `subject`, bounded `args`, `direction`) via a
+      Modulo-owned runtime-adapter table (`bash` carries a command in
+      `args.command`; unknown runtime or tool degrades to `kind: "tool"` with
+      the verbatim tool id, never a silent skip); commands are split on
+      top-level unquoted/unescaped `&&`, `||`, `;` and newline and matched per
+      segment so `cd x && git push` matches a `^git\s+push\b` rule on
+      `field: subject`. Guardrail scope lives on the row:
+      `interception_point: "loop"` plus an optional
+      `selector: {kind, tool}`; the node's `loop_intercept` config carries no
+      tool-pattern list. Each bound loop guardrail gets one of four per-event
+      outcomes – `out_of_scope`, `evaluated_no_match`, `evaluated_match` or
+      `errored` – and the guardrail summary carries an `out_of_scope` bucket
+      with `evaluated + errored + skipped == bound`. Rows authored against the
+      removed shell globs must be re-expressed as anchored regexes (for example
+      `^git\s+push\b` on `field: subject`)
+      (`backend/tests/unit/core/guardrails/test_loop_action_descriptor.py`)
+      <!-- behaviour: guardrails-18 | tests: backend/tests/unit/core/guardrails/test_loop_action_descriptor.py -->
 - [x] The bridge handoff is newline-safe (FAR-664): the rendered agent command
       is written to a command FILE (`/home/user/.modulo_bridge_cmd.sh`) and the
       wrapped command invokes `bash <file>` after `--` – never the command

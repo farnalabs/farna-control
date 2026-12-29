@@ -809,3 +809,90 @@ def test_mask_engine_config_tolerates_malformed_sections():
 
 def test_mask_engine_config_empty_is_a_noop():
     assert not mask_engine_config({})
+
+
+def test_loop_guardrail_selector_round_trips_through_config_as_code():
+    from farna.core.guardrails.config import GuardrailConfigItem
+
+    item = GuardrailConfigItem.model_validate(
+        {
+            "id": "block-git-push",
+            "name": "Block git push",
+            "action": "block",
+            "detection": {"type": "regex", "pattern": "^git\\s+push\\b", "field": "subject"},
+            "interception_point": "loop",
+            "selector": {"kind": "command", "tool": "bash"},
+        }
+    )
+    engine_config = to_check_config(item)
+    assert engine_config["interception_point"] == "loop"
+    assert engine_config["selector"] == {"kind": "command", "tool": "bash"}
+    definition = _envelope_definition("block-git-push", engine_config)
+    rebuilt = config_item_from_engine_definition(definition)
+    assert rebuilt.interception_point == "loop"
+    assert rebuilt.selector is not None
+    assert rebuilt.selector.kind == "command"
+    assert rebuilt.selector.tool == "bash"
+    back = build_config_set_from_definitions([definition])
+    assert hash_config_set(back) == hash_config_set(GuardrailConfigSet(guardrails=[item]))
+
+
+def test_validate_config_set_rejects_selector_on_non_loop_point():
+    from farna.core.guardrails.config import GuardrailConfigItem
+
+    item = GuardrailConfigItem.model_validate(
+        {
+            "id": "bad-selector",
+            "name": "Bad selector",
+            "action": "block",
+            "detection": {"type": "regex", "pattern": "x", "field": "body"},
+            "interception_point": "input",
+            "selector": {"kind": "command"},
+        }
+    )
+    with pytest.raises(GuardrailConfigError, match="selector"):
+        validate_config_set(GuardrailConfigSet(guardrails=[item]))
+
+
+def test_config_item_from_engine_definition_rejects_invalid_selector():
+    definition = _envelope_definition(
+        "bad-selector",
+        {
+            "action": "block",
+            "interception_point": "loop",
+            "type": "regex",
+            "pattern": "x",
+            "field": "subject",
+            "selector": {"kind": "unknown"},
+        },
+    )
+    with pytest.raises(GuardrailConfigError):
+        config_item_from_engine_definition(definition)
+
+
+def test_diff_mentions_interception_point_and_selector_changes():
+    from farna.core.guardrails.config import GuardrailConfigItem
+
+    base = GuardrailConfigItem.model_validate(
+        {
+            "id": "rule",
+            "name": "Rule",
+            "action": "block",
+            "detection": {"type": "regex", "pattern": "x", "field": "subject"},
+            "interception_point": "input",
+        }
+    )
+    changed = GuardrailConfigItem.model_validate(
+        {
+            "id": "rule",
+            "name": "Rule",
+            "action": "block",
+            "detection": {"type": "regex", "pattern": "x", "field": "subject"},
+            "interception_point": "loop",
+            "selector": {"kind": "command"},
+        }
+    )
+    changes = diff_config_sets(GuardrailConfigSet(guardrails=[base]), GuardrailConfigSet(guardrails=[changed]))
+    assert len(changes) == 1
+    assert "interception_point input->loop" in changes[0].detail
+    assert "selector changed" in changes[0].detail
