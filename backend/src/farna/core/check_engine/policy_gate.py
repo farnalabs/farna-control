@@ -9,8 +9,12 @@ Fixed source-priority order for ``resolve_policy_gate``:
 Fail-closed / fail-open semantics:
     - ``block`` fails CLOSED on undefined — the run halts.
     - ``warn`` fails OPEN — log and continue.
+    - ``escalate`` is a ROUTING TRANSITION, not a terminal resolution
+      FAR-1694 S5: a failed check on an escalate gate suspends the run
+      through the shared HITL escalation path (:mod:`farna.core.check_engine.
+      policy_gate_escalation`); undefined on an escalate gate fails closed.
     The ``Outcome`` carries the resolved action; the CALLER enforces
-    halt-vs-log — this module does not raise for warn/block.
+    halt-vs-log-vs-suspend — this module does not raise for warn/block/escalate.
 
 ``check_result_id`` is ``None`` for source (a) (no CheckResult exists) and
 for soft-deleted check (criterion 2 evaluation), and populated for sources
@@ -40,6 +44,36 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 if TYPE_CHECKING:
     from farna.db.models.policy_gate_decision import PolicyGateDecision
+
+
+#: Policy-gate action vocabulary in enforcement order (warn < escalate < block).
+#: Must match the ``ck_policy_gates_action`` CHECK constraint (widened to
+#: include ``escalate`` by FAR-1694 S1/migration 0305).
+POLICY_GATE_ACTION_VALUES: tuple[str, ...] = ("warn", "escalate", "block")
+_POLICY_GATE_ACTION_SEVERITY = {"warn": 0, "escalate": 1, "block": 2}
+
+
+def policy_gate_action_rank(action: str) -> int | None:
+    """Enforcement rank of a policy-gate action, or None when unknown."""
+    return _POLICY_GATE_ACTION_SEVERITY.get(action)
+
+
+def is_policy_gate_weakening(previous_action: str, new_action: str) -> bool:
+    """True when moving to *new_action* LOWERS enforcement (needs weaken grant)."""
+    previous = policy_gate_action_rank(previous_action)
+    new = policy_gate_action_rank(new_action)
+    if previous is None or new is None:
+        return False
+    return new < previous
+
+
+def is_policy_gate_raising(previous_action: str, new_action: str) -> bool:
+    """True when moving to *new_action* RAISES enforcement (needs raise grant)."""
+    previous = policy_gate_action_rank(previous_action)
+    new = policy_gate_action_rank(new_action)
+    if previous is None or new is None:
+        return False
+    return new > previous
 
 
 class PolicyGateBindingViolationError(ValueError):
@@ -105,7 +139,9 @@ class CheckPolicySnapshot:
 @dataclass(frozen=True, slots=True)
 class Outcome:
     result: bool | None  # None == undefined
-    action: str  # "continue" | "warn" | "block" (resolved)
+    # Resolved automatic-mode action: "continue" | "warn" | "block"
+    # (terminal) or "escalate" (routing transition — the caller suspends).
+    action: str
     check_result_id: uuid.UUID | None
     error: str | None  # set when result is undefined; identifies the source
 

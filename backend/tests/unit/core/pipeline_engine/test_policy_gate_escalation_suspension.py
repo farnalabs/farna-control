@@ -1,0 +1,882 @@
+"""FAR-1694 S5: policy-gate escalation suspension + resume through the shared HITL path.
+
+Covers:
+  * gate-node failed escalate check suspends via ``interrupt()`` and stamps
+    pending state;
+  * gate-node approval records the decision, clears pending, grants a one-shot
+    exemption (so the re-check is skipped) and continues to the gate;
+  * gate-node rejection fails closed (``CheckBlockedError``);
+  * corrupt / foreign / unknown decisions re-interrupt or fail closed;
+  * human-mode escalate parity: a rejected human-mode escalate gate suspends a
+    second human review; approval returns an approved gate artifact;
+  * post-node escalation is routed through ``_handle_graph_interrupt`` (post
+    review-id prefix) and ``_handle_stream_event`` propagates the outcome;
+  * ``resolve_post_node_policy_gate_escalation`` resolves approve/reject/missing
+    /lookup-failure/unknown-action and returns the exemption state update;
+  * ``_create_interrupt_gate_row`` stamps a policy-gate escalation onto
+    ``gate_config_json`` (and leaves other escalations untouched);
+  * ``_resume_stream_and_handle_errors`` terminalises a rejected post-node
+    escalation and merges an approved exemption state update.
+"""
+
+from __future__ import annotations
+
+import uuid
+from contextlib import asynccontextmanager
+from typing import Self
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from langgraph.errors import GraphInterrupt
+from langgraph.types import Interrupt
+
+from farna.core.check_engine import CheckBlockedError
+from farna.core.check_engine.policy_gate_escalation import (
+    ESCALATION_ORIGIN_HUMAN_GATE,
+    ESCALATION_STAGE_GATE_NODE,
+    ESCALATION_STAGE_POST_NODE,
+    POLICY_GATE_ESCALATION_CONFIG_KEY,
+    POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
+    POLICY_GATE_ESCALATION_PENDING_STATE_KEY,
+    PolicyGateEscalation,
+    PolicyGateEscalationRequiredError,
+    make_policy_gate_escalation_review_id,
+)
+from farna.core.pipeline_engine import node_hitl
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
+from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.pipeline_engine.executor_parts.hitl import resolve_post_node_policy_gate_escalation
+from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
+from farna.core.pipeline_engine.node_hitl import (
+    _rejected_human_mode_escalation_dto,
+    make_hitl_review_fn,
+)
+
+_ORG_ID = uuid.UUID("11111111-2222-3333-4444-555555555555")
+_RUN_ID = uuid.UUID("66666666-7777-8888-9999-aaaaaaaaaaaa")
+_GATE_ID = uuid.UUID("bbbbbbbb-cccc-dddd-eeee-ffffffffffff")
+_CHECK_ID = uuid.UUID("12345678-1234-5678-1234-567812345678")
+
+
+@pytest.fixture(autouse=True)
+def _autonomy_gating_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = MagicMock()
+    registry.resolve_flag = AsyncMock(return_value=False)
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)
+
+
+def _escalate_dto(**overrides: object) -> CheckDefDTO:
+    base: dict[str, object] = {
+        "id": _CHECK_ID,
+        "org_id": _ORG_ID,
+        "node_id": "n1",
+        "name": "esc-check",
+        "check_type": "regex",
+        "config": {"pattern": "MISS", "field": "body"},
+        "failure_behaviour": "escalate",
+        "policy_gate_id": _GATE_ID,
+        "policy_gate_version": 1,
+        "policy_gate_node_id": uuid.UUID(str(_GATE_ID)),
+    }
+    base.update(overrides)
+    return CheckDefDTO(**base)  # type: ignore[arg-type]
+
+
+def _escalation(
+    *,
+    review_id: str | None = None,
+    run_id: uuid.UUID = _RUN_ID,
+    origin: str = "policy_gate",
+    stage: str = ESCALATION_STAGE_GATE_NODE,
+) -> PolicyGateEscalation:
+    return PolicyGateEscalation(
+        review_id=review_id or make_policy_gate_escalation_review_id("n1", stage),
+        run_id=str(run_id),
+        node_id="n1",
+        policy_gate_id=str(_GATE_ID),
+        check_id=str(_CHECK_ID),
+        check_name="esc-check",
+        check_result_id="result-1",
+        stage=stage,
+        origin=origin,
+        reason="pattern did not match",
+    )
+
+
+def _raising_interrupt(captured: list[dict[str, object]]):
+    def _raise(payload: dict[str, object]) -> None:
+        captured.append(payload)
+        raise GraphInterrupt((Interrupt(value=payload),))
+
+    return _raise
+
+
+# ---------------------------------------------------------------------------
+# Gate-node suspension + resume
+# ---------------------------------------------------------------------------
+
+
+class TestGateNodeEscalation:
+    @pytest.mark.asyncio
+    async def test_failed_escalate_check_suspends_gate_node(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: list[dict[str, object]] = []
+        monkeypatch.setattr(node_hitl, "interrupt", _raising_interrupt(captured))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {"artifacts": [], "body": "no match"}
+
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+
+        assert len(captured) == 1
+        payload = captured[0]
+        review_id = payload["review_id"]
+        assert isinstance(review_id, str)
+        assert review_id.startswith("policy_gate_escalation_node_n1_")
+        escalation = payload["escalation"]
+        assert isinstance(escalation, dict)
+        assert escalation["kind"] == "policy_gate"
+        assert escalation["policy_gate_id"] == str(_GATE_ID)
+        assert escalation["check_name"] == "esc-check"
+        assert "Policy gate escalation" in str(payload["description"])
+        pending = state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY]
+        assert isinstance(pending, dict)
+        assert pending["review_id"] == review_id
+
+    @pytest.mark.asyncio
+    async def test_mocked_interrupt_returning_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(return_value=None))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {"artifacts": [], "body": "no match"}
+
+        with pytest.raises(CheckBlockedError):
+            await node_fn(state)
+
+    @pytest.mark.asyncio
+    async def test_approved_resume_records_exemption_and_fires_the_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_approved"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        captured: list[dict[str, object]] = []
+        monkeypatch.setattr(node_hitl, "interrupt", _raising_interrupt(captured))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            "body": "no match",
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": review_id},
+        }
+
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+
+        record.assert_awaited_once()
+        assert record.await_args.kwargs["approved"] is True
+        assert state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] is None
+        assert state["_hitl_decision"] is None
+        exemptions = state[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY]
+        assert isinstance(exemptions, list)
+        assert exemptions[0]["review_id"] == review_id
+        assert len(captured) == 1
+        assert captured[0]["review_id"] == "gate-edge"
+
+    @pytest.mark.asyncio
+    async def test_rejected_resume_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_rejected"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "rejected", "review_id": review_id},
+        }
+
+        with pytest.raises(CheckBlockedError):
+            await node_fn(state)
+
+        record.assert_awaited_once()
+        assert record.await_args.kwargs["approved"] is False
+        assert state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] is None
+
+    @pytest.mark.asyncio
+    async def test_corrupt_pending_state_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: {"kind": "policy_gate"},
+        }
+
+        with pytest.raises(CheckBlockedError):
+            await node_fn(state)
+
+    @pytest.mark.asyncio
+    async def test_foreign_decision_reinterrupts_then_resolves(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_foreign"
+        escalation = _escalation(review_id=review_id)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        calls: list[dict[str, object]] = []
+
+        def _interrupt(payload: dict[str, object]) -> dict[str, object]:
+            calls.append(payload)
+            if len(calls) == 1:
+                return {"action": "approved", "review_id": review_id}
+            raise GraphInterrupt((Interrupt(value=payload),))
+
+        monkeypatch.setattr(node_hitl, "interrupt", _interrupt)
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            "body": "no match",
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": "someone-else"},
+        }
+
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+
+        assert len(calls) == 2
+        assert calls[0]["review_id"] == review_id
+        assert calls[1]["review_id"] == "gate-edge"
+        record.assert_awaited_once()
+        assert record.await_args.kwargs["approved"] is True
+
+    @pytest.mark.asyncio
+    async def test_non_dict_replay_fails_closed(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_nondict"
+        escalation = _escalation(review_id=review_id)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(return_value=None))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": "someone-else"},
+        }
+
+        with pytest.raises(CheckBlockedError):
+            await node_fn(state)
+
+    @pytest.mark.asyncio
+    async def test_unknown_action_reinterrupts(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_unknown"
+        escalation = _escalation(review_id=review_id)
+        captured: list[dict[str, object]] = []
+        monkeypatch.setattr(node_hitl, "interrupt", _raising_interrupt(captured))
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[_escalate_dto()])
+        state: dict[str, object] = {
+            "artifacts": [],
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "manual_output", "review_id": review_id},
+        }
+
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+
+        assert captured[0]["review_id"] == review_id
+        assert state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] is not None
+
+
+class TestHumanModeEscalateParity:
+    @pytest.mark.asyncio
+    async def test_rejected_human_mode_escalate_suspends_escalation_gate(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured: list[dict[str, object]] = []
+        monkeypatch.setattr(node_hitl, "interrupt", _raising_interrupt(captured))
+        dto = _escalate_dto(policy_gate_evaluation_mode="human")
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[dto])
+        state: dict[str, object] = {
+            "artifacts": [],
+            "_run_id": str(_RUN_ID),
+            "_hitl_decision": {"action": "rejected", "review_id": "gate-edge", "reason": "not yet"},
+        }
+
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+
+        payload = captured[0]
+        assert isinstance(payload["review_id"], str)
+        assert payload["review_id"].startswith("policy_gate_escalation_node_n1_")
+        escalation = payload["escalation"]
+        assert isinstance(escalation, dict)
+        assert escalation["origin"] == ESCALATION_ORIGIN_HUMAN_GATE
+        assert escalation["reason"] == "not yet"
+        pending = state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY]
+        assert isinstance(pending, dict)
+        assert pending["origin"] == ESCALATION_ORIGIN_HUMAN_GATE
+
+    @pytest.mark.asyncio
+    async def test_approved_human_gate_escalation_returns_approved_artifact(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = "policy_gate_escalation_node_n1_human_ok"
+        escalation = _escalation(review_id=review_id, origin=ESCALATION_ORIGIN_HUMAN_GATE)
+        record = AsyncMock()
+        monkeypatch.setattr(node_hitl, "record_policy_gate_escalation_resolution", record)
+        monkeypatch.setattr(node_hitl, "interrupt", MagicMock(side_effect=AssertionError("must not interrupt")))
+        dto = _escalate_dto(policy_gate_evaluation_mode="human")
+        node_fn = make_hitl_review_fn({"review_id": "gate-edge"}, check_definitions=[dto])
+        state: dict[str, object] = {
+            "artifacts": [],
+            "_run_id": str(_RUN_ID),
+            POLICY_GATE_ESCALATION_PENDING_STATE_KEY: escalation.to_payload(),
+            "_hitl_decision": {"action": "approved", "review_id": review_id},
+        }
+
+        result = await node_fn(state)
+
+        assert result["artifacts"][0]["result"] == "approved"
+        assert result["artifacts"][0]["node_id"] == "gate-edge"
+        record.assert_awaited_once()
+        assert record.await_args.kwargs["approved"] is True
+        assert state[POLICY_GATE_ESCALATION_PENDING_STATE_KEY] is None
+        assert POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY not in state
+
+    def test_rejected_human_mode_dto_selection(self) -> None:
+        dto = _escalate_dto(policy_gate_evaluation_mode="human")
+        approved = {"action": "approved", "review_id": "gate-edge"}
+        rejected = {"action": "rejected", "review_id": "gate-edge"}
+
+        assert _rejected_human_mode_escalation_dto(approved, [dto]) is None
+        assert _rejected_human_mode_escalation_dto(rejected, None) is None
+        assert _rejected_human_mode_escalation_dto(rejected, [_escalate_dto(policy_gate_evaluation_mode="automatic")]) is None
+        assert _rejected_human_mode_escalation_dto(rejected, [dto]) is dto
+
+    def test_human_gate_escalation_defaults_node_and_reason(self) -> None:
+        from farna.core.pipeline_engine.node_hitl import _human_gate_escalation
+
+        dto = _escalate_dto(policy_gate_evaluation_mode="human", node_id=None)
+        escalation = _human_gate_escalation(
+            dto,
+            gate_review_id="gate-edge",
+            run_id=_RUN_ID,
+            decision={"action": "rejected"},
+        )
+
+        assert escalation.node_id == "gate-edge"
+        assert escalation.reason == "human-mode policy gate rejected"
+        assert escalation.origin == ESCALATION_ORIGIN_HUMAN_GATE
+        assert escalation.stage == ESCALATION_STAGE_GATE_NODE
+
+
+# ---------------------------------------------------------------------------
+# Post-node escalation suspension in the stream handler
+# ---------------------------------------------------------------------------
+
+
+def _stream_ctx(check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None) -> _StreamContext:
+    return _StreamContext(
+        node_ids={"n1"},
+        guard=None,
+        completed_node_outputs={},
+        run_trace_id=None,
+        broker=MagicMock(),
+        run_id=_RUN_ID,
+        pipeline_id=uuid.uuid4(),
+        org_id=_ORG_ID,
+        node_token_budgets=None,
+        check_definitions_by_node=check_defs_by_node or {"n1": [_escalate_dto()]},
+        node_type_map=None,
+    )
+
+
+class TestPostNodeEscalationStream:
+    @pytest.mark.asyncio
+    async def test_chain_end_suspends_post_node_escalation(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        executor = PipelineExecutor(MagicMock())
+        exc = PolicyGateEscalationRequiredError(
+            node_id="n1",
+            policy_gate_id=str(_GATE_ID),
+            check_id=str(_CHECK_ID),
+            check_name="esc-check",
+            check_result_id="result-1",
+            detail="pattern did not match",
+        )
+        executor._intercept_node_output_and_run_checks = AsyncMock(side_effect=exc)  # type: ignore[method-assign]
+        handle = AsyncMock(return_value=("awaiting_human", None, None, None))
+        executor._handle_graph_interrupt = handle  # type: ignore[method-assign]
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_chain_end_output", MagicMock(return_value={"output": {}}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_node_markers", MagicMock(return_value=(None, None, False)))
+
+        outcome = await executor._handle_chain_end_event(
+            state=_StreamState(),
+            ctx=_stream_ctx(),
+            lg_event={"event": "on_chain_end", "name": "n1", "data": {"output": {}}},
+        )
+
+        assert outcome == ("awaiting_human", None, None, None)
+        handle.assert_awaited_once()
+        interrupts = handle.await_args.args[0]
+        payload = interrupts[0].value
+        assert payload["review_id"].startswith("policy_gate_escalation_post_n1_")
+        escalation = payload["escalation"]
+        assert escalation["kind"] == "policy_gate"
+        assert escalation["stage"] == ESCALATION_STAGE_POST_NODE
+        assert escalation["check_result_id"] == "result-1"
+
+    @pytest.mark.asyncio
+    async def test_chain_end_without_checks_returns_none(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        outcome = await executor._handle_chain_end_event(
+            state=_StreamState(),
+            ctx=_stream_ctx(),
+            lg_event={"event": "on_chain_end", "name": "not-a-node", "data": {}},
+        )
+        assert outcome is None
+
+    @pytest.mark.asyncio
+    async def test_handle_stream_event_propagates_chain_end_outcome(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._handle_chain_end_event = AsyncMock(return_value=("awaiting_human", None, None, None))  # type: ignore[method-assign]
+
+        outcome = await executor._handle_stream_event(
+            _StreamState(),
+            _stream_ctx(),
+            {"event": "on_chain_end", "name": "n1", "data": {"output": {}}},
+        )
+
+        assert outcome == ("awaiting_human", None, None, None)
+
+    @pytest.mark.asyncio
+    async def test_normal_chain_end_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._intercept_node_output_and_run_checks = AsyncMock(return_value={"output": {}})  # type: ignore[method-assign]
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_chain_end_output", MagicMock(return_value={"output": {}}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_node_markers", MagicMock(return_value=(None, None, False)))
+        record_connector = MagicMock()
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_connector_failure", record_connector)
+
+        outcome = await executor._handle_chain_end_event(
+            state=_StreamState(),
+            ctx=_stream_ctx(),
+            lg_event={"event": "on_chain_end", "name": "n1", "data": {"output": {}}},
+        )
+
+        assert outcome is None
+        record_connector.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_chain_end_with_no_captured_output_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        executor = PipelineExecutor(MagicMock())
+        monkeypatch.setattr("farna.core.pipeline_engine.executor._record_chain_end_output", MagicMock(return_value=None))
+
+        outcome = await executor._handle_chain_end_event(
+            state=_StreamState(),
+            ctx=_stream_ctx(),
+            lg_event={"event": "on_chain_end", "name": "n1", "data": {}},
+        )
+
+        assert outcome is None
+
+    @pytest.mark.asyncio
+    async def test_handle_stream_event_with_normal_chain_end_continues(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._handle_chain_end_event = AsyncMock(return_value=None)  # type: ignore[method-assign]
+
+        outcome = await executor._handle_stream_event(
+            _StreamState(),
+            _stream_ctx(),
+            {"event": "on_chain_end", "name": "n1", "data": {"output": {}}},
+        )
+
+        assert outcome is None
+
+
+# ---------------------------------------------------------------------------
+# Post-node resume resolver
+# ---------------------------------------------------------------------------
+
+
+class _SessionResult:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def scalar_one_or_none(self) -> object:
+        return self._value
+
+
+class _LookupSession:
+    def __init__(self, value: object = None, error: BaseException | None = None) -> None:
+        self._value = value
+        self._error = error
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, _stmt: object) -> _SessionResult:
+        if self._error is not None:
+            raise self._error
+        return _SessionResult(self._value)
+
+    def begin(self) -> _LookupSession:
+        return self
+
+
+def _lookup_factory(value: object = None, error: BaseException | None = None):
+    @asynccontextmanager
+    async def _factory():
+        yield _LookupSession(value, error)
+
+    return _factory
+
+
+class TestResolvePostNodeEscalation:
+    @pytest.mark.asyncio
+    async def test_non_escalation_resume_is_a_noop(self) -> None:
+        terminal, state_update = await resolve_post_node_policy_gate_escalation(
+            _lookup_factory(),
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
+        )
+
+        assert terminal is None
+        assert state_update == {}
+
+    @pytest.mark.asyncio
+    async def test_non_dict_resume_is_a_noop(self) -> None:
+        terminal, state_update = await resolve_post_node_policy_gate_escalation(
+            _lookup_factory(),
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            resume_data=None,
+        )
+        assert terminal is None
+        assert state_update == {}
+
+    @pytest.mark.asyncio
+    async def test_unknown_action_fails_closed(self) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        terminal, state_update = await resolve_post_node_policy_gate_escalation(
+            _lookup_factory(),
+            run_id=_RUN_ID,
+            org_id=_ORG_ID,
+            resume_data={"action": "manual_output", "review_id": review_id},
+        )
+
+        assert terminal is not None
+        assert terminal[0] == "check_failed"
+        assert terminal[1] == "check.blocked"
+        assert state_update == {}
+
+    @pytest.mark.asyncio
+    async def test_lookup_failure_fails_closed(self) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()):
+            terminal, _ = await resolve_post_node_policy_gate_escalation(
+                _lookup_factory(error=RuntimeError("db down")),
+                run_id=_RUN_ID,
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": review_id},
+            )
+
+        assert terminal is not None
+        assert terminal[1] == "check.blocked"
+        assert "lookup failed" in terminal[2]
+
+    @pytest.mark.asyncio
+    async def test_cancelled_error_propagates(self) -> None:
+        import asyncio
+
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()), patch("farna.core.pipeline_engine.executor.set_rls_execution_context", AsyncMock()), pytest.raises(asyncio.CancelledError):
+            await resolve_post_node_policy_gate_escalation(
+                _lookup_factory(error=asyncio.CancelledError()),
+                run_id=_RUN_ID,
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": review_id},
+            )
+
+    @pytest.mark.asyncio
+    async def test_missing_or_malformed_record_fails_closed(self) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()), patch("farna.core.pipeline_engine.executor.set_rls_execution_context", AsyncMock()):
+            for gate_config in (None, {}, {POLICY_GATE_ESCALATION_CONFIG_KEY: {"bad": 1}}):
+                terminal, _ = await resolve_post_node_policy_gate_escalation(
+                    _lookup_factory(gate_config),
+                    run_id=_RUN_ID,
+                    org_id=_ORG_ID,
+                    resume_data={"action": "approved", "review_id": review_id},
+                )
+                assert terminal is not None
+                assert terminal[1] == "check.blocked"
+                assert "missing or malformed" in terminal[2]
+
+    @pytest.mark.asyncio
+    async def test_review_id_mismatch_fails_closed(self) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        escalation = _escalation(review_id=make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE), stage=ESCALATION_STAGE_POST_NODE)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()), patch("farna.core.pipeline_engine.executor.set_rls_execution_context", AsyncMock()):
+            terminal, _ = await resolve_post_node_policy_gate_escalation(
+                _lookup_factory({POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload()}),
+                run_id=_RUN_ID,
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": review_id},
+            )
+
+        assert terminal is not None
+        assert "missing or malformed" in terminal[2]
+
+    @pytest.mark.asyncio
+    async def test_approved_returns_exemption_state_update(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        escalation = _escalation(review_id=review_id, stage=ESCALATION_STAGE_POST_NODE)
+        record = AsyncMock()
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.hitl.record_policy_gate_escalation_resolution", record)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()), patch("farna.core.pipeline_engine.executor.set_rls_execution_context", AsyncMock()):
+            terminal, state_update = await resolve_post_node_policy_gate_escalation(
+                _lookup_factory({POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload()}),
+                run_id=_RUN_ID,
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": review_id},
+            )
+
+        assert terminal is None
+        exemptions = state_update[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY]
+        assert exemptions[0]["review_id"] == review_id
+        assert exemptions[0]["honesty_boundary"]
+        record.assert_awaited_once()
+        assert record.await_args.kwargs["approved"] is True
+
+    @pytest.mark.asyncio
+    async def test_rejected_terminalises_and_records(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        review_id = make_policy_gate_escalation_review_id("n1", ESCALATION_STAGE_POST_NODE)
+        escalation = _escalation(review_id=review_id, stage=ESCALATION_STAGE_POST_NODE)
+        record = AsyncMock()
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.hitl.record_policy_gate_escalation_resolution", record)
+        with patch("farna.core.pipeline_engine.executor.set_rls_org", AsyncMock()), patch("farna.core.pipeline_engine.executor.set_rls_execution_context", AsyncMock()):
+            terminal, state_update = await resolve_post_node_policy_gate_escalation(
+                _lookup_factory({POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload()}),
+                run_id=_RUN_ID,
+                org_id=_ORG_ID,
+                resume_data={"action": "rejected", "review_id": review_id},
+            )
+
+        assert terminal is not None
+        assert terminal[0] == "check_failed"
+        assert terminal[1] == "check.blocked"
+        assert "rejected by the human reviewer" in terminal[2]
+        assert state_update == {}
+        assert record.await_args.kwargs["approved"] is False
+
+
+# ---------------------------------------------------------------------------
+# Claim gate-config stamp
+# ---------------------------------------------------------------------------
+
+
+class TestGateConfigEscalationStamp:
+    @pytest.mark.asyncio
+    async def test_policy_gate_escalation_is_stamped_into_gate_config(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        mgr = MagicMock()
+        mgr.create_gate = AsyncMock()
+        escalation = _escalation(stage=ESCALATION_STAGE_POST_NODE)
+        with (
+            patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value="Pipeline")),
+            patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value={"human_only": True})),
+            patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+        ):
+            await executor._create_interrupt_gate_row(
+                MagicMock(),
+                mgr,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id=escalation.review_id,
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                completed_node_outputs=None,
+                condition_result=None,
+                subject=None,
+                subject_parent=None,
+                subject_leaf_key=None,
+                frozen_gated_check_modes=None,
+                escalation=escalation.to_payload(),
+            )
+
+        gate_config = mgr.create_gate.await_args.kwargs["gate_config_json"]
+        assert gate_config["human_only"] is True
+        assert gate_config[POLICY_GATE_ESCALATION_CONFIG_KEY] == escalation.to_payload()
+
+    @pytest.mark.asyncio
+    async def test_policy_gate_escalation_stamps_when_config_is_none(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        mgr = MagicMock()
+        mgr.create_gate = AsyncMock()
+        escalation = _escalation(stage=ESCALATION_STAGE_POST_NODE)
+        with (
+            patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+        ):
+            await executor._create_interrupt_gate_row(
+                MagicMock(),
+                mgr,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id=escalation.review_id,
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                completed_node_outputs=None,
+                condition_result=None,
+                subject=None,
+                subject_parent=None,
+                subject_leaf_key=None,
+                frozen_gated_check_modes=None,
+                escalation=escalation.to_payload(),
+            )
+
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] == {POLICY_GATE_ESCALATION_CONFIG_KEY: escalation.to_payload()}
+
+    @pytest.mark.asyncio
+    async def test_non_policy_escalation_is_not_stamped(self) -> None:
+        executor = PipelineExecutor(MagicMock())
+        mgr = MagicMock()
+        mgr.create_gate = AsyncMock()
+        with (
+            patch.object(executor, "_create_interrupt_gate_resolve_pipeline_name", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_capture_context", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_config", AsyncMock(return_value=None)),
+            patch.object(executor, "_create_interrupt_gate_resolve_window", AsyncMock(return_value=None)),
+        ):
+            await executor._create_interrupt_gate_row(
+                MagicMock(),
+                mgr,
+                org_id=_ORG_ID,
+                run_id=_RUN_ID,
+                review_id="guardrail_escalation_n1_x",
+                pipeline_id=uuid.uuid4(),
+                required_team_id=None,
+                completed_node_outputs=None,
+                condition_result=None,
+                subject=None,
+                subject_parent=None,
+                subject_leaf_key=None,
+                frozen_gated_check_modes=None,
+                escalation={"tool": "git push", "guardrail": "g"},
+            )
+
+        assert mgr.create_gate.await_args.kwargs["gate_config_json"] is None
+
+
+# ---------------------------------------------------------------------------
+# Resume entry path
+# ---------------------------------------------------------------------------
+
+
+def _checkpointer_scope_mock() -> MagicMock:
+    scope = MagicMock()
+    scope.__aenter__ = AsyncMock(return_value=scope)
+    scope.__aexit__ = AsyncMock(return_value=False)
+    return scope
+
+
+class TestResumeStreamPostNodeEscalation:
+    @pytest.mark.asyncio
+    async def test_rejected_post_node_escalation_returns_terminal_before_streaming(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        executor = PipelineExecutor(MagicMock())
+        executor._checkpointer_conn_string = "sqlite:///test.db"
+        executor._stream_graph = AsyncMock()  # type: ignore[method-assign]
+        resolve = AsyncMock(return_value=(("check_failed", "check.blocked", "rejected"), {}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
+
+        status, code, detail, usage = await executor._resume_stream_and_handle_errors(
+            compiled=MagicMock(),
+            config={},
+            node_ids=set(),
+            broker=MagicMock(),
+            run_id=_RUN_ID,
+            pipeline_id=uuid.uuid4(),
+            org_id=_ORG_ID,
+            resume_data={"action": "rejected", "review_id": "policy_gate_escalation_post_n1_x"},
+            completed_node_outputs={},
+            guard=MagicMock(),
+            node_token_budgets={},
+            check_definitions_by_node={},
+            node_type_map={},
+        )
+
+        assert (status, code, detail, usage) == ("check_failed", "check.blocked", "rejected", None)
+        executor._stream_graph.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_approved_post_node_escalation_merges_state_update(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiled = MagicMock()
+        compiled.aupdate_state = AsyncMock()
+        executor = PipelineExecutor(MagicMock())
+        executor._checkpointer_conn_string = "sqlite:///test.db"
+        executor._stream_graph = AsyncMock(return_value=("complete", None, None, None))  # type: ignore[method-assign]
+        exemption = {"review_id": "r1", "run_id": str(_RUN_ID)}
+        resolve = AsyncMock(return_value=(None, {POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [exemption]}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
+        settings_mock = MagicMock()
+        settings_mock.fernet_key = "test-fernet-key-not-for-production="
+        with (
+            patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
+            patch("farna.settings.get_settings", return_value=settings_mock),
+        ):
+            status, code, detail, usage = await executor._resume_stream_and_handle_errors(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=_RUN_ID,
+                pipeline_id=uuid.uuid4(),
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n1_x"},
+                completed_node_outputs={},
+                guard=MagicMock(),
+                node_token_budgets={},
+                check_definitions_by_node={},
+                node_type_map={},
+            )
+
+        assert (status, code, detail, usage) == ("complete", None, None, None)
+        state_arg = compiled.aupdate_state.await_args.args[1]
+        assert state_arg[POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY] == [exemption]
+        assert executor._policy_gate_escalation_exemptions == [exemption]
+
+    @pytest.mark.asyncio
+    async def test_normal_resume_resets_exemptions(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        compiled = MagicMock()
+        compiled.aupdate_state = AsyncMock()
+        executor = PipelineExecutor(MagicMock())
+        executor._checkpointer_conn_string = "sqlite:///test.db"
+        executor._stream_graph = AsyncMock(return_value=("complete", None, None, None))  # type: ignore[method-assign]
+        executor._policy_gate_escalation_exemptions = [{"stale": True}]
+        resolve = AsyncMock(return_value=(None, {}))
+        monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
+        settings_mock = MagicMock()
+        settings_mock.fernet_key = "test-fernet-key-not-for-production="
+        with (
+            patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
+            patch("farna.settings.get_settings", return_value=settings_mock),
+        ):
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=_RUN_ID,
+                pipeline_id=uuid.uuid4(),
+                org_id=_ORG_ID,
+                resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
+                completed_node_outputs={},
+                guard=MagicMock(),
+                node_token_budgets={},
+                check_definitions_by_node={},
+                node_type_map={},
+            )
+
+        assert status == "complete"
+        assert not executor._policy_gate_escalation_exemptions
+        state_arg = compiled.aupdate_state.await_args.args[1]
+        assert POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY not in state_arg

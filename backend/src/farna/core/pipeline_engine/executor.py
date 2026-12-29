@@ -660,6 +660,10 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # stream (set by ``_stream_graph``, consumed by
         # ``_finalize_run_after_stream``). Per-executor, like ``_claim_token``.
         self._terminating_rejected_gates: set[str] = set()
+        # FAR-1694 S5: one-shot policy-gate escalation exemptions granted for
+        # THIS executor's resumed run (resolved from the claim on resume so
+        # post-node checks honour an approved escalation).
+        self._policy_gate_escalation_exemptions: list[dict[str, Any]] = []
         # The run-level connector fetch scope (``allowed_connectors``),
         # computed once at run start from the graph (node capability_scope union
         # Agent connector_type_refs grants) and reused by the compensation hub
@@ -1242,6 +1246,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # instead of returning the fail-closed 0.0 "callable not provided".
             resolve_model_judge=resolve_model_judge_callable,
             on_check_result=_on_post_node_check_result,
+            approved_escalations=self._policy_gate_escalation_exemptions,
         )
 
     async def _run_output_guardrails(
@@ -1290,7 +1295,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
             # guardrail must not pass through unredacted — block. The shared
             # pass already fail-closes internally for detection mechanism
             # errors; this covers anything IT failed to convert.
-            guarding = any((d.config.get("action") in ("block", "redact")) for d in guardrail_defs)
+            guarding = any((d.config.get("action") in ("block", "redact", "escalate")) for d in guardrail_defs)
             if guarding:
                 _log.exception("guardrails.output_pass_failed_closed")
                 raise GuardrailBlockedError(node_id, "guardrail output mechanism error at node-output edge") from exc

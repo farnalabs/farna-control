@@ -1550,7 +1550,7 @@ class PipelineGraphPolicyGate(BaseModel):
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
-    action: Literal["warn", "block"]
+    action: Literal["warn", "escalate", "block"]
     check_id: uuid.UUID
 
 
@@ -1781,7 +1781,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'escalate'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node

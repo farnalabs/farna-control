@@ -1836,7 +1836,7 @@ async def _enforce_guardrail_definitions(
                 payload=payload,
                 is_replay=request.is_replay,
                 skipped_guardrails=skipped_guardrails,
-                any_guarding=any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in guardrail_defs),
+                any_guarding=any(not d.is_muted and d.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE) for d in guardrail_defs),
                 detection_only=False,
             )
         )

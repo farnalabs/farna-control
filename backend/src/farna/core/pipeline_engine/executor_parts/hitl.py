@@ -45,7 +45,107 @@ from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.check_engine.policy_gate_escalation import (
+    POLICY_GATE_ESCALATION_CONFIG_KEY,
+    POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
+    POLICY_GATE_ESCALATION_KIND,
+    PolicyGateEscalation,
+    is_post_node_policy_gate_escalation_review_id,
+    policy_gate_escalation_exemption,
+)
+from farna.core.pipeline_engine.policy_gate_escalation import record_policy_gate_escalation_resolution
+
 from .support import _log, _ref, _StreamContext, _StreamState
+
+_POST_NODE_ESCALATION_ACTIONS = ("approved", "deliver_manual", "rejected")
+
+
+def _post_node_escalation_terminal(reason: str) -> tuple[str, str, str]:
+    """The terminal ``check_failed`` outcome for a rejected/invalid post-node escalation."""
+    return ("check_failed", "check.blocked", reason)
+
+
+async def resolve_post_node_policy_gate_escalation(
+    session_factory: Any,
+    *,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    resume_data: Any,
+) -> tuple[tuple[str, str, str] | None, dict[str, Any]]:
+    """Resolve a post-node policy-gate escalation decision on the resume path.
+
+    A post-node escalation fires OUTSIDE a LangGraph node, so the node is not
+    re-executed on resume and the escalation context is read back from the
+    claim's ``gate_config_json`` stamp (written at fire time by
+    ``_create_interrupt_gate_row``).
+
+    Returns ``(terminal, state_update)``:
+
+    * non-escalation resume (any ordinary gate) → ``(None, {})``;
+    * approved / deliver_manual → ``(None, {exemptions: [...]})`` after the
+      decision is grounded on Evidence + audit;
+    * rejected / missing record / lookup failure / unknown action →
+      ``(("check_failed", "check.blocked", detail), {})`` — fail closed.
+    """
+    if not isinstance(resume_data, dict):
+        return None, {}
+    review_id = resume_data.get("review_id")
+    if not is_post_node_policy_gate_escalation_review_id(review_id):
+        return None, {}
+    action = resume_data.get("action")
+    if action not in _POST_NODE_ESCALATION_ACTIONS:
+        _log.warning(
+            "policy_gate.post_node_escalation_unknown_action",
+            extra={"review_id": review_id, "action": action},
+        )
+        return _post_node_escalation_terminal("policy gate escalation resume decision is not recognised; failing closed"), {}
+    gate_config: Any = None
+    try:
+        from sqlalchemy import select as sa_select
+
+        from farna.db.models.hitl_claim import HitlClaim
+
+        async with session_factory() as session, session.begin():
+            await _ref("set_rls_org")(session, org_id)
+            await _ref("set_rls_execution_context")(session)
+            gate_config = (
+                await session.execute(
+                    sa_select(HitlClaim.gate_config_json).where(
+                        HitlClaim.run_id == run_id,
+                        HitlClaim.review_id == review_id,
+                        HitlClaim.organisation_id == org_id,
+                    )
+                )
+            ).scalar_one_or_none()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "policy_gate.post_node_escalation_lookup_failed",
+            extra={"review_id": review_id, "run_id": str(run_id)},
+            exc_info=True,
+        )
+        return _post_node_escalation_terminal("policy gate escalation record lookup failed; failing closed"), {}
+    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
+    if escalation is None or escalation.review_id != review_id:
+        _log.warning(
+            "policy_gate.post_node_escalation_record_missing",
+            extra={"review_id": review_id, "run_id": str(run_id)},
+        )
+        return _post_node_escalation_terminal("policy gate escalation record is missing or malformed; failing closed"), {}
+    approved = action != "rejected"
+    await record_policy_gate_escalation_resolution(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        escalation=escalation,
+        approved=approved,
+    )
+    if not approved:
+        return _post_node_escalation_terminal(f"policy gate escalation rejected by the human reviewer: {escalation.check_name or escalation.check_id}"), {}
+    exemption = policy_gate_escalation_exemption(escalation).evidence()
+    return None, {POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [exemption]}
+
 
 if TYPE_CHECKING:
     from farna.core.hitl_manager import HITLManager
@@ -366,6 +466,16 @@ class HitlMixin(_ExecutorHost):
         # the extra member is inert to them.
         if frozen_gated_check_modes and isinstance(gate_config, dict):
             gate_config = {**gate_config, _ref("_GATED_CHECK_MODES_KEY"): frozen_gated_check_modes}
+
+        # FAR-1694 S5: stamp a policy-gate escalation context onto the claim
+        # so the resume path can reconstruct it. A post-node escalation fires
+        # outside a LangGraph node (the node does not re-execute on resume);
+        # the gate-node path also carries the pending state stamp. Only the
+        # policy-gate kind is stamped here — the guardrail loop escalation's
+        # context rides on the node's own pending state.
+        if isinstance(escalation, dict) and escalation.get("kind") == POLICY_GATE_ESCALATION_KIND:
+            base_config = gate_config if isinstance(gate_config, dict) else {}
+            gate_config = {**base_config, POLICY_GATE_ESCALATION_CONFIG_KEY: escalation}
 
         await mgr.create_gate(
             session,

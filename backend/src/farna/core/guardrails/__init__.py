@@ -13,9 +13,14 @@ observe   compute + validate + discard + log would-block (shadow).
 warn      log the violation; the run continues.
 block     the run transitions to ``check_failed`` (TERMINAL).
 redact    field-scoped redaction at the ingestion edge.
-escalate  recognised action reserved for in-run human escalation
-          (FAR-1694). Behaviour is unchanged until the escalation slices
-          land: the vocabulary accepts it, but nothing yet suspends a run.
+escalate  in-run human escalation (FAR-1694). In the sandbox loop the
+          interception seam suspends the node for a human (S3/S4) and a
+          Policy Gate with action ``escalate`` routes a failed check
+          through the same escalation path (S5). At the pre-run / output
+          interception seams (this module's synchronous ``evaluate_guardrails``
+          / ``_detect_block`` and capture paths) there is no suspension
+          primitive, so a direct ``escalate`` action fails CLOSED exactly
+          like ``block`` — never a silent continue.
 
 Redaction
 ---------
@@ -72,6 +77,7 @@ from farna.core.check_engine import (
     CheckType,
     GuardrailMisroutedError,
 )
+from farna.core.check_engine.policy_gate_escalation import PolicyGateEscalationRequiredError
 from farna.core.guardrails.redaction_mode import (
     GuardrailRedactionMechanismError,
     destroy_candidates,
@@ -92,9 +98,9 @@ class GuardrailAction(StrEnum):
     WARN = "warn"
     BLOCK = "block"
     REDACT = "redact"
-    # FAR-1694: in-run human escalation. Added to the vocabulary in S1
-    # (behaviour-neutral); the bridge protocol and mid-loop suspension that
-    # give it effect ship in later slices.
+    # FAR-1694: in-run human escalation. Suspends the sandbox loop for a
+    # human (S3/S4); at a synchronous seam without a suspension primitive
+    # (pre-run ingestion / output capture) it fails closed like block (S5).
     ESCALATE = "escalate"
 
 
@@ -676,11 +682,13 @@ def evaluate_guardrails(
 ) -> list[CheckResult]:
     """Evaluate ALL *definitions* against *payload* (phase one).
 
-    Pure detection only. A violation on a ``block``-action guardrail raises
-    :class:`GuardrailBlockedError` (terminal) when *raise_on_block* is True.
-    ``warn``/``observe`` guardrails never raise. Guardrail detection reuses
-    the pure check helpers by building a transient regex/json_schema
-    ``CheckDefinition`` mirror of the guardrail.
+    Pure detection only. A violation on a ``block``-action or ``escalate``-action
+    guardrail raises :class:`GuardrailBlockedError` (terminal) when
+    *raise_on_block* is True — a direct ``escalate`` has no suspension
+    primitive at this synchronous seam, so it fails closed. ``warn``/``observe``
+    guardrails never raise. Guardrail detection reuses the pure check helpers
+    by building a transient regex/json_schema ``CheckDefinition`` mirror of
+    the guardrail.
 
     When *policy_gates* is provided (a mapping of check_id → PolicyGate row),
     the Policy Gate resolver (``resolve_policy_gate``) is the enforcement
@@ -701,8 +709,10 @@ def evaluate_guardrails(
             if not check_def.is_muted:
                 _record_gated_violation(check_def, result, gate_row, violations)
             continue
-        # No gate row — fall back to direct config_json.action check.
-        if not check_def.is_muted and check_def.config.get("action") == GuardrailAction.BLOCK:
+        # No gate row — fall back to direct config_json.action check. A direct
+        # ``escalate`` action has no suspension primitive at this synchronous
+        # seam, so it fails CLOSED like ``block`` (never a silent continue).
+        if not check_def.is_muted and check_def.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
             violations.append((check_def, result))
 
     if violations and raise_on_block:
@@ -763,11 +773,23 @@ def _apply_gate_outcome(
     result: CheckResult,
     violations: list[tuple[CheckDefinition, CheckResult]],
 ) -> None:
-    """Apply one Policy Gate outcome (undefined / block / warn / continue)."""
+    """Apply one Policy Gate outcome (undefined / block / escalate / warn / continue)."""
     if outcome.result is None:
         _handle_undefined_outcome(outcome, gate_row, check_def)
     elif outcome.action == "block":
         violations.append((check_def, result))
+    elif outcome.action == "escalate":
+        # FAR-1694 S5: an escalation verdict is a routing transition. Raise the
+        # typed escalation so an in-run seam can suspend for a human; a caller
+        # with no suspension handler fails the run loudly (fail closed).
+        raise PolicyGateEscalationRequiredError(
+            node_id=str(check_def.node_id) if check_def.node_id else "",
+            policy_gate_id=str(gate_row.id),
+            check_id=str(check_def.id),
+            check_name=check_def.name,
+            check_result_id=str(result.id) if result.id is not None else None,
+            detail=str(result.detail or ""),
+        )
     elif outcome.action == "warn":
         _log.warning(
             "guardrails.resolver_warn",
@@ -777,9 +799,10 @@ def _apply_gate_outcome(
 
 
 def _handle_undefined_outcome(outcome: Any, gate_row: Any, check_def: CheckDefinition) -> None:
-    """Fail closed on a block gate, log-and-continue otherwise (§5.2.1)."""
-    if outcome.action == "block":
-        # Fail closed — raise with error code in detail.
+    """Fail closed on a block OR escalate gate, log-and-continue otherwise (§5.2.1)."""
+    if outcome.action in ("block", "escalate"):
+        # Fail closed — raise with error code in detail. An escalate gate with
+        # no evaluation result has nothing to ground a human decision on.
         raise GuardrailBlockedError(
             check_def.name,
             f"guardrail_undefined_resolution: {outcome.error}",
@@ -799,8 +822,8 @@ def _resolve_action(check_def: CheckDefinition) -> GuardrailAction:
     """Best-effort action resolution for mechanism-error decisions.
 
     A malformed/unknown action string resolves to OBSERVE — matching the
-    pre-existing seam behaviour (only a declared block/redact action is
-    treated as guarding) so a malformed row never silently becomes a block.
+    pre-existing seam behaviour (only a declared block/redact/escalate action
+    is treated as guarding) so a malformed row never silently becomes a block.
     """
     try:
         return GuardrailAction(check_def.config.get("action") or GuardrailAction.OBSERVE.value)
@@ -849,14 +872,18 @@ def _detect_block(
 
     The ingestion edge uses the direct ``config_json.action`` check — the
     Policy Gate resolver is NOT wired here (§1/§3.3: the ingestion edge is
-    a pre-run safety gate, not a per-node policy evaluation).
+    a pre-run safety gate, not a per-node policy evaluation). A direct
+    ``escalate`` action has no suspension primitive at this synchronous seam,
+    so it fails CLOSED exactly like ``block`` (FAR-1694 S5).
     """
     for check_def, result in zip(definitions, results, strict=True):
         detection_type, _ = _resolve_detection(check_def)
-        if not check_def.is_muted and _interpret_violation(detection_type, result) and check_def.config.get("action") == GuardrailAction.BLOCK:
+        action = check_def.config.get("action")
+        if not check_def.is_muted and _interpret_violation(detection_type, result) and action in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
+            reason = "blocked" if action == GuardrailAction.BLOCK else "escalation cannot suspend at this seam; failing closed"
             return BlockDecision(
                 blocked=True,
-                block_message=f"Guardrail {check_def.name!r} blocked: {result.detail}",
+                block_message=f"Guardrail {check_def.name!r} {reason}: {result.detail}",
                 blocking_check_name=check_def.name,
             )
     return BlockDecision()
@@ -1231,7 +1258,7 @@ def _over_budget_enforcement_outcome(
     seam: str,
 ) -> GuardrailInterceptionOutcome:
     """Fail-closed outcome for an over-budget payload under enforcement guardrails."""
-    any_guarding = any(not d.is_muted and _resolve_action(d) in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in definitions)
+    any_guarding = any(not d.is_muted and _resolve_action(d) in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE) for d in definitions)
     if any_guarding:
         _log.warning("guardrails.payload_over_budget", extra={"reason": reason, "seam": seam})
         return GuardrailInterceptionOutcome(
@@ -1325,7 +1352,7 @@ async def _run_detection_loop(
     decision = BlockDecision()
     for check_def in definitions:
         action = _resolve_action(check_def)
-        guarding = not check_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT)
+        guarding = not check_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE)
         try:
             # NOTE — known trade-off (runaway thread): ``wait_for`` only bounds
             # how long WE wait; the worker thread started by ``to_thread`` keeps

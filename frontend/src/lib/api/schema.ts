@@ -22156,7 +22156,7 @@ export interface components {
              * @description licence_gate node: optional run-input key carrying package -> licence metadata. Defaults to 'licence_inventory' when absent.
              */
             licence_inventory_input_key?: string | null;
-            /** @description Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node. */
+            /** @description Node-attached policy gate: {action: 'warn'|'escalate'|'block', check_id: <uuid>}. Absent means no gate is declared on this node. */
             policy_gate?: components["schemas"]["PipelineGraphPolicyGate"] | null;
             fan_out?: components["schemas"]["FanOutConfig"] | null;
             /** Collect */
@@ -22370,7 +22370,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "warn" | "block";
+            action: "warn" | "escalate" | "block";
             /**
              * Check Id
              * Format: uuid

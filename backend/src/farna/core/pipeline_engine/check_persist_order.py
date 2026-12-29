@@ -11,7 +11,9 @@ Each check definition is processed independently:
      savepoint with a **fail-open** wrapper.  Only when a PolicyGate exists
      for this check.
   4. **Decide** — raise ``CheckBlockedError`` if the check failed *and* its
-     ``failure_behaviour == "block"``.
+     ``failure_behaviour == "block"``; raise ``PolicyGateEscalationRequiredError``
+     if it failed and its ``failure_behaviour == "escalate"`` (a routing
+     transition that suspends the run for a human, FAR-1694 S5).
 
 Both call sites (``_run_post_node_checks`` and ``_run_gate_checks``) delegate
 to :func:`run_checks_persist_before_decide`.
@@ -43,6 +45,10 @@ from farna.core.check_engine.policy_gate import (
     PolicyGateView,
     build_decision_row,
     resolve_policy_gate,
+)
+from farna.core.check_engine.policy_gate_escalation import (
+    PolicyGateEscalationRequiredError,
+    find_matching_escalation_exemption,
 )
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.check_result import CheckResult as CheckResultModel
@@ -352,10 +358,12 @@ async def _persist_check_outcome(
     """Phase 2 — persist one ``CheckResult`` row in its own transaction.
 
     Returns ``(True, row_id)`` on success.  On persistence failure
-    (spec §4.1): a ``block`` check raises ``CheckBlockedError`` carrying the
-    machine-parseable persistence-failure marker; a ``warn`` check returns
-    ``(False, None)`` (fail-open — the caller skips the decision record and
-    decide steps for this check).  ``CancelledError`` propagates untouched.
+    (spec §4.1): a ``block`` OR ``escalate`` check raises ``CheckBlockedError``
+    carrying the machine-parseable persistence-failure marker (an escalation
+    needs a durable evaluation result to ground the human decision, so it fails
+    closed); a ``warn`` check returns ``(False, None)`` (fail-open — the caller
+    skips the decision record and decide steps for this check).
+    ``CancelledError`` propagates untouched.
 
     ``row_id`` may be ``None`` on success when the backend has not
     populated the row's ``id`` yet (e.g. mock sessions in tests) — a
@@ -409,7 +417,7 @@ async def _persist_check_outcome(
         )
         _record_persist_failure(failure_behaviour=failure_behaviour)
 
-        if failure_behaviour == "block":
+        if failure_behaviour in ("block", "escalate"):
             # Halt with the EXISTING block control-flow identity
             # (check_blocked).  The distinction lives in the detail
             # channel: a machine-parseable persistence-failure marker.
@@ -490,8 +498,16 @@ def _decide_after_persist(
     check_result: EngineCheckResult,
     *,
     node_id: str | None,
+    check_result_id: uuid.UUID | None = None,
 ) -> None:
-    """Phase 3 — decide (after successful persistence)."""
+    """Phase 3 — decide (after successful persistence).
+
+    ``block`` raises ``CheckBlockedError``; ``escalate`` raises
+    ``PolicyGateEscalationRequiredError`` (routing transition — the caller suspends
+    through the shared HITL escalation path). An ``escalate`` gate with no
+    governing ``policy_gate_id`` cannot be routed to a human, so it fails
+    closed rather than silently continuing.
+    """
     _log.debug(
         "check_persist_order.persisted",
         extra={
@@ -502,8 +518,22 @@ def _decide_after_persist(
             "outcome": check_result.outcome.value,
         },
     )
-    if not check_result.passed and check_def.failure_behaviour == "block":
+    if check_result.passed:
+        return
+    if check_def.failure_behaviour == "block":
         raise CheckBlockedError(check_def.name, check_result.detail)
+    if check_def.failure_behaviour == "escalate":
+        if check_def.policy_gate_id is None:
+            # No gate to route the escalation through — fail closed.
+            raise CheckBlockedError(check_def.name, check_result.detail)
+        raise PolicyGateEscalationRequiredError(
+            node_id=str(check_def.node_id or node_id or ""),
+            policy_gate_id=str(check_def.policy_gate_id),
+            check_id=str(check_def.id),
+            check_name=check_def.name,
+            check_result_id=str(check_result_id) if check_result_id is not None else None,
+            detail=check_result.detail,
+        )
 
 
 async def run_checks_persist_before_decide(
@@ -516,6 +546,7 @@ async def run_checks_persist_before_decide(
     node_id: str | None = None,
     resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None = None,
+    approved_escalations: Sequence[Any] = (),
 ) -> dict[str, EngineCheckResult]:
     """Per-check compute→persist→decide loop (shared by both call sites).
 
@@ -571,6 +602,11 @@ async def run_checks_persist_before_decide(
             is computed.  Signature: ``(check_def, result) → None``.
             Each call site passes its own callback to emit the appropriate
             structured log event.
+        approved_escalations: Human-approved one-shot exemptions
+            (:class:`PolicyGateEscalationExemption` instances or their
+            evidence dicts). A failing ``escalate`` check matching an exemption
+            (run + gate + check + node) is skipped before compute — the
+            capability exemption means the evaluation is not re-escalated.
 
     Returns:
         Name→result mapping for all checks that were *computed* (including
@@ -579,8 +615,12 @@ async def run_checks_persist_before_decide(
 
     Raises:
         CheckBlockedError: When a ``block`` check fails and persistence
-            succeeds.  Also raised on persistence failure for a ``block``
-            check (the detail carries the persistence-failure marker).
+            succeeds.  Also raised on persistence failure for a ``block`` or
+            ``escalate`` check (the detail carries the persistence-failure
+            marker), and for an ``escalate`` gate with no ``policy_gate_id``.
+        PolicyGateEscalationRequiredError: When an ``escalate`` check fails and is
+            not covered by an approved exemption — the caller suspends the run
+            through the shared HITL escalation path.
     """
     engine = CheckEngine()
     results: dict[str, EngineCheckResult] = {}
@@ -624,6 +664,33 @@ async def run_checks_persist_before_decide(
             )
             continue
 
+        # FAR-1694 S5: a failed, human-approved escalation grants a one-shot
+        # run-scoped capability exemption for this gate + check + node. Skip
+        # the check before compute so an approved escalation is not re-raised
+        # for the same evaluation universe (e.g. the gate-node re-check of a
+        # node whose post-node check already escalated).
+        escalation_node_id = str(check_def.node_id or node_id or "")
+        if check_def.failure_behaviour == "escalate" and approved_escalations:
+            exemption = find_matching_escalation_exemption(
+                approved_escalations,
+                run_id=run_id,
+                policy_gate_id=check_def.policy_gate_id,
+                check_id=check_def.id,
+                node_id=escalation_node_id,
+            )
+            if exemption is not None:
+                _log.info(
+                    "checks.policy_gate_escalation_exempted",
+                    extra={
+                        "check_name": check_def.name,
+                        "check_id": str(check_def.id),
+                        "node_id": escalation_node_id,
+                        "policy_gate_id": str(check_def.policy_gate_id),
+                        "review_id": exemption.review_id,
+                    },
+                )
+                continue
+
         # --- 1. Compute (never raises CheckBlockedError) ----------------
         # An async-capable judge is awaited on this loop (ADR 066 D10); a sync
         # judge keeps the historical path unchanged.
@@ -650,11 +717,12 @@ async def run_checks_persist_before_decide(
         results[check_def.name] = check_result
 
         # --- 2. Persist (own transaction, per-check commit) -------------
+        check_result_id: uuid.UUID | None = None
         if can_persist:
             assert session_factory is not None
             assert org_id is not None
             assert run_id is not None
-            persisted, check_result_id = await _persist_check_outcome(
+            persisted, persisted_id = await _persist_check_outcome(
                 check_def,
                 check_result,
                 session_factory=session_factory,
@@ -666,6 +734,7 @@ async def run_checks_persist_before_decide(
                 # Warn fail-open: the persist helper already logged and
                 # recorded the failure — skip decision record + decide.
                 continue
+            check_result_id = persisted_id
 
             # --- 2.5. Persist decision record (FAR-1102 chunk 4) -------
             # The helper is a no-op unless a PolicyGate exists for this
@@ -683,6 +752,11 @@ async def run_checks_persist_before_decide(
             )
 
         # --- 3. Decide (after successful persistence) ------------------
-        _decide_after_persist(check_def, check_result, node_id=node_id)
+        _decide_after_persist(
+            check_def,
+            check_result,
+            node_id=node_id,
+            check_result_id=check_result_id,
+        )
 
     return results

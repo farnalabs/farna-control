@@ -271,6 +271,17 @@ class TestEnsureDeclaredGate:
             await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="explode")
         assert exc.value.status_code == 422
 
+    async def test_creates_an_escalate_gate(self, session: AsyncSession) -> None:
+        """FAR-1694 S5: ``escalate`` is a valid declared policy-gate action."""
+        check_row = await _seed_check(session)
+        with patch.object(pipeline_crud, "append_audit_event", new=AsyncMock()):
+            await _ensure_declared_gate(session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, check_row=check_row, action="escalate")
+            await session.flush()
+            gates = await _live_gates(session)
+
+        assert len(gates) == 1
+        assert gates[0].action == "escalate"
+
     async def test_creates_then_updates_the_gate_in_place(self, session: AsyncSession) -> None:
         check_row = await _seed_check(session)
         audit = AsyncMock()

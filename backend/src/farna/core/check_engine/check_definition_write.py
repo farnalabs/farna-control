@@ -57,10 +57,10 @@ _log = logging.getLogger(__name__)
 def _reject_invalid_action(config_json: dict[str, Any]) -> None:
     """Reject a guardrail action outside the config vocabulary."""
     action = config_json.get("action")
-    if action is not None and action not in ("observe", "warn", "block", "redact"):
+    if action is not None and action not in ("observe", "warn", "block", "redact", "escalate"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail action must be one of observe|warn|block|redact (got {action!r}).",
+            detail=f"Guardrail action must be one of observe|warn|block|redact|escalate (got {action!r}).",
         )
 
 
@@ -132,7 +132,7 @@ def validate_guardrail_request(
     Five checks.  The ``failure_behaviour`` parameter was retired from the
     public surface in FAR-1103 chunk 5a.
 
-    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact")`` → reject.
+    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact", "escalate")`` → reject.
     2. Top-level ``config_json.type`` not in ``("regex", "json_schema")`` → reject.
     3. Nested ``config_json.detection.type`` not in ``("regex", "json_schema")`` → reject.
     4. ``config_json.interception_point`` (FAR-209 Track B) not in

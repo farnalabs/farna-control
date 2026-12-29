@@ -39,10 +39,17 @@ from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import GraphInterrupt, NodeCancelledError
+from langgraph.types import Interrupt
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
 from farna.core.check_engine import CheckBlockedError
+from farna.core.check_engine.policy_gate_escalation import (
+    ESCALATION_STAGE_POST_NODE,
+    PolicyGateEscalationRequiredError,
+    build_policy_gate_escalation,
+    policy_gate_escalation_interrupt_payload,
+)
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
@@ -291,13 +298,50 @@ class StreamingMixin(_ExecutorHost):
             )
             return None
 
+    async def _suspend_post_node_policy_gate_escalation(
+        self,
+        exc: PolicyGateEscalationRequiredError,
+        state: _StreamState,
+        ctx: _StreamContext,
+    ) -> _TerminalOutcome:
+        """Park a post-node policy-gate escalation through the shared HITL path.
+
+        The post-node check runs outside a LangGraph node, so there is no
+        in-node ``interrupt()`` to raise. Instead the stream handler routes the
+        escalation through the SAME ``_handle_graph_interrupt`` machinery an
+        edge gate / in-loop escalation uses (gate row + claim + awaiting_human
+        + notifications). The escalation context is persisted on the claim by
+        ``_create_interrupt_gate_row`` and resolved on the resume path.
+        """
+        escalation = build_policy_gate_escalation(
+            exc,
+            run_id=ctx.run_id,
+            stage=ESCALATION_STAGE_POST_NODE,
+        )
+        _log.info(
+            "policy_gate.post_node_escalation_suspended",
+            extra={
+                "review_id": escalation.review_id,
+                "run_id": str(ctx.run_id),
+                "node_id": escalation.node_id,
+                "policy_gate_id": escalation.policy_gate_id,
+                "check_id": escalation.check_id,
+            },
+        )
+        payload = policy_gate_escalation_interrupt_payload(escalation)
+        return await self._handle_graph_interrupt(
+            [Interrupt(value=payload)],
+            state,
+            ctx,
+        )
+
     async def _handle_chain_end_event(
         self,
         *,
         state: _StreamState,
         ctx: _StreamContext,
         lg_event: Any,
-    ) -> None:
+    ) -> _TerminalOutcome | None:
         """Handle one ``on_chain_end`` event: capture + stamp the completed
         node's output and latch its stall / agent-failure / session-lost markers.
 
@@ -305,6 +349,9 @@ class StreamingMixin(_ExecutorHost):
         loop body stays small and single-responsibility. Also fires the
         FAR-305 standalone post-node check path against the node's contract
         output. ``ctx.completed_node_outputs`` / ``state`` are mutated in place.
+
+        Returns a terminal 4-tuple when a post-node policy-gate escalation
+        parks the run (``awaiting_human``); None otherwise.
         """
         name = lg_event.get("name", "")
         if name not in ctx.node_ids:
@@ -312,7 +359,7 @@ class StreamingMixin(_ExecutorHost):
             # stamped terminate-rejection so finalize can downgrade the run.
             if _ref("_is_terminating_rejection_output")(name, (lg_event.get("data") or {}).get("output")):
                 state.terminating_rejected_gates.add(name)
-            return
+            return None
         state.segments_completed += 1
         if ctx.guard is not None:
             ctx.guard.record_step()
@@ -325,7 +372,7 @@ class StreamingMixin(_ExecutorHost):
             lg_event.get("run_id"),
         )
         if output is None:
-            return
+            return None
         # Markers are extracted from the RAW output BEFORE interception — a
         # FAR-209 Track B redaction (transform/policy) must never blank the
         # stall / agent-failure / session-lost evidence path (these publish to
@@ -356,7 +403,10 @@ class StreamingMixin(_ExecutorHost):
         # ones intercept THIS envelope; anything else would raise
         # GuardrailMisroutedError inside the check engine and crash the run.
         if ctx.check_definitions_by_node:
-            output = await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx)
+            try:
+                output = await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx)
+            except PolicyGateEscalationRequiredError as exc:
+                return await self._suspend_post_node_policy_gate_escalation(exc, state, ctx)
         if stall_reason:
             state.stall_reason = stall_reason
         if agent_failure:
@@ -365,6 +415,7 @@ class StreamingMixin(_ExecutorHost):
         if session_lost:
             state.session_lost_reason = session_lost
             state.session_lost_retained_text = session_lost_text
+        return None
 
     async def _handle_stream_event(
         self,
@@ -391,7 +442,9 @@ class StreamingMixin(_ExecutorHost):
         event_kind = lg_event.get("event", "")
         # Capture node output for agent_signal trigger firing.
         if event_kind == "on_chain_end":
-            await self._handle_chain_end_event(state=state, ctx=ctx, lg_event=lg_event)
+            chain_outcome = await self._handle_chain_end_event(state=state, ctx=ctx, lg_event=lg_event)
+            if chain_outcome is not None:
+                return chain_outcome
         if event_kind == "on_chat_model_end":
             _ref("_accumulate_chat_model_tokens")(lg_event, state.node_token_usage, ctx.guard, ctx.node_token_budgets)
         elif event_kind == "on_llm_end":
