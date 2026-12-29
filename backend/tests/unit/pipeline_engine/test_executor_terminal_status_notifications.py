@@ -451,6 +451,11 @@ def _verdict_snapshot(
 
 def _recording_hub() -> tuple[MagicMock, AsyncMock]:
     connector = MagicMock()
+    connector.credential_class = "static"
+    connector.with_agent_identity = MagicMock(return_value=connector)
+    connector.with_issued_credential = MagicMock(return_value=connector)
+    connector.issue_connector_credential = AsyncMock(return_value=None)
+    connector.revoke_connector_credential = AsyncMock(return_value=True)
     connector.write = AsyncMock(return_value={"check": {"state": "failure"}})
     hub = MagicMock()
     hub.get = MagicMock(return_value=connector)
@@ -710,6 +715,11 @@ def _recording_verdict_hub(committed: dict[str, bool]) -> tuple[MagicMock, Async
         return {"check": {"state": payload.data.get("state")}}
 
     connector = MagicMock()
+    connector.credential_class = "static"
+    connector.with_agent_identity = MagicMock(return_value=connector)
+    connector.with_issued_credential = MagicMock(return_value=connector)
+    connector.issue_connector_credential = AsyncMock(return_value=None)
+    connector.revoke_connector_credential = AsyncMock(return_value=True)
     connector.write = AsyncMock(side_effect=_write)
     hub = MagicMock()
     hub.get = MagicMock(return_value=connector)
