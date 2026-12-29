@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "170e64e5da9f054ae39818bd68be119af016188f",
+  "batch_head_sha": "4a5b804e66e6da487da434466f29303c336b128d",
   "batch_id": "1798560572-2bf31cc1",
   "branch": "batch/1798560572-2bf31cc1",
   "checkpointed_at": "2026-12-29T16:09:45Z",
@@ -65,12 +65,7 @@
       "title": "feat(FAR-1694): in-loop and policy-gate escalate outcomes"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 22,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
       "head_sha": "bce4d009b6ebb1e45e6a22fd3df096e39e191f7e",
@@ -85,7 +80,13 @@
       ],
       "number": 4939,
       "title": "feat(FAR-3564): deliver a ticket starter workflow"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 22,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3568-runner-preflight-snapshot",
       "head_sha": "7906fbeea54d1d99dd7a783033f0cf706c13cab7",
@@ -353,6 +354,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T16:09:50Z",
+  "updated_at": "2026-12-29T16:16:27Z",
   "version": 1
 }
