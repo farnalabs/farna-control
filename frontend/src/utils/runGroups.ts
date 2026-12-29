@@ -1,5 +1,5 @@
 import type { RunListItem } from '../lib/api/runs'
-import { FAILURE_STATUSES, isFailureStatus, isNonTerminalStatus } from '../constants/runStatuses'
+import { isFailureStatus, isNonTerminalStatus } from '../constants/runStatuses'
 import type { RunsGroupBy } from './runsListFilters'
 
 /**
@@ -10,12 +10,6 @@ import type { RunsGroupBy } from './runsListFilters'
  * failure vocabulary, so `cancelled` and `rejected` are never counted as
  * failures.
  */
-
-/**
- * Alias of the shared FAILURE_STATUSES vocabulary in constants/runStatuses.ts
- * (kept exported for existing consumers); the single definition lives there.
- */
-export const FAILED_RUN_STATUSES: ReadonlyArray<string> = FAILURE_STATUSES
 
 export type RunStatusCategory = 'active' | 'completed' | 'failed' | 'cancelled'
 

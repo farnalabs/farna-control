@@ -55,13 +55,14 @@
           <span data-testid="runs-list-summary-queue" aria-live="polite" class="text-muted-foreground">{{ queueSummary }}</span>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button
+          <Button
             v-if="hasActiveFilters"
-            type="button"
+            variant="secondary"
+            size="sm"
             data-testid="runs-list-clear-filters"
-            class="rounded-lg border border-input bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            class="rounded-lg px-2 py-1 text-xs"
             @click="clearFilters"
-          >{{ $t('views.RunsListView.clear_filters') }}</button>
+          >{{ $t('views.RunsListView.clear_filters') }}</Button>
           <div class="flex items-center gap-2">
             <label for="runs-list-group-by-select" class="text-xs text-muted-foreground">{{ $t('views.RunsListView.group_by_label') }}</label>
             <AppSelect
@@ -88,12 +89,12 @@
         :title="$t('views.RunsListView.no_matching_runs')"
         :description="$t('views.RunsListView.no_matching_runs_description')"
       >
-        <button
-          type="button"
+        <Button
+          variant="secondary"
           data-testid="runs-list-no-matches-clear"
-          class="rounded-lg border border-input bg-background px-3 py-1.5 text-sm font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          class="rounded-lg px-3 py-1.5 text-sm"
           @click="clearFilters"
-        >{{ $t('views.RunsListView.clear_filters') }}</button>
+        >{{ $t('views.RunsListView.clear_filters') }}</Button>
       </EmptyState>
 
       <EmptyState
@@ -114,9 +115,11 @@
             v-if="groupBy !== 'none'"
             class="flex flex-wrap items-center justify-between gap-2 rounded-t-lg bg-muted/20 px-3 py-2"
           >
-            <button
+            <Button
+              variant="plain"
+              size="sm"
               type="button"
-              class="inline-flex min-w-0 items-center gap-2 text-left text-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              class="min-w-0 justify-start gap-2 px-2 text-left text-sm font-medium"
               :aria-expanded="!isGroupCollapsed(group.key)"
               :aria-controls="`runs-list-group-panel-${group.key}`"
               :data-testid="`runs-list-group-toggle-${group.key}`"
@@ -126,7 +129,7 @@
               <ChevronRight v-else class="h-4 w-4 shrink-0" aria-hidden="true" />
               <span class="truncate">{{ groupLabel(group) }}</span>
               <span class="text-xs font-normal text-muted-foreground">{{ groupRunCount(group.counts.total) }}</span>
-            </button>
+            </Button>
             <div
               class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs"
               :data-testid="`runs-list-group-counts-${group.key}`"
@@ -354,6 +357,7 @@ import { useDataFetch } from '../composables/useDataFetch'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import { formatApiError } from '../lib/api/formatError'
 import { DataTable, type Column } from '../components/ui/data-table'
+import Button from '../components/ui/Button.vue'
 import EmptyState from '../components/shared/EmptyState.vue'
 import Pagination from '../components/shared/Pagination.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
@@ -636,8 +640,9 @@ onMounted(() => {
   delete query.page
   // A bare (or stale-page) mount restores last-used filters; normalise the
   // URL whenever its tracked params differ from the effective state so a
-  // copied URL always reproduces what is on screen. A filter-less bare mount
-  // writes nothing (existing deep-link contract).
+  // copied URL always reproduces what is on screen. A bare mount with default
+  // filters writes nothing; a bare mount with restored stored filters writes
+  // those filters into the URL.
   const tracked: Record<string, string> = buildRunsQuery(currentFilterState(), cursor.value)
   for (const key of RUNS_LIST_QUERY_KEYS) {
     const current = route.query[key]

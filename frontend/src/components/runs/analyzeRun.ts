@@ -1,5 +1,5 @@
 import { shortId } from '@/utils/format'
-import { FAILURE_STATUSES, isFailureStatus } from '@/constants/runStatuses'
+import { isFailureStatus } from '@/constants/runStatuses'
 
 /**
  * Run facts the Analyze action hands to the Assistant for a root-cause
@@ -29,7 +29,7 @@ export interface AnalyzeRunInfo {
  * constants/runStatuses.ts so the Analyze action and the runs-list status
  * categories cannot drift from TERMINAL_STATUSES.
  */
-export const ANALYZABLE_FAILURE_STATUSES = FAILURE_STATUSES
+export { FAILURE_STATUSES as ANALYZABLE_FAILURE_STATUSES } from '@/constants/runStatuses'
 
 export function isAnalyzableFailure(status: string): boolean {
   return isFailureStatus(status)

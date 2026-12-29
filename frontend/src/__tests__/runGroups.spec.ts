@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { FAILED_RUN_STATUSES, groupRuns, runStatusCategory, summariseRuns } from '../utils/runGroups'
+import { groupRuns, runStatusCategory, summariseRuns } from '../utils/runGroups'
 import { ANALYZABLE_FAILURE_STATUSES } from '../components/runs/analyzeRun'
 import {
   FAILURE_STATUSES,
@@ -60,16 +60,15 @@ describe('run status categories', () => {
       (status) => !(NON_FAILURE_TERMINAL_STATUSES as readonly string[]).includes(status),
     )
 
-    expect(FAILED_RUN_STATUSES).toEqual(expected)
-    expect(FAILED_RUN_STATUSES).toEqual(FAILURE_STATUSES)
+    expect(FAILURE_STATUSES).toEqual(expected)
     // The Analyze action reads the same vocabulary, so the two cannot drift.
     expect(ANALYZABLE_FAILURE_STATUSES).toEqual(FAILURE_STATUSES)
-    for (const status of FAILED_RUN_STATUSES) {
+    for (const status of FAILURE_STATUSES) {
       expect(runStatusCategory(status)).toBe('failed')
       expect(isFailureStatus(status)).toBe(true)
     }
     for (const status of NON_FAILURE_TERMINAL_STATUSES) {
-      expect(FAILED_RUN_STATUSES).not.toContain(status)
+      expect(FAILURE_STATUSES).not.toContain(status)
       expect(isFailureStatus(status)).toBe(false)
     }
   })
