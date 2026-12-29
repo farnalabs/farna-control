@@ -13,6 +13,8 @@ const { mockGetAccessToken } = vi.hoisted(() => ({
 
 vi.mock('../lib/api/client', () => ({
   getAccessToken: mockGetAccessToken,
+  // The rejected-write panel is the one child that uses the typed client.
+  api: { GET: () => Promise.resolve({ data: { items: [], total: 0, open_count: 0, acknowledged_count: 0 } }) },
 }))
 
 const { mockGet, mockPut, mockPost, mockDelete } = vi.hoisted(() => ({

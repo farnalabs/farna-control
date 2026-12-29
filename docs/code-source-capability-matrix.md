@@ -17,6 +17,7 @@ Declared capabilities column below and fails if it differs from
 | `github` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `gitlab` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `gitea` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
+| `forgejo` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `bitbucket` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` | — |
 | `azure_repos` | `resolve_ref`, `repository_metadata`, `read_file`, `list_files`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request` | `post_pull_request_review`, `tracker_read` |
 | `local` | `read_file`, `list_files` | `resolve_ref`, `repository_metadata`, `list_repositories`, `list_branches`, `list_pull_requests`, `get_pull_request`, `create_branch`, `push_branch`, `create_pull_request`, `post_pull_request_review`, `tracker_read` |
@@ -24,8 +25,9 @@ Declared capabilities column below and fails if it differs from
 ## Capability semantics
 
 `resolve_ref` resolves branches for every forge that declares it. GitHub
-additionally resolves tags and commit SHAs; GitLab, Gitea, Bitbucket and Azure
-Repos resolve branches only through their branch endpoint in this release.
+additionally resolves tags and commit SHAs; GitLab, Gitea, Forgejo, Bitbucket
+and Azure Repos resolve branches only through their branch endpoint in this
+release.
 
 ## Native terminology
 
@@ -34,6 +36,7 @@ Repos resolve branches only through their branch endpoint in this release.
 | `github` | repository | pull request | review |
 | `gitlab` | project | merge request | approval |
 | `gitea` | repository | pull request | review |
+| `forgejo` | repository | pull request | review |
 | `bitbucket` | repository | pull request | review |
 | `azure_repos` | repository | pull request | approval |
 | `local` | repository | pull request | review |
@@ -45,6 +48,7 @@ Repos resolve branches only through their branch endpoint in this release.
 | `github` | `backend/tests/unit/connectors/test_code_source_providers.py::test_github_operations_and_bounded_listing` |
 | `gitlab` | `backend/tests/unit/connectors/test_code_source_providers.py::test_gitlab_operations_and_bounded_listing` |
 | `gitea` | `backend/tests/unit/connectors/test_code_source_providers.py::test_gitea_operations_and_bounded_listing` |
+| `forgejo` | `backend/tests/unit/connectors/test_gitea_required_check.py::test_shared_code_source_adapter_handles_forgejo_branches` (branch listing, pull-request creation and review through the shared Gitea arm) |
 | `bitbucket` | `backend/tests/unit/connectors/test_code_source_providers.py::test_bitbucket_operations_and_bounded_listing` |
 | `azure_repos` | `backend/tests/unit/connectors/test_code_source_providers.py::test_azure_repos_operations_and_bounded_listing` |
 | `local` | `backend/tests/unit/connectors/test_code_source_providers.py::test_local_operations_respect_workspace_policy` |

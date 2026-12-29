@@ -13,17 +13,20 @@ from farna.settings import Settings
 _PROVIDER_ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _OTHER_ORG = uuid.UUID("00000000-0000-0000-0000-000000000009")
 _SUBJECT = "corporate:subject-1"
+_PROVIDER_ROW_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
+_PROVIDER_KEY = f"db:{_PROVIDER_ROW_ID}"
 
 
 def _settings() -> Settings:
     return Settings(database_url="postgresql+asyncpg://localhost/test", secret_key="a" * 32, fernet_key="a" * 32)
 
 
-def _account(sso_subject: str | None) -> SimpleNamespace:
+def _account(sso_subject: str | None, provider_key: str | None = _PROVIDER_KEY) -> SimpleNamespace:
     return SimpleNamespace(
         id=uuid.uuid4(),
         email="person@example.com",
         sso_subject=sso_subject,
+        sso_provider_key=None if sso_subject is None else provider_key,
         auth_provider="local" if sso_subject is None else "oidc",
         is_system_admin=False,
         is_break_glass=False,
@@ -32,7 +35,7 @@ def _account(sso_subject: str | None) -> SimpleNamespace:
 
 async def _sign_in(account: SimpleNamespace, org_ids: set[uuid.UUID], *, member: bool) -> None:
     membership = SimpleNamespace(role="runner", deactivated_at=None) if member else None
-    provider = SimpleNamespace(provider_id="corporate", auto_provision=True, allowed_domains=["example.com"], default_role="runner", name="Corporate")
+    provider = SimpleNamespace(id=_PROVIDER_ROW_ID, provider_id="corporate", auto_provision=True, allowed_domains=["example.com"], default_role="runner", name="Corporate")
     with (
         patch("farna.auth.sso.get_account_by_email", new=AsyncMock(return_value=account)),
         patch("farna.auth.sso.get_membership_by_account_and_org", new=AsyncMock(return_value=membership)),
@@ -99,6 +102,7 @@ async def test_link_is_allowed(sso_subject: str | None, org_ids: set[uuid.UUID])
     await _sign_in(account, org_ids, member=True)
 
     assert account.sso_subject == _SUBJECT
+    assert account.sso_provider_key == _PROVIDER_KEY
     assert account.auth_provider == "oidc"
 
 
