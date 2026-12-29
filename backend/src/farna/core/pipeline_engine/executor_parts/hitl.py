@@ -120,6 +120,8 @@ class HitlMixin(_ExecutorHost):
         subject: str | None,
         subject_parent: dict[str, Any] | None,
         subject_leaf_key: str | None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> HitlReviewContext | None:
         """Capture HITL review context in a nested savepoint (failure-isolated)."""
         try:
@@ -135,6 +137,8 @@ class HitlMixin(_ExecutorHost):
                     subject=subject,
                     subject_parent=subject_parent,
                     subject_leaf_key=subject_leaf_key,
+                    description=description,
+                    escalation=escalation,
                 )
                 return context
         except asyncio.CancelledError:
@@ -215,6 +219,8 @@ class HitlMixin(_ExecutorHost):
         subject_parent: dict[str, Any] | None = None,
         subject_leaf_key: str | None = None,
         frozen_gated_check_modes: list[dict[str, Any]] | None = None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> tuple[str | None, bool]:
         """Create the HITL gate row (or reuse a coalescing open gate).
 
@@ -279,6 +285,8 @@ class HitlMixin(_ExecutorHost):
                     subject_parent=subject_parent,
                     subject_leaf_key=subject_leaf_key,
                     frozen_gated_check_modes=frozen_gated_check_modes,
+                    description=description,
+                    escalation=escalation,
                 )
         return pipeline_name, coalesce_reused
 
@@ -298,6 +306,8 @@ class HitlMixin(_ExecutorHost):
         subject_parent: dict[str, Any] | None,
         subject_leaf_key: str | None,
         frozen_gated_check_modes: list[dict[str, Any]] | None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> str | None:
         """Resolve the gate's briefing + config + window and create the row.
 
@@ -326,6 +336,8 @@ class HitlMixin(_ExecutorHost):
             subject=subject,
             subject_parent=subject_parent,
             subject_leaf_key=subject_leaf_key,
+            description=description,
+            escalation=escalation,
         )
 
         # Resolve HITL review config (failure-isolated)
@@ -391,6 +403,8 @@ class HitlMixin(_ExecutorHost):
         subject = _ref("_interrupt_subject")(gate_payload)
         subject_parent = _ref("_interrupt_subject_parent")(gate_payload)
         subject_leaf_key = _ref("_interrupt_subject_leaf_key")(gate_payload)
+        description = _ref("_interrupt_description")(gate_payload)
+        escalation = _ref("_interrupt_escalation")(gate_payload)
         node_token_usage = state.node_token_usage
         broker = ctx.broker
         run_id = ctx.run_id
@@ -437,6 +451,8 @@ class HitlMixin(_ExecutorHost):
                 subject_parent=subject_parent,
                 subject_leaf_key=subject_leaf_key,
                 frozen_gated_check_modes=frozen_gated_check_modes,
+                description=description,
+                escalation=escalation,
             )
             if coalesce_reused:
                 detail = f"HITL gate coalesced (FAR-604 D4): an open gate already covers this work item (unchanged payload hash); the existing gate decides. run={run_id} gate={review_id}"

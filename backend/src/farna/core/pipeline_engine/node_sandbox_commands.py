@@ -148,16 +148,17 @@ def _bridge_escalation_failure_detail(exit_code: int, stdout_raw: str) -> str | 
     ``FARNA_CONTROL_BRIDGE_ESCALATED:<json>`` marker and exits with
     ``BRIDGE_ESCALATED_EXIT_CODE``. Returns a summary-only descriptor of the
     escalation (tool / guardrail / reason — never raw args), or ``None`` when
-    the run was not stopped by an escalation. The mid-loop suspension that turns
-    this into ``interrupt()``/``awaiting_human`` is a later FAR-1694 slice; here
-    it only explains the failure.
+    the run was not stopped by an escalation. FAR-1694 S3 suspends the node on
+    the HOST-recorded escalation decision; this helper is the failure
+    explanation for a non-host-authorised stop (a forged or stale marker
+    fails the node closed rather than suspending).
 
     UNTRUSTED CHANNEL FAR-1694 S2 security note: both *exit_code* and the
     marker inside *stdout_raw* come from the wrapped agent's process, which can
     forge them. This helper therefore produces a human-readable failure
-    EXPLANATION only — it must never gate a control decision. S3 must
-    authenticate the escalation channel (a host-recorded decision the agent
-    cannot write) before turning it into ``interrupt()``/``awaiting_human``.
+    EXPLANATION only — it must never gate a control decision. S3 authenticates
+    the escalation channel from the host-recorded decision the agent cannot
+    write before turning it into ``interrupt()``/``awaiting_human``.
     """
     if exit_code != BRIDGE_ESCALATED_EXIT_CODE:
         return None
@@ -662,6 +663,10 @@ class _SandboxNodeOutput(NamedTuple):
     # executor's downgrade predicate keys on this marker, never on summary
     # text). Default False so honest envelopes carry no marker key at all.
     modulo_synthetic_failure: bool = False
+    # FAR-1694 S4: evidence of the human-approved capability exemption that
+    # let the resumed node execute (review_id / guardrail / tool / args hash /
+    # honesty boundary). Left at the _UNSET sentinel when none was granted.
+    escalation_exemption: Any = _UNSET
 
 
 def _format_sandbox_provider_error(exc: Exception, provider_exc_type: type | None = None) -> str:
@@ -941,6 +946,7 @@ def _build_sandbox_node_envelope(
             "sandbox_log_tail",
             "workspace_drift",
             "workspace_drift_detected",
+            "escalation_exemption",
         ),
     )
     if output.modulo_synthetic_failure:

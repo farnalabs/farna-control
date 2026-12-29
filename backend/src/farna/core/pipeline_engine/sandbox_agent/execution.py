@@ -42,7 +42,12 @@ from farna.core.agent_event_evidence import _event_part
 from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
 from farna.core.egress_broker import EgressTokenMintDeniedError, assert_no_provider_credentials_in_container
-from farna.core.guardrails.loop_intercept import LoopInterceptConfig
+from farna.core.guardrails.loop_intercept import (
+    EscalationExemption,
+    HostEscalation,
+    LoopEscalationRequiredError,
+    LoopInterceptConfig,
+)
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
 from farna.core.pipeline_engine.node_cost import (
@@ -1394,6 +1399,9 @@ class _SandboxDispatchState:
     output_json: Any = None
     pr_url: str = ""
     cost_estimate_usd: float = 0.0
+    # FAR-1694 S4: the one-shot escalation exemption resolved on resume (None
+    # on a first execution); stamped into the node envelope as evidence.
+    escalation_exemption: EscalationExemption | None = None
 
 
 class _SandboxMaterialisation(NamedTuple):
@@ -1966,6 +1974,7 @@ async def _sandbox_wrap_command_with_bridge(
     loop_intercept_config: LoopInterceptConfig | None,
     sandbox_envs: dict[str, str],
     _resolved_provider: str,
+    escalation_exemption: EscalationExemption | None = None,
 ) -> str:
     """FAR-211: start the loop-interception bridge and wrap the command.
 
@@ -2019,6 +2028,8 @@ async def _sandbox_wrap_command_with_bridge(
                             run_id=run_id,
                             node_id=node_id,
                         ),
+                        exemptions=(escalation_exemption,) if escalation_exemption is not None else (),
+                        run_id=run_id,
                     )
                     _bridge_port = await _bridge_server.start()
                     await asyncio.wait_for(
@@ -2281,6 +2292,7 @@ class _SandboxPrepareCommandRequest:
     loop_intercept_config: LoopInterceptConfig | None
     _resolved_provider: str
     node_def: dict[str, Any] = field(default_factory=dict)
+    escalation_exemption: EscalationExemption | None = None
 
 
 async def _sandbox_prepare_command(
@@ -2313,6 +2325,7 @@ async def _sandbox_prepare_command(
     start_time = request.start_time
     wallclock_budget_seconds = request.wallclock_budget_seconds
     loop_intercept_config = request.loop_intercept_config
+    escalation_exemption = request.escalation_exemption
     _resolved_provider = request._resolved_provider
     sandbox_envs = await _sandbox_prepare_exec_environment(
         _state,
@@ -2338,6 +2351,7 @@ async def _sandbox_prepare_command(
         loop_intercept_config=loop_intercept_config,
         sandbox_envs=sandbox_envs,
         _resolved_provider=_resolved_provider,
+        escalation_exemption=escalation_exemption,
     )
     # FAR-296 Phase 4a: wall-clock spend budget — non-tick path (final
     # check immediately before the command starts). A very slow bridge /
@@ -2487,6 +2501,7 @@ class _SandboxApplyPolicyExecRequest:
     loop_intercept_config: LoopInterceptConfig | None
     drained_chunks: list[str]
     _resolved_provider: str
+    escalation_exemption: EscalationExemption | None = None
 
 
 async def _sandbox_apply_policy_and_exec(
@@ -2541,6 +2556,7 @@ async def _sandbox_apply_policy_and_exec(
     stall_timeout_override = request.stall_timeout_override
     loop_intercept_config = request.loop_intercept_config
     drained_chunks = request.drained_chunks
+    escalation_exemption = request.escalation_exemption
     _resolved_provider = request._resolved_provider
     stall_reason: str | None = _state.stall_reason
     # The watchdog is constructed by ``_sandbox_build_exec_runtime`` — i.e.
@@ -2616,6 +2632,7 @@ async def _sandbox_apply_policy_and_exec(
                     loop_intercept_config=loop_intercept_config,
                     _resolved_provider=_resolved_provider,
                     node_def=node_def,
+                    escalation_exemption=escalation_exemption,
                 ),
             )
             cmd_result, stall_reason = await _sandbox_exec_command(
@@ -2775,6 +2792,22 @@ def _sandbox_capture_output_streams(
         _state.agent_stderr_raw = agent_stderr_raw
 
 
+def _host_recorded_escalation(_state: _SandboxDispatchState) -> HostEscalation | None:
+    """The callback server's host-recorded escalation decision, or None.
+
+    The server instance is created per node execution; only a guardrail
+    actually evaluated by THIS server can have produced this record, so it is
+    the authenticated suspension signal. Defensive against a
+    non-server / mock ``bridge_server``: only a genuine :class:`HostEscalation`
+    returned by a callable ``recorded_escalation`` is trusted.
+    """
+    recorded = getattr(_state.bridge_server, "recorded_escalation", None)
+    if not callable(recorded):
+        return None
+    escalation = recorded()
+    return escalation if isinstance(escalation, HostEscalation) else None
+
+
 async def _sandbox_derive_command_error(
     _state: _SandboxDispatchState,
     *,
@@ -2790,13 +2823,14 @@ async def _sandbox_derive_command_error(
     stdout_cap: int,
     _resolved_provider: str,
 ) -> str:
-    """Bridge-escalation detection, delegating the stall/timeout terminal path.
+    """Host-recorded escalation detection + stall/timeout terminal path.
 
     Extracted from ``_sandbox_interpret_result`` FAR-310 hardening wave 3).
-    Returns the derived ``command_error`` for the success path; when the
-    command produced no result at all it delegates to
-    ``_sandbox_stall_or_timeout``, which retains the raw evidence and raises
-    the same terminal error the pre-split body raised.
+    Raises :class:`LoopEscalationRequiredError` when the callback server recorded an
+    in-loop escalation verdict; otherwise returns the derived
+    ``command_error`` for the success path; when the command produced no result
+    at all it delegates to ``_sandbox_stall_or_timeout``, which retains the raw
+    evidence and raises the same terminal error the pre-split body raised.
 
     Mutates no dispatch state: every branch either returns the derived
     ``command_error`` or raises.
@@ -2811,9 +2845,13 @@ async def _sandbox_derive_command_error(
     # watchdog fired, FAR-98) carries a distinct stall_reason so the
     # two failure modes are distinguishable.
     command_error: str = ""
-    # FAR-1694 S2 (bridge protocol): detect an in-loop escalation marker and
-    # surface its typed context. No control-flow change — a non-zero exit
-    # still fails the node (fail-closed) until the suspension slice lands.
+    # FAR-1694 S3: suspend ONLY on the host-recorded escalation decision the
+    # callback server made itself. The stdout marker is agent-controlled and
+    # never drives control flow — a forged marker without a host record falls
+    # through to the ordinary failure explanation below.
+    host_escalation = _host_recorded_escalation(_state)
+    if host_escalation is not None:
+        raise LoopEscalationRequiredError(host_escalation)
     _bridge_escalation_error = _bridge_escalation_failure_detail(exit_code, agent_stdout_raw)
     if _bridge_escalation_error is not None:
         command_error = _bridge_escalation_error

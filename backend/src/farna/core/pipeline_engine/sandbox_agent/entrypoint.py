@@ -29,8 +29,15 @@ if TYPE_CHECKING:
 from farna.core.agent_bundle_grants import AgentBundleGrantError
 from farna.core.capability_scope import filter_run_context_scope
 from farna.core.egress_broker import EgressTokenMintDeniedError
+from farna.core.guardrails import GuardrailBlockedError
 from farna.core.guardrails.loop_intercept import (
+    EscalationExemption,
+    HostEscalation,
+    LoopEscalationRequiredError,
     LoopInterceptConfig,
+    escalation_review_description,
+    escalation_summary,
+    make_escalation_review_id,
 )
 from farna.core.parameter_validation import guard_resolved_parameters
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
@@ -619,6 +626,227 @@ async def _append_conformance_audit(
         )
 
 
+# ---------------------------------------------------------------------------
+# FAR-1694 S3/S4 — mid-loop guardrail escalation (suspend + resume)
+# ---------------------------------------------------------------------------
+
+_ESCALATION_BLOCKED_NODE_KEY = "_escalation_blocked_node"
+_ESCALATION_BLOCKED_GATE_KEY = "_escalation_blocked_gate"
+_ESCALATION_PENDING_KEY = "_escalation_pending"
+
+
+def _escalation_pending_entry(
+    node_id: str,
+    review_id: str,
+    escalation: HostEscalation,
+    run_id: Any,
+) -> dict[str, Any]:
+    """The summary-only escalation context stamped into state before interrupt."""
+    return {
+        "review_id": review_id,
+        "run_id": str(run_id) if run_id is not None else "",
+        "node_id": node_id,
+        "tool": escalation.tool_name,
+        "direction": escalation.direction,
+        "guardrail": escalation.guardrail,
+        "reason": escalation.reason,
+        "args_sha256": escalation.args_sha256,
+    }
+
+
+def _escalation_from_pending(pending: dict[str, Any]) -> HostEscalation:
+    """Reconstruct the summary-only escalation from its persisted pending entry."""
+    return HostEscalation(
+        tool_name=str(pending.get("tool") or ""),
+        direction=str(pending.get("direction") or "before"),
+        guardrail=str(pending.get("guardrail") or ""),
+        reason=str(pending.get("reason") or ""),
+        args_sha256=str(pending.get("args_sha256") or ""),
+    )
+
+
+def _escalation_interrupt_payload(node_id: str, pending: dict[str, Any]) -> dict[str, Any]:
+    """Build the LangGraph interrupt payload for an in-loop escalation gate.
+
+    Uses the fields the executor's interrupt machinery already routes into the
+    HITL briefing: ``description`` and ``subject`` (reviewer-facing text,
+    summary-only) plus the structured ``escalation`` context for evidence.
+    """
+    escalation = _escalation_from_pending(pending)
+    return {
+        "review_id": str(pending.get("review_id") or ""),
+        "node_id": node_id,
+        "escalation": escalation.to_payload(),
+        "description": escalation_review_description(escalation),
+        "subject": escalation_summary(escalation),
+    }
+
+
+async def _persist_escalation_audit(
+    session_factory: Callable[..., Any] | None,
+    *,
+    org_id: Any,
+    run_id: Any,
+    node_id: str,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    """Best-effort audit append through the shared loop-interception sink."""
+    from farna.core.guardrails.loop_intercept import LoopInterceptAuditRecord, persist_loop_interception_audit
+
+    await persist_loop_interception_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        records=[LoopInterceptAuditRecord(event_type, payload)],
+    )
+
+
+async def _suspend_for_escalation(
+    state: dict[str, Any],
+    node_id: str,
+    escalation: HostEscalation,
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: Any,
+    run_id: Any,
+) -> None:
+    """Stamp the pending escalation into state, audit it, and raise interrupt()."""
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR
+
+    review_id = make_escalation_review_id(node_id)
+    pending = _escalation_pending_entry(node_id, review_id, escalation, run_id)
+    state[_ESCALATION_BLOCKED_NODE_KEY] = node_id
+    state[_ESCALATION_BLOCKED_GATE_KEY] = review_id
+    state[_ESCALATION_PENDING_KEY] = pending
+    await _persist_escalation_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        event_type="guardrail.loop_escalation_suspended",
+        payload={
+            "actor": SYSTEM_ACTOR,
+            "summary": f'In-loop escalation suspended node "{node_id}" for human decision ({escalation_summary(escalation)})',
+            "review_id": review_id,
+            **escalation.to_payload(),
+        },
+    )
+    interrupt(_escalation_interrupt_payload(node_id, pending))
+
+
+async def _reinterrupt_escalation(
+    state: dict[str, Any],
+    node_id: str,
+    pending: dict[str, Any],
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: Any,
+    run_id: Any,
+) -> EscalationExemption | None:
+    """Re-park the node until a decision stamped for THIS gate arrives."""
+    replay = interrupt(_escalation_interrupt_payload(node_id, pending))
+    if not isinstance(replay, dict):
+        raise GuardrailBlockedError("in_loop_escalation", "escalation resume value was not a decision; failing closed")
+    state["_hitl_decision"] = replay
+    return await _resolve_escalation_resume(
+        state,
+        node_id,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+    )
+
+
+async def _resolve_escalation_resume(
+    state: dict[str, Any],
+    node_id: str,
+    *,
+    session_factory: Callable[..., Any] | None = None,
+    org_id: Any = None,
+    run_id: Any = None,
+) -> EscalationExemption | None:
+    """Resolve a stamped in-loop escalation when the node re-executes (one-shot exemption).
+
+    Returns ``None`` when this node has no pending escalation. On a stamped
+    approval it clears the one-shot markers and returns the capability
+    exemption to inject into the loop-intercept server; on rejection it fails
+    closed (``GuardrailBlockedError`` -> terminal ``check_failed`` /
+    ``check.blocked``); a foreign/unknown/missing decision re-interrupts (the
+    run keeps waiting for a decision for THIS gate).
+    """
+    if state.get(_ESCALATION_BLOCKED_NODE_KEY) != node_id:
+        return None
+    pending = state.get(_ESCALATION_PENDING_KEY)
+    review_id = state.get(_ESCALATION_BLOCKED_GATE_KEY)
+    if not isinstance(pending, dict) or not isinstance(review_id, str) or not review_id:
+        _log.error("guardrail.escalation_state_corrupt", extra={"node_id": node_id})
+        raise GuardrailBlockedError("in_loop_escalation", "escalation state is missing its pending context; failing closed")
+    decision = state.get("_hitl_decision")
+    action = decision.get("action") if isinstance(decision, dict) else None
+    stamped_gate = decision.get("review_id") if isinstance(decision, dict) else None
+    if stamped_gate != review_id:
+        _log.warning(
+            "guardrail.escalation_foreign_decision_ignored",
+            extra={"node_id": node_id, "decision_review_id": stamped_gate},
+        )
+        return await _reinterrupt_escalation(
+            state,
+            node_id,
+            pending,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+    if action == "rejected":
+        guardrail = str(pending.get("guardrail") or "in_loop_guardrail")
+        tool = str(pending.get("tool") or "")
+        raise GuardrailBlockedError(
+            guardrail,
+            f"in-loop escalation for tool {tool!r} by guardrail {guardrail!r} was rejected by the human reviewer; the run fails closed",
+        )
+    if action != "approved":
+        _log.warning(
+            "guardrail.escalation_unknown_decision_ignored",
+            extra={"node_id": node_id, "action": action},
+        )
+        return await _reinterrupt_escalation(
+            state,
+            node_id,
+            pending,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+    approved_run_id = str(run_id) if run_id is not None else str(pending.get("run_id") or "")
+    exemption = EscalationExemption(
+        review_id=review_id,
+        run_id=approved_run_id,
+        guardrail=str(pending.get("guardrail") or ""),
+        tool_name=str(pending.get("tool") or ""),
+        args_sha256=str(pending.get("args_sha256") or ""),
+    )
+    state[_ESCALATION_BLOCKED_NODE_KEY] = None
+    state[_ESCALATION_BLOCKED_GATE_KEY] = None
+    state[_ESCALATION_PENDING_KEY] = None
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR
+
+    await _persist_escalation_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        event_type="guardrail.loop_escalation_exemption_granted",
+        payload={
+            "actor": SYSTEM_ACTOR,
+            "summary": f'Approved in-loop escalation exemption granted for node "{node_id}" ({escalation_summary(_escalation_from_pending(pending))})',
+            **exemption.evidence(),
+        },
+    )
+    return exemption
+
+
 def _resolve_node_run_overrides(
     run_context: dict[str, Any],
     agent_id: uuid.UUID | None,
@@ -1203,6 +1431,18 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # them either. ``_otel_trace`` stays here — the failure handler below
     # records the sandbox.agent.output span event.
 
+    # FAR-1694 S4: resolve a stamped in-loop escalation BEFORE any sandbox
+    # work. Approval yields a one-shot capability exemption injected into this
+    # execution's loop-intercept server; rejection fails closed; a foreign or
+    # missing decision re-interrupts (keeps the run waiting for THIS gate).
+    _escalation_exemption = await _resolve_escalation_resume(
+        state,
+        node_id,
+        session_factory=session_factory,
+        org_id=state.get("_org_id"),
+        run_id=state.get("_run_id"),
+    )
+
     # FAR-215: mid-run capability re-check at node start (block -> HITL).
     # The gate raises a LangGraph interrupt on block; control only reaches
     # the sandbox body when the node may proceed. node_def is forwarded so
@@ -1500,7 +1740,8 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             claim_lease=claim_lease,
             sandbox_timeout=sandbox_timeout,
             provider=_resolved_provider,
-        )
+        ),
+        escalation_exemption=_escalation_exemption,
     )
 
     try:
@@ -1573,6 +1814,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 loop_intercept_config=loop_intercept_config,
                 drained_chunks=_drained_chunks,
                 _resolved_provider=_resolved_provider,
+                escalation_exemption=_escalation_exemption,
             ),
         )
         _interpreted = await _sandbox_interpret_result(
@@ -1646,6 +1888,22 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     except AgentBundleGrantError:
         # FAR-3522: bundle/bootstrap failures are typed fail-closed errors;
         # propagate so the executor records their canonical run error code.
+        raise
+    except LoopEscalationRequiredError as _escalation_required:
+        # FAR-1694 S3: the callback server recorded an in-loop escalate
+        # verdict. Stamp the pending gate + audit, then raise LangGraph
+        # interrupt() to park the run in awaiting_human. The finally below
+        # still tears down the sandbox/bridge before the interrupt propagates.
+        await _suspend_for_escalation(
+            state,
+            node_id,
+            _escalation_required.escalation,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+        # Unreachable in production (interrupt raises); re-raise so a mocked
+        # interrupt can never silently fall through to a None node result.
         raise
     except Exception as _exc:
         # FAR-310: refresh this arm's locals from ``_state`` (see the

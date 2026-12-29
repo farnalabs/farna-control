@@ -18,7 +18,11 @@ The server's decision is enforced:
             STOPPED for a human decision (FAR-1694): the ``--wrap`` CLI kills
             the child, prints a typed ``FARNA_CONTROL_BRIDGE_ESCALATED:<json>`` marker
             and exits with the dedicated ``ESCALATED_EXIT_CODE`` so the host
-            can tell an escalation from a block without parsing prose.
+            can tell an escalation from a block without parsing prose. An
+            ``escalate`` verdict only ever applies to the ``before`` direction;
+            an ``after``-direction verdict is downgraded to ``warn`` by the
+            host callback (FAR-1694 D2 — the call already ran, nothing to
+            approve).
   redact -> ``masked_args`` replace the original args before execution.
   warn/pass -> proceed.
 
@@ -28,11 +32,11 @@ a transparent proxy for that stream (every non-``FARNA_CONTROL_BRIDGE_EVENT`` ch
 line is echoed verbatim) and returns the child's exit code when no refusal
 occurs, so a compromised or prompt-injected agent can forge BOTH the marker and
 exit code 4. The marker is therefore evidence only: it MUST NOT gate a control
-decision. The S3 suspension slice (which turns the marker into ``interrupt()``
-/ ``awaiting_human``) MUST authenticate the channel first — e.g. deliver the
-escalation over the host callback, a child-inaccessible pipe/fd, or a
-host-recorded decision — before acting on it. S2 consumes the marker solely to
-explain a failure the node has already failed closed on.
+decision. S3 (landed) authenticates the channel with a HOST-RECORDED decision
+— ``LoopInterceptCallbackServer`` records the ``escalate`` verdict it returned
+before the node calls ``interrupt()``; a forged marker without a host record
+fails the node closed as an ordinary command failure and never suspends. The
+marker remains the human-readable explanation for a non-host-authorised stop.
 
 The bridge is BEST-EFFORT and fail-open: any transport error, timeout, or
 malformed response means the call proceeds (the interior interception must
@@ -74,14 +78,13 @@ BLOCKED_MARKER = "FARNA_CONTROL_BRIDGE_BLOCKED:"
 # FAR-1694 S2: emitted when an in-loop ``escalate`` verdict stops the loop. The
 # payload is a single line of JSON (see :func:`_escalation_payload`).
 # UNTRUSTED: the marker rides the agent's own stdout (which this wrapper proxies
-# verbatim), so an agent can forge it — see the module docstring. It must never
-# gate a control decision until S3 authenticates the channel.
+# verbatim), so an agent can forge it — see the module docstring. S3 suspends
+# only on the host-recorded escalation decision; this marker is evidence only.
 ESCALATED_MARKER = "FARNA_CONTROL_BRIDGE_ESCALATED:"
 
 # Dedicated process exit codes for a bridge-enforced loop stop. Distinct so the
 # host can tell an escalation from a block without parsing prose — 3 = blocked,
-# 4 = escalated. The escalation code is the protocol's typed stop signal; the
-# mid-loop suspension that acts on it ships in a later FAR-1694 slice.
+# 4 = escalated. The escalation code is the protocol's typed stop signal.
 BLOCKED_EXIT_CODE = 3
 ESCALATED_EXIT_CODE = 4
 
