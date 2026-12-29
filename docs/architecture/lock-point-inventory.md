@@ -172,7 +172,7 @@ unrelated writer or is held across non-lock work.
 > Note: A18 and the raw-SQL site R2 (§4) both lock the `runs` row; A15 and R2 are the two
 > halves of the same connector idempotency-gate fence (write vs read).
 
-### B – credential rotation (11)
+### B – credential rotation (12)
 
 | # | file:line | function | lock | txn | hold / blocking scope | over-serializes |
 |---|---|---|---|---|---|---|
@@ -187,6 +187,7 @@ unrelated writer or is held across non-lock work.
 | B9 | `api/routes/api_keys.py:307` | `_enforce_user_key_quota` | FOR UPDATE (`session.get`) | caller txn | Locks the **Account** row to serialize the per-user API-key mint quota (read-count-mint). | **watch** – shares the Account row with the preferences lock C8, so unrelated account writes serialize against key minting. |
 | B10 | `api/routes/product_analytics_identity.py:359` | `_lock_rotation_anchor` | FOR UPDATE | caller txn | Locks the per-instance identity row as the rotation critical-section anchor; **fails closed** if the anchor row is missing (a no-row `FOR UPDATE` takes no lock). Rotatable identity/sequence state, not a secret – grouped here as the closest rotation bucket. | no. |
 | B11 | `auth/key_lifecycle.py:471` | `run_scheduled_rotation` | FOR UPDATE | caller txn | Row lock on a single due key (`key_id` narrows the sweep) so concurrent sweeps cannot double-rotate the same key. | no. |
+| B12 | `db/crud/scim_oauth.py:47` | `_get_for_update` | FOR UPDATE | caller txn | SCIM OAuth client rotation/revocation RMW; shared by `rotate_scim_client` and `revoke_scim_client`. | no. |
 
 ### C – entity CRUD (28)
 
@@ -791,3 +792,10 @@ seed/add/remove read-modify-write on `settings_json`. No request caller issues
 `set_mutation_row_lock_timeout` yet. With this site, §3 category-C total is **28** SQLAlchemy
 row-lock sites; measured merged branch-tip totals are 69 `.with_for_update(` + 4
 `with_for_update=` = 73 SQLAlchemy call sites (+2 raw SQL = 75 row-lock sites).
+
+### FAR-3657 addition – B12 `_get_for_update`
+
+FAR-3657 adds one category-B row lock: `db/crud/scim_oauth.py::_get_for_update`
+takes `SELECT … FOR UPDATE` on a `scim_oauth_clients` row for the SCIM OAuth
+client secret rotation and revocation read-modify-write. It is inventoried in
+`_ROW_LOCK_FILES` in the FAR-1825 structural guard.
