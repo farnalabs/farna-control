@@ -5121,6 +5121,98 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/judge-backends": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Judge Backends Endpoint
+         * @description List the organisation's declared judge backends, ordered by name then id.
+         */
+        get: operations["list_judge_backends_endpoint_api_v1_judge_backends_get"];
+        put?: never;
+        /**
+         * Create Judge Backend Endpoint
+         * @description Create a judge backend (persisted inactive first; activation probes).
+         */
+        post: operations["create_judge_backend_endpoint_api_v1_judge_backends_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/judge-backends/{backend_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Judge Backend Endpoint */
+        get: operations["get_judge_backend_endpoint_api_v1_judge_backends__backend_id__get"];
+        put?: never;
+        post?: never;
+        /**
+         * Delete Judge Backend Endpoint
+         * @description Disable a judge backend (status inactive), preserving provenance.
+         */
+        delete: operations["delete_judge_backend_endpoint_api_v1_judge_backends__backend_id__delete"];
+        options?: never;
+        head?: never;
+        /**
+         * Update Judge Backend Endpoint
+         * @description Update mutable fields; activation (effective status active) probes first.
+         *
+         *     kind/vendor/model_class are immutable and rejected by the model's extra
+         *     forbid. A failed probe leaves the stored row untouched.
+         */
+        patch: operations["update_judge_backend_endpoint_api_v1_judge_backends__backend_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/judge-backends/{backend_id}/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe Judge Backend Endpoint
+         * @description Run the capability probe without changing the stored status.
+         */
+        post: operations["probe_judge_backend_endpoint_api_v1_judge_backends__backend_id__probe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/judge-backends/{backend_id}/activate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Activate Judge Backend Endpoint
+         * @description Probe the backend and activate it on success; failure returns 422.
+         */
+        post: operations["activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/node-categories": {
         parameters: {
             query?: never;
@@ -19667,6 +19759,102 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** JudgeBackendCreate */
+        JudgeBackendCreate: {
+            /** Name */
+            name: string;
+            /**
+             * Kind
+             * @enum {string}
+             */
+            kind: "decision_model" | "model_backend";
+            /** Vendor */
+            vendor?: string | null;
+            /** Model Class */
+            model_class?: string | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
+            /** Credential Secret Key */
+            credential_secret_key?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Cost Per Call Usd */
+            cost_per_call_usd?: number | string | null;
+            /**
+             * Status
+             * @default inactive
+             * @enum {string}
+             */
+            status: "active" | "inactive";
+        };
+        /** JudgeBackendListResponse */
+        JudgeBackendListResponse: {
+            /** Items */
+            items: components["schemas"]["JudgeBackendResponse"][];
+            /** Total */
+            total: number;
+        };
+        /** JudgeBackendProbeResponse */
+        JudgeBackendProbeResponse: {
+            /** Ok */
+            ok: boolean;
+            /** Detail */
+            detail: string;
+        };
+        /** JudgeBackendResponse */
+        JudgeBackendResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            /** Kind */
+            kind: string;
+            /** Vendor */
+            vendor: string | null;
+            /** Model Class */
+            model_class: string | null;
+            /** Model Backend Id */
+            model_backend_id: string | null;
+            /** Credential Secret Key */
+            credential_secret_key: string | null;
+            /** Base Url */
+            base_url: string | null;
+            /** Cost Per Call Usd */
+            cost_per_call_usd: number | null;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * JudgeBackendUpdate
+         * @description Mutable fields only; kind/vendor/model_class are rejected as extra fields.
+         */
+        JudgeBackendUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Credential Secret Key */
+            credential_secret_key?: string | null;
+            /** Base Url */
+            base_url?: string | null;
+            /** Cost Per Call Usd */
+            cost_per_call_usd?: number | string | null;
+            /** Status */
+            status?: ("active" | "inactive") | null;
+            /** Model Backend Id */
+            model_backend_id?: string | null;
         };
         /** LevelUpdateRequest */
         LevelUpdateRequest: {
@@ -40089,6 +40277,288 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ModelBackendHealthCheckResponse"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_judge_backends_endpoint_api_v1_judge_backends_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendListResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_judge_backend_endpoint_api_v1_judge_backends_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JudgeBackendCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_judge_backend_endpoint_api_v1_judge_backends__backend_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_judge_backend_endpoint_api_v1_judge_backends__backend_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_judge_backend_endpoint_api_v1_judge_backends__backend_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JudgeBackendUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    probe_judge_backend_endpoint_api_v1_judge_backends__backend_id__probe_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendProbeResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                backend_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JudgeBackendResponse"];
+                };
+            };
+            /** @description Unauthorized */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {
