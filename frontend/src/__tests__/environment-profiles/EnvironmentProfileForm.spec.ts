@@ -1163,7 +1163,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     await wrapper.find('form').trigger('submit')
     await flush()
     expect(putMock).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('cannot enforce a read-only workspace folder')
+    expect(wrapper.text()).toContain('cannot enforce a read-only run directory')
   })
 
   it('blocks saving a selected folder while the capability is still loading', async () => {
@@ -1181,7 +1181,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     await wrapper.find('form').trigger('submit')
     await flush()
     expect(putMock).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('Loading workspace folders')
+    expect(wrapper.text()).toContain('Loading run directories')
 
     resolveLoad({ data: capabilityPayload(), error: null })
     await flush()
@@ -1209,7 +1209,7 @@ describe('EnvironmentProfileForm — workspace folder selector', () => {
     await wrapper.find('form').trigger('submit')
     await flush()
     expect(putMock).not.toHaveBeenCalled()
-    expect(wrapper.text()).toContain('Could not verify the selected workspace folder')
+    expect(wrapper.text()).toContain('Could not verify the selected run directory')
   })
 
   it('passes a typed backend rejection through as actionable copy', async () => {

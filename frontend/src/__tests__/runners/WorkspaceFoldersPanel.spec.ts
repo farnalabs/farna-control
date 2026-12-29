@@ -326,7 +326,7 @@ describe('WorkspaceFoldersPanel', () => {
     const loading = wrapper.find('[data-testid="runner-workspace-loading"]')
     expect(loading.exists()).toBe(true)
     expect(loading.attributes('aria-live')).toBe('polite')
-    expect(loading.text()).toContain('Loading workspace folders')
+    expect(loading.text()).toContain('Loading run directories')
 
     resolveGet?.(payload())
     await flushPromises()

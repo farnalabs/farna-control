@@ -88,7 +88,7 @@ describe('WorkspaceFolderSelector', () => {
     const wrapper = mountSelector({ loaded: false, error: '' })
     const error = wrapper.find('[data-testid="workspace-folder-load-error"]')
     expect(error.exists()).toBe(true)
-    expect(error.text()).toContain('Could not load workspace folders.')
+    expect(error.text()).toContain('Could not load run directories.')
   })
 
   it('shows an empty-list state while still allowing the no-folder choice', () => {

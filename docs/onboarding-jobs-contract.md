@@ -60,7 +60,7 @@ Deliver a Ticket starter job and `backend/src/farna/core/library_service/onboard
 ships the versioned starter bundle. The bundle is a collection
 (`onboarding-deliver-ticket`) pinning a result schema
 (`onboarding-deliver-ticket-result`) and a pipeline template
-(`onboarding-deliver-ticket-pipeline`) whose manual placeholder node is executed by the onboarding job runtime with a selected code source (a git forge or an allowlisted local host workspace), one model backend and the local OS process sandbox for checks.
+(`onboarding-deliver-ticket-pipeline`) whose manual placeholder node is executed by the onboarding job runtime with a selected code source (a git forge or an allowlisted local host run directory), one model backend and the local OS process sandbox for checks.
 
 `validate_deliver_input` requires a freeform `task` string of 1 to 20000
 characters first and requires a `provider` (`github`, `gitlab`, `gitea`,

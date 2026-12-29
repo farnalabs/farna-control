@@ -1,7 +1,7 @@
-"""Architecture check: no prevention claim attaches to the Workspace rules surface.
+"""Architecture check: no prevention claim attaches to the Instance rules surface.
 
 Projected rule files and hook outputs are reported detection-only data. This
-suite fails when the Workspace rules interface copy, API labels, route or view
+suite fails when the Instance rules interface copy, API labels, route or view
 docstrings, product-map entry or architecture section attaches a prevention
 claim to projected rules or hooks, and the negative controls prove the scanner
 catches a mutated copy surface.
@@ -26,7 +26,7 @@ LOCALE_PATH = REPO_ROOT / "frontend" / "src" / "locales" / "en-US.js"
 LOCALE_BLOCK_NAME = "WorkspaceRulesView"
 PRODUCT_MAP_DOC = REPO_ROOT / "docs" / "product-map" / "core" / "workspace-rules.md"
 ARCHITECTURE_DOC = REPO_ROOT / "docs" / "architecture.md"
-ARCHITECTURE_HEADING = "### Workspace rules surface"
+ARCHITECTURE_HEADING = "### Instance rules surface"
 MANIFEST_PATH = REPO_ROOT / "frontend" / "src" / "manifest.yaml"
 VUE_VIEW_PATH = REPO_ROOT / "frontend" / "src" / "views" / "WorkspaceRulesView.vue"
 ROUTE_PATH = REPO_ROOT / "backend" / "src" / "farna" / "api" / "routes" / "workspace_rules.py"
@@ -120,7 +120,7 @@ def _copy_surfaces() -> dict[str, str]:
         "locale:WorkspaceRulesView": _locale_block(),
         "frontend:WorkspaceRulesView.vue template": _vue_template(),
         "docs/product-map/core/workspace-rules.md": PRODUCT_MAP_DOC.read_text(encoding="utf-8"),
-        "docs/architecture.md workspace rules section": _architecture_section_copy(),
+        "docs/architecture.md instance rules section": _architecture_section_copy(),
         "frontend:manifest feat-core-workspace-rules": _manifest_feature_copy(),
         **{name: _docstrings(path) for name, path in BACKEND_SURFACE_PATHS.items()},
         **{f"api-copy:{index}": value for index, value in enumerate(_api_copy_strings())},
@@ -138,7 +138,7 @@ def test_workspace_rules_copy_carries_no_prevention_claim_or_excluded_buyer_term
         terms = find_excluded_terms(_copy_surfaces()[name])
         if terms:
             offenders.append(f"  {name}: excluded buyer term {', '.join(terms)}")
-    assert not offenders, "the Workspace rules copy surface violates the copy contract:\n" + "\n".join(offenders)
+    assert not offenders, "the Instance rules copy surface violates the copy contract:\n" + "\n".join(offenders)
 
 
 def test_workspace_rules_copy_detector_flags_injected_prevention_claims() -> None:

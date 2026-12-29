@@ -1820,9 +1820,9 @@ fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
 
-### Workspace rules surface
+### Instance rules surface
 
-The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+The Instance rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
 `/workspace-rules`) renders the read-only compiled rule artefact and links its
 repository source. `GET /api/v1/workspace-rules` returns the state from
 `organisations.workspace_rules_json` (migration `0400_workspace_rules`),

@@ -1,13 +1,13 @@
-# Runner workspace folder allowlist
+# Runner run directory allowlist
 
 The built-in runner works inside host folders that an administrator has
 explicitly allowlisted for the organisation. A run can only see and modify the
-folder it selects (or its own ephemeral workspace when none is selected) — never
+folder it selects (or its own ephemeral run directory when none is selected) — never
 the host filesystem root or sibling folders.
 
-## Default workspace folder
+## Default run directory
 
-Each install provides one default host workspace folder so a local install has
+Each install provides one default host run directory so a local install has
 something the runner can use before any manual configuration:
 
 | Install path | Default folder |
@@ -24,8 +24,8 @@ also accepted as `Settings.local_workspace_dir`). The installers create the
 folder idempotently with owner-only permissions where the platform supports
 it; an existing folder is never recreated, emptied or overwritten on upgrade.
 
-On first allowlist read for an organisation that has never had a workspace
-folder block, the backend automatically adds the default folder to the
+On first allowlist read for an organisation that has never had a run directory
+block, the backend automatically adds the default folder to the
 organisation allowlist (deterministic id, labelled "Default workspace"), so it
 is selectable out of the box. Removing every entry persists (the block exists
 with an empty object), so an explicit removal is not silently undone.
@@ -49,7 +49,7 @@ Each Compose stack therefore passes BOTH paths for the default folder:
 The Docker provider translates container-visible bind sources to the host root
 `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`: the seeded default entry (matched by
 its deterministic id and canonical path) maps to the host root itself, and any
-custom allowlisted folder that lives under the app-visible default workspace
+custom allowlisted folder that lives under the app-visible default run directory
 root maps by appending its relative path to the host root. A custom folder
 outside that mapped root is refused with `workspace_host_mapping_unavailable`
 (fail closed) rather than silently binding a container path on the Docker host.
@@ -132,14 +132,14 @@ config_json:
   when the folder cannot be mapped to the Docker host root).
 - A raw `config_json.workspace_path` is refused (`workspace_path_not_allowed`):
   a profile may never name an arbitrary host path.
-- Host workspace selection is supported only on `local` and `runner_docker`
+- Host run directory selection is supported only on `local` and `runner_docker`
   profiles. A profile on any other provider (E2B, Kubernetes, `local_docker`)
   that carries `workspace_folder_id` or `workspace_path` is refused at dispatch
   with `workspace_selection_unsupported` rather than silently running in an
-  ephemeral workspace with no mount or audit record. That refusal is recorded
+  ephemeral run directory with no mount or audit record. That refusal is recorded
   as a path-free `runner_workspace_mount_refused` audit event at route
   resolution (it carries the profile id and outcome code, not run/node ids).
-- No selection keeps the provider's default ephemeral workspace.
+- No selection keeps the provider's default ephemeral run directory.
 - **Read-only is a property of the allowlisted folder entry, not of a task,
   run or node.** Every dispatch that selects a read-only folder gets the same
   read-only mode; there is no per-run override, and the same canonical path
@@ -314,7 +314,7 @@ without run/node ids. A dispatch with no workspace selection writes neither
 event. The allowlist management response is the only place a resolved path is
 returned.
 
-The Runners page (Admin > Runners > Profiles) shows a "Workspace folders" panel
+The Runners page (Admin > Runners > Profiles) shows a "Run directories" panel
 where an admin can add a host folder by path, see the canonical resolved path
 and read-only/default badges, and remove entries after an inline confirmation
 (the removal never deletes the folder or its files). Rejected paths and the

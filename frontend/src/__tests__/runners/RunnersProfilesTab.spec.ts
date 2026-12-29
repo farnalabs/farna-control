@@ -268,7 +268,7 @@ describe('RunnersProfilesTab', () => {
     expect(detail.text()).toContain('bundled-runner-operator-guide.md')
   })
 
-  it('surfaces the active workspace count on the bundled profile detail', async () => {
+  it('surfaces the active run directory count on the bundled profile detail', async () => {
     const pinia = createPinia()
     setActivePinia(pinia)
     const store = useEnvironmentProfilesStore()
@@ -283,7 +283,7 @@ describe('RunnersProfilesTab', () => {
     expect(dd.text()).toBe('3')
   })
 
-  it('shows zero active workspaces when the count is absent from the status payload', async () => {
+  it('shows zero active run directories when the count is absent from the status payload', async () => {
     const status = makeStatus()
     delete (status.profiles?.[0] as Record<string, unknown>)['active_workspaces']
     const pinia = createPinia()
