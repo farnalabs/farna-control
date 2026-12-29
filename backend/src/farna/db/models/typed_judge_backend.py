@@ -16,12 +16,13 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Numeric, String, UniqueConstraint, Uuid
+from sqlalchemy import CheckConstraint, ForeignKeyConstraint, Index, Numeric, String, UniqueConstraint, Uuid, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import OrgScoped
 
 _KIND_SQL = "kind IN ('decision_model', 'model_backend')"
+_ONE_ACTIVE_DECISION_MODEL_WHERE = "kind = 'decision_model' AND status = 'active'"
 # SQLite (the test-only schema via create_all) has no btrim(); trim() has the
 # same default-space semantics in both PostgreSQL and SQLite. The migration
 # uses btrim() for the production Postgres DDL.
@@ -48,6 +49,19 @@ class TypedJudgeBackend(OrgScoped):
         CheckConstraint(
             "cost_per_call_usd IS NULL OR cost_per_call_usd >= 0",
             name="ck_typed_judge_backends_cost",
+        ),
+        # Structural one-active-decision-model invariant: at most one active
+        # decision_model row per organisation/vendor/model_class. sqlite_where
+        # mirrors postgresql_where so the test-only SQLite schema enforces it
+        # too (postgresql_where is ignored on SQLite).
+        Index(
+            "uq_typed_judge_backends_one_active_decision_model",
+            "organisation_id",
+            "vendor",
+            "model_class",
+            unique=True,
+            postgresql_where=text(_ONE_ACTIVE_DECISION_MODEL_WHERE),
+            sqlite_where=text(_ONE_ACTIVE_DECISION_MODEL_WHERE),
         ),
     )
 

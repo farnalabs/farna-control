@@ -8,6 +8,12 @@ Two kinds are enforced by CHECK constraints:
 * ``model_backend`` — an FK to an existing ``model_backends`` row, with no
   vendor/model class and no credential reference (credentials are reused).
 
+A partial unique index
+``uq_typed_judge_backends_one_active_decision_model`` on
+``(organisation_id, vendor, model_class) WHERE kind = 'decision_model' AND
+status = 'active'`` makes the one-active-decision-model invariant structural
+(two concurrent activations cannot both commit).
+
 The table is org-scoped with RLS enabled and forced, the ``rls_org_isolation``
 policy, role grants and the ``typed_judge_backends`` owner.
 
@@ -27,6 +33,8 @@ branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
 _TABLE = "typed_judge_backends"
+_ONE_ACTIVE_DECISION_MODEL_INDEX = "uq_typed_judge_backends_one_active_decision_model"
+_ONE_ACTIVE_DECISION_MODEL_WHERE = "kind = 'decision_model' AND status = 'active'"
 _APP_ROLES: tuple[str, ...] = ("farna_control_app", "farna_control_system")
 
 _GRANT_IF_ROLE_EXISTS = """
@@ -96,6 +104,13 @@ def upgrade() -> None:
         ),
     )
     op.create_index("ix_typed_judge_backends_organisation_id", _TABLE, ["organisation_id"])
+    op.create_index(
+        _ONE_ACTIVE_DECISION_MODEL_INDEX,
+        _TABLE,
+        ["organisation_id", "vendor", "model_class"],
+        unique=True,
+        postgresql_where=sa.text(_ONE_ACTIVE_DECISION_MODEL_WHERE),
+    )
     # migration-gate: additive-sql
     op.execute(_OWNER_IF_ROLE_EXISTS.replace("__TABLE__", _TABLE))
     for role in _APP_ROLES:
@@ -110,4 +125,5 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    op.drop_index(_ONE_ACTIVE_DECISION_MODEL_INDEX, table_name=_TABLE)
     op.drop_table(_TABLE)

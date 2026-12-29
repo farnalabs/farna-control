@@ -287,13 +287,43 @@ class TestResolveDecisionModelBackend:
 
         assert await resolve_decision_model_backend(session, org) is None
 
-    async def test_rejects_ambiguous_active_rows(self, session: Any) -> None:
+    async def test_rejects_ambiguous_active_rows(self) -> None:
+        """The defensive ambiguity guard still refuses two active rows.
+
+        The partial unique index now makes this state unreachable by a normal
+        insert, so the resolver's guard is exercised with a query result that
+        returns two rows.
+        """
         org = uuid.uuid4()
-        await _seed_decision_row(session, org_id=org, name="first")
-        await _seed_decision_row(session, org_id=org, name="second")
+        first = TypedJudgeBackend(
+            organisation_id=org,
+            name="first",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+        second = TypedJudgeBackend(
+            organisation_id=org,
+            name="second",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+
+        class _Result:
+            def scalars(self) -> list[TypedJudgeBackend]:
+                return [first, second]
+
+        class _FakeSession:
+            async def execute(self, stmt: Any) -> _Result:
+                return _Result()
 
         with pytest.raises(JudgeExecutionError) as exc_info:
-            await resolve_decision_model_backend(session, org)
+            await resolve_decision_model_backend(_FakeSession(), org)  # type: ignore[arg-type]
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
         assert "ambiguous" in exc_info.value.detail

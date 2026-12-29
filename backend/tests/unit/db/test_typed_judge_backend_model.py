@@ -159,6 +159,55 @@ async def test_duplicate_org_name_is_rejected(maker: async_sessionmaker[AsyncSes
         await _insert(maker, _base_row(name="Duplicate"))
 
 
+@pytest.mark.asyncio
+async def test_only_one_active_decision_model_per_org_vendor_model_class(maker: async_sessionmaker[AsyncSession]) -> None:
+    """The partial unique index permits only one active decision_model row."""
+    await _insert(maker, _base_row(name="Active Decision", status="active"))
+    await _insert(maker, _base_row(name="Inactive One", status="inactive"))
+    await _insert(maker, _base_row(name="Inactive Two", status="inactive"))
+    await _insert(
+        maker,
+        _base_row(
+            name="Active Model One",
+            kind="model_backend",
+            vendor=None,
+            model_class=None,
+            model_backend_id=_MODEL_BACKEND_ID,
+            credential_secret_key=None,
+            status="active",
+        ),
+    )
+    await _insert(
+        maker,
+        _base_row(
+            name="Active Model Two",
+            kind="model_backend",
+            vendor=None,
+            model_class=None,
+            model_backend_id=_MODEL_BACKEND_ID,
+            credential_secret_key=None,
+            status="active",
+        ),
+    )
+    other_org_id = uuid.UUID("00000000-0000-0000-0000-0000000000d4")
+    async with maker() as session, session.begin():
+        session.add(Organisation(id=other_org_id, name="Other Model Org", slug="judge-model-org-other", settings_json={}))
+        session.add(_base_row(name="Other Org Active", organisation_id=other_org_id, status="active"))
+
+    with pytest.raises(IntegrityError):
+        await _insert(maker, _base_row(name="Second Active Decision", status="active"))
+
+
+def test_one_active_decision_model_partial_unique_index_is_declared() -> None:
+    indexes = {index.name: index for index in TypedJudgeBackend.__table__.indexes}
+    index = indexes.get("uq_typed_judge_backends_one_active_decision_model")
+    assert index is not None
+    assert index.unique is True
+    assert [column.name for column in index.columns] == ["organisation_id", "vendor", "model_class"]
+    assert str(index.dialect_options["postgresql"]["where"]) == "kind = 'decision_model' AND status = 'active'"
+    assert str(index.dialect_options["sqlite"]["where"]) == "kind = 'decision_model' AND status = 'active'"
+
+
 def test_model_registered_and_constraint_names_present() -> None:
     import farna.db.models as models
 
@@ -182,6 +231,9 @@ def test_migration_metadata_constraints_and_rls() -> None:
     source = _MIGRATION_PATH.read_text(encoding="utf-8")
     assert "fk_typed_judge_backends_model_backend" in source
     assert "uq_typed_judge_backends_org_name" in source
+    assert "uq_typed_judge_backends_one_active_decision_model" in source
+    assert "kind = 'decision_model' AND status = 'active'" in source
+    assert "op.drop_index" in source
     assert "ck_typed_judge_backends_kind" in source
     assert "ck_typed_judge_backends_decision_model" in source
     assert "ck_typed_judge_backends_model_backend" in source

@@ -27,6 +27,7 @@ from typing import Any, Literal, NamedTuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
@@ -73,6 +74,7 @@ _CODE_ACTIVATE = "judge_backends.activate"
 
 _VENDOR_JEV = "jev"
 _MODEL_CLASS_DECISION = "system_one"
+_ONE_ACTIVE_DECISION_MODEL_INDEX = "uq_typed_judge_backends_one_active_decision_model"
 
 
 class JudgeBackendCreate(BaseModel):
@@ -300,12 +302,42 @@ async def _linked_model_backend_exists(
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
+def _single_active_decision_model_conflict(
+    *,
+    vendor: str | None,
+    model_class: str | None,
+    existing: TypedJudgeBackend | None = None,
+) -> HTTPException:
+    """Build the typed 409 for a second active decision-model row."""
+    if existing is not None:
+        detail = f"An active decision_model judge backend for vendor {vendor!r} and model class {model_class!r} already exists (id {existing.id}, name {existing.name!r}); only one active decision_model judge backend is allowed per organisation/vendor/model_class"
+    else:
+        detail = f"An active decision_model judge backend for vendor {vendor!r} and model class {model_class!r} already exists; only one active decision_model judge backend is allowed per organisation/vendor/model_class"
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _is_one_active_decision_model_conflict(exc: IntegrityError) -> bool:
+    """Whether an ``IntegrityError`` came from the one-active decision-model index.
+
+    PostgreSQL names the violated index in the error; the SQLite test schema
+    reports the indexed column tuple instead, so accept either shape.
+    """
+    message = str(exc)
+    if _ONE_ACTIVE_DECISION_MODEL_INDEX in message:
+        return True
+    return "typed_judge_backends.organisation_id" in message and "typed_judge_backends.vendor" in message and "typed_judge_backends.model_class" in message
+
+
 async def _ensure_single_active_decision_model(
     session: AsyncSession,
     principal: TenantPrincipal,
     backend_id: uuid.UUID,
 ) -> None:
-    """Reject activating a second active decision-model row with a typed 409."""
+    """Reject activating a second active decision-model row with a typed 409.
+
+    This is the friendly sequential check ahead of the probe. The partial
+    unique index is the concurrency backstop (translated in the persist paths).
+    """
     async with session.begin():
         await _rls_enter(session, principal)
         target = await _load_row(session, principal.organisation_id, backend_id)
@@ -323,9 +355,10 @@ async def _ensure_single_active_decision_model(
         )
         existing = (await session.execute(stmt)).scalars().first()
         if existing is not None:
-            raise HTTPException(
-                status_code=status.HTTP_409_CONFLICT,
-                detail=(f"An active decision_model judge backend for vendor {target.vendor!r} and model class {target.model_class!r} already exists (id {existing.id}, name {existing.name!r}); only one active decision_model judge backend is allowed per organisation/vendor/model_class"),
+            raise _single_active_decision_model_conflict(
+                vendor=target.vendor,
+                model_class=target.model_class,
+                existing=existing,
             )
 
 
@@ -452,12 +485,24 @@ async def _probe_and_activate(
     )
     if not result.ok:
         raise _probe_failed(result)
-    async with session.begin():
-        await _rls_enter(session, principal)
-        active_row = await _load_row(session, principal.organisation_id, backend_id)
-        if active_row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-        active_row.status = "active"
+    conflict_vendor: str | None = None
+    conflict_model_class: str | None = None
+    try:
+        async with session.begin():
+            await _rls_enter(session, principal)
+            active_row = await _load_row(session, principal.organisation_id, backend_id)
+            if active_row is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+            conflict_vendor = active_row.vendor
+            conflict_model_class = active_row.model_class
+            active_row.status = "active"
+    except IntegrityError as exc:
+        if not _is_one_active_decision_model_conflict(exc):
+            raise
+        raise _single_active_decision_model_conflict(
+            vendor=conflict_vendor,
+            model_class=conflict_model_class,
+        ) from None
     await _emit_audit(
         session,
         principal,
@@ -763,14 +808,27 @@ async def _persist_update(
     principal: TenantPrincipal,
     draft: _UpdateDraft,
 ) -> None:
-    async with session.begin():
-        await _rls_enter(session, principal)
-        row = await _load_row(session, principal.organisation_id, draft.backend_id)
-        if row is None:
-            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
-        for key, value in draft.updates.items():
-            setattr(row, key, value)
-        final_status = row.status
+    final_status = draft.old_status
+    conflict_vendor: str | None = None
+    conflict_model_class: str | None = None
+    try:
+        async with session.begin():
+            await _rls_enter(session, principal)
+            row = await _load_row(session, principal.organisation_id, draft.backend_id)
+            if row is None:
+                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_NOT_FOUND)
+            conflict_vendor = row.vendor
+            conflict_model_class = row.model_class
+            for key, value in draft.updates.items():
+                setattr(row, key, value)
+            final_status = row.status
+    except IntegrityError as exc:
+        if not _is_one_active_decision_model_conflict(exc):
+            raise
+        raise _single_active_decision_model_conflict(
+            vendor=conflict_vendor,
+            model_class=conflict_model_class,
+        ) from None
     safe_changes = _serialise_updates(draft.updates)
     event_type = "judge_backend_disabled" if draft.old_status == "active" and final_status == "inactive" else "judge_backend_updated"
     await _emit_audit(

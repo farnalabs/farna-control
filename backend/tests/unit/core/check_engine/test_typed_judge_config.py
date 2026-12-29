@@ -576,10 +576,45 @@ class TestDecisionModelBackingResolutionAtTheChokepoint:
 
         assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ACTIVE
 
-    async def test_two_active_registry_rows_are_rejected_as_ambiguous(self, session) -> None:
+    async def test_two_active_registry_rows_are_rejected_as_ambiguous(self, session, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The chokepoint guard refuses an ambiguous active-row query result.
+
+        The partial unique index now makes two persisted active rows
+        unreachable, so the guard is exercised with a query result that returns
+        two active rows.
+        """
         org = uuid.uuid4()
-        await _seed_judge_backend(session, org_id=org, name="first")
-        await _seed_judge_backend(session, org_id=org, name="second")
+        first = TypedJudgeBackend(
+            organisation_id=org,
+            name="first",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+        second = TypedJudgeBackend(
+            organisation_id=org,
+            name="second",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+
+        class _Result:
+            def scalars(self) -> list[TypedJudgeBackend]:
+                return [first, second]
+
+        real_execute = session.execute
+
+        async def _execute(statement, *args, **kwargs):
+            if "FROM typed_judge_backends" in str(statement):
+                return _Result()
+            return await real_execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", _execute)
 
         with pytest.raises(HTTPException) as exc_info:
             await self._write(session, org, self._dm_config(vendor="jev"))

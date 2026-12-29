@@ -12,6 +12,7 @@ import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.api.routes.judge_backends as judge_routes
@@ -574,6 +575,194 @@ async def test_patching_a_second_decision_model_active_is_409_and_keeps_the_firs
     first_row = await _load_row(maker, first["id"])
     assert first_row is not None
     assert first_row.status == "active"
+
+
+async def _activate_second_decision_row(maker: async_sessionmaker[AsyncSession], backend_id: str) -> None:
+    """Activate another decision_model row from a separate session/transaction."""
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_A)
+        row = await session.get(TypedJudgeBackend, uuid.UUID(backend_id))
+        assert row is not None
+        row.status = "active"
+
+
+async def _active_decision_model_ids(maker: async_sessionmaker[AsyncSession]) -> list[uuid.UUID]:
+    async with maker() as session, session.begin():
+        await set_rls_org(session, _ORG_A)
+        stmt = select(TypedJudgeBackend).where(
+            TypedJudgeBackend.kind == "decision_model",
+            TypedJudgeBackend.status == "active",
+        )
+        return [row.id for row in (await session.execute(stmt)).scalars()]
+
+
+@pytest.mark.asyncio
+async def test_activating_decision_model_race_returns_409_and_keeps_one_active(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A competing activation during the probe is caught by the partial unique index."""
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="Race First")
+        second = await _make_decision_model(client, name="Race Second")
+
+    async def _racing_probe(**kwargs: Any) -> JevProbeResult:
+        await _activate_second_decision_row(maker, second["id"])
+        return JevProbeResult(ok=True, detail="Jev backend reachable")
+
+    monkeypatch.setattr(judge_routes, "probe_jev_backend", _racing_probe)
+    async with _client(maker) as client:
+        response = await client.post(f"{_BASE}/{first['id']}/activate")
+
+    assert response.status_code == 409, response.text
+    assert "already exists; only one active decision_model judge backend is allowed" in response.text
+    first_row = await _load_row(maker, first["id"])
+    assert first_row is not None
+    assert first_row.status == "inactive"
+    assert await _active_decision_model_ids(maker) == [uuid.UUID(second["id"])]
+
+
+@pytest.mark.asyncio
+async def test_create_active_decision_model_race_returns_409_and_leaves_new_row_inactive(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client(maker) as client:
+        existing = await _make_decision_model(client, name="Existing Inactive")
+
+    async def _racing_probe(**kwargs: Any) -> JevProbeResult:
+        await _activate_second_decision_row(maker, existing["id"])
+        return JevProbeResult(ok=True, detail="Jev backend reachable")
+
+    monkeypatch.setattr(judge_routes, "probe_jev_backend", _racing_probe)
+    async with _client(maker) as client:
+        response = await client.post(
+            _BASE,
+            json={
+                "name": "Race Created Active",
+                "kind": "decision_model",
+                "credential_secret_key": "jev-key",
+                "status": "active",
+            },
+        )
+
+    assert response.status_code == 409, response.text
+    assert "already exists; only one active decision_model judge backend is allowed" in response.text
+    created = await _decision_rows_by_name(maker, "Race Created Active")
+    assert len(created) == 1
+    assert created[0].status == "inactive"
+    assert await _active_decision_model_ids(maker) == [uuid.UUID(existing["id"])]
+
+
+@pytest.mark.asyncio
+async def test_patching_decision_model_active_race_returns_409_and_keeps_one_active(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="Patch Race First")
+        second = await _make_decision_model(client, name="Patch Race Second")
+
+    async def _racing_probe(**kwargs: Any) -> JevProbeResult:
+        await _activate_second_decision_row(maker, second["id"])
+        return JevProbeResult(ok=True, detail="Jev backend reachable")
+
+    monkeypatch.setattr(judge_routes, "probe_jev_backend", _racing_probe)
+    async with _client(maker) as client:
+        response = await client.patch(f"{_BASE}/{first['id']}", json={"status": "active"})
+
+    assert response.status_code == 409, response.text
+    assert "already exists; only one active decision_model judge backend is allowed" in response.text
+    first_row = await _load_row(maker, first["id"])
+    assert first_row is not None
+    assert first_row.status == "inactive"
+    assert await _active_decision_model_ids(maker) == [uuid.UUID(second["id"])]
+
+
+@pytest.mark.asyncio
+async def test_patch_name_race_integrity_error_is_not_mislabelled_as_decision_model_conflict(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unrelated unique violation re-raises to the generic 409 handler."""
+    async with _client(maker) as client:
+        first = await _make_decision_model(client, name="Name Race A")
+        await _make_decision_model(client, name="Name Race B")
+
+    async def _never_taken(*args: Any, **kwargs: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(judge_routes, "_name_taken", _never_taken)
+    async with _client(maker) as client:
+        response = await client.patch(f"{_BASE}/{first['id']}", json={"name": "Name Race B"})
+
+    assert response.status_code == 409
+    assert "only one active decision_model judge backend is allowed" not in response.text
+    row = await _load_row(maker, first["id"])
+    assert row is not None
+    assert row.name == "Name Race A"
+
+
+def test_one_active_decision_model_conflict_detection_shapes() -> None:
+    postgres_shape = IntegrityError(
+        "UPDATE typed_judge_backends SET status = 'active'",
+        {},
+        Exception('duplicate key value violates unique constraint "uq_typed_judge_backends_one_active_decision_model"'),
+    )
+    sqlite_columns_shape = IntegrityError(
+        "UPDATE typed_judge_backends SET status = 'active'",
+        {},
+        Exception("UNIQUE constraint failed: typed_judge_backends.organisation_id, typed_judge_backends.vendor, typed_judge_backends.model_class"),
+    )
+    name_shape = IntegrityError(
+        "UPDATE typed_judge_backends SET name = 'x'",
+        {},
+        Exception("UNIQUE constraint failed: typed_judge_backends.organisation_id, typed_judge_backends.name"),
+    )
+    assert judge_routes._is_one_active_decision_model_conflict(postgres_shape) is True
+    assert judge_routes._is_one_active_decision_model_conflict(sqlite_columns_shape) is True
+    assert judge_routes._is_one_active_decision_model_conflict(name_shape) is False
+
+
+@pytest.mark.asyncio
+async def test_probe_and_activate_reraises_an_unrelated_integrity_error(
+    maker: async_sessionmaker[AsyncSession],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async with _client(maker) as client:
+        created = await _make_model_backend_judge(client, name="Unrelated Integrity")
+
+    real_load = judge_routes._load_row
+    calls = {"count": 0}
+
+    async def _failing_load(session: AsyncSession, org_id: uuid.UUID, backend_id: uuid.UUID) -> TypedJudgeBackend | None:
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise IntegrityError(
+                "UPDATE typed_judge_backends SET status = 'active'",
+                {},
+                Exception("UNIQUE constraint failed: typed_judge_backends.organisation_id, typed_judge_backends.name"),
+            )
+        return await real_load(session, org_id, backend_id)
+
+    async def _ok_probe(*args: Any, **kwargs: Any) -> JevProbeResult:
+        return JevProbeResult(ok=True, detail="ok")
+
+    monkeypatch.setattr(judge_routes, "_load_row", _failing_load)
+    monkeypatch.setattr(judge_routes, "_probe_backend", _ok_probe)
+    async with maker() as session:
+        with pytest.raises(IntegrityError):
+            await judge_routes._probe_and_activate(
+                session,
+                _make_settings(),
+                _principal("operator"),
+                uuid.UUID(created["id"]),
+                kind="model_backend",
+                model_backend_id=_MB_ACTIVE_A,
+                credential_secret_key=None,
+                base_url=None,
+            )
+    assert calls["count"] == 2
 
 
 @pytest.mark.asyncio

@@ -49,6 +49,7 @@ __all__ = [
     "build_decision_model_judge_callable",
     "decision_model_backing",
     "load_decision_model_credentials",
+    "require_hosted_egress_opt_in",
     "resolve_decision_model_backend",
 ]
 
@@ -218,6 +219,31 @@ def _fallback_identity(backing: Mapping[str, Any]) -> JudgeIdentity:
     return JudgeIdentity(mechanism="decision_model", vendor=vendor)
 
 
+_HOSTED_EGRESS_REQUIRED_DETAIL = "a decision-model judge is hosted and sends evaluated content off the deployment; backing.allow_hosted_egress: true is required as the explicit opt-in"
+
+
+def require_hosted_egress_opt_in(
+    backing: Mapping[str, Any],
+    *,
+    identity: JudgeIdentity | None = None,
+) -> None:
+    """Refuse a decision-model backing without the strict hosted-egress opt-in.
+
+    The check is strict identity: only the literal JSON boolean ``True`` opts
+    in. A missing key, ``False``, the string ``"true"`` and the integer ``1``
+    are all refused, before any registry lookup, credential load or egress.
+    This is the single validator shared by the direct decision-model judge and
+    the suite-run dispatcher (which validates the CURRENT definition's backing
+    before consulting its callable cache).
+    """
+    if backing.get("allow_hosted_egress") is not True:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            _HOSTED_EGRESS_REQUIRED_DETAIL,
+            judge=identity if identity is not None else _fallback_identity(backing),
+        )
+
+
 def _resolution_row_and_key(resolved: Any) -> tuple[Any, str]:
     if isinstance(resolved, tuple):
         row, api_key = resolved
@@ -286,13 +312,7 @@ async def _run_decision_model_judge(
     try:
         # Enforce the hosted-egress opt-in at execution too: a stored config
         # written before the opt-in existed (or hand-edited) must never egress.
-        # Strict identity check: only the literal JSON boolean true opts in.
-        if backing.get("allow_hosted_egress") is not True:
-            raise JudgeExecutionError(
-                JudgeErrorCode.JUDGE_CONFIGURATION,
-                "a decision-model judge is hosted and sends evaluated content off the deployment; backing.allow_hosted_egress: true is required as the explicit opt-in",
-                judge=fallback_identity,
-            )
+        require_hosted_egress_opt_in(backing, identity=fallback_identity)
         if not await resolve_typed_judge(org_id=org_id):
             raise JudgeExecutionError(
                 JudgeErrorCode.JUDGE_CONFIGURATION,

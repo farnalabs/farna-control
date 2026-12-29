@@ -533,6 +533,103 @@ def test_judge_callable_refuses_a_stored_decision_model_config_without_hosted_eg
     assert not loader_calls
 
 
+@pytest.mark.parametrize(
+    "invalid_backing",
+    [
+        {"kind": "decision_model", "vendor": "jev"},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": False},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": "true"},
+        {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": 1},
+    ],
+    ids=["missing", "false", "string-true", "int-one"],
+)
+def test_judge_callable_handles_mixed_decision_model_definitions_in_both_orders(
+    monkeypatch: pytest.MonkeyPatch,
+    invalid_backing: dict[str, Any],
+) -> None:
+    """The cache must never bypass or misapply the per-definition opt-in.
+
+    Two decision_model definitions in the same org/vendor/model_class share one
+    dispatcher. The opted-in definition executes; the non-opted-in definition
+    is refused with JUDGE_CONFIGURATION and causes zero extra credential loads
+    or Jev calls, regardless of which definition is called first.
+    """
+    org = uuid.uuid4()
+    row_id = uuid.uuid4()
+    loader_calls: list[uuid.UUID] = []
+    jev_calls: list[str] = []
+
+    async def _loader(org_id: uuid.UUID, backing: dict[str, Any]) -> ResolvedDecisionModelBacking:
+        loader_calls.append(org_id)
+        return ResolvedDecisionModelBacking(
+            row=DecisionModelBackendRow(
+                id=row_id,
+                vendor="jev",
+                model_class="system_one",
+                base_url=None,
+            ),
+            api_key="sk-mixed-suite-secret",
+        )
+
+    async def _jev(**kwargs: Any) -> JudgeVerdict:
+        jev_calls.append(kwargs["api_key"])
+        return JudgeVerdict(
+            outcome=JudgeOutcome.PASS,
+            score=0.8,
+            detail="",
+            confidence=0.9,
+            confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+            judge=kwargs["identity"],
+        )
+
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_backends.load_decision_model_credentials", _loader)
+    monkeypatch.setattr("farna.core.check_engine.typed_judge_jev.judge_questions_with_jev", _jev)
+
+    def _definition(backing: dict[str, Any]) -> CheckDefinition:
+        return CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=org,
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config={
+                "field": "output",
+                "answer_contract": "typed_questions",
+                "backing": backing,
+                "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+                "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+            },
+        )
+
+    opted_in = _definition({"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True})
+    refused = _definition(invalid_backing)
+
+    # Opted-in first: it runs and caches its callable. The refused definition
+    # must NOT reuse that cached callable.
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    assert judge({"output": "x"}, opted_in)["outcome"] == "pass"
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, refused)
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info.value.detail
+    assert len(loader_calls) == 1
+    assert len(jev_calls) == 1
+
+    # Refused first on a fresh dispatcher: refused with zero loads, and the
+    # later opted-in definition still executes (nothing poisoned the cache).
+    loader_calls.clear()
+    jev_calls.clear()
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    with pytest.raises(JudgeExecutionError) as exc_info_second:
+        judge({"output": "x"}, refused)
+    assert exc_info_second.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "allow_hosted_egress" in exc_info_second.value.detail
+    assert not loader_calls
+    assert not jev_calls
+    assert judge({"output": "x"}, opted_in)["outcome"] == "pass"
+    assert len(loader_calls) == 1
+    assert len(jev_calls) == 1
+
+
 def test_judge_callable_caches_each_built_backend_across_calls() -> None:
     """A second call for the same backend id reuses the cached judge.
 
