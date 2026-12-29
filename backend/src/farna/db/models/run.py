@@ -347,6 +347,14 @@ class Run(OrgScoped):
             postgresql_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
             sqlite_where=text("trigger_type = 'webhook' AND status IN (" + STORAGE_TERMINAL_STATUS_SQL + ")"),
         ),
+        Index(
+            "ix_runs_reconcile_candidate_page",
+            "organisation_id",
+            "created_at",
+            "id",
+            postgresql_where=text(_STATUS_IN_PREFIX + storage_status_sql_in_list(REDISPATCHABLE_STATUSES) + ")"),
+            sqlite_where=text(_STATUS_IN_PREFIX + storage_status_sql_in_list(REDISPATCHABLE_STATUSES) + ")"),
+        ),
         # FAR-153 / §15.1 — the two partial unique indexes that REPLACE the
         # former global UNIQUE(langgraph_thread_id) (dropped by migration
         # 0302_runs_run_grouping):
