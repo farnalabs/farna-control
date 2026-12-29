@@ -28,6 +28,7 @@ from farna.core.fernet_rotation import (
     _rotate_checkpoint_writes,
     _rotate_checkpoints,
     _rotate_connector_instances,
+    _rotate_directory_connections,
     _rotate_model_backends,
     _rotate_notification_endpoints,
     _rotate_otel_config,
@@ -247,6 +248,33 @@ class TestRotateNotificationEndpoints:
         session = _make_session([])
         count = await _rotate_notification_endpoints(session, Fernet(_new_key()), None)
         assert count == 0
+
+
+class TestRotateDirectoryConnections:
+    @pytest.mark.asyncio
+    async def test_re_encrypts_credential_ciphertext(self) -> None:
+        new_fernet = Fernet(_new_key())
+        old_fernet = Fernet(_new_key())
+        old_ct = old_fernet.encrypt(b"directory-client-secret")
+        session = _make_session([SimpleNamespace(id="d-1", credential_ciphertext=old_ct)])
+
+        count = await _rotate_directory_connections(session, new_fernet, old_fernet)
+
+        assert count == 1
+        select_sql, _ = session.calls[0]
+        assert "FROM directory_connections" in select_sql
+        update_sql, params = session.calls[1]
+        assert "UPDATE directory_connections" in update_sql
+        assert "credential_ciphertext = :ct" in update_sql
+        assert params["id"] == "d-1"
+        assert new_fernet.decrypt(params["ct"]) == b"directory-client-secret"
+
+    @pytest.mark.asyncio
+    async def test_no_rows_returns_zero(self) -> None:
+        session = _make_session([])
+        count = await _rotate_directory_connections(session, Fernet(_new_key()), None)
+        assert count == 0
+        assert len(session.calls) == 1
 
 
 class TestRotateTriggers:
@@ -681,6 +709,7 @@ class TestRotateAllEncryptedData:
         "connector_instances",
         "model_backends",
         "notification_endpoints",
+        "directory_connections",
         "triggers",
         "observability_config",
         "checkpoints",
@@ -692,6 +721,7 @@ class TestRotateAllEncryptedData:
         "connector_instances": "_rotate_connector_instances",
         "model_backends": "_rotate_model_backends",
         "notification_endpoints": "_rotate_notification_endpoints",
+        "directory_connections": "_rotate_directory_connections",
         "triggers": "_rotate_triggers",
         "observability_config": "_rotate_otel_config",
         "checkpoints": "_rotate_checkpoints",
@@ -708,7 +738,7 @@ class TestRotateAllEncryptedData:
         new_key = _new_key()
         old_key = _new_key()
         session = _make_session()
-        counts = dict(zip(self._TABLES, range(1, 10), strict=True))
+        counts = dict(zip(self._TABLES, range(1, 11), strict=True))
         mocks = {table: AsyncMock(return_value=count) for table, count in counts.items()}
 
         with ExitStack() as stack:
@@ -741,8 +771,8 @@ class TestRotateAllEncryptedData:
             result = await rotate_all_encrypted_data(session, new_key, old_key="")
 
         assert result.total_rows_reencrypted == 0
-        assert len(captured["new_fernet"]) == 9
-        assert len(captured["old_fernet"]) == 9
+        assert len(captured["new_fernet"]) == 10
+        assert len(captured["old_fernet"]) == 10
         assert all(fn is None for fn in captured["old_fernet"])
 
     @pytest.mark.asyncio
@@ -764,7 +794,7 @@ class TestRotateAllEncryptedData:
             self._enter_rotator_patches(stack, rotators)
             await rotate_all_encrypted_data(session, new_key, old_key=old_key)
 
-        assert len(captured["old_fernet"]) == 9
+        assert len(captured["old_fernet"]) == 10
         assert all(isinstance(fn, Fernet) for fn in captured["old_fernet"])
         plaintext = b"roundtrip"
         ct = captured["old_fernet"][0].encrypt(plaintext)

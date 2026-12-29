@@ -11,6 +11,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy.exc import IntegrityError
 
 from farna.auth.secret_storage import encrypt_stored_secret
 from farna.core import saq_worker
@@ -152,7 +153,7 @@ def test_a_run_already_marked_stale_is_not_run_or_overwritten(database: Database
 def test_only_one_check_runs_at_a_time(database: Database) -> None:
     _start(database)
 
-    with pytest.raises(Exception, match="UNIQUE"):
+    with pytest.raises(IntegrityError, match="UNIQUE"):
         _start(database)
 
 

@@ -126,6 +126,18 @@ def test_changing_provider_drops_the_group_links(client: TestClient, database: D
         {**_ENTRA, "tenant_id": None},
         {**_ENTRA, "credential": None},
     ],
+    ids=[
+        "domain-not-okta",
+        "domain-missing",
+        "client-id-invalid",
+        "okta-match-attribute",
+        "credential-not-pem",
+        "credential-too-long",
+        "credential-blank",
+        "tenant-not-uuid",
+        "tenant-missing",
+        "entra-credential-missing",
+    ],
 )
 def test_invalid_connections_are_refused(client: TestClient, database: Database, body: dict[str, Any]) -> None:
     response = client.put(f"{_BASE}/connection", json=body)

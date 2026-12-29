@@ -174,13 +174,6 @@ def _new_credential(req: DirectoryConnectionRequest) -> str | None:
     return credential
 
 
-def _audited(event: str, resource: str) -> Any:
-    return Depends(
-        audited(event, resource, principal_dep=get_current_tenant_user, fail_closed=True),
-        scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
-    )
-
-
 @router.get("/connection", dependencies=[require_feature_any_credential("scim")])
 @handle_db_errors("admin.directory_check.get_connection")
 async def get_directory_connection(
@@ -192,7 +185,21 @@ async def get_directory_connection(
         return _connection_response(await crud.get_connection(session, current_user.organisation_id))
 
 
-@router.put("/connection", dependencies=[require_feature("scim"), _audited("directory_connection_saved", "directory_connection")])
+@router.put(
+    "/connection",
+    dependencies=[
+        require_feature("scim"),
+        Depends(
+            audited(
+                "directory_connection_saved",
+                "directory_connection",
+                principal_dep=get_current_tenant_user,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
+)
 @handle_db_errors("admin.directory_check.save_connection")
 async def save_directory_connection(
     req: DirectoryConnectionRequest,
@@ -233,7 +240,18 @@ async def save_directory_connection(
 @router.delete(
     "/connection",
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[require_feature("scim"), _audited("directory_connection_deleted", "directory_connection")],
+    dependencies=[
+        require_feature("scim"),
+        Depends(
+            audited(
+                "directory_connection_deleted",
+                "directory_connection",
+                principal_dep=get_current_tenant_user,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
 )
 @handle_db_errors("admin.directory_check.delete_connection")
 async def delete_directory_connection(
@@ -258,7 +276,21 @@ async def list_directory_group_links(
         return DirectoryGroupLinksResponse(items=[DirectoryGroupLinkItem(team_id=link.team_id, group_id=link.group_id) for link in links])
 
 
-@router.put("/group-links", dependencies=[require_feature("scim"), _audited("directory_group_links_saved", "directory_group_link")])
+@router.put(
+    "/group-links",
+    dependencies=[
+        require_feature("scim"),
+        Depends(
+            audited(
+                "directory_group_links_saved",
+                "directory_group_link",
+                principal_dep=get_current_tenant_user,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
+)
 @handle_db_errors("admin.directory_check.save_group_links")
 async def save_directory_group_links(
     req: DirectoryGroupLinksRequest,
@@ -298,7 +330,18 @@ async def get_latest_directory_check(
 @router.post(
     "/runs",
     status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[require_feature("scim"), _audited("directory_check_started", "directory_check_run")],
+    dependencies=[
+        require_feature("scim"),
+        Depends(
+            audited(
+                "directory_check_started",
+                "directory_check_run",
+                principal_dep=get_current_tenant_user,
+                fail_closed=True,
+            ),
+            scope="function",  # NOSONAR python:S930 - valid FastAPI Depends() kwarg; bundled signature is stale
+        ),
+    ],
 )
 @handle_db_errors("admin.directory_check.start_run")
 async def start_directory_check(

@@ -306,6 +306,18 @@ async def test_entra_page_cap() -> None:
         "169.254.169.254",
         "a" * 250 + ".okta.com",
     ],
+    ids=[
+        "other-domain",
+        "bare-okta",
+        "suffix-spoof",
+        "port",
+        "userinfo",
+        "path",
+        "scheme",
+        "newline",
+        "ip-address",
+        "too-long",
+    ],
 )
 def test_hostile_okta_domain_is_refused(domain: str) -> None:
     assert not is_okta_domain(domain)
