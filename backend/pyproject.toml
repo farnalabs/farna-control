@@ -192,6 +192,10 @@ docker = ["aiodocker>=0.21.0"]
 redis = [
     "redis>=8.1,<9",
 ]
+# Optional decision-model adapter (ADR 066). Imported lazily so the default
+# install never needs the SDK; pin it exactly because the wire contract is
+# verified against this release's response shapes.
+jev = ["typesafe-sdk==0.7.6"]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/farna"]
@@ -794,6 +798,7 @@ python-multipart = ["multipart", "python_multipart"]
 python3-saml = ["onelogin"]
 opentelemetry-sdk = ["opentelemetry"]
 opentelemetry-exporter-otlp = ["opentelemetry"]
+typesafe-sdk = ["typesafe_sdk"]
 
 [tool.deptry.per_rule_ignores]
 # DEP001 - imported but not declared. These two are OPTIONAL runtime integrations,
@@ -813,6 +818,7 @@ DEP002 = [
     "psycopg-binary",   # compiled libpq wheel consumed by psycopg; exposes no importable module
     "tzdata",           # IANA tz database read by zoneinfo, never imported
     "passlib",          # declared for its [bcrypt] extra; passlib itself is not imported
+    "typesafe-sdk",     # optional `jev` extra, loaded lazily via importlib only when a decision-model judge runs
 ]
 
 # DEP003 - imported but only reached transitively.
