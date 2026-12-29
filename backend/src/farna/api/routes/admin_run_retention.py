@@ -152,9 +152,8 @@ async def _run_scoped(session: AsyncSession, principal: TenantPrincipal, org_id:
     """Establish RLS scope. ``None`` (system admin, all orgs) skips RLS."""
 
     await set_rls_org(session, org_id)
-    if org_id is not None:
-        await set_rls_user_context(session, principal.account_id, principal.org_role)
-        await apply_principal_credential_scope(session, principal)
+    await set_rls_user_context(session, principal.account_id, principal.org_role)
+    await apply_principal_credential_scope(session, principal)
 
 
 def _delete_run_artifacts(runs: list[Run], org_id: uuid.UUID | None) -> None:

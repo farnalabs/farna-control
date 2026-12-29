@@ -19,6 +19,7 @@ import inspect
 import re
 import uuid
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -43,6 +44,7 @@ _RUN_MODEL_MODULES = frozenset(
     }
 )
 _RUN_TABLE_LITERALS = frozenset({"run_evidence", "run_attempts", "run_node_outputs"})
+_GRAPH_SOURCE_RE = re.compile(r"Run|run_evidence|run_attempts|run_node_outputs|set_rls_org")
 _ANY_CREDENTIAL_AUTH_MARKERS = frozenset(
     {
         "require_permission_any_credential",
@@ -357,9 +359,8 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
     """
     modules = _module_sources()
     defs, class_methods = _function_defs(modules)
-    aliases = {mod: _module_import_aliases(tree, mod, is_pkg) for mod, (tree, _path, is_pkg) in modules.items()}
-    run_functions = _run_reading_functions(modules, defs, aliases, class_methods)
-    readers = _discovered_run_readers(modules, defs, aliases, run_functions)
+    run_functions = _run_reading_functions(modules, defs, class_methods)
+    readers = _discovered_run_readers(modules, defs, run_functions)
 
     discovered_modules = {reader.module for reader in readers}
     missing = sorted(_REQUIRED_DISCOVERY_MODULES - discovered_modules)
@@ -369,13 +370,82 @@ def test_every_request_path_run_reader_binds_user_context_and_credential_scope()
     for reader in readers:
         handler = defs[(reader.module, reader.handler)]
         for key, transaction in _local_transaction_functions(handler, reader.module, defs):
-            names = _call_names(transaction)
-            if "set_rls_user_context" not in names:
-                offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing set_rls_user_context")
-            if "apply_principal_credential_scope" not in names:
-                offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing apply_principal_credential_scope")
+            for names in _transaction_context_blocks(transaction):
+                if "set_rls_user_context" not in names:
+                    offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing direct set_rls_user_context")
+                if "apply_principal_credential_scope" not in names:
+                    offenders.append(f"{reader.module}.{key[1]} (via {reader.handler}): missing direct apply_principal_credential_scope")
 
-    assert not offenders, f"run-reader transactions missing principal context: {offenders}"
+    assert not offenders, f"run-reader transactions missing unconditional principal context: {offenders}"
+
+
+def test_mcp_session_binds_both_contexts_before_yielding() -> None:
+    """The shared MCP request session binds user and credential scope pre-yield."""
+    tree = ast.parse((_SRC_DIR / "api" / "mcp_server.py").read_text(encoding="utf-8"))
+    session_fn = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == "_session")
+    names = _call_names(session_fn)
+    assert "set_rls_org" in names
+    assert "set_rls_user_context" in names
+    assert "apply_principal_credential_scope" in names
+    yield_line = min(node.lineno for node in ast.walk(session_fn) if isinstance(node, ast.Yield))
+    context_lines = [node.lineno for node in ast.walk(session_fn) if isinstance(node, ast.Call) and _call_name(node) in {"set_rls_user_context", "apply_principal_credential_scope"}]
+    assert max(context_lines) < yield_line
+
+
+async def test_mcp_session_applies_org_scoped_api_key_credential_scope() -> None:
+    """The shared MCP session threads its contextvars as a resolved principal."""
+    from farna.api import mcp_server as ms
+
+    session = MagicMock()
+    session_cm = MagicMock()
+    session_cm.__aenter__ = AsyncMock(return_value=session)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    begin_cm = MagicMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+    factory = MagicMock()
+    factory.return_value = session_cm
+
+    tokens = [
+        ms._ctx_org_id.set(_ORG_ID),
+        ms._ctx_user_id.set(_ACCOUNT_ID),
+        ms._ctx_role.set("runner"),
+        ms._ctx_auth_type.set("api_key"),
+        ms._ctx_key_scope.set("org"),
+        ms._ctx_team_id.set(None),
+    ]
+    try:
+        with (
+            patch.object(ms, "_get_session_factory", return_value=factory),
+            patch.object(ms, "set_rls_org", new=AsyncMock()),
+            patch.object(ms, "set_rls_user_context", new=AsyncMock()),
+            patch.object(ms, "apply_principal_credential_scope", new=AsyncMock()) as apply_scope,
+            patch("farna.composition_root.binding_validation.drain_pending_capability_refusal_audits", new=AsyncMock()),
+        ):
+            async with ms._session(_ORG_ID) as yielded:
+                assert yielded is session
+    finally:
+        for var, token in zip(
+            (
+                ms._ctx_org_id,
+                ms._ctx_user_id,
+                ms._ctx_role,
+                ms._ctx_auth_type,
+                ms._ctx_key_scope,
+                ms._ctx_team_id,
+            ),
+            tokens,
+            strict=True,
+        ):
+            var.reset(token)
+
+    principal = apply_scope.await_args.args[1]
+    assert apply_scope.await_args.args[0] is session
+    assert principal.via_api_key is True
+    assert principal.key_scope == "org"
+    assert principal.team_id is None
+    assert principal.organisation_id == _ORG_ID
 
 
 def test_every_runs_request_path_transaction_binds_both_contexts() -> None:
@@ -418,6 +488,46 @@ def test_credential_scope_calls_pass_the_resolved_principal_not_client_input() -
     assert not offenders, f"credential-scope call not threaded a resolved principal: {offenders}"
 
 
+_TRANSACTION_CONTEXT_CALLS = frozenset({"set_rls_org", "set_rls_user_context", "apply_principal_credential_scope"})
+
+
+def _awaited_statement_call(statement: ast.stmt) -> str | None:
+    if not isinstance(statement, ast.Expr) or not isinstance(statement.value, ast.Await):
+        return None
+    call = statement.value.value
+    if not isinstance(call, ast.Call):
+        return None
+    return _call_name(call)
+
+
+def _is_optional_principal_guard(statement: ast.If) -> bool:
+    test = statement.test
+    return isinstance(test, ast.Compare) and isinstance(test.left, ast.Name) and test.left.id == "principal" and len(test.ops) == 1 and isinstance(test.ops[0], ast.IsNot) and len(test.comparators) == 1 and isinstance(test.comparators[0], ast.Constant) and test.comparators[0].value is None
+
+
+def _context_calls_in_statements(statements: list[ast.stmt]) -> set[str]:
+    names: set[str] = set()
+    for statement in statements:
+        name = _awaited_statement_call(statement)
+        if name in _TRANSACTION_CONTEXT_CALLS:
+            names.add(name)
+        if isinstance(statement, ast.If) and _is_optional_principal_guard(statement):
+            names.update(_context_calls_in_statements(statement.body))
+    return names
+
+
+def _transaction_context_blocks(transaction: ast.FunctionDef | ast.AsyncFunctionDef) -> list[set[str]]:
+    blocks: list[set[str]] = []
+    for node in ast.walk(transaction):
+        if isinstance(node, ast.AsyncWith):
+            names = _context_calls_in_statements(node.body)
+            if "set_rls_org" in names:
+                blocks.append(names)
+    if blocks:
+        return blocks
+    return [_context_calls_in_statements(transaction.body)]
+
+
 def _call_name(node: ast.Call) -> str | None:
     func = node.func
     if isinstance(func, ast.Name):
@@ -438,10 +548,18 @@ class _DiscoveredReader:
     line: int
 
 
+@cache
+def _parsed_tree(path: str) -> ast.Module:
+    return ast.parse(Path(path).read_text(encoding="utf-8"))
+
+
 def _module_sources() -> dict[str, tuple[ast.Module, Path, bool]]:
     modules: dict[str, tuple[ast.Module, Path, bool]] = {}
     for path in _python_sources():
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+        relative = path.relative_to(_SRC_DIR).as_posix()
+        if not relative.startswith("api/") and not _GRAPH_SOURCE_RE.search(path.read_text(encoding="utf-8")):
+            continue
+        tree = _parsed_tree(str(path))
         rel_parts = list(path.relative_to(_SRC_DIR).with_suffix("").parts)
         is_package = rel_parts[-1] == "__init__"
         if is_package:
@@ -463,6 +581,7 @@ def _resolve_import_from(module: str, is_package: bool, node: ast.ImportFrom) ->
     return f"{base}.{node.module}"
 
 
+@cache
 def _module_import_aliases(tree: ast.Module, module: str, is_package: bool) -> dict[str, tuple[str, str | None]]:
     aliases: dict[str, tuple[str, str | None]] = {}
     for node in ast.walk(tree):
@@ -619,18 +738,38 @@ def _function_edge_targets(
 def _run_reading_functions(
     modules: dict[str, tuple[ast.Module, Path, bool]],
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
-    aliases: dict[str, dict[str, tuple[str, str | None]]],
     class_methods: dict[tuple[str, str], set[str]],
 ) -> set[tuple[str, str]]:
-    run_functions = {key for key, node in defs.items() if _direct_run_reference(node, aliases[key[0]])}
+    def aliases_for(module: str) -> dict[str, tuple[str, str | None]]:
+        tree, _path, is_package = modules[module]
+        return _module_import_aliases(tree, module, is_package)
+
+    roots = {(module, node.name) for module, (tree, _path, _is_package) in modules.items() if module.startswith("farna.api.routes.") for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and _is_route_handler(node)}
+    edges: dict[tuple[str, str], set[tuple[str, str]]] = {}
+    run_functions: set[tuple[str, str]] = set()
+    visited: set[tuple[str, str]] = set(roots)
+    stack = list(roots)
+    while stack:
+        key = stack.pop()
+        node = defs.get(key)
+        if node is None:
+            continue
+        aliases = aliases_for(key[0])
+        if _direct_run_reference(node, aliases):
+            run_functions.add(key)
+        targets = _function_edge_targets(node, key[0], aliases, defs, class_methods)
+        edges[key] = targets
+        for target in targets:
+            if target in defs and target not in visited:
+                visited.add(target)
+                stack.append(target)
     changed = True
     while changed:
         changed = False
-        for key, node in defs.items():
+        for key in visited:
             if key in run_functions:
                 continue
-            targets = _function_edge_targets(node, key[0], aliases[key[0]], defs, class_methods)
-            if targets & run_functions:
+            if edges.get(key, set()) & run_functions:
                 run_functions.add(key)
                 changed = True
     return run_functions
@@ -643,10 +782,9 @@ def _is_route_handler(node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 def _discovered_run_readers(
     modules: dict[str, tuple[ast.Module, Path, bool]],
     defs: dict[tuple[str, str], ast.FunctionDef | ast.AsyncFunctionDef],
-    aliases: dict[str, dict[str, tuple[str, str | None]]],
     run_functions: set[tuple[str, str]],
 ) -> list[_DiscoveredReader]:
-    del aliases
+    del defs
     readers: list[_DiscoveredReader] = []
     for module, (tree, _path, _is_package) in modules.items():
         if not module.startswith("farna.api.routes."):
@@ -659,15 +797,6 @@ def _discovered_run_readers(
             if (module, node.name) in run_functions:
                 readers.append(_DiscoveredReader(module=module, handler=node.name, line=node.lineno))
     return readers
-
-
-def _nodes_outside_except_handlers(node: ast.AST) -> list[ast.AST]:
-    nodes: list[ast.AST] = [node]
-    for child in ast.iter_child_nodes(node):
-        if isinstance(child, ast.ExceptHandler):
-            continue
-        nodes.extend(_nodes_outside_except_handlers(child))
-    return nodes
 
 
 def _local_transaction_functions(
@@ -686,12 +815,16 @@ def _local_transaction_functions(
         node = handler if key == (module, handler.name) else defs[key]
         if "set_rls_org" in _call_names(node):
             transactions.append((key, node))
-        for child in _nodes_outside_except_handlers(node):
-            if not isinstance(child, ast.Call) or not isinstance(child.func, ast.Name):
+        pending: list[ast.AST] = list(node.body)
+        while pending:
+            child = pending.pop()
+            if isinstance(child, ast.ExceptHandler):
                 continue
-            target = (module, child.func.id)
-            if target in defs and target not in seen:
-                stack.append(target)
+            if isinstance(child, ast.Call) and isinstance(child.func, ast.Name):
+                target = (module, child.func.id)
+                if target in defs and target not in seen:
+                    stack.append(target)
+            pending.extend(ast.iter_child_nodes(child))
     return transactions
 
 

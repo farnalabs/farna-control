@@ -181,6 +181,7 @@ async def create_feedback(
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await set_rls_user_context(session, principal.account_id, principal.org_role)
             await apply_principal_credential_scope(session, principal)
             # ADR 070 §4: the run is loaded through the shared per-run clamp, so
             # a team-scoped credential outside the run's team boundary is served
@@ -193,7 +194,6 @@ async def create_feedback(
             # FAR-2910: an AI handler spawns a correction run, so it answers to
             # the new-run team check. Recording human feedback starts nothing.
             if spawns_correction_run(req.feedback_handler_type):
-                await set_rls_user_context(session, principal.account_id, principal.org_role)
                 await enforce_run_start_team_gate(session, principal, run.pipeline_id)
 
             mgr = FeedbackManager(session, principal.organisation_id)

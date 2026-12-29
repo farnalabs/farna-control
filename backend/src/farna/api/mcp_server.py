@@ -112,7 +112,7 @@ from farna.auth.api_key import (
 from farna.auth.api_key import (
     update_api_key as auth_update_api_key,  # noqa: F401
 )
-from farna.auth.dependencies import resolve_role_from_membership
+from farna.auth.dependencies import apply_principal_credential_scope, resolve_role_from_membership
 from farna.auth.human_linkage import (
     LINKAGE_OAUTH_CONSENT,
     LINKAGE_USER_SCOPED_KEY,
@@ -1221,6 +1221,18 @@ async def _session(org_id: uuid.UUID) -> AsyncGenerator[AsyncSession, None]:
                 uid = _ctx_user_id_val()
                 role = _ctx_role_val() or ""
                 await set_rls_user_context(s, uid, role)
+                from farna.auth.jwt import AuthenticatedPrincipal
+
+                principal = AuthenticatedPrincipal(
+                    username="mcp",
+                    organisation_id=org_id,
+                    account_id=uid,
+                    org_role=role,
+                    via_api_key=_ctx_auth_type.get(None) == "api_key",
+                    key_scope=_ctx_key_scope.get(None),
+                    team_id=_ctx_team_id_val(),
+                )
+                await apply_principal_credential_scope(s, principal)
             except (LookupError, ValueError):
                 _log.warning("mcp.session_user_context_failed", exc_info=True)
             yield s
