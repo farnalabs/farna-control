@@ -160,7 +160,11 @@ has its transport and bundle id; its implementation content and revision are
 URL userinfo, query strings and fragments, the values of secret-named
 arguments, and `-u` and `-p` values other than a port mapping, script path, flag
 or runner package name, so it cannot be used to confirm a guessed secret there; URL paths are
-included. The tool-definition digest is `reported` because Farna receives it from
+included. A URL whose prefix before a `?` or `#` reads as a valid host with a
+port and whose query or fragment contains an `@` is excluded whole, because
+that prefix cannot be distinguished from userinfo whose password contains the
+delimiter; this also excludes some harmless host-and-port URLs whose query string or
+fragment contains an `@`. The tool-definition digest is `reported` because Farna receives it from
 whoever submits the tool observation, and it dates from when the agent version
 was published, not from the run. Endpoints, commands, arguments, headers and
 environment values are not recorded. A node with no pinned version, or whose
