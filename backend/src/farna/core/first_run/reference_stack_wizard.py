@@ -91,6 +91,11 @@ METHOD_DELIVERY_STATUS = "ticket_to_pr.delivery_status"
 METHOD_SNAPSHOT_DIGEST = SNAPSHOT_DIGEST_METHOD.split("_", 1)[1]
 _WIZARD_RUN_FAILED_ERROR_CODE = "harness.executor_failed"
 _WIZARD_INPUT_PAYLOAD_STACK_TUPLE_KEY = "first_run_stack_tuple"
+_TRACKER_UNKNOWN_AUTHOR = "ticket tracker"
+_FIELD_MODEL_ACTIVE_BACKENDS = "model_routing.active_backend_names"
+_FIELD_EXECUTION_PROFILE = "execution_environment.profile"
+_CODE_RECEIPT_UNAVAILABLE = "first_run.reference_stack.receipt_unavailable"
+_CODE_INVALID_INPUT = "first_run.reference_stack.invalid_input"
 
 ConnectorBindingBuilder = Callable[[str, Mapping[str, Any] | None], object | None]
 
@@ -304,7 +309,7 @@ def _connections_step(facts: ConnectionsFacts) -> ReferenceStackStep:
     tracker_label = ", ".join(_connector_label(kind) for kind in facts.tracker_connectors)
     source_host_label = ", ".join(_connector_label(kind) for kind in facts.source_host_connectors)
     tracker_clause = _connection_issue_clause(
-        "ticket tracker",
+        _TRACKER_UNKNOWN_AUTHOR,
         team_private=facts.tracker_team_private,
         capability_missing=facts.tracker_capability_missing,
     )
@@ -314,7 +319,7 @@ def _connections_step(facts: ConnectionsFacts) -> ReferenceStackStep:
         capability_missing=facts.source_host_capability_missing,
     )
     tracker_action = _connection_remedy_action(
-        "ticket tracker",
+        _TRACKER_UNKNOWN_AUTHOR,
         team_private=facts.tracker_team_private,
         capability_missing=facts.tracker_capability_missing,
     )
@@ -360,17 +365,17 @@ def _model_routing_step(facts: ModelRoutingFacts) -> ReferenceStackStep:
         names = ", ".join(facts.active_backends)
         summary = f"Active model backends: {names}."
         remedy = None
-        backend_provenance = _observed_record("model_routing.active_backend_names", names)
+        backend_provenance = _observed_record(_FIELD_MODEL_ACTIVE_BACKENDS, names)
     elif facts.inactive_backends:
         state = "needs_setup"
         summary = "A model backend exists, but none is active."
         remedy = "Open Model routing and activate a model backend, then run the wizard again."
-        backend_provenance = _unavailable_record("model_routing.active_backend_names", reason="No active model backend is configured in this organisation.")
+        backend_provenance = _unavailable_record(_FIELD_MODEL_ACTIVE_BACKENDS, reason="No active model backend is configured in this organisation.")
     else:
         state = "needs_setup"
         summary = "No model backend is configured yet."
         remedy = "Open Model routing and add a model backend, then run the wizard again."
-        backend_provenance = _unavailable_record("model_routing.active_backend_names", reason="No active model backend is configured in this organisation.")
+        backend_provenance = _unavailable_record(_FIELD_MODEL_ACTIVE_BACKENDS, reason="No active model backend is configured in this organisation.")
     provenance = [
         _observed_record("model_routing.active_backend_count", str(len(facts.active_backends))),
         backend_provenance,
@@ -422,22 +427,22 @@ def _execution_environment_step(facts: ExecutionEnvironmentFacts) -> ReferenceSt
         state: StepState = "needs_setup"
         summary = "No runner environment profile is recorded in this organisation."
         remedy = readiness.fix or "Open Runners and create a runner environment profile, then run the wizard again."
-        profile_provenance = _unavailable_record("execution_environment.profile", reason="No runner environment profile is recorded in this organisation.")
+        profile_provenance = _unavailable_record(_FIELD_EXECUTION_PROFILE, reason="No runner environment profile is recorded in this organisation.")
     elif readiness.state == "ready":
         state = "ready"
         summary = f"Runner environment profile {facts.profile_name} is ready."
         remedy = None
-        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+        profile_provenance = _observed_record(_FIELD_EXECUTION_PROFILE, facts.profile_name)
     elif readiness.state == "not_ready":
         state = "needs_setup"
         summary = f"Runner environment profile {facts.profile_name} is not ready: {readiness.reason or 'not configured'}."
         remedy = readiness.fix
-        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+        profile_provenance = _observed_record(_FIELD_EXECUTION_PROFILE, facts.profile_name)
     else:
         state = "unavailable"
         summary = f"Runner environment profile {facts.profile_name} readiness is not verified yet: {readiness.reason or 'no fresh probe'}."
         remedy = readiness.fix
-        profile_provenance = _observed_record("execution_environment.profile", facts.profile_name)
+        profile_provenance = _observed_record(_FIELD_EXECUTION_PROFILE, facts.profile_name)
     runner_provenance = _observed_record("execution_environment.runner", readiness.runner) if readiness.runner else _unavailable_record("execution_environment.runner", reason=readiness.reason or "Runner readiness did not name a runner.")
     provenance = [
         profile_provenance,
@@ -989,7 +994,7 @@ def build_receipt_provenance(
         )
         if policy_decisions
         else _unavailable_record("policy_decisions", reason="No policy decision was recorded for this run."),
-        _reported_record("ticket_title", ticket_title, author=tracker_author.strip() or "ticket tracker") if ticket_title else _unavailable_record("ticket_title", reason="The ticket tracker returned no ticket title."),
+        _reported_record("ticket_title", ticket_title, author=tracker_author.strip() or _TRACKER_UNKNOWN_AUTHOR) if ticket_title else _unavailable_record("ticket_title", reason="The ticket tracker returned no ticket title."),
         _unavailable_record("model_served_identity", reason="This governed ticket-to-PR run makes no model call, so no served model identity is observed."),
     ]
     return records
@@ -1024,7 +1029,7 @@ async def _load_run_stack_tuple(session: AsyncSession, *, organisation_id: uuid.
     stack_tuple = payload.get(_WIZARD_INPUT_PAYLOAD_STACK_TUPLE_KEY) if isinstance(payload, Mapping) else None
     if not isinstance(stack_tuple, str) or not stack_tuple.strip():
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.receipt_unavailable",
+            code=_CODE_RECEIPT_UNAVAILABLE,
             message="The governed run record does not carry the reference stack tuple it was minted with.",
             remedy="Re-run the wizard to mint a new governed run, then read its receipt.",
         )
@@ -1047,7 +1052,7 @@ async def _load_receipt(
     delivery = delivery_result.scalar_one_or_none()
     if delivery is None:
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.receipt_unavailable",
+            code=_CODE_RECEIPT_UNAVAILABLE,
             message="The governed run has no recorded delivery yet.",
             remedy="Wait for the run to finish, then run the wizard again to read its receipt.",
         )
@@ -1295,7 +1300,7 @@ def _normalise_reference_stack_run_inputs(
     normalised_base = base_branch.strip()
     if not normalised_ticket:
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.invalid_input",
+            code=_CODE_INVALID_INPUT,
             message="A ticket reference is required.",
             remedy="Enter a ticket reference such as FAR-123, then run the wizard again.",
         )
@@ -1304,20 +1309,20 @@ def _normalise_reference_stack_run_inputs(
         branch_name_for_ticket(canonical_ticket)
     except (TicketToPrInputError, ValueError) as exc:
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.invalid_input",
+            code=_CODE_INVALID_INPUT,
             message="The ticket reference cannot be used for a governed run.",
             remedy="Enter a ticket reference such as FAR-123, then run the wizard again.",
         ) from exc
     normalised_ticket = canonical_ticket
     if not normalised_repository:
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.invalid_input",
+            code=_CODE_INVALID_INPUT,
             message="A repository is required.",
             remedy="Enter a repository such as owner/repo, then run the wizard again.",
         )
     if not normalised_base:
         raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.invalid_input",
+            code=_CODE_INVALID_INPUT,
             message="A base branch is required.",
             remedy="Enter a base branch such as main, then run the wizard again.",
         )
@@ -1478,7 +1483,7 @@ async def execute_reference_stack_run(
         if existing_first_run_id is None:
             if existing_status is not None:
                 raise ReferenceStackRunRefusedError(
-                    code="first_run.reference_stack.receipt_unavailable",
+                    code=_CODE_RECEIPT_UNAVAILABLE,
                     message="The recorded delivery has no linked governed run.",
                     remedy="Ask an administrator to check the wizard delivery record, then run the wizard again.",
                 )
