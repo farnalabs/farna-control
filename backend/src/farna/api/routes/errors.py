@@ -24,7 +24,7 @@ from farna.api.constants import (
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
 from farna.api.dependencies import (
     get_db_session,
-    get_system_db_session,
+    get_or_create_system_session_factory,
     require_feature,
     require_permission,
     require_system_permission,
@@ -678,38 +678,28 @@ def _iso(value: Any) -> str:
     return str(value)
 
 
-def _event_attr(event: ErrorEvent | None, name: str, default: Any) -> Any:
-    if event is None:
-        return default
-    return getattr(event, name, default)
-
-
-def _serialize_unattributed_error(aggregate: Any, event: ErrorEvent | None) -> dict[str, Any]:
-    context = _event_attr(event, "context_json", None) or {}
+def _serialize_unattributed_error(aggregate: Any) -> dict[str, Any]:
+    context = aggregate.context_json or {}
     correlation_id = context.get("correlation_id")
-    method = context.get("method")
-    event_attribution = _event_attr(event, "attribution", None)
-    event_id = _event_attr(event, "id", None)
     return {
         "id": str(aggregate.id),
-        "event_id": str(event_id) if event_id is not None else None,
-        "attribution": event_attribution if isinstance(event_attribution, str) and event_attribution else "unattributed",
+        "attribution": "unattributed",
         "route": aggregate.route,
-        "method": method if isinstance(method, str) else None,
+        "method": aggregate.method,
         "status_code": aggregate.status_code,
         "error_class": aggregate.error_class,
-        "level": _event_attr(event, "level", "error"),
-        "message": _event_attr(event, "message", ""),
-        "stacktrace": _event_attr(event, "stacktrace", None),
-        "context_json": _event_attr(event, "context_json", None),
-        "source": _event_attr(event, "source", None),
-        "environment": _event_attr(event, "environment", None),
-        "version": _event_attr(event, "version", None),
+        "level": aggregate.level,
+        "message": aggregate.message,
+        "stacktrace": aggregate.stacktrace,
+        "context_json": aggregate.context_json,
+        "source": aggregate.source,
+        "environment": aggregate.environment,
+        "version": aggregate.version,
         "correlation_id": correlation_id if isinstance(correlation_id, str) else None,
         "occurrence_count": aggregate.occurrence_count,
         "first_seen": _iso(aggregate.first_seen),
         "last_seen": _iso(aggregate.last_seen),
-        "created_at": _iso(_event_attr(event, "created_at", aggregate.created_at)),
+        "created_at": _iso(aggregate.created_at),
     }
 
 
@@ -982,31 +972,55 @@ async def list_instance_error_groups(
         ErrorScope.organisation,
         description="organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records.",
     ),
-    status_filter: str | None = Query(None, alias="status"),
-    level: str | None = Query(None),
-    source: str | None = Query(None),
-    environment: str | None = Query(None),
-    search: str | None = Query(None),
+    status_filter: str | None = Query(
+        None,
+        alias="status",
+        description="organisation filters group status; unattributed filters numeric HTTP status_code.",
+    ),
+    level: str | None = Query(None, description="Exact level filter in both scopes."),
+    source: str | None = Query(None, description="Exact source filter in both scopes."),
+    environment: str | None = Query(None, description="Exact environment filter in both scopes."),
+    search: str | None = Query(
+        None,
+        description="Case-insensitive substring over the error message in both scopes.",
+    ),
     limit: int = Query(20, ge=1, le=100),
     offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
-    system_session: AsyncSession = Depends(get_system_db_session),
 ) -> dict[str, Any]:
     """List system-admin errors for the selected scope."""
     if scope == ErrorScope.unattributed:
         require_unattributed_system_database()
-        async with system_session.begin():
+        status_code: int | None = None
+        if status_filter is not None:
+            try:
+                status_code = int(status_filter)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                    detail="scope=unattributed requires status to be an integer HTTP status code.",
+                ) from exc
+        factory = get_or_create_system_session_factory()
+        async with factory() as system_session, system_session.begin():
             rows = await list_unattributed_errors(
                 system_session,
-                route=search or None,
+                status_code=status_code,
+                level=level,
+                source=source,
+                environment=environment,
+                search=search,
                 limit=limit,
                 offset=offset,
             )
             total = await count_unattributed_errors(
                 system_session,
-                route=search or None,
+                status_code=status_code,
+                level=level,
+                source=source,
+                environment=environment,
+                search=search,
             )
-        items = [_serialize_unattributed_error(aggregate, event) for aggregate, event in rows]
+        items = [_serialize_unattributed_error(row) for row in rows]
         return {"items": items, "total": total, "limit": limit, "offset": offset}
     return await _list_error_groups_body(
         session,
@@ -1037,17 +1051,16 @@ async def get_instance_error_group_detail(
         description="organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records.",
     ),
     session: AsyncSession = Depends(get_db_session),
-    system_session: AsyncSession = Depends(get_system_db_session),
 ) -> dict[str, Any]:
     """Read one system-admin error record for the selected scope."""
     if scope == ErrorScope.unattributed:
         require_unattributed_system_database()
-        async with system_session.begin():
-            row = await get_unattributed_error(system_session, aggregate_id=error_id)
-        if row is None:
+        factory = get_or_create_system_session_factory()
+        async with factory() as system_session, system_session.begin():
+            aggregate = await get_unattributed_error(system_session, aggregate_id=error_id)
+        if aggregate is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unattributed error not found")
-        aggregate, event = row
-        return _serialize_unattributed_error(aggregate, event)
+        return _serialize_unattributed_error(aggregate)
     return await _error_group_detail_body(session, SYSTEM_ORG_ID, error_id)
 
 

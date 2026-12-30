@@ -39,7 +39,7 @@ _runs_claim_count_histogram: Any = None
 _connector_unknown_total: Any = None
 
 _unattributed_error_total: Any = None
-_UNATTRIBUTED_ERROR_OUTCOMES: frozenset[str] = frozenset({"persisted", "discarded", "suppressed"})
+_UNATTRIBUTED_ERROR_OUTCOMES: frozenset[str] = frozenset({"persisted", "discarded", "suppressed", "rate_limited"})
 
 # The UNKNOWN-outcome error code stamped on the span (error.code / error.type /
 # status description — one value, three attributes of the same code).

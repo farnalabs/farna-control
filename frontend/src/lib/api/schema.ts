@@ -28232,13 +28232,11 @@ export interface components {
         };
         /**
          * UnattributedErrorEvent
-         * @description One aggregated unattributed error record with its event fields.
+         * @description One aggregated unattributed error record.
          */
         UnattributedErrorEvent: {
             /** Id */
             id: string;
-            /** Event Id */
-            event_id?: string | null;
             /** Attribution */
             attribution: string;
             /** Route */
@@ -55711,10 +55709,15 @@ export interface operations {
             query?: {
                 /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
                 scope?: components["schemas"]["ErrorScope"];
+                /** @description organisation filters group status; unattributed filters numeric HTTP status_code. */
                 status?: string | null;
+                /** @description Exact level filter in both scopes. */
                 level?: string | null;
+                /** @description Exact source filter in both scopes. */
                 source?: string | null;
+                /** @description Exact environment filter in both scopes. */
                 environment?: string | null;
+                /** @description Case-insensitive substring over the error message in both scopes. */
                 search?: string | null;
                 limit?: number;
                 offset?: number;

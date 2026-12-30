@@ -94,7 +94,10 @@ def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
     unique = next((c for c in table.constraints if c.name == "uq_unattributed_error_aggregates_dedupe_key"), None)
     assert unique is not None
     assert [column.name for column in unique.columns] == ["dedupe_key"]
-    assert table.c.event_id.nullable is True
+    assert "event_id" not in table.c
+    assert table.c.message.nullable is False
+    assert table.c.stacktrace.nullable is True
+    assert table.c.context_json.nullable is True
     assert table.c.occurrence_count.nullable is False
     assert table.c.first_seen.nullable is False
     assert table.c.last_seen.nullable is False

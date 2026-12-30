@@ -157,10 +157,9 @@ class SchedulerStarvationResponse(BaseModel):
 
 
 class UnattributedErrorEvent(BaseModel):
-    """One aggregated unattributed error record with its event fields."""
+    """One aggregated unattributed error record."""
 
     id: str
-    event_id: str | None = None
     attribution: str
     route: str
     method: str | None = None

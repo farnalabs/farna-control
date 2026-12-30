@@ -1,3 +1,4 @@
+import asyncio
 import logging
 import os
 import threading
@@ -15,6 +16,7 @@ from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.logging_config import (
     RequestContext,
     correlation_id_var,
+    discard_request_unattributed,
     flush_request_unattributed,
     org_id_var,
     persist_unattributed_error,
@@ -57,6 +59,11 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
             except HTTPException:
                 _sync_request_correlation(request, request_context)
                 await flush_request_unattributed(request_context)
+                raise
+            except asyncio.CancelledError:
+                _sync_request_correlation(request, request_context)
+                discard_request_unattributed(request_context, "cancelled")
+                logger.warning("middleware.request_cancelled", extra={"error_tracking_skip": True})
                 raise
             except Exception as exc:
                 _sync_request_correlation(request, request_context)

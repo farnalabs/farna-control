@@ -30,7 +30,6 @@ from farna.db.crud.error_tracking import (
 )
 from farna.db.models.error_event import (
     ATTRIBUTION_ORGANISATION,
-    ATTRIBUTION_UNATTRIBUTED,
     ErrorEvent,
     UnattributedErrorAggregate,
 )
@@ -96,23 +95,23 @@ class TestPreAuthPersistence:
             )
 
         async with sqlite_db.factory() as session, session.begin():
-            event = await session.scalar(select(ErrorEvent))
+            event_count = await session.scalar(select(func.count(ErrorEvent.id)))
             aggregate = await session.scalar(select(UnattributedErrorAggregate))
 
-        assert event is not None
+        assert event_count == 0
         assert aggregate is not None
-        assert event.organisation_id is None
-        assert event.attribution == ATTRIBUTION_UNATTRIBUTED
-        assert event.message == "Unhandled exception: POST /api/v1/auth/login"
-        assert event.context_json is not None
-        assert event.context_json["method"] == "POST"
-        assert event.context_json["path"] == "/api/v1/auth/login"
-        assert event.context_json["request_id"] == "req-preauth"
         assert aggregate.route == "/api/v1/auth/login"
+        assert aggregate.method == "POST"
         assert aggregate.status_code == 500
         assert aggregate.error_class == "RuntimeError"
+        assert aggregate.level == "error"
+        assert aggregate.source == "backend"
+        assert aggregate.message == "Unhandled exception: POST /api/v1/auth/login"
+        assert aggregate.context_json is not None
+        assert aggregate.context_json["method"] == "POST"
+        assert aggregate.context_json["path"] == "/api/v1/auth/login"
+        assert aggregate.context_json["request_id"] == "req-preauth"
         assert aggregate.occurrence_count == 1
-        assert aggregate.event_id == event.id
         counter.add.assert_called_once_with(1, attributes={"outcome": "persisted"})
 
     async def test_authenticated_error_still_attributes_to_org(self, sqlite_db: _SqliteDb) -> None:
@@ -142,9 +141,11 @@ class TestPreAuthPersistence:
                 message="boom",
             )
         async with sqlite_db.factory() as session, session.begin():
-            event = await session.scalar(select(ErrorEvent))
-        assert event is not None
-        assert event.organisation_id is None
+            event_count = await session.scalar(select(func.count(ErrorEvent.id)))
+            aggregate = await session.scalar(select(UnattributedErrorAggregate))
+        assert event_count == 0
+        assert aggregate is not None
+        assert aggregate.route == "/api/v1/auth/login"
 
 
 class TestDedupe:
@@ -185,7 +186,7 @@ class TestDedupe:
             aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
             event_count = await session.scalar(select(func.count(ErrorEvent.id)))
         assert aggregate_count == 1
-        assert event_count == 1
+        assert event_count == 0
 
     async def test_different_routes_do_not_collapse_together(self, sqlite_db: _SqliteDb) -> None:
         now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
@@ -212,8 +213,10 @@ class TestDedupe:
         assert login.occurrence_count == 1
         assert refresh.occurrence_count == 1
         async with sqlite_db.factory() as session, session.begin():
+            aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
             event_count = await session.scalar(select(func.count(ErrorEvent.id)))
-        assert event_count == 2
+        assert aggregate_count == 2
+        assert event_count == 0
 
     async def test_different_error_class_or_status_splits(self, sqlite_db: _SqliteDb) -> None:
         now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
@@ -248,7 +251,7 @@ class TestDedupe:
         assert different_class.id != first.id
         assert different_status.id != first.id
 
-    async def test_next_window_resets_count_on_the_same_record(self, sqlite_db: _SqliteDb) -> None:
+    async def test_next_window_keeps_cumulative_count_and_fixed_first_seen(self, sqlite_db: _SqliteDb) -> None:
         now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
         later = now + timedelta(seconds=UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS)
         async with sqlite_db.factory() as session, session.begin():
@@ -272,12 +275,13 @@ class TestDedupe:
 
         assert second is not None
         assert second.id == first.id
-        assert second.occurrence_count == 1
-        assert second.first_seen == later
+        assert second.occurrence_count == 2
+        assert second.first_seen == now
         assert second.last_seen == later
+        assert second.window_start == unattributed_window_start(later)
         assert unattributed_window_start(now) != unattributed_window_start(later)
         async with sqlite_db.factory() as session, session.begin():
-            assert await session.scalar(select(func.count(ErrorEvent.id))) == 1
+            assert await session.scalar(select(func.count(ErrorEvent.id))) == 0
 
     def test_ceiling_is_db_enforced_by_unique_dedupe_key(self) -> None:
         unique = next(
@@ -296,6 +300,10 @@ class TestDedupe:
         assert unattributed_route_key(uuid_route) == unattributed_route_key(other_uuid_route)
         assert unattributed_route_key(hex_route) == unattributed_route_key(other_hex_route)
         assert unattributed_route_key(uuid_route) == "/api/v1/webhooks/{id}/deliver"
+        assert unattributed_route_key("/api/v1/items/12345") == "/api/v1/items/{id}"
+        assert unattributed_route_key("/api/v1/items/some-slug-name") == "/api/v1/items/{id}"
+        assert unattributed_route_key("/api/v1/items/abcdef123456") == "/api/v1/items/{id}"
+        assert unattributed_route_key("/api/v1/auth/login") == "/api/v1/auth/login"
 
     def test_dedupe_key_covers_route_status_and_error_class(self) -> None:
         base = unattributed_dedupe_key("/api/v1/auth/login", 500, "RuntimeError")
@@ -333,7 +341,7 @@ class TestIsolation:
         assert len(org_events) == 1
         assert org_events[0].message == "tenant failure"
         assert len(unattributed) == 1
-        assert unattributed[0][1].message == "pre-auth failure"
+        assert unattributed[0].message == "pre-auth failure"
         assert unattributed_count == 1
 
     async def test_unattributed_list_route_returns_attribution_and_details(self, sqlite_db: _SqliteDb) -> None:
@@ -348,20 +356,16 @@ class TestIsolation:
                 context_json={"correlation_id": "corr-123"},
             )
             await session.flush()
-            event = await session.scalar(select(ErrorEvent).where(ErrorEvent.id == aggregate.event_id))
             agg_id = aggregate.id
-            event_id = event.id if event is not None else None
-
-        assert event_id is not None
 
         async with sqlite_db.factory() as session, session.begin():
             rows = await list_unattributed_errors(session)
         assert len(rows) == 1
-        agg, ev = rows[0]
-        assert agg.id == agg_id
-        assert ev.id == event_id
-        assert ev.organisation_id is None
-        assert ev.attribution == ATTRIBUTION_UNATTRIBUTED
+        row = rows[0]
+        assert row.id == agg_id
+        assert row.message == "pre-auth failure"
+        async with sqlite_db.factory() as session, session.begin():
+            assert await session.scalar(select(func.count(ErrorEvent.id))) == 0
 
 
 def _make_route_app(
@@ -408,28 +412,21 @@ def _make_aggregate(**kw: Any) -> MagicMock:
     agg = MagicMock()
     agg.id = kw.get("id", uuid.UUID("00000000-0000-0000-0000-000000000010"))
     agg.route = kw.get("route", "/api/v1/auth/login")
+    agg.method = kw.get("method", "POST")
     agg.status_code = kw.get("status_code", 500)
     agg.error_class = kw.get("error_class", "RuntimeError")
+    agg.level = kw.get("level", "error")
+    agg.source = kw.get("source", "backend")
+    agg.environment = kw.get("environment", "production")
+    agg.version = kw.get("version", "1.0.0")
+    agg.message = kw.get("message", "Unhandled exception: POST /api/v1/auth/login")
+    agg.stacktrace = kw.get("stacktrace", "Traceback...")
+    agg.context_json = kw.get("context_json", {"correlation_id": "corr-1", "method": "POST"})
     agg.occurrence_count = kw.get("occurrence_count", 3)
     agg.first_seen = kw.get("first_seen", datetime.now(UTC))
     agg.last_seen = kw.get("last_seen", datetime.now(UTC))
     agg.created_at = kw.get("created_at", datetime.now(UTC))
     return agg
-
-
-def _make_unattributed_event(**kw: Any) -> MagicMock:
-    ev = MagicMock()
-    ev.id = kw.get("id", uuid.UUID("00000000-0000-0000-0000-000000000020"))
-    ev.attribution = kw.get("attribution", ATTRIBUTION_UNATTRIBUTED)
-    ev.level = kw.get("level", "error")
-    ev.message = kw.get("message", "Unhandled exception: POST /api/v1/auth/login")
-    ev.stacktrace = kw.get("stacktrace", "Traceback...")
-    ev.context_json = kw.get("context_json", {"correlation_id": "corr-1", "method": "POST"})
-    ev.source = kw.get("source", "backend")
-    ev.environment = kw.get("environment", "production")
-    ev.version = kw.get("version", "1.0.0")
-    ev.created_at = kw.get("created_at", datetime.now(UTC))
-    return ev
 
 
 class TestUnattributedRoutes:
@@ -453,6 +450,10 @@ class TestUnattributedRoutes:
         }
         with (
             patch("farna.api.routes.errors._list_error_groups_body", AsyncMock(return_value=expected)) as body,
+            patch(
+                "farna.api.routes.errors.get_or_create_system_session_factory",
+                side_effect=RuntimeError("system database misconfigured"),
+            ),
             TestClient(_make_route_app(is_system_admin=True)) as client,
         ):
             default_resp = client.get("/api/v1/errors/instance")
@@ -495,9 +496,8 @@ class TestUnattributedRoutes:
 
     def test_orgless_system_admin_jwt_is_admitted(self) -> None:
         agg = _make_aggregate()
-        ev = _make_unattributed_event()
         with (
-            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock(return_value=[(agg, ev)])),
+            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock(return_value=[agg])),
             patch("farna.api.routes.errors.count_unattributed_errors", AsyncMock(return_value=1)),
             TestClient(
                 _make_route_app(
@@ -527,9 +527,8 @@ class TestUnattributedRoutes:
 
     def test_system_admin_reads_attribution_route_status_and_correlation(self) -> None:
         agg = _make_aggregate()
-        ev = _make_unattributed_event()
         with (
-            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock(return_value=[(agg, ev)])),
+            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock(return_value=[agg])),
             patch("farna.api.routes.errors.count_unattributed_errors", AsyncMock(return_value=1)),
             TestClient(_make_route_app(is_system_admin=True)) as client,
         ):
@@ -558,9 +557,8 @@ class TestUnattributedRoutes:
 
     def test_system_admin_detail_reads_and_missing_is_404(self) -> None:
         agg = _make_aggregate()
-        ev = _make_unattributed_event()
         with (
-            patch("farna.api.routes.errors.get_unattributed_error", AsyncMock(return_value=(agg, ev))),
+            patch("farna.api.routes.errors.get_unattributed_error", AsyncMock(return_value=agg)),
             TestClient(_make_route_app(is_system_admin=True)) as client,
         ):
             resp = client.get(f"/api/v1/errors/instance/{agg.id}?scope=unattributed")
@@ -608,10 +606,57 @@ class TestUnattributedReads:
             count_by_route = await count_unattributed_errors(session, route="/api/v1/auth/login")
             count_by_class = await count_unattributed_errors(session, error_class="ValueError")
 
-        assert [event.message for _aggregate, event in by_route] == ["login"]
-        assert [event.message for _aggregate, event in by_class] == ["refresh"]
+        assert [row.message for row in by_route] == ["login"]
+        assert [row.message for row in by_class] == ["refresh"]
         assert count_by_route == 1
         assert count_by_class == 1
+
+    async def test_filters_narrow_unattributed_results_for_each_parameter(self, sqlite_db: _SqliteDb) -> None:
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login alpha",
+                level="error",
+                source="backend",
+                environment="production",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/refresh",
+                status_code=503,
+                error_class="RuntimeError",
+                message="refresh beta",
+                level="warning",
+                source="frontend",
+                environment="staging",
+                now=now,
+            )
+        async with sqlite_db.factory() as session, session.begin():
+            by_status = await list_unattributed_errors(session, status_code=503)
+            by_level = await list_unattributed_errors(session, level="warning")
+            by_source = await list_unattributed_errors(session, source="frontend")
+            by_environment = await list_unattributed_errors(session, environment="staging")
+            by_search = await list_unattributed_errors(session, search="beta")
+            count_by_status = await count_unattributed_errors(session, status_code=503)
+            count_by_search = await count_unattributed_errors(session, search="alpha")
+        assert [row.message for row in by_status] == ["refresh beta"]
+        assert [row.message for row in by_level] == ["refresh beta"]
+        assert [row.message for row in by_source] == ["refresh beta"]
+        assert [row.message for row in by_environment] == ["refresh beta"]
+        assert [row.message for row in by_search] == ["refresh beta"]
+        assert count_by_status == 1
+        assert count_by_search == 1
+
+    async def test_unattributed_route_rejects_non_numeric_status(self) -> None:
+        with TestClient(_make_route_app(is_system_admin=True)) as client:
+            resp = client.get("/api/v1/errors/instance?scope=unattributed&status=new")
+        assert resp.status_code == 422
+        assert "integer HTTP status" in resp.json()["detail"]
 
     async def test_dynamic_route_is_stored_normalised_and_filtered(self, sqlite_db: _SqliteDb) -> None:
         raw_route = "/api/v1/pipelines/123e4567-e89b-12d3-a456-426614174000"
@@ -629,7 +674,7 @@ class TestUnattributedReads:
             count = await count_unattributed_errors(session, route=raw_route)
 
         assert len(rows) == 1
-        assert rows[0][0].route == "/api/v1/pipelines/{id}"
+        assert rows[0].route == "/api/v1/pipelines/{id}"
         assert count == 1
 
     async def test_get_unattributed_error_returns_row_and_none(self, sqlite_db: _SqliteDb) -> None:
@@ -650,7 +695,7 @@ class TestUnattributedReads:
             missing = await get_unattributed_error(session, aggregate_id=uuid.uuid4())
 
         assert found is not None
-        assert found[0].id == aggregate_id
+        assert found.id == aggregate_id
         assert missing is None
 
     async def test_record_raises_when_claim_vanishes_before_reload(self, sqlite_db: _SqliteDb) -> None:
@@ -671,17 +716,50 @@ class TestUnattributedHelpers:
 
         assert _format_exception(None) is None
 
-    def test_serialize_unattributed_error_defaults_when_event_is_missing(self) -> None:
+    def test_serialize_unattributed_error_reads_aggregate_fields(self) -> None:
         from farna.api.routes.errors import _serialize_unattributed_error
 
         aggregate = _make_aggregate()
-        payload = _serialize_unattributed_error(aggregate, None)
+        payload = _serialize_unattributed_error(aggregate)
 
-        assert payload["event_id"] is None
         assert payload["attribution"] == "unattributed"
         assert payload["level"] == "error"
-        assert not payload["message"]
+        assert payload["message"] == aggregate.message
+        assert payload["correlation_id"] == "corr-1"
         assert payload["created_at"] == aggregate.created_at.isoformat()
+
+    async def test_route_filters_narrow_unattributed_list(self, sqlite_db: _SqliteDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.api.routes.errors.get_or_create_system_session_factory", lambda: sqlite_db.factory)
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login alpha",
+                level="error",
+                source="backend",
+                environment="production",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/refresh",
+                status_code=503,
+                error_class="RuntimeError",
+                message="refresh beta",
+                level="warning",
+                source="frontend",
+                environment="staging",
+                now=now,
+            )
+        with TestClient(_make_route_app(is_system_admin=True)) as client:
+            assert client.get("/api/v1/errors/instance?scope=unattributed&status=503").json()["total"] == 1
+            assert client.get("/api/v1/errors/instance?scope=unattributed&level=warning").json()["total"] == 1
+            assert client.get("/api/v1/errors/instance?scope=unattributed&source=frontend").json()["total"] == 1
+            assert client.get("/api/v1/errors/instance?scope=unattributed&environment=staging").json()["total"] == 1
+            assert client.get("/api/v1/errors/instance?scope=unattributed&search=alpha").json()["total"] == 1
 
     def test_iso_formats_none_datetime_and_plain_value(self) -> None:
         from farna.api.routes.errors import _iso
@@ -766,40 +844,8 @@ class TestBoundedCapacity:
         async with sqlite_db.factory() as session, session.begin():
             assert await session.scalar(select(func.count(UnattributedErrorAggregate.id))) == 2
 
-    async def test_aggregate_cap_evicts_orphan_before_live_row(
-        self,
-        sqlite_db: _SqliteDb,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        from farna.db.crud import error_tracking as crud_mod
-
-        monkeypatch.setattr(crud_mod, "MAX_UNATTRIBUTED_ERROR_AGGREGATES", 2)
-        base = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
-        async with sqlite_db.factory() as session, session.begin():
-            live = await record_unattributed_error(session, route="/live", status_code=500, error_class="RuntimeError", message="live", now=base)
-            orphan = UnattributedErrorAggregate(
-                id=uuid.uuid4(),
-                dedupe_key="orphan-key",
-                route="/orphan",
-                status_code=500,
-                error_class="RuntimeError",
-                window_start=base,
-                occurrence_count=1,
-                first_seen=base,
-                last_seen=base,
-                updated_at=base + timedelta(seconds=10),
-                created_at=base,
-            )
-            session.add(orphan)
-            await session.flush()
-            orphan_id = orphan.id
-            live_id = live.id
-            third = await record_unattributed_error(session, route="/third", status_code=500, error_class="RuntimeError", message="third", now=base + timedelta(seconds=1))
-        assert third is not None
-        async with sqlite_db.factory() as session, session.begin():
-            assert await session.get(UnattributedErrorAggregate, orphan_id) is None
-            assert await session.get(UnattributedErrorAggregate, live_id) is not None
-            assert await session.get(UnattributedErrorAggregate, third.id) is not None
+    def test_aggregate_records_have_no_event_foreign_key(self) -> None:
+        assert "event_id" not in UnattributedErrorAggregate.__table__.c
 
     def test_dialect_insert_selects_postgres_and_sqlite_paths(self) -> None:
         from farna.db.crud.error_tracking import _dialect_insert
@@ -896,9 +942,10 @@ class TestBoundedCapacity:
 
         monkeypatch.setattr(logging_mod, "MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES", 2)
         logging_mod._unattributed_last_persisted.clear()
-        assert not logging_mod._suppress_unattributed("a")
-        assert not logging_mod._suppress_unattributed("b")
-        assert not logging_mod._suppress_unattributed("c")
+        assert not logging_mod._unattributed_key_is_suppressed("a")
+        logging_mod._record_unattributed_persisted("a")
+        logging_mod._record_unattributed_persisted("b")
+        logging_mod._record_unattributed_persisted("c")
         assert len(logging_mod._unattributed_last_persisted) == 2
 
     async def test_identical_failure_burst_is_suppressed_before_database_write(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -936,9 +983,44 @@ class TestBoundedCapacity:
         assert outcomes.count("persisted") == 1
         assert outcomes.count("suppressed") == 24
 
+    async def test_distinct_key_storm_respects_global_admission_bound(self, sqlite_db: _SqliteDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import logging_config as logging_mod
+        from farna.db.crud import error_tracking as crud_mod
+
+        real_record = crud_mod.record_unattributed_error
+        record = AsyncMock(side_effect=real_record)
+        outcomes: list[str] = []
+        monkeypatch.setattr(logging_mod, "MAX_UNATTRIBUTED_DISTINCT_ADMISSIONS", 5)
+        monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+        logging_mod._unattributed_last_persisted.clear()
+        monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+        monkeypatch.setattr("farna.api.dependencies.system_engine_is_fallback", lambda: False)
+        monkeypatch.setattr("farna.api.dependencies.get_or_create_system_session_factory", lambda: sqlite_db.factory)
+        monkeypatch.setattr("farna.db.crud.error_tracking.record_unattributed_error", record)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        for index in range(30):
+            await logging_mod.persist_unattributed_error(
+                logger=logging.getLogger("test.unattributed.storm"),
+                metric_event="test.metric",
+                failure_event="test.failure",
+                outer_failure_event="test.outer",
+                capacity_event="test.capacity",
+                route=f"/storm/{chr(97 + index // 26)}{chr(97 + index % 26)}",
+                status_code=500,
+                error_class="RuntimeError",
+                message="storm",
+            )
+        async with sqlite_db.factory() as session, session.begin():
+            aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
+        assert record.await_count == 5
+        assert aggregate_count == 5
+        assert outcomes.count("persisted") == 5
+        assert outcomes.count("rate_limited") == 25
+
 
 class TestRealRouteRoundTrip:
-    async def test_list_and_detail_read_real_sqlite_rows_through_routes(self, sqlite_db: _SqliteDb) -> None:
+    async def test_list_and_detail_read_real_sqlite_rows_through_routes(self, sqlite_db: _SqliteDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr("farna.api.routes.errors.get_or_create_system_session_factory", lambda: sqlite_db.factory)
         async with sqlite_db.factory() as session, session.begin():
             aggregate = await record_unattributed_error(
                 session,
@@ -1005,13 +1087,13 @@ class TestSanitization:
             await _ingest_unhandled_error(_request("/api/v1/auth/login"), RuntimeError("bad\x00" + "y" * 6000))
 
         async with sqlite_db.factory() as session, session.begin():
-            event = await session.scalar(select(ErrorEvent))
-        assert event is not None
-        assert "\x00" not in event.message
-        assert event.stacktrace is not None
-        assert "\x00" not in event.stacktrace
-        assert len(event.message) <= 5000
-        assert len(event.stacktrace) <= 5000
+            aggregate = await session.scalar(select(UnattributedErrorAggregate))
+        assert aggregate is not None
+        assert "\x00" not in aggregate.message
+        assert aggregate.stacktrace is not None
+        assert "\x00" not in aggregate.stacktrace
+        assert len(aggregate.message.encode("utf-8")) <= 2048
+        assert len(aggregate.stacktrace.encode("utf-8")) <= 8192
 
 
 @pytest.fixture(autouse=True)
@@ -1019,3 +1101,5 @@ def _reset_unattributed_suppression() -> None:
     from farna.core import logging_config
 
     logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

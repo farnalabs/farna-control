@@ -78,15 +78,17 @@ class UnattributedErrorAggregate(TimestampMixin, Base):
     )
     dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
     route: Mapped[str] = mapped_column(String(512), nullable=False)
+    method: Mapped[str | None] = mapped_column(String(16))
     status_code: Mapped[int] = mapped_column(Integer, nullable=False)
     error_class: Mapped[str] = mapped_column(String(255), nullable=False)
+    level: Mapped[str] = mapped_column(String(16), nullable=False, server_default="error")
+    source: Mapped[str | None] = mapped_column(String(32))
+    environment: Mapped[str | None] = mapped_column(String(64))
+    version: Mapped[str | None] = mapped_column(String(64))
+    message: Mapped[str] = mapped_column(Text, nullable=False)
+    stacktrace: Mapped[str | None] = mapped_column(Text)
+    context_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL)
     window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     occurrence_count: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
     first_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
-    event_id: Mapped[uuid.UUID | None] = mapped_column(
-        Uuid(),
-        ForeignKey("error_events.id", ondelete="SET NULL"),
-        nullable=True,
-        index=True,
-    )

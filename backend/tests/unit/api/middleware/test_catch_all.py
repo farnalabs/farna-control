@@ -18,6 +18,7 @@ middleware. Previously untested, this suite locks the full contract:
   construction fails.
 """
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
@@ -203,6 +204,39 @@ class TestDispatch:
         assert response.status_code == 200
         assert len(recorded) == 1
         assert recorded[0]["route"] == "/api/v1/auth/login"
+
+    async def test_cancellation_reports_discarded_buffered_records(
+        self,
+        caplog: pytest.LogCaptureFixture,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
+
+        outcomes: list[str] = []
+        handler = ErrorTrackingLogHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        middleware = CatchAllMiddleware(app=object())
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+
+        async def cancelled(request: object) -> JSONResponse:
+            logging.getLogger("test.catch_all.cancel").error("pre-cancel failure")
+            raise asyncio.CancelledError
+
+        org_token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.WARNING), pytest.raises(asyncio.CancelledError):
+                await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), cancelled)
+        finally:
+            org_id_var.reset(org_token)
+            root.removeHandler(handler)
+
+        assert outcomes == ["discarded"]
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("middleware.request_cancelled" in message for message in messages)
+        assert any("ErrorTrackingLogHandler.request_discarded" in message for message in messages)
 
     async def test_http_exception_flushes_request_records(self) -> None:
         middleware = CatchAllMiddleware(app=object())
@@ -589,3 +623,5 @@ def _reset_unattributed_suppression() -> None:
     from farna.core import logging_config
 
     logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

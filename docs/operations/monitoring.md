@@ -20,23 +20,24 @@ Four monitor backends are shipped with the app. At least one is always active.
 
 The built-in tracker records authenticated failures against the caller's
 organisation and records pre-auth or otherwise organisation-less failures as
-unattributed events (`organisation_id` NULL, `attribution='unattributed'`,
-never a borrowed organisation). Repeated failures share one aggregate record
-keyed by normalised route (UUID and long hex path segments collapse to
-``{id}``), HTTP status and error class; the occurrence count rises within a
-60-second window and resets with new first/last-seen timestamps when the window
-rolls. One error event row is created per distinct key, and the aggregate table
-has a hard 1000-row cap: when an insert exceeds the cap, the oldest aggregate
-rows are evicted, with orphan rows (no event) evicted first, so new failure
-classes remain recordable. Identical failures within a short in-process
-suppression window increment a counter without a database round trip, and
-database writes lock per dedupe key rather than on one instance-wide lock.
-Unattributed records are excluded from organisation error lists and exposed
-only to system administrators through the `scope=unattributed` value on
-`GET /api/v1/errors/instance` and
-`GET /api/v1/errors/instance/{error_id}`; the
+unattributed records (never a borrowed organisation, and no `error_events` row
+is written). The aggregate is the record of truth: normalised route
+(UUID and long hex segments, trailing numeric identifiers and slug-shaped final
+segments collapse to `{id}`), method, status, error class, level, source,
+environment, version, a UTF-8 message sample capped at 2048 bytes, a stack
+sample capped at 8192 bytes and a context sample capped at 4096 bytes.
+Occurrence count is cumulative, first seen stays fixed and last seen is
+monotonic; a separate window start controls write-rate. The table has a hard
+1000-row cap: when an insert exceeds it the oldest aggregates are evicted.
+Identical failures within 5 seconds are suppressed in process; distinct-key
+admissions are globally bounded to 120 per 60 seconds. Database writes lock
+per dedupe key. Unattributed records are excluded from organisation error
+lists and exposed only to system administrators through `scope=unattributed`
+on `GET /api/v1/errors/instance` and
+`GET /api/v1/errors/instance/{error_id}`, with filters for numeric HTTP
+status, exact level/source/environment and message search. The
 `modulo_unattributed_error_events_total` counter separates persisted,
-discarded and suppressed outcomes. The error dashboard UI does not yet render
+discarded, suppressed and rate-limited outcomes. The error dashboard UI does not yet render
 the unattributed scope, so during an incident check these system-admin
 endpoints or the persisted `unattributed_error_aggregates` rows directly.
 

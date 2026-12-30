@@ -115,20 +115,25 @@ def upgrade() -> None:
             sa.Column("id", sa.Uuid(), server_default=sa.text("gen_random_uuid()"), nullable=False),
             sa.Column("dedupe_key", sa.String(length=64), nullable=False),
             sa.Column("route", sa.String(length=512), nullable=False),
+            sa.Column("method", sa.String(length=16), nullable=True),
             sa.Column("status_code", sa.Integer(), nullable=False),
             sa.Column("error_class", sa.String(length=255), nullable=False),
+            sa.Column("level", sa.String(length=16), server_default=sa.text("'error'"), nullable=False),
+            sa.Column("source", sa.String(length=32), nullable=True),
+            sa.Column("environment", sa.String(length=64), nullable=True),
+            sa.Column("version", sa.String(length=64), nullable=True),
+            sa.Column("message", sa.Text(), nullable=False),
+            sa.Column("stacktrace", sa.Text(), nullable=True),
+            sa.Column("context_json", sa.JSON(), nullable=True),
             sa.Column("window_start", sa.DateTime(timezone=True), nullable=False),
             sa.Column("occurrence_count", sa.Integer(), server_default=sa.text("1"), nullable=False),
             sa.Column("first_seen", sa.DateTime(timezone=True), nullable=False),
             sa.Column("last_seen", sa.DateTime(timezone=True), nullable=False),
-            sa.Column("event_id", sa.Uuid(), nullable=True),
             sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
             sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
             sa.PrimaryKeyConstraint("id", name="unattributed_error_aggregates_pkey"),
             sa.UniqueConstraint("dedupe_key", name="uq_unattributed_error_aggregates_dedupe_key"),
-            sa.ForeignKeyConstraint(["event_id"], ["error_events.id"], ondelete="SET NULL", name="unattributed_error_aggregates_event_id_fkey"),
         )
-        op.create_index("ix_unattributed_error_aggregates_event_id", _AGGREGATE_TABLE, ["event_id"])
         op.create_index("ix_unattributed_error_aggregates_last_seen", _AGGREGATE_TABLE, ["last_seen"])
 
     # migration-gate: additive-sql

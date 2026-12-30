@@ -27,19 +27,35 @@ org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
 _UNATTRIBUTED_METRIC_EVENT = "ErrorTrackingLogHandler.unattributed_metric_failed"
 UNATTRIBUTED_SUPPRESSION_SECONDS = 5.0
 MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES = 1024
+UNATTRIBUTED_ADMISSION_WINDOW_SECONDS = 60.0
+MAX_UNATTRIBUTED_DISTINCT_ADMISSIONS = 120
 _unattributed_last_persisted: dict[str, float] = {}
+_unattributed_admission_times: list[float] = []
+_unattributed_system_role_warned = False
 
 
-def _suppress_unattributed(dedupe_key: str) -> bool:
-    now = _time.monotonic()
+def _unattributed_key_is_suppressed(dedupe_key: str) -> bool:
     last = _unattributed_last_persisted.get(dedupe_key)
-    if last is not None and now - last < UNATTRIBUTED_SUPPRESSION_SECONDS:
-        return True
-    if len(_unattributed_last_persisted) >= MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES:
+    return last is not None and _time.monotonic() - last < UNATTRIBUTED_SUPPRESSION_SECONDS
+
+
+def _record_unattributed_persisted(dedupe_key: str) -> None:
+    if dedupe_key not in _unattributed_last_persisted and len(_unattributed_last_persisted) >= MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES:
         oldest = min(_unattributed_last_persisted, key=_unattributed_last_persisted.__getitem__)
         _unattributed_last_persisted.pop(oldest, None)
-    _unattributed_last_persisted[dedupe_key] = now
-    return False
+    _unattributed_last_persisted[dedupe_key] = _time.monotonic()
+
+
+def _admit_unattributed_key(dedupe_key: str) -> bool:
+    now = _time.monotonic()
+    while _unattributed_admission_times and now - _unattributed_admission_times[0] >= UNATTRIBUTED_ADMISSION_WINDOW_SECONDS:
+        _unattributed_admission_times.pop(0)
+    if dedupe_key in _unattributed_last_persisted:
+        return True
+    if len(_unattributed_admission_times) >= MAX_UNATTRIBUTED_DISTINCT_ADMISSIONS:
+        return False
+    _unattributed_admission_times.append(now)
+    return True
 
 
 @dataclass(slots=True)
@@ -135,11 +151,25 @@ async def persist_unattributed_error(
     environment: str | None = None,
     version: str | None = None,
 ) -> bool:
-    from farna.api.dependencies import get_or_create_system_session_factory
+    global _unattributed_system_role_warned
+    from farna.api.dependencies import get_or_create_system_session_factory, system_engine_is_fallback
     from farna.db.crud.error_tracking import record_unattributed_error, unattributed_dedupe_key
 
-    if _suppress_unattributed(unattributed_dedupe_key(route, status_code, error_class)):
+    dedupe_key = unattributed_dedupe_key(route, status_code, error_class)
+    if _unattributed_key_is_suppressed(dedupe_key):
         record_unattributed_outcome("suppressed", logger=logger, event=metric_event)
+        return False
+    if not _admit_unattributed_key(dedupe_key):
+        record_unattributed_outcome("rate_limited", logger=logger, event=metric_event)
+        return False
+    if system_engine_is_fallback():
+        record_unattributed_outcome("discarded", logger=logger, event=metric_event)
+        if not _unattributed_system_role_warned:
+            _unattributed_system_role_warned = True
+            logger.error(
+                "ErrorTrackingLogHandler.unattributed_system_role_missing reason=system_database_role_not_configured",
+                extra={"error_tracking_skip": True},
+            )
         return False
 
     try:
@@ -174,8 +204,24 @@ async def persist_unattributed_error(
         record_unattributed_outcome("discarded", logger=logger, event=metric_event)
         logger.warning(capacity_event, extra={"error_tracking_skip": True})
         return False
+    _record_unattributed_persisted(dedupe_key)
     record_unattributed_outcome("persisted", logger=logger, event=metric_event)
     return True
+
+
+def discard_request_unattributed(request_context: RequestContext, reason: str) -> int:
+    request_context.flushed = True
+    discarded = len(request_context.pending_records)
+    request_context.pending_records.clear()
+    if discarded:
+        record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+        _log.warning(
+            "ErrorTrackingLogHandler.request_discarded reason=%s count=%d",
+            reason,
+            discarded,
+            extra={"error_tracking_skip": True},
+        )
+    return discarded
 
 
 _SENSITIVE_KEYS: frozenset[str] = frozenset(

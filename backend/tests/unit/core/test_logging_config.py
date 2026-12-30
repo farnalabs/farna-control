@@ -1329,8 +1329,69 @@ class TestUnattributedRecordHelpers:
         assert _status_code_from_record(none_record) == 0
 
 
+async def test_unattributed_failed_write_is_not_marked_suppressed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from farna.core import logging_config as logging_mod
+
+    outcomes: list[str] = []
+    factory = MagicMock(side_effect=RuntimeError("db down"))
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+    monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+    monkeypatch.setattr("farna.api.dependencies.system_engine_is_fallback", lambda: False)
+    monkeypatch.setattr("farna.api.dependencies.get_or_create_system_session_factory", factory)
+    monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+    for _ in range(2):
+        await logging_mod.persist_unattributed_error(
+            logger=logging.getLogger("test.unattributed.failure"),
+            metric_event="test.metric",
+            failure_event="test.failure",
+            outer_failure_event="test.outer",
+            capacity_event="test.capacity",
+            route="/api/v1/auth/login",
+            status_code=500,
+            error_class="RuntimeError",
+            message="login failed",
+        )
+    assert factory.call_count == 2
+    assert outcomes == ["discarded", "discarded"]
+
+
+async def test_unattributed_fallback_guard_logs_once_and_skips_database(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    from farna.core import logging_config as logging_mod
+
+    outcomes: list[str] = []
+    factory = MagicMock(side_effect=AssertionError("must not open a session"))
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [])
+    monkeypatch.setattr(logging_mod, "_unattributed_system_role_warned", False)
+    monkeypatch.setattr("farna.api.dependencies.system_engine_is_fallback", lambda: True)
+    monkeypatch.setattr("farna.api.dependencies.get_or_create_system_session_factory", factory)
+    monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+    with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+        for index in range(2):
+            await logging_mod.persist_unattributed_error(
+                logger=logging.getLogger("test.unattributed.fallback"),
+                metric_event="test.metric",
+                failure_event="test.failure",
+                outer_failure_event="test.outer",
+                capacity_event="test.capacity",
+                route=f"/api/v1/auth/step{index}",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login failed",
+            )
+    factory.assert_not_called()
+    assert outcomes == ["discarded", "discarded"]
+    warnings = [record.getMessage() for record in caplog.records if "unattributed_system_role_missing" in record.getMessage()]
+    assert len(warnings) == 1
+
+
 @pytest.fixture(autouse=True)
 def _reset_unattributed_suppression() -> None:
     from farna.core import logging_config
 
     logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

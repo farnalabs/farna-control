@@ -232,26 +232,29 @@ the `error_forwarders` feature flag.
       <!-- behaviour: observability-12 | tests: backend/tests/unit/api/models/test_problem.py -->
 - [x] Pre-auth and unhandled no-organisation errors are retained as explicitly
       unattributed records (never a borrowed or sentinel organisation id):
-      `error_events.organisation_id` is NULL with `attribution='unattributed'`,
-      deduped by normalised route (UUID and long hex path segments collapse to
-      `{id}`) + status code + error class through `unattributed_error_aggregates`
-      (one aggregate plus one event per distinct key; occurrence count rises
-      within a 60-second window and resets first/last-seen and count when the
-      window rolls; partial index on the read predicate, hard 1000-row cap with
-      oldest and orphan aggregate eviction; identical failures are suppressed
-      in process for a bounded window, and writes lock per dedupe key). Rows
-      written with an organisation set `attribution='organisation'`; existing
-      rows with a NULL marker remain legal because the migration does not
-      backfill. Both attribution CHECK constraints are validated in the
-      migration. A pre-auth 500 or unhandled exception persists through the
-      system session and is never mixed into tenant error lists;
-      `GET /api/v1/errors/instance` and
+      the unattributed aggregate is the record of truth with no `error_events`
+      row. The aggregate stores normalised route (UUID and long hex segments,
+      trailing numeric identifiers and slug-shaped final segments collapse to
+      `{id}`), method, status, error class, level, source, environment, version,
+      a message sample capped at 2048 bytes, a stack sample capped at 8192 bytes
+      and a context sample capped at 4096 bytes, alongside the dedupe key,
+      cumulative occurrence count, monotonic first/last seen and a separate
+      write-rate window start. The hard 1000-row cap evicts the oldest
+      aggregates; identical failures are suppressed for 5 seconds and distinct
+      key admissions are globally capped at 120 per 60 seconds, with writes
+      locked per dedupe key. Rows written with an organisation set
+      `attribution='organisation'`; existing rows with a NULL marker remain
+      legal because the migration does not backfill. Both attribution CHECK
+      constraints are validated in the migration. A pre-auth 500 or unhandled
+      exception persists through the system session and is never mixed into
+      tenant error lists; `GET /api/v1/errors/instance` and
       `GET /api/v1/errors/instance/{error_id}` accept `scope=organisation`
       (default, existing sentinel view) or `scope=unattributed` for a system
-      admin only (`errors.resolve_instance`), returning route, status code,
-      error class, timestamps and correlation id for unattributed records. The
-      `modulo_unattributed_error_events_total` counter distinguishes persisted,
-      discarded and suppressed outcomes. The dedicated admin UI list is not yet
+      admin only (`errors.resolve_instance`). Unattributed reads support exact
+      numeric HTTP `status`, exact `level`, `source`, `environment` and
+      case-insensitive message `search`. The `modulo_unattributed_error_events_total`
+      counter distinguishes persisted, discarded, suppressed and rate-limited
+      outcomes. The dedicated admin UI list is not yet
       built; operators read the system-admin API surface
       (`db/migrations/versions/0413_unattributed_preauth_errors.py`,
       `db/models/error_event.py`, `db/crud/error_tracking.py`,

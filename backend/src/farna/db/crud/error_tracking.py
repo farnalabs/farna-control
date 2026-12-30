@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import case, delete, func, select, text, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import ProgrammingError
@@ -27,9 +28,35 @@ from farna.db.models.trigger_event import TriggerEvent
 
 UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS = 60
 MAX_UNATTRIBUTED_ERROR_AGGREGATES = 1000
+MAX_UNATTRIBUTED_MESSAGE_BYTES = 2048
+MAX_UNATTRIBUTED_STACKTRACE_BYTES = 8192
+MAX_UNATTRIBUTED_CONTEXT_BYTES = 4096
 UNATTRIBUTED_WRITE_LOCK_NAMESPACE = "farna:unattributed_error"
 _UUID_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _LONG_HEX_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
+_NUMERIC_SEGMENT_RE = re.compile(r"\d+")
+_SLUG_SEGMENT_RE = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+")
+
+
+def _truncate_utf8(value: str | None, max_bytes: int) -> str | None:
+    if value is None:
+        return None
+    encoded = value.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return value
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def _cap_context_json(value: dict[str, Any] | None, max_bytes: int) -> dict[str, Any] | None:
+    if value is None:
+        return None
+    try:
+        raw = json.dumps(value, default=str, ensure_ascii=False)
+    except (TypeError, ValueError):
+        raw = str(value)
+    if len(raw.encode("utf-8")) <= max_bytes:
+        return value
+    return {"truncated": True, "preview": _truncate_utf8(raw, max_bytes)}
 
 
 def _as_utc(value: datetime) -> datetime:
@@ -46,7 +73,14 @@ def unattributed_window_start(now: datetime) -> datetime:
 
 def unattributed_route_key(route: str) -> str:
     normalised = _UUID_SEGMENT_RE.sub("{id}", route)
-    return _LONG_HEX_SEGMENT_RE.sub("{id}", normalised)
+    normalised = _LONG_HEX_SEGMENT_RE.sub("{id}", normalised).rstrip("/")
+    if not normalised:
+        return "/"
+    prefix, separator, final_segment = normalised.rpartition("/")
+    is_identifier = _NUMERIC_SEGMENT_RE.fullmatch(final_segment) is not None or _SLUG_SEGMENT_RE.fullmatch(final_segment) is not None or (final_segment != "{id}" and any(ch.isdigit() for ch in final_segment))
+    if is_identifier:
+        return f"{prefix}/{{id}}" if separator else "{id}"
+    return normalised
 
 
 def unattributed_dedupe_key(route: str, status_code: int, error_class: str) -> str:
@@ -115,16 +149,7 @@ async def _lock_unattributed_writes(session: Any, dedupe_key: str) -> None:
 async def _evict_unattributed_aggregates(session: AsyncSession, claimed_id: uuid.UUID, excess: int) -> None:
     if excess <= 0:
         return
-    oldest_ids = (
-        select(UnattributedErrorAggregate.id)
-        .where(UnattributedErrorAggregate.id != claimed_id)
-        .order_by(
-            case((UnattributedErrorAggregate.event_id.is_(None), 0), else_=1),
-            UnattributedErrorAggregate.updated_at.asc(),
-            UnattributedErrorAggregate.id.asc(),
-        )
-        .limit(excess)
-    )
+    oldest_ids = select(UnattributedErrorAggregate.id).where(UnattributedErrorAggregate.id != claimed_id).order_by(UnattributedErrorAggregate.updated_at.asc(), UnattributedErrorAggregate.id.asc()).limit(excess)
     await session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id.in_(oldest_ids)))
 
 
@@ -139,7 +164,7 @@ async def record_unattributed_error(
     stacktrace: str | None = None,
     context_json: dict[str, Any] | None = None,
     level: str = "error",
-    source: str = "backend",
+    source: str | None = "backend",
     environment: str | None = None,
     version: str | None = None,
     now: datetime | None = None,
@@ -147,6 +172,14 @@ async def record_unattributed_error(
     observed_at = _as_utc(now or datetime.now(UTC))
     safe_route = unattributed_route_key(route or "unknown")[:512]
     safe_error_class = (error_class or "Exception")[:255]
+    safe_method = _truncate_utf8(method, 16)
+    safe_level = _truncate_utf8(level or "error", 16) or "error"
+    safe_source = _truncate_utf8(source, 32)
+    safe_environment = _truncate_utf8(environment, 64)
+    safe_version = _truncate_utf8(version, 64)
+    safe_message = _truncate_utf8(message or f"Unattributed error on {safe_route}", MAX_UNATTRIBUTED_MESSAGE_BYTES) or ""
+    safe_stacktrace = _truncate_utf8(stacktrace, MAX_UNATTRIBUTED_STACKTRACE_BYTES)
+    safe_context = _cap_context_json(context_json, MAX_UNATTRIBUTED_CONTEXT_BYTES)
     window_start = unattributed_window_start(observed_at)
     dedupe_key = unattributed_dedupe_key(safe_route, status_code, safe_error_class)
     await _lock_unattributed_writes(session, dedupe_key)
@@ -157,8 +190,16 @@ async def record_unattributed_error(
             id=uuid.uuid4(),
             dedupe_key=dedupe_key,
             route=safe_route,
+            method=safe_method,
             status_code=status_code,
             error_class=safe_error_class,
+            level=safe_level,
+            source=safe_source,
+            environment=safe_environment,
+            version=safe_version,
+            message=safe_message,
+            stacktrace=safe_stacktrace,
+            context_json=safe_context,
             window_start=window_start,
             occurrence_count=1,
             first_seen=observed_at,
@@ -174,26 +215,6 @@ async def record_unattributed_error(
     if claimed_id is not None:
         aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
         await _evict_unattributed_aggregates(session, claimed_id, (aggregate_count or 0) - MAX_UNATTRIBUTED_ERROR_AGGREGATES)
-        event_context = dict(context_json or {})
-        event_context.setdefault("route", safe_route)
-        if method is not None:
-            event_context.setdefault("method", method)
-        event_context.setdefault("status_code", status_code)
-        event_context.setdefault("error_class", safe_error_class)
-        event = await create_error_event(
-            session=session,
-            org_id=None,
-            fingerprint=dedupe_key,
-            level=level,
-            message=message or f"Unattributed error on {safe_route}",
-            source=source,
-            stacktrace=stacktrace,
-            context_json=event_context,
-            environment=environment,
-            version=version,
-            attribution=ATTRIBUTION_UNATTRIBUTED,
-        )
-        await session.execute(update(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id).values(event_id=event.id, updated_at=observed_at))
         query = select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id)
         aggregate = await session.scalar(query.execution_options(populate_existing=True))
         if aggregate is None:
@@ -203,71 +224,99 @@ async def record_unattributed_error(
     existing = await session.scalar(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.dedupe_key == dedupe_key).execution_options(populate_existing=True))
     if existing is None:
         raise RuntimeError("unattributed error aggregate row missing after upsert")
-    existing_window_start = _as_utc(existing.window_start)
-    existing_first_seen = _as_utc(existing.first_seen)
-    existing_last_seen = _as_utc(existing.last_seen)
     existing_updated_at = _as_utc(existing.updated_at)
-    if window_start <= existing_window_start:
-        existing.occurrence_count += 1
-        existing.last_seen = max(existing_last_seen, observed_at)
-        existing.updated_at = max(existing_updated_at, observed_at)
-    else:
-        existing.window_start = window_start
-        existing.occurrence_count = 1
-        existing.first_seen = max(existing_first_seen, observed_at)
-        existing.last_seen = max(existing_last_seen, observed_at, existing.first_seen)
-        existing.updated_at = max(existing_updated_at, observed_at)
+    existing.window_start = max(_as_utc(existing.window_start), window_start)
+    existing.occurrence_count += 1
+    existing.first_seen = _as_utc(existing.first_seen)
+    existing.last_seen = max(_as_utc(existing.last_seen), observed_at)
+    existing.updated_at = max(existing_updated_at, observed_at)
+    existing.method = safe_method
+    existing.level = safe_level
+    existing.source = safe_source
+    existing.environment = safe_environment
+    existing.version = safe_version
+    existing.message = safe_message
+    existing.stacktrace = safe_stacktrace
+    existing.context_json = safe_context
     return existing
 
 
-def _unattributed_events_query() -> Any:
-    return (
-        select(UnattributedErrorAggregate, ErrorEvent)
-        .join(ErrorEvent, ErrorEvent.id == UnattributedErrorAggregate.event_id)
-        .where(
-            ErrorEvent.attribution == ATTRIBUTION_UNATTRIBUTED,
-            ErrorEvent.organisation_id.is_(None),
-        )
-    )
+def _unattributed_filtered_query(
+    *,
+    route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
+    error_class: str | None = None,
+    search: str | None = None,
+) -> Any:
+    q = select(UnattributedErrorAggregate)
+    if route is not None:
+        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
+    if status_code is not None:
+        q = q.where(UnattributedErrorAggregate.status_code == status_code)
+    if level is not None:
+        q = q.where(UnattributedErrorAggregate.level == level)
+    if source is not None:
+        q = q.where(UnattributedErrorAggregate.source == source)
+    if environment is not None:
+        q = q.where(UnattributedErrorAggregate.environment == environment)
+    if error_class is not None:
+        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+    if search is not None:
+        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{search}%"))
+    return q
 
 
 async def list_unattributed_errors(
     session: AsyncSession,
     *,
     route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
     error_class: str | None = None,
+    search: str | None = None,
     limit: int = 50,
     offset: int = 0,
-) -> list[tuple[UnattributedErrorAggregate, ErrorEvent]]:
-    q = _unattributed_events_query()
-    if route is not None:
-        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
-    if error_class is not None:
-        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+) -> list[UnattributedErrorAggregate]:
+    q = _unattributed_filtered_query(
+        route=route,
+        status_code=status_code,
+        level=level,
+        source=source,
+        environment=environment,
+        error_class=error_class,
+        search=search,
+    )
     q = q.order_by(UnattributedErrorAggregate.last_seen.desc(), UnattributedErrorAggregate.id).offset(offset).limit(limit)
     result = await session.execute(q)
-    return [(row[0], row[1]) for row in result.all()]
+    return list(result.scalars().all())
 
 
 async def count_unattributed_errors(
     session: AsyncSession,
     *,
     route: str | None = None,
+    status_code: int | None = None,
+    level: str | None = None,
+    source: str | None = None,
+    environment: str | None = None,
     error_class: str | None = None,
+    search: str | None = None,
 ) -> int:
-    q = (
-        select(func.count(UnattributedErrorAggregate.id))
-        .select_from(UnattributedErrorAggregate)
-        .join(ErrorEvent, ErrorEvent.id == UnattributedErrorAggregate.event_id)
-        .where(
-            ErrorEvent.attribution == ATTRIBUTION_UNATTRIBUTED,
-            ErrorEvent.organisation_id.is_(None),
-        )
-    )
-    if route is not None:
-        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
-    if error_class is not None:
-        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+    filters = {
+        "route": route,
+        "status_code": status_code,
+        "level": level,
+        "source": source,
+        "environment": environment,
+        "error_class": error_class,
+        "search": search,
+    }
+    q = _unattributed_filtered_query(**filters).with_only_columns(func.count(UnattributedErrorAggregate.id))
     result = await session.execute(q)
     return result.scalar_one() or 0
 
@@ -276,13 +325,9 @@ async def get_unattributed_error(
     session: AsyncSession,
     *,
     aggregate_id: uuid.UUID,
-) -> tuple[UnattributedErrorAggregate, ErrorEvent] | None:
-    q = _unattributed_events_query().where(UnattributedErrorAggregate.id == aggregate_id)
-    result = await session.execute(q)
-    row = result.first()
-    if row is None:
-        return None
-    return (row[0], row[1])
+) -> UnattributedErrorAggregate | None:
+    result = await session.execute(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == aggregate_id))
+    return result.scalar_one_or_none()
 
 
 async def get_error_group_by_fingerprint(

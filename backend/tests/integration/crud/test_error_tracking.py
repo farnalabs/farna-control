@@ -13,12 +13,12 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import delete, func, select, text
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from farna.db.crud.error_tracking import get_unattributed_error, record_unattributed_error, upsert_error_group
-from farna.db.models.error_event import ErrorEvent, UnattributedErrorAggregate
+from farna.db.models.error_event import UnattributedErrorAggregate
 
 pytestmark = pytest.mark.integration
 
@@ -73,17 +73,15 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
     async with db_session.begin():
         found = await get_unattributed_error(db_session, aggregate_id=aggregate.id)
     assert found is not None
-    assert found[0].id == aggregate.id
-    assert found[1].organisation_id is None
+    assert found.id == aggregate.id
+    assert found.message == "pre-auth integration failure"
 
     from farna.db.rls import set_rls_org
 
     app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
     async with app_factory() as app_session, app_session.begin():
         await set_rls_org(app_session, test_org)
-        tenant_visible = await app_session.scalar(select(func.count(ErrorEvent.id)).where(ErrorEvent.id == aggregate.event_id))
         tenant_aggregates = await app_session.scalar(select(func.count(UnattributedErrorAggregate.id)).where(UnattributedErrorAggregate.id == aggregate.id))
-    assert tenant_visible == 0
     assert tenant_aggregates == 0
 
     system_engine = create_async_engine(os.environ["FARNA_CONTROL_SYSTEM_DATABASE_URL"], poolclass=NullPool)
@@ -92,11 +90,8 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
         async with system_factory() as system_session, system_session.begin():
             system_found = await get_unattributed_error(system_session, aggregate_id=aggregate.id)
         assert system_found is not None
-        assert system_found[0].id == aggregate.id
+        assert system_found.id == aggregate.id
     finally:
         await system_engine.dispose()
         async with db_session.begin():
-            await db_session.execute(text("ALTER TABLE error_events DISABLE TRIGGER error_events_no_delete"))
             await db_session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == aggregate.id))
-            await db_session.execute(delete(ErrorEvent).where(ErrorEvent.id == aggregate.event_id))
-            await db_session.execute(text("ALTER TABLE error_events ENABLE TRIGGER error_events_no_delete"))
