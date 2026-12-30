@@ -616,10 +616,8 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
-        # FAR-3752 added the system-admin unattributed (pre-auth) error reads.
-        # A live call needs a seeded unattributed error row plus a system-admin
-        # principal, so pin the wire shapes deterministically against
-        # ``UnattributedErrorEvent`` / ``UnattributedErrorListResponse``.
+        # System-admin unattributed error reads are pinned against
+        # UnattributedErrorEvent and UnattributedErrorListResponse.
         "path": "/api/v1/errors/unattributed",
         "method": "get",
         "operation_id": "list_unattributed_error_events_api_v1_errors_unattributed_get",

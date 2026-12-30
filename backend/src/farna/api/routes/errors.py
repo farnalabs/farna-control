@@ -26,10 +26,8 @@ from farna.api.dependencies import (
     get_db_session,
     get_system_db_session,
     require_feature,
-    require_feature_any_credential,
     require_permission,
     require_system_permission,
-    require_system_permission_any_credential,
 )
 from farna.api.models.error import (
     ErrorEventInput,
@@ -1036,8 +1034,8 @@ async def list_instance_error_events(
     "/unattributed",
     response_model=UnattributedErrorListResponse,
     dependencies=[
-        require_system_permission_any_credential(_CODE_ERRORS_RESOLVE_INSTANCE),
-        require_feature_any_credential("error_tracking"),
+        require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
+        require_feature("error_tracking"),
     ],
 )
 @handle_db_errors("errors.list_unattributed_error_events")
@@ -1066,8 +1064,8 @@ async def list_unattributed_error_events(
     "/unattributed/{aggregate_id}",
     response_model=UnattributedErrorEvent,
     dependencies=[
-        require_system_permission_any_credential(_CODE_ERRORS_RESOLVE_INSTANCE),
-        require_feature_any_credential("error_tracking"),
+        require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
+        require_feature("error_tracking"),
     ],
 )
 @handle_db_errors("errors.get_unattributed_error_detail")

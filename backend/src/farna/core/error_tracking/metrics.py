@@ -175,11 +175,6 @@ def _init_unattributed_error_counter() -> None:
 
 
 def record_unattributed_error_outcome(outcome: str) -> None:
-    """Record whether an unattributed error was persisted or discarded.
-
-    *outcome* is drawn from a closed vocabulary (``persisted`` / ``discarded``);
-    anything else raises rather than emitting a misleading metric label.
-    """
     if outcome not in _UNATTRIBUTED_ERROR_OUTCOMES:
         raise ValueError(f"Unknown unattributed error outcome: {outcome!r}")
     if _unattributed_error_total is None:

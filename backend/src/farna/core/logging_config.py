@@ -24,6 +24,7 @@ from sqlalchemy.exc import ProgrammingError
 
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
+_UNATTRIBUTED_METRIC_EVENT = "ErrorTrackingLogHandler.unattributed_metric_failed"
 
 
 @dataclass(slots=True)
@@ -32,18 +33,10 @@ class RequestContext:
     path: str
     status_code: int | None = None
     pending_records: list[logging.LogRecord] = field(default_factory=list)
+    flushed: bool = False
 
 
 request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
-
-
-def _record_unattributed_outcome(outcome: str) -> None:
-    try:
-        from farna.core.error_tracking.metrics import record_unattributed_error_outcome
-
-        record_unattributed_error_outcome(outcome)
-    except Exception:
-        _log.debug("ErrorTrackingLogHandler.unattributed_metric_failed", exc_info=True, extra={"error_tracking_skip": True})
 
 
 def _error_class_from_record(record: logging.LogRecord) -> str:
@@ -96,6 +89,74 @@ def _resolve_unattributed_status(record: logging.LogRecord, request_ctx: Request
 
 
 _log = logging.getLogger(__name__)
+
+
+def record_unattributed_outcome(outcome: str, *, logger: logging.Logger, event: str) -> None:
+    from farna.core.error_tracking import metrics as error_metrics
+
+    try:
+        error_metrics.record_unattributed_error_outcome(outcome)
+    except Exception:
+        logger.debug(event, exc_info=True, extra={"error_tracking_skip": True})
+
+
+async def persist_unattributed_error(
+    *,
+    logger: logging.Logger,
+    metric_event: str,
+    failure_event: str,
+    outer_failure_event: str,
+    capacity_event: str,
+    route: str,
+    status_code: int,
+    error_class: str,
+    message: str,
+    method: str | None = None,
+    stacktrace: str | None = None,
+    context_json: dict[str, Any] | None = None,
+    level: str = "error",
+    source: str = "backend",
+    environment: str | None = None,
+    version: str | None = None,
+) -> bool:
+    from farna.api.dependencies import get_or_create_system_session_factory
+    from farna.db.crud.error_tracking import record_unattributed_error
+
+    try:
+        factory = get_or_create_system_session_factory()
+        async with factory() as session, session.begin():
+            aggregate = await record_unattributed_error(
+                session,
+                route=route,
+                status_code=status_code,
+                error_class=error_class,
+                message=message,
+                method=method,
+                stacktrace=stacktrace,
+                context_json=context_json,
+                level=level,
+                source=source,
+                environment=environment,
+                version=version,
+            )
+    except Exception as exc:
+        record_unattributed_outcome("discarded", logger=logger, event=metric_event)
+        logger.exception(
+            "%s reason=%s: %s",
+            failure_event,
+            type(exc).__name__,
+            exc,
+            extra={"error_tracking_skip": True},
+        )
+        logger.exception(outer_failure_event, extra={"error_tracking_skip": True})
+        return False
+    if aggregate is None:
+        record_unattributed_outcome("discarded", logger=logger, event=metric_event)
+        logger.warning(capacity_event, extra={"error_tracking_skip": True})
+        return False
+    record_unattributed_outcome("persisted", logger=logger, event=metric_event)
+    return True
+
 
 _SENSITIVE_KEYS: frozenset[str] = frozenset(
     {
@@ -193,12 +254,12 @@ def _log_async_emit_error(future: asyncio.Task[None]) -> None:
 
 
 class ErrorTrackingLogHandler(logging.Handler):
-    """Forward ERROR+ log records to ErrorIngestionService.
+    """Forward ERROR+ log records to the error tracking store.
 
     Org-scoped writes are rate-limited per organisation and dropped when the
-    pending-task count exceeds the backlog limit. Org-less writes are retained
-    as unattributed; request-scoped ones are flushed after the response so the
-    record carries the final status and route. Unroutable writes fail closed.
+    pending-task backlog is full. Org-less writes are retained as unattributed
+    and request-scoped ones are flushed after the response. Invalid organisation
+    IDs are dropped with a warning.
     """
 
     _last_write_time: ClassVar[dict[str, float]] = {}
@@ -218,16 +279,23 @@ class ErrorTrackingLogHandler(logging.Handler):
         limit = getattr(self, "_backlog_limit", 20)
         request_ctx = request_context_var.get()
         if org_id is None and request_ctx is not None:
+            if request_ctx.flushed:
+                _log.warning(
+                    "ErrorTrackingLogHandler.unattributed_late_record — dropping record",
+                    extra={"error_tracking_skip": True},
+                )
+                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+                return
             if len(request_ctx.pending_records) >= limit:
                 _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
-                _record_unattributed_outcome("discarded")
+                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
                 return
             request_ctx.pending_records.append(record)
             return
         if self._pending_tasks >= limit:
             _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
             if org_id is None:
-                _record_unattributed_outcome("discarded")
+                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
             return
 
         if org_id is not None:
@@ -245,7 +313,11 @@ class ErrorTrackingLogHandler(logging.Handler):
             self._pending_tasks += 1
         except RuntimeError:
             if org_id is None:
-                _record_unattributed_outcome("discarded")
+                _log.warning(
+                    "ErrorTrackingLogHandler.unattributed_no_event_loop — dropping record",
+                    extra={"error_tracking_skip": True},
+                )
+                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
 
     def _decrement_pending(self, _future: asyncio.Task[None]) -> None:
         self._pending_tasks -= 1
@@ -321,7 +393,7 @@ class ErrorTrackingLogHandler(logging.Handler):
 
         except Exception as exc:
             if org_id_var.get() is None:
-                _record_unattributed_outcome("discarded")
+                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
                 _log.error(
                     "ErrorTrackingLogHandler.unattributed_persist_failed reason=%s: %s",
                     type(exc).__name__,
@@ -332,10 +404,8 @@ class ErrorTrackingLogHandler(logging.Handler):
             _log.exception("ErrorTrackingLogHandler.ingest_failed", extra={"error_tracking_skip": True})
 
     async def _persist_unattributed(self, record: logging.LogRecord, event_data: dict[str, Any]) -> None:
-        from farna.api.dependencies import get_or_create_system_session_factory
         from farna.core.error_tracking import _sanitize_context_json
         from farna.core.pipeline_engine.error_codes import sanitize_error_text
-        from farna.db.crud.error_tracking import record_unattributed_error
 
         request_ctx = request_context_var.get()
         route = sanitize_error_text(_resolve_unattributed_route(record, request_ctx), limit=512)
@@ -349,34 +419,28 @@ class ErrorTrackingLogHandler(logging.Handler):
         stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
         context_json = _sanitize_context_json(event_data.get("context_json"), sanitize_error_text)
 
-        factory = get_or_create_system_session_factory()
-        aggregate = None
-        async with factory() as session, session.begin():
-            aggregate = await record_unattributed_error(
-                session,
-                route=route,
-                status_code=status_code,
-                error_class=error_class,
-                message=message,
-                method=method,
-                stacktrace=stacktrace,
-                context_json=context_json,
-                level=event_data["level"],
-                source="backend",
-                environment=event_data.get("environment"),
-                version=event_data.get("version"),
-            )
-        if aggregate is None:
-            _record_unattributed_outcome("discarded")
-            _log.warning(
-                "ErrorTrackingLogHandler.unattributed_capacity_exhausted",
-                extra={"error_tracking_skip": True},
-            )
-            return
-        _record_unattributed_outcome("persisted")
+        await persist_unattributed_error(
+            logger=_log,
+            metric_event=_UNATTRIBUTED_METRIC_EVENT,
+            failure_event="ErrorTrackingLogHandler.unattributed_persist_failed",
+            outer_failure_event="ErrorTrackingLogHandler.ingest_failed",
+            capacity_event="ErrorTrackingLogHandler.unattributed_capacity_exhausted",
+            route=route,
+            status_code=status_code,
+            error_class=error_class,
+            message=message,
+            method=method,
+            stacktrace=stacktrace,
+            context_json=context_json,
+            level=event_data["level"],
+            source="backend",
+            environment=event_data.get("environment"),
+            version=event_data.get("version"),
+        )
 
 
 async def flush_request_unattributed(request_context: RequestContext) -> None:
+    request_context.flushed = True
     pending = list(request_context.pending_records)
     request_context.pending_records.clear()
     if not pending:

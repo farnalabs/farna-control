@@ -12,22 +12,22 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from farna.api.models.problem import ProblemDetail, ProblemType
-from farna.core.logging_config import RequestContext, correlation_id_var, flush_request_unattributed, org_id_var, request_context_var
+from farna.core.logging_config import (
+    RequestContext,
+    correlation_id_var,
+    flush_request_unattributed,
+    org_id_var,
+    persist_unattributed_error,
+    record_unattributed_outcome,
+    request_context_var,
+)
 from farna.version import get_version
 
 logger = logging.getLogger(__name__)
 
 _unhandled_exception_count: int = 0
 _unhandled_count_lock = threading.Lock()
-
-
-def _record_unattributed_outcome(outcome: str) -> None:
-    try:
-        from farna.core.error_tracking.metrics import record_unattributed_error_outcome
-
-        record_unattributed_error_outcome(outcome)
-    except Exception:
-        logger.debug("middleware.unattributed_metric_failed", exc_info=True, extra={"error_tracking_skip": True})
+_UNATTRIBUTED_METRIC_EVENT = "middleware.unattributed_metric_failed"
 
 
 def _format_exception(exc: BaseException | None) -> str | None:
@@ -102,12 +102,9 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
         version = get_version()
 
         if org_id is None:
-            from farna.api.dependencies import get_or_create_system_session_factory
             from farna.core.error_tracking import _sanitize_context_json
             from farna.core.pipeline_engine.error_codes import sanitize_error_text
-            from farna.db.crud.error_tracking import record_unattributed_error
 
-            system_factory = get_or_create_system_session_factory()
             route = sanitize_error_text(raw_route, limit=512)
             method = sanitize_error_text(request.method, limit=64)
             error_class = sanitize_error_text(type(exc).__name__ if exc is not None else "UnhandledException", limit=255)
@@ -123,26 +120,24 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
                 },
                 sanitize_error_text,
             )
-            async with system_factory() as session, session.begin():
-                aggregate = await record_unattributed_error(
-                    session,
-                    route=route,
-                    status_code=500,
-                    error_class=error_class,
-                    message=sanitize_error_text(f"Unhandled exception: {method} {route}"),
-                    method=method,
-                    stacktrace=stacktrace,
-                    context_json=context_json,
-                    level="error",
-                    source="backend",
-                    environment=environment,
-                    version=version,
-                )
-            if aggregate is None:
-                _record_unattributed_outcome("discarded")
-                logger.warning("middleware.unattributed_capacity_exhausted", extra={"error_tracking_skip": True})
-                return
-            _record_unattributed_outcome("persisted")
+            await persist_unattributed_error(
+                logger=logger,
+                metric_event=_UNATTRIBUTED_METRIC_EVENT,
+                failure_event="middleware.unattributed_persist_failed",
+                outer_failure_event="middleware.error_ingest_failed",
+                capacity_event="middleware.unattributed_capacity_exhausted",
+                route=route,
+                status_code=500,
+                error_class=error_class,
+                message=sanitize_error_text(f"Unhandled exception: {method} {route}"),
+                method=method,
+                stacktrace=stacktrace,
+                context_json=context_json,
+                level="error",
+                source="backend",
+                environment=environment,
+                version=version,
+            )
             return
 
         route = raw_route
@@ -178,7 +173,7 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
             await service.ingest(session, org_id, event_data)
     except Exception as error:
         if getattr(request.state, "organisation_id", None) is None:
-            _record_unattributed_outcome("discarded")
+            record_unattributed_outcome("discarded", logger=logger, event=_UNATTRIBUTED_METRIC_EVENT)
             logger.exception(
                 "middleware.unattributed_persist_failed reason=%s: %s",
                 type(error).__name__,

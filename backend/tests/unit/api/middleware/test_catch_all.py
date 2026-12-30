@@ -105,7 +105,6 @@ class TestDispatch:
         import logging
 
         from farna.api import dependencies as deps_mod
-        from farna.core import logging_config as logging_config_mod
         from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
         from farna.db.crud import error_tracking as crud_mod
 
@@ -127,7 +126,7 @@ class TestDispatch:
         outcomes: list[str] = []
         monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", mock.Mock(return_value=factory))
         monkeypatch.setattr(crud_mod, "record_unattributed_error", fake_record)
-        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", outcomes.append)
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
         handler = ErrorTrackingLogHandler()
         root = logging.getLogger()
         root.addHandler(handler)
@@ -287,7 +286,7 @@ class TestIngestUnhandledError:
         assert event["environment"] == os.environ.get("FARNA_CONTROL_ENV", "development")
 
     async def test_ingest_without_org_persists_unattributed(self) -> None:
-        """A pre-auth 500 persists an UNATTRIBUTED record, not a skipped ingest."""
+        """A pre-auth 500 persists an unattributed record."""
         from farna.api.middleware.catch_all import _ingest_unhandled_error
         from farna.core.error_tracking import metrics as metrics_mod
         from farna.core.logging_config import correlation_id_var
@@ -329,7 +328,7 @@ class TestIngestUnhandledError:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A failure in the new persist path never escapes and is logged with reason."""
+        """A persistence failure never escapes and is logged with its reason."""
         from farna.api.middleware.catch_all import _ingest_unhandled_error
         from farna.core.error_tracking import metrics as metrics_mod
 
@@ -387,17 +386,6 @@ class TestIngestUnhandledError:
 
         assert outcomes == ["discarded"]
         assert any("unattributed_capacity_exhausted" in record.getMessage() for record in caplog.records)
-
-    def test_metric_record_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        from farna.api.middleware.catch_all import _record_unattributed_outcome
-        from farna.core.error_tracking import metrics as metrics_mod
-
-        with (
-            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
-            caplog.at_level("DEBUG", logger="farna.api.middleware.catch_all"),
-        ):
-            _record_unattributed_outcome("persisted")
-        assert any("middleware.unattributed_metric_failed" in record.getMessage() for record in caplog.records)
 
     async def test_ingest_without_user_id(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error

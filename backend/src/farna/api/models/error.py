@@ -150,12 +150,7 @@ class SchedulerStarvationResponse(BaseModel):
 
 
 class UnattributedErrorEvent(BaseModel):
-    """One deduped unattributed (pre-auth) error record.
-
-    Every field is explicit about provenance: ``attribution`` is always
-    ``unattributed`` and there is no organisation id — the record is visibly
-    unattributed, never attributed to a tenant.
-    """
+    """One aggregated unattributed error record with its event fields."""
 
     id: str
     event_id: str | None = None

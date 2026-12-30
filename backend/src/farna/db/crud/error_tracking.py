@@ -1,8 +1,4 @@
-"""CRUD for error tracking (error_events + error_groups).
-
-Organisation-scoped functions filter by organisation_id; the unattributed
-helpers operate on NULL-organisation records through the system role.
-"""
+"""CRUD for error tracking (error_events, error_groups, unattributed aggregates)."""
 
 from __future__ import annotations
 
@@ -38,8 +34,14 @@ _UUID_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[
 _LONG_HEX_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 
 
+def _as_utc(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
+
+
 def unattributed_window_start(now: datetime) -> datetime:
-    epoch = int(now.timestamp())
+    epoch = int(_as_utc(now).timestamp())
     bucket = epoch - (epoch % UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS)
     return datetime.fromtimestamp(bucket, tz=UTC)
 
@@ -55,10 +57,9 @@ def unattributed_dedupe_key(route: str, status_code: int, error_class: str) -> s
 
 
 def _dialect_insert(session: Any, model: Any) -> Any:
-    dialect_name = getattr(getattr(getattr(session, "bind", None), "dialect", None), "name", "")
-    if dialect_name == "sqlite":
-        return sqlite_insert(model)
-    return pg_insert(model)
+    if _is_postgres_session(session):
+        return pg_insert(model)
+    return sqlite_insert(model)
 
 
 async def create_error_event(
@@ -125,7 +126,7 @@ async def record_unattributed_error(
     now: datetime | None = None,
 ) -> UnattributedErrorAggregate | None:
     await _lock_unattributed_writes(session)
-    observed_at = now or datetime.now(UTC)
+    observed_at = _as_utc(now or datetime.now(UTC))
     safe_route = unattributed_route_key(route or "unknown")[:512]
     safe_error_class = (error_class or "Exception")[:255]
     window_start = unattributed_window_start(observed_at)
@@ -185,17 +186,20 @@ async def record_unattributed_error(
     existing = await session.scalar(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.dedupe_key == dedupe_key).execution_options(populate_existing=True))
     if existing is None:
         raise RuntimeError("unattributed error aggregate row missing after upsert")
-    existing_window_start = existing.window_start.replace(tzinfo=UTC)
-    if existing_window_start == window_start:
+    existing_window_start = _as_utc(existing.window_start)
+    existing_first_seen = _as_utc(existing.first_seen)
+    existing_last_seen = _as_utc(existing.last_seen)
+    existing_updated_at = _as_utc(existing.updated_at)
+    if window_start <= existing_window_start:
         existing.occurrence_count += 1
-        existing.last_seen = observed_at
-        existing.updated_at = observed_at
+        existing.last_seen = max(existing_last_seen, observed_at)
+        existing.updated_at = max(existing_updated_at, observed_at)
     else:
         existing.window_start = window_start
         existing.occurrence_count = 1
-        existing.first_seen = observed_at
-        existing.last_seen = observed_at
-        existing.updated_at = observed_at
+        existing.first_seen = max(existing_first_seen, observed_at)
+        existing.last_seen = max(existing_last_seen, observed_at, existing.first_seen)
+        existing.updated_at = max(existing_updated_at, observed_at)
     return existing
 
 

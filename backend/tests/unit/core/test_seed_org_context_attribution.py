@@ -1,12 +1,12 @@
-"""FAR-1539 — per-org ERROR attribution for the boot-time seeders.
+"""Per-org ERROR attribution for the boot-time seeders.
 
-``ErrorTrackingLogHandler`` persists an ERROR record only when ``org_id_var``
-is bound at log time; FAR-1501 fixed that across the cron/sweep family, but the
-BOOT seeders reached from ``api.main`` sit outside it, so their per-org ERRORs
-were dropped as ``no_org_context``. These tests drive the REAL entry
-points (real ``_bound_org`` bind, real ``ErrorTrackingLogHandler``) and never
-set ``org_id_var`` themselves — the org on each forwarded record comes solely
-from the production bind.
+``ErrorTrackingLogHandler`` attributes an ERROR record to ``org_id_var`` when it
+is bound at log time and retains an org-less record as unattributed. The boot
+seeders reached from ``api.main`` sit outside the cron/sweep binding, so their
+per-org ERRORs were dropped as ``no_org_context``. These tests drive the REAL
+entry points (real ``_bound_org`` bind, real ``ErrorTrackingLogHandler``) and
+never set ``org_id_var`` themselves — the org on each forwarded record comes
+solely from the production bind.
 
 Session I/O runs against a real in-memory SQLite engine carrying ONLY the
 ``organisations`` table: the org enumeration succeeds and each per-org
@@ -154,13 +154,11 @@ async def test_cost_components_seed_failures_are_attributed_to_their_own_orgs(
 ) -> None:
     """``seed_cost_components`` attributes each per-org seed failure to its org.
 
-    Two orgs; the ``cost_components`` table is absent, so the real per-org seed
+    Two orgs; the     ``cost_components`` table is absent, so the real per-org seed
     raises for every org and ``cost_components.seed_org_failed`` fires once per
     org inside the real bound tick. This test never touches ``org_id_var``: the
-    two distinct orgs on the forwarded records prove both attribution AND that
-    the second tick did not inherit the first org's context. Earlier behaviour
-    dropped no-org records; both are now retained as unattributed, so the
-    assertions on ``sink.orgs_for`` verify both records are forwarded.
+    two distinct orgs on the forwarded records prove both attribution and that
+    the second tick did not inherit the first org's context.
     """
     assert org_id_var.get() is None
     async with factory() as session, session.begin():

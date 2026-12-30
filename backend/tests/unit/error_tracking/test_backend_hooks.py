@@ -139,7 +139,6 @@ class TestErrorTrackingLogHandler:
         assert handler._pending_tasks == 0
 
     async def test_schedules_when_no_org_context(self) -> None:
-        """FAR-3752: a pre-auth record is scheduled for unattributed persistence."""
         from farna.core.logging_config import ErrorTrackingLogHandler
 
         handler = ErrorTrackingLogHandler()
@@ -456,7 +455,7 @@ class TestAsyncEmitEventData:
         async_emit_chain: tuple[AsyncMock, AsyncMock, MagicMock],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No org context routes to unattributed persistence, not org ingest (FAR-3752)."""
+        """No org context routes to unattributed persistence."""
         from farna.api import dependencies as deps_mod
         from farna.core.logging_config import ErrorTrackingLogHandler
         from farna.db.crud import error_tracking as crud_mod

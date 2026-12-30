@@ -1,22 +1,9 @@
-"""Unattributed (pre-auth) error persistence, dedupe, isolation and read routes (FAR-3752).
-
-Covers the changes that make pre-auth failures visible:
-* a pre-auth 500 persists an unattributed error event (organisation_id NULL,
-  attribution='unattributed') plus its bounded dedupe aggregate;
-* an authenticated error still attributes to its organisation;
-* dedupe collapses repeated identical failures into one row with a rising
-  count and different routes do not collapse together;
-* tenant isolation: org-scoped reads exclude unattributed rows and only a
-  system admin can read the unattributed surface;
-* the outcome metric distinguishes persisted from discarded;
-* the dedupe ceiling is DB-enforced and documented.
-"""
+"""Unattributed error persistence, dedupe, isolation and read-route tests."""
 
 from __future__ import annotations
 
-import logging
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -377,7 +364,13 @@ class TestIsolation:
         assert ev.attribution == ATTRIBUTION_UNATTRIBUTED
 
 
-def _make_route_app(*, is_system_admin: bool, with_principal: bool = True) -> FastAPI:
+def _make_route_app(
+    *,
+    is_system_admin: bool,
+    with_principal: bool = True,
+    organisation_id: uuid.UUID | None = _ORG_ID,
+    org_role: str | None = "admin",
+) -> FastAPI:
     app = FastAPI()
     app.include_router(errors_router)
     if with_principal:
@@ -385,16 +378,15 @@ def _make_route_app(*, is_system_admin: bool, with_principal: bool = True) -> Fa
         async def _override_user():
             return AuthenticatedPrincipal(
                 username="admin",
-                organisation_id=_ORG_ID,
+                organisation_id=organisation_id,
                 account_id=uuid.uuid4(),
-                org_role="admin",
+                org_role=org_role,
                 is_system_admin=is_system_admin,
             )
 
-        from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
+        from farna.auth.dependencies import get_current_user
 
         app.dependency_overrides[get_current_user] = _override_user
-        app.dependency_overrides[get_current_user_or_api_key] = _override_user
 
     async def _override_system_db():
         session = MagicMock()
@@ -404,15 +396,10 @@ def _make_route_app(*, is_system_admin: bool, with_principal: bool = True) -> Fa
         session.begin.return_value = cm
         yield session
 
-    from farna.api.dependencies import (
-        get_plan_context,
-        get_plan_context_any_credential,
-        get_system_db_session,
-    )
+    from farna.api.dependencies import get_plan_context, get_system_db_session
 
     app.dependency_overrides[get_system_db_session] = _override_system_db
     app.dependency_overrides[get_plan_context] = lambda: all_features()
-    app.dependency_overrides[get_plan_context_any_credential] = lambda: all_features()
     return app
 
 
@@ -468,6 +455,38 @@ class TestUnattributedRoutes:
             TestClient(_make_route_app(is_system_admin=False, with_principal=False)) as client,
         ):
             resp = client.get("/api/v1/errors/unattributed")
+
+        assert resp.status_code == 401
+        lm.assert_not_awaited()
+
+    def test_orgless_system_admin_jwt_is_admitted(self) -> None:
+        agg = _make_aggregate()
+        ev = _make_unattributed_event()
+        with (
+            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock(return_value=[(agg, ev)])),
+            patch("farna.api.routes.errors.count_unattributed_errors", AsyncMock(return_value=1)),
+            TestClient(
+                _make_route_app(
+                    is_system_admin=True,
+                    organisation_id=None,
+                    org_role=None,
+                )
+            ) as client,
+        ):
+            resp = client.get("/api/v1/errors/unattributed")
+
+        assert resp.status_code == 200
+        assert resp.json()["total"] == 1
+
+    def test_api_key_cannot_read_unattributed_errors(self) -> None:
+        with (
+            patch("farna.api.routes.errors.list_unattributed_errors", AsyncMock()) as lm,
+            TestClient(_make_route_app(is_system_admin=False, with_principal=False)) as client,
+        ):
+            resp = client.get(
+                "/api/v1/errors/unattributed",
+                headers={"Authorization": "Bearer mk_12345678_" + "x" * 32},
+            )
 
         assert resp.status_code == 401
         lm.assert_not_awaited()
@@ -604,51 +623,10 @@ class TestUnattributedReads:
 
 
 class TestUnattributedHelpers:
-    def test_record_metric_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        from farna.api.middleware import catch_all
-
-        with (
-            patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
-            caplog.at_level("DEBUG", logger="farna.api.middleware.catch_all"),
-        ):
-            catch_all._record_unattributed_outcome("persisted")
-        assert any("middleware.unattributed_metric_failed" in record.getMessage() for record in caplog.records)
-
     def test_format_exception_handles_none(self) -> None:
         from farna.api.middleware.catch_all import _format_exception
 
         assert _format_exception(None) is None
-
-    def test_error_class_prefers_exc_info_then_extra_then_default(self) -> None:
-        from farna.core.logging_config import _error_class_from_record
-
-        exc_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), (ValueError, ValueError("x"), None))
-        declared_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-        declared_record.error_class = "CustomError"  # type: ignore[attr-defined]
-        plain_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-
-        assert _error_class_from_record(exc_record) == "ValueError"
-        assert _error_class_from_record(declared_record) == "CustomError"
-        assert _error_class_from_record(plain_record) == "LogRecord"
-
-    def test_status_code_from_record_handles_bool_int_text_and_garbage(self) -> None:
-        from farna.core.logging_config import _status_code_from_record
-
-        bool_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-        bool_record.status_code = True  # type: ignore[attr-defined]
-        int_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-        int_record.status_code = 503  # type: ignore[attr-defined]
-        text_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-        text_record.status_code = "502"  # type: ignore[attr-defined]
-        garbage_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-        garbage_record.status_code = "not-a-number"  # type: ignore[attr-defined]
-        none_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
-
-        assert _status_code_from_record(bool_record) == 0
-        assert _status_code_from_record(int_record) == 503
-        assert _status_code_from_record(text_record) == 502
-        assert _status_code_from_record(garbage_record) == 0
-        assert _status_code_from_record(none_record) == 0
 
     def test_iso_formats_none_datetime_and_plain_value(self) -> None:
         from farna.api.routes.errors import _iso
@@ -723,13 +701,64 @@ class TestBoundedCapacity:
             assert await session.scalar(select(func.count(UnattributedErrorAggregate.id))) == 0
             assert await session.scalar(select(func.count(ErrorEvent.id))) == 0
 
-    def test_dialect_insert_selects_postgres_path(self) -> None:
+    def test_dialect_insert_selects_postgres_and_sqlite_paths(self) -> None:
         from farna.db.crud.error_tracking import _dialect_insert
 
-        session = MagicMock()
-        session.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
-        statement = _dialect_insert(session, UnattributedErrorAggregate)
-        assert statement.table.name == "unattributed_error_aggregates"
+        postgres_session = MagicMock()
+        postgres_session.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+        sqlite_session = MagicMock()
+        sqlite_session.bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+
+        postgres_statement = _dialect_insert(postgres_session, UnattributedErrorAggregate)
+        sqlite_statement = _dialect_insert(sqlite_session, UnattributedErrorAggregate)
+
+        assert type(postgres_statement).__module__ == "sqlalchemy.dialects.postgresql.dml"
+        assert type(sqlite_statement).__module__ == "sqlalchemy.dialects.sqlite.dml"
+
+    async def test_unattributed_timestamps_convert_to_utc_and_stay_monotonic(self, sqlite_db: _SqliteDb) -> None:
+        from farna.db.crud.error_tracking import _as_utc
+
+        offset_value = datetime(2026, 12, 30, 14, 0, 30, tzinfo=timezone(timedelta(hours=2)))
+        assert _as_utc(offset_value) == datetime(2026, 12, 30, 12, 0, 30, tzinfo=UTC)
+
+        first = datetime(2026, 12, 30, 12, 0, 30, tzinfo=UTC)
+        earlier = datetime(2026, 12, 30, 12, 0, 10, tzinfo=UTC)
+        previous_window = datetime(2026, 12, 30, 11, 59, 50, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            aggregate = await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="first",
+                now=first,
+            )
+            assert aggregate is not None
+            aggregate_id = aggregate.id
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="second",
+                now=earlier,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="third",
+                now=previous_window,
+            )
+
+        async with sqlite_db.factory() as session, session.begin():
+            stored = await session.get(UnattributedErrorAggregate, aggregate_id)
+        assert stored is not None
+        assert stored.occurrence_count == 3
+        assert _as_utc(stored.window_start) == datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+        assert _as_utc(stored.first_seen) == first
+        assert _as_utc(stored.last_seen) == first
 
     async def test_conflict_without_existing_row_fails_closed(self) -> None:
         session = MagicMock()
@@ -789,18 +818,12 @@ class TestRealRouteRoundTrip:
             async with sqlite_db.factory() as session:
                 yield session
 
-        from farna.api.dependencies import (
-            get_plan_context,
-            get_plan_context_any_credential,
-            get_system_db_session,
-        )
-        from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
+        from farna.api.dependencies import get_plan_context, get_system_db_session
+        from farna.auth.dependencies import get_current_user
 
         app.dependency_overrides[get_current_user] = _override_user
-        app.dependency_overrides[get_current_user_or_api_key] = _override_user
         app.dependency_overrides[get_system_db_session] = _override_system_db
         app.dependency_overrides[get_plan_context] = lambda: all_features()
-        app.dependency_overrides[get_plan_context_any_credential] = lambda: all_features()
 
         with TestClient(app) as client:
             list_resp = client.get("/api/v1/errors/unattributed")
