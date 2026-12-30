@@ -2,8 +2,6 @@
   <div>
   <!-- Outside the gate: a rejected provisioning change must stay actionable. -->
   <ScimRejectedWritesPanel />
-  <!-- Outside the gate and its own loading state: the panel hides itself when
-       the directory check is not entitled (402) or not permitted (403). -->
   <DirectoryCheckPanel />
   <FeatureGate feature-name="user_management" show-disabled>
   <div class="page-wide">

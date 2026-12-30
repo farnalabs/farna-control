@@ -6058,6 +6058,7 @@ export default {
         "network_error": "Could not reach the directory.",
         "blocked_address": "The directory address was blocked.",
         "malformed_response": "The directory returned a response that could not be read.",
+        "redirect": "The directory answered with a redirect, which is not allowed.",
         "page_limit": "The directory returned too many pages; the check stopped early.",
         "provider_error": "The directory reported an error.",
         "rate_limited": "The directory rate-limited the request. Try again later.",

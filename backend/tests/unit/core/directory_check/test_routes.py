@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Generator
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 
@@ -15,7 +17,6 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
-from farna.auth.secret_storage import decode_stored_secret
 from farna.core.audit_coverage import audit_session
 from farna.core.feature_flags import DbPlanContext, FeatureFlagRegistry
 from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
@@ -30,6 +31,16 @@ _FERNET_KEY = Fernet.generate_key().decode()
 _OKTA = {"provider": "okta", "domain": OKTA_DOMAIN, "client_id": "0oa1", "key_id": "k1", "credential": _PEM}
 _ENTRA = {"provider": "entra", "tenant_id": TENANT_ID, "client_id": "app-1", "credential": "s3cret", "match_attribute": "mail_nickname"}
 _LINKS = {"items": [{"team_id": str(TEAM_ID), "group_id": "00g1"}]}
+_CONNECTION_RESPONSE_KEYS = {
+    "configured",
+    "provider",
+    "domain",
+    "tenant_id",
+    "client_id",
+    "key_id",
+    "match_attribute",
+    "updated_at",
+}
 
 
 def _client(database: Database, *, role: str = "admin", tier: str = "team") -> TestClient:
@@ -70,7 +81,7 @@ def client(database: Database) -> TestClient:
 
 def _stored(database: Database) -> str:
     (row,) = database.all(DirectoryConnection)
-    return decode_stored_secret(row.credential_ciphertext, _FERNET_KEY)
+    return Fernet(_FERNET_KEY).decrypt(row.credential_ciphertext).decode()
 
 
 def test_the_credential_is_encrypted_and_never_returned(client: TestClient, database: Database, audit: AsyncMock) -> None:
@@ -80,12 +91,34 @@ def test_the_credential_is_encrypted_and_never_returned(client: TestClient, data
     read = client.get(f"{_BASE}/connection")
 
     assert saved.status_code == 200, saved.text
+    assert set(saved.json()) == _CONNECTION_RESPONSE_KEYS
+    assert set(read.json()) == _CONNECTION_RESPONSE_KEYS
+    assert "credential_ciphertext" not in saved.text + read.text
     assert "PRIVATE KEY" not in saved.text + read.text
-    assert "credential" not in read.json()
     assert (read.json()["provider"], read.json()["domain"], read.json()["key_id"]) == ("okta", OKTA_DOMAIN, "k1")
-    assert _stored(database) == _PEM.strip()
+
+    (row,) = database.all(DirectoryConnection)
+    assert Fernet(_FERNET_KEY).decrypt(row.credential_ciphertext).decode() == _PEM.strip()
+    assert row.credential_ciphertext != _PEM.strip().encode()
+    assert b"BEGIN" not in row.credential_ciphertext
+
     assert audit.await_args is not None
-    assert audit.await_args.kwargs["payload_json"]["outcome"] == "success"
+    call = audit.await_args
+    assert call.kwargs["resource_id"] == row.id
+    payload = call.kwargs["payload_json"]
+    assert payload == {
+        "provider": "okta",
+        "credential_replaced": True,
+        "http_method": "PUT",
+        "path": f"{_BASE}/connection",
+        "outcome": "success",
+        "principal_kind": "human",
+    }
+    serialised = json.dumps(payload)
+    assert "PRIVATE KEY" not in serialised
+    assert _PEM.strip() not in serialised
+    assert row.credential_ciphertext.hex() not in serialised
+    assert all(value != row.credential_ciphertext for value in payload.values())
 
 
 def test_the_stored_credential_is_kept_only_for_the_same_target(client: TestClient, database: Database) -> None:
@@ -146,6 +179,17 @@ def test_invalid_connections_are_refused(client: TestClient, database: Database,
     assert not database.all(DirectoryConnection)
 
 
+def test_an_unsupported_private_key_pem_is_refused_without_storing(client: TestClient, database: Database) -> None:
+    with patch(
+        "farna.api.routes.admin_directory_check.load_pem_private_key",
+        side_effect=UnsupportedAlgorithm("unsupported key"),
+    ):
+        response = client.put(f"{_BASE}/connection", json=_OKTA)
+
+    assert response.status_code == 422, response.text
+    assert not database.all(DirectoryConnection)
+
+
 def test_deleting_the_connection_removes_the_links(client: TestClient, database: Database) -> None:
     client.put(f"{_BASE}/connection", json=_OKTA)
     client.put(f"{_BASE}/group-links", json=_LINKS)
@@ -156,6 +200,20 @@ def test_deleting_the_connection_removes_the_links(client: TestClient, database:
     assert (first.status_code, second.status_code) == (204, 404)
     assert not database.all(DirectoryConnection)
     assert not database.all(DirectoryGroupLink)
+
+
+def test_deleting_the_connection_audits_the_deleted_resource(client: TestClient, database: Database, audit: AsyncMock) -> None:
+    client.put(f"{_BASE}/connection", json=_OKTA)
+    (row,) = database.all(DirectoryConnection)
+    audit.reset_mock()
+
+    response = client.delete(f"{_BASE}/connection")
+
+    assert response.status_code == 204
+    assert audit.await_args is not None
+    assert audit.await_args.kwargs["event_type"] == "directory_connection_deleted"
+    assert audit.await_args.kwargs["resource_id"] == row.id
+    assert audit.await_args.kwargs["payload_json"]["outcome"] == "success"
 
 
 def test_group_links_are_replaced_and_checked_against_real_teams(client: TestClient) -> None:

@@ -133,13 +133,16 @@ async def execute_check(
         result = await _read_and_compare(inputs)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            await crud.succeed_run(session, org_id, run_id, counts=result.counts, findings=result.findings, truncated=result.truncated)
+            updated = await crud.succeed_run(session, org_id, run_id, counts=result.counts, findings=result.findings, truncated=result.truncated)
+        if not updated:
+            _log.warning("directory_check.skipped_stale", extra={"run_id": str(run_id)})
+            return "skipped"
         return "succeeded"
     except DirectoryError as exc:
         _log.warning("directory_check.failed", extra={"run_id": str(run_id), "error_code": exc.code})
         await record_failure(factory, run_id, org_id, exc.code)
-    except Exception:
-        _log.exception("directory_check.internal_error", extra={"run_id": str(run_id)})
+    except Exception as exc:
+        _log.error("directory_check.internal_error", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
         await record_failure(factory, run_id, org_id, "internal_error")
     return "failed"
 

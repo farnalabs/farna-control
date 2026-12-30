@@ -12,6 +12,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated, Any, Final, Literal
 
+from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives.asymmetric.rsa import RSAPrivateKey
 from cryptography.hazmat.primitives.serialization import load_pem_private_key
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -143,7 +144,7 @@ def _unprocessable(detail: str) -> HTTPException:
 def _is_rsa_private_key(pem: str) -> bool:
     try:
         return isinstance(load_pem_private_key(pem.encode(), password=None), RSAPrivateKey)
-    except (ValueError, TypeError):
+    except (ValueError, TypeError, UnsupportedAlgorithm):
         return False
 
 
@@ -255,13 +256,17 @@ async def save_directory_connection(
 )
 @handle_db_errors("admin.directory_check.delete_connection")
 async def delete_directory_connection(
+    request: Request,
     current_user: Annotated[TenantPrincipal, require_permission("directory_check.manage")],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
-        if not await crud.delete_connection(session, current_user.organisation_id):
+        connection = await crud.get_connection(session, current_user.organisation_id)
+        if connection is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No directory connection is configured")
+        bind_audit_resource(request, connection.id)
+        await crud.delete_connection(session, current_user.organisation_id)
 
 
 @router.get("/group-links", dependencies=[require_feature_any_credential("scim")])

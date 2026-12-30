@@ -80,17 +80,21 @@ async def is_running(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID
     return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
-async def _finish(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, values: dict[str, Any]) -> None:
-    """Move a run out of ``running``. A run already finished (stale) stays as it is."""
-    await session.execute(update(DirectoryCheckRun).where(DirectoryCheckRun.organisation_id == org_id, DirectoryCheckRun.id == run_id, DirectoryCheckRun.status == RUN_RUNNING).values(finished_at=datetime.now(UTC), **values))
+async def _finish(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, values: dict[str, Any]) -> bool:
+    """Move a run out of ``running`` and say whether a row changed.
+
+    A run already finished (stale) stays as it is and the update matches no row.
+    """
+    stmt = update(DirectoryCheckRun).where(DirectoryCheckRun.organisation_id == org_id, DirectoryCheckRun.id == run_id, DirectoryCheckRun.status == RUN_RUNNING).values(finished_at=datetime.now(UTC), **values).returning(DirectoryCheckRun.id)
+    return (await session.execute(stmt)).scalar_one_or_none() is not None
 
 
-async def succeed_run(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, *, counts: dict[str, int], findings: list[dict[str, Any]], truncated: bool) -> None:
-    await _finish(session, org_id, run_id, {"status": RUN_SUCCEEDED, "counts_json": counts, "findings_json": findings, "truncated": truncated})
+async def succeed_run(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, *, counts: dict[str, int], findings: list[dict[str, Any]], truncated: bool) -> bool:
+    return await _finish(session, org_id, run_id, {"status": RUN_SUCCEEDED, "counts_json": counts, "findings_json": findings, "truncated": truncated})
 
 
-async def fail_run(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, error_code: str) -> None:
-    await _finish(session, org_id, run_id, {"status": RUN_FAILED, "error_code": error_code})
+async def fail_run(session: AsyncSession, org_id: uuid.UUID, run_id: uuid.UUID, error_code: str) -> bool:
+    return await _finish(session, org_id, run_id, {"status": RUN_FAILED, "error_code": error_code})
 
 
 async def fail_stale_runs(session: AsyncSession, org_id: uuid.UUID | None = None) -> None:

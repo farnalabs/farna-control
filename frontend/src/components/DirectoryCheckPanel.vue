@@ -810,10 +810,10 @@ function errorCodeLabel(code: string): string {
 
 function countsText(current: RunResponse): string {
   return t('components.DirectoryCheckPanel.counts_summary', {
-    accounts: current.counts.accounts_checked,
-    teams: current.counts.teams_checked,
-    directoryUsers: current.counts.directory_users,
-    findings: current.counts.total,
+    accounts: current.counts.accounts_checked ?? 0,
+    teams: current.counts.teams_checked ?? 0,
+    directoryUsers: current.counts.directory_users ?? 0,
+    findings: current.counts.total ?? 0,
   })
 }
 

@@ -241,6 +241,7 @@ A failed run carries one of these fixed codes, never a provider response body:
 | `auth_failed` | The directory refused the credential. |
 | `forbidden` | The directory refused access. Check the application permissions. |
 | `not_found` | The directory could not find the group or endpoint. |
+| `provider_error` | The directory answered with another HTTP error status. |
 | `insufficient_permission` | The application is missing a required permission (for example an Entra member the app cannot read). |
 | `invalid_configuration` | The saved connection settings are not valid for the provider. |
 | `malformed_response` | The directory returned a response the read could not parse. |

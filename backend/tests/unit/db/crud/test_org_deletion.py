@@ -1,5 +1,6 @@
 """Unit tests for org deletion / retention CRUD (mocked session, no DB)."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -180,6 +181,14 @@ class TestCollectOrgExport:
         mock_session.execute = AsyncMock(return_value=listing)
         from farna.db.crud.org_deletion import _collect_org_export
 
+        credential_ciphertext = b"directory-credential-ciphertext-sentinel"
+        connection = self._record(
+            {
+                "id": uuid.UUID(int=7),
+                "organisation_id": _ORG_ID,
+                "credential_ciphertext": credential_ciphertext,
+            }
+        )
         org = _make_org()
         org.__table__ = self._record({"id": org.id}).__table__
         summary = await _collect_org_export(mock_session, org)
@@ -205,6 +214,67 @@ class TestCollectOrgExport:
             "exported_at",
         ):
             assert key in summary
+        assert "directory_connections" not in summary
+        serialised = json.dumps(summary, default=str)
+        assert connection.credential_ciphertext.decode() not in serialised
+        assert connection.credential_ciphertext.hex() not in serialised
+
+    async def test_export_includes_group_links_and_runs_but_not_the_directory_credential(self, mock_session: AsyncMock) -> None:
+        ciphertext = b"directory-credential-ciphertext-sentinel"
+        connection = self._record(
+            {
+                "id": uuid.UUID(int=11),
+                "organisation_id": _ORG_ID,
+                "provider": "okta",
+                "domain": "acme.okta.com",
+                "tenant_id": None,
+                "client_id": "client",
+                "key_id": "kid",
+                "credential_ciphertext": ciphertext,
+                "match_attribute": "id",
+            }
+        )
+        link = self._record(
+            {
+                "organisation_id": _ORG_ID,
+                "team_id": uuid.UUID(int=12),
+                "group_id": "00g1",
+            }
+        )
+        run = self._record(
+            {
+                "organisation_id": _ORG_ID,
+                "status": "succeeded",
+                "counts_json": {"total": 0},
+                "findings_json": [],
+            }
+        )
+
+        def listing(records: list[SimpleNamespace]) -> MagicMock:
+            scalars = MagicMock()
+            scalars.all = MagicMock(return_value=records)
+            return MagicMock(scalars=MagicMock(return_value=scalars))
+
+        # One execute() per exported table, in source order; the directory
+        # group links and check runs are the last two selects.
+        results = [listing([]) for _ in range(13)] + [listing([link]), listing([run])]
+        mock_session.execute = AsyncMock(side_effect=results)
+        from farna.db.crud.org_deletion import _collect_org_export
+
+        org = _make_org()
+        org.__table__ = self._record({"id": org.id}).__table__
+        summary = await _collect_org_export(mock_session, org)
+
+        assert summary["directory_group_links"] == [{"organisation_id": str(_ORG_ID), "team_id": str(uuid.UUID(int=12)), "group_id": "00g1"}]
+        assert summary["directory_check_runs"] == [{"organisation_id": str(_ORG_ID), "status": "succeeded", "counts_json": {"total": 0}, "findings_json": []}]
+        assert "directory_connections" not in summary
+        statements = [str(call.args[0]) for call in mock_session.execute.await_args_list]
+        assert not any("directory_connections" in statement for statement in statements)
+        serialised = json.dumps(summary, default=str)
+        assert connection.id.hex not in serialised
+        assert connection.credential_ciphertext.decode() not in serialised
+        assert connection.credential_ciphertext.hex() not in serialised
+        assert "credential_ciphertext" not in serialised
 
     async def test_bytes_serialised_via_str(self, mock_session: AsyncMock) -> None:
         record = self._record({"blob": b"raw"})

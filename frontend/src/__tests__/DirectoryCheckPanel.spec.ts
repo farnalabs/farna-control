@@ -657,13 +657,20 @@ describe('DirectoryCheckPanel', () => {
   })
 
   it('shows the translated reason a check failed and falls back for an unknown code', async () => {
-    mockPost.mockResolvedValueOnce({ data: failedRun('auth_failed') }).mockResolvedValueOnce({ data: failedRun('mystery_code') })
+    mockPost
+      .mockResolvedValueOnce({ data: failedRun('auth_failed') })
+      .mockResolvedValueOnce({ data: failedRun('redirect') })
+      .mockResolvedValueOnce({ data: failedRun('mystery_code') })
     const wrapper = await mountPanel()
 
     await wrapper.find('[data-testid="directory-check-run-start"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="directory-check-run-status"]').text()).toBe('Failed')
     expect(wrapper.find('[data-testid="directory-check-run-error-code"]').text()).toBe('The directory refused the credential.')
+
+    await wrapper.find('[data-testid="directory-check-run-start"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="directory-check-run-error-code"]').text()).toBe('The directory answered with a redirect, which is not allowed.')
 
     await wrapper.find('[data-testid="directory-check-run-start"]').trigger('click')
     await flushPromises()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from farna.auth.secret_storage import encrypt_stored_secret
 from farna.core import saq_worker
 from farna.core.directory_check import runner
+from farna.core.directory_check.compare import Comparison
 from farna.db.crud import directory_check as crud
 from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
 from tests.unit.core.directory_check.conftest import ADMIN_ID, ORG_ID, TEAM_ID, Database
@@ -30,6 +32,7 @@ from tests.unit.core.directory_check.fakes import (
     okta_user,
     private_key_pem,
 )
+from tests.unit.scim.helpers import make_settings
 
 FERNET_KEY = Fernet.generate_key().decode()
 
@@ -117,13 +120,20 @@ def test_a_check_that_cannot_start_fails_with_its_reason(database: Database, row
     assert (outcome, row.status, row.error_code) == ("failed", "failed", code)
 
 
-def test_an_unexpected_error_is_recorded_without_its_text(database: Database) -> None:
+def test_an_unexpected_error_is_recorded_without_its_text(database: Database, caplog: pytest.LogCaptureFixture) -> None:
     database.add(_connection(), _link())
 
-    with patch.object(runner, "compare", side_effect=RuntimeError("secret detail")):
+    with (
+        patch.object(runner, "compare", side_effect=RuntimeError("secret detail")),
+        caplog.at_level(logging.ERROR, logger="farna.core.directory_check.runner"),
+    ):
         outcome, row = _execute(database, _start(database), Recorder(okta_handler(users=[], members=[])))
 
     assert (outcome, row.error_code) == ("failed", "internal_error")
+    assert "secret detail" not in caplog.text
+    records = [record for record in caplog.records if record.name == "farna.core.directory_check.runner"]
+    assert any(record.getMessage() == "directory_check.internal_error" for record in records)
+    assert any(getattr(record, "error_type", None) == "RuntimeError" for record in records)
 
 
 def test_a_read_past_the_deadline_is_a_timeout(database: Database) -> None:
@@ -150,6 +160,48 @@ def test_a_run_already_marked_stale_is_not_run_or_overwritten(database: Database
     assert not recorder.requests
 
 
+def test_succeed_run_reports_true_when_it_finishes_a_running_run(database: Database) -> None:
+    run_id = _start(database)
+
+    updated = database.run(lambda session: crud.succeed_run(session, ORG_ID, run_id, counts={}, findings=[], truncated=False))
+
+    assert updated is True
+    (row,) = database.all(DirectoryCheckRun)
+    assert row.status == "succeeded"
+
+
+def test_succeed_run_reports_false_when_the_run_already_finished(database: Database) -> None:
+    run_id = _start(database)
+    database.run(lambda session: crud.fail_run(session, ORG_ID, run_id, "stale"))
+
+    updated = database.run(lambda session: crud.succeed_run(session, ORG_ID, run_id, counts={}, findings=[], truncated=False))
+
+    assert updated is False
+    (row,) = database.all(DirectoryCheckRun)
+    assert row.status == "failed"
+    assert row.error_code == "stale"
+    assert not row.findings_json
+
+
+def test_a_run_finished_during_the_read_is_not_overwritten(database: Database) -> None:
+    database.add(_connection(), _link())
+    run_id = _start(database)
+
+    async def mark_failed_during_read(_inputs: object) -> Comparison:
+        async with database.maker() as session, session.begin():
+            await crud.fail_run(session, ORG_ID, run_id, "stale")
+        return Comparison(findings=[], counts={}, truncated=False)
+
+    with patch.object(runner, "_read_and_compare", new=mark_failed_during_read):
+        outcome, row = _execute(database, run_id, Recorder(okta_handler(users=[], members=[])))
+
+    assert outcome == "skipped"
+    assert row.status == "failed"
+    assert row.error_code == "stale"
+    assert not row.findings_json
+    assert not row.counts_json
+
+
 def test_only_one_check_runs_at_a_time(database: Database) -> None:
     _start(database)
 
@@ -173,14 +225,20 @@ def test_the_cleanup_job_fails_stale_runs_and_purges_old_ones(database: Database
 
 def test_the_job_runs_the_check_with_the_configured_key() -> None:
     run_id = uuid.uuid4()
+    configured_key = "configured-fernet-key-0123456789ab"
     check = AsyncMock(return_value="succeeded")
 
-    with patch.object(runner, "execute_check", new=check), patch.object(saq_worker, "_make_session_factory", return_value="factory"):
+    with (
+        patch.object(runner, "execute_check", new=check),
+        patch.object(saq_worker, "_make_session_factory", return_value="factory"),
+        patch.object(saq_worker, "get_settings", return_value=make_settings(fernet_key=configured_key)),
+    ):
         result = asyncio.run(saq_worker.execute_directory_check({}, run_id=str(run_id), org_id=str(ORG_ID)))
 
     assert result == {"status": "succeeded"}
     assert check.await_args is not None
     assert check.await_args.args == ("factory", run_id, ORG_ID)
+    assert check.await_args.kwargs["fernet_key"] == configured_key
 
 
 def test_the_job_is_registered_under_the_name_that_is_enqueued() -> None:
