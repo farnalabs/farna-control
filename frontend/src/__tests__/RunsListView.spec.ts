@@ -140,6 +140,7 @@ const baseRun = {
   pipeline_id: 'p1',
   pipeline_name: 'Test Pipeline',
   status: 'complete',
+  queue_priority: 5,
   trigger_type: 'manual',
   run_number: 1,
   created_at: '2026-01-01T00:00:00Z',
@@ -288,6 +289,24 @@ describe('RunsListView', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="runs-list-dispatched-d1"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="runs-list-dispatched-e1"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders the stored queue priority band with its numeric title (FAR-3739)', async () => {
+    mockResponses['/api/v1/runs'] = listWith([
+      { ...baseRun, run_id: 'urgent-run', queue_priority: 0 },
+      { ...baseRun, run_id: 'background-run', queue_priority: 9 },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+    const urgent = wrapper.find('[data-testid="runs-list-priority-urgent-run"]')
+    expect(urgent.text()).toBe('Urgent')
+    expect(urgent.attributes('title')).toContain('Queue priority 0 of 9 (Urgent)')
+    expect(urgent.attributes('aria-label')).toContain('Queue priority 0 of 9 (Urgent)')
+    const background = wrapper.find('[data-testid="runs-list-priority-background-run"]')
+    expect(background.text()).toBe('Background')
+    expect(background.attributes('title')).toContain('Queue priority 9 of 9 (Background)')
     wrapper.unmount()
   })
 

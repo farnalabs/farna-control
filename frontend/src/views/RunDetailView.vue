@@ -22,6 +22,14 @@
               :title="$t('common.execution_origin.dispatched_hint')"
               class="inline-flex items-center rounded-full bg-run-dispatched/10 px-2 py-0.5 text-xs font-medium text-run-dispatched-text dark:bg-run-dispatched-surface"
             >{{ $t('common.execution_origin.dispatched') }}</span>
+            <!-- FAR-3739: the stored run queue_priority snapshot, rendered as
+                 its band name with the numeric value in the title/aria-label. -->
+            <span
+              data-testid="run-detail-queue-priority"
+              :title="runQueuePriorityTitle"
+              :aria-label="runQueuePriorityTitle"
+              class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+            >{{ $t('views.RunDetailView.queue_priority_badge', { band: runQueuePriorityBand }) }}</span>
         </div>
           <p class="mt-1 text-sm text-muted-foreground">
             {{ $t('views.RunDetailView.pipeline_label') }} <RunPipelineVersionLink
@@ -1101,6 +1109,7 @@ import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasse
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
 import { triggerTypeLabel, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, runStatusLabel, runStatusDescription, runStatusShortLabel, cancelReasonLabel, queuedCapacityReason, isDispatchedRun, isSupersededRun, isGuardrailBlockedRun, type RunCapacity } from '../utils/runUtils'
+import { queuePriorityBandLabel, queuePriorityTitle } from '../utils/queuePriority'
 import { shortId, formatRun } from '../utils/format'
 import { prettyPrintLog, stripAnsi, hasAnsiSequences } from '../utils/logTransforms'
 import { formatMoney } from '../lib/money'
@@ -1187,6 +1196,13 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { currencyCode, loadCurrency } = useOrgCurrency()
 const run = ref<RunResponse | null>(null)
+// FAR-3739: the stored capacity-queue priority snapshot, rendered by band name.
+const runQueuePriorityBand = computed(() => run.value
+  ? queuePriorityBandLabel(run.value.queue_priority, `run ${run.value.run_id} queue_priority`, t)
+  : '')
+const runQueuePriorityTitle = computed(() => run.value
+  ? queuePriorityTitle(run.value.queue_priority, `run ${run.value.run_id} queue_priority`, t)
+  : '')
 const runIO = ref<RunIOResponse | null>(null)
 const expandedNodes = ref(new Set<string>())
 const expandedLogs = ref(new Set<string>())

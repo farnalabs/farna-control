@@ -4,6 +4,7 @@ import { api } from '../lib/api/client'
 import { formatApiError, isFeatureRequiredProblem } from '../lib/api/formatError'
 import { withTimeout } from '../lib/requestTimeout'
 import { usePlanStore } from '../stores/planStore'
+import { QUEUE_PRIORITY_MAX, QUEUE_PRIORITY_MIN, queuePriorityBandLabel } from '../utils/queuePriority'
 import type { PipelineRecord } from '../views/pipelineEditorTypes'
 import { useCurrentUser } from './useCurrentUser'
 
@@ -111,6 +112,51 @@ export function usePipelineEditorPipelineSettings({
     } catch (e: unknown) {
       saveGraphError.value = t('views.PipelineEditorView.queue_timeout_update_failed', { error: formatApiError(e) })
       syncQueueTimeoutFromPipeline()
+    }
+  }
+
+  // FAR-3739: per-pipeline capacity-queue priority (0..9, lower runs sooner;
+  // 5 = Normal). The band name is derived from the number; the number is the
+  // only stored value.
+  const queuePriorityInput = ref<string | number>('')
+
+  function syncQueuePriorityFromPipeline() {
+    const stored = pipeline.value?.queue_priority
+    queuePriorityInput.value = stored ?? ''
+  }
+
+  const queuePriorityBandName = computed(() => {
+    const raw = String(queuePriorityInput.value ?? '').trim()
+    if (raw === '') return ''
+    const parsed = Number(raw)
+    if (!Number.isInteger(parsed) || parsed < QUEUE_PRIORITY_MIN || parsed > QUEUE_PRIORITY_MAX) return ''
+    return queuePriorityBandLabel(parsed, 'pipeline queue_priority', t)
+  })
+
+  async function updateQueuePriority() {
+    if (!canUpdatePipeline.value) return
+    const raw = String(queuePriorityInput.value ?? '').trim()
+    const parsed = Number(raw)
+    if (raw === '' || !Number.isInteger(parsed) || parsed < QUEUE_PRIORITY_MIN || parsed > QUEUE_PRIORITY_MAX) {
+      saveGraphError.value = t('views.PipelineEditorView.queue_priority_out_of_range', {
+        min: QUEUE_PRIORITY_MIN,
+        max: QUEUE_PRIORITY_MAX,
+      })
+      syncQueuePriorityFromPipeline()
+      return
+    }
+    try {
+      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+        params: { path: { pipeline_id: pipelineId } },
+        body: { queue_priority: parsed },
+        signal,
+      }))
+      if (pipeline.value) pipeline.value.queue_priority = parsed
+      queuePriorityInput.value = parsed
+      saveGraphError.value = null
+    } catch (e: unknown) {
+      saveGraphError.value = t('views.PipelineEditorView.queue_priority_update_failed', { error: formatApiError(e) })
+      syncQueuePriorityFromPipeline()
     }
   }
 
@@ -316,6 +362,10 @@ export function usePipelineEditorPipelineSettings({
     queueTimeoutInput,
     updateQueueTimeout,
     syncQueueTimeoutFromPipeline,
+    queuePriorityInput,
+    queuePriorityBandName,
+    updateQueuePriority,
+    syncQueuePriorityFromPipeline,
     ownerTeamInput,
     ownerTeamSelectOptions,
     ownerTeamError,

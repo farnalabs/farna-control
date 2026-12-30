@@ -95,6 +95,14 @@
               >{{ $t('views.RunsListView.view_run') }}</router-link>
             </div>
           </template>
+          <template #cell-queue_priority="{ row }">
+            <span
+              :data-testid="`runs-list-priority-${row.run_id}`"
+              :title="priorityTitle(row as RunListItem)"
+              :aria-label="priorityTitle(row as RunListItem)"
+              class="inline-flex items-center whitespace-nowrap rounded-full bg-muted px-2 py-0.5 text-xs font-medium text-muted-foreground"
+            >{{ priorityBandName(row as RunListItem) }}</span>
+          </template>
           <template #cell-status="{ value, row }">
             <div class="flex flex-wrap items-center gap-1">
               <span
@@ -282,6 +290,7 @@ import Pagination from '../components/shared/Pagination.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import { runStatusBadgeClass, formatRunDate, heartbeatAgeSeconds, heartbeatDisplayText, isHeartbeatStale, triggerTypeLabel, runStatusDescription, runStatusShortLabel, isDispatchedRun, queuedCapacityReason } from '../utils/runUtils'
+import { queuePriorityBandLabel, queuePriorityTitle } from '../utils/queuePriority'
 import { RUN_STATUS, TRIGGER_TYPE } from '../constants/filters'
 import { isNonTerminalStatus, isTerminalStatus } from '../constants/runStatuses'
 import { formatMoney } from '../lib/money'
@@ -302,13 +311,14 @@ const runColumns = computed<Column[]>(() => [
   // from `lg` up) compresses instead of pushing the trailing action column
   // off-screen. Low-priority columns drop out on narrower screens while the
   // table keeps its existing horizontal-scroll behaviour below `lg`.
-  { key: 'pipeline_name', label: t('views.RunsListView.pipeline'), sortable: true, width: '13%' },
-  { key: 'status', label: t('views.RunsListView.status'), sortable: true, width: '9%' },
-  { key: 'trigger_type', label: t('views.RunsListView.trigger'), sortable: true, width: '8%' },
-  { key: 'heartbeat', label: t('views.RunsListView.heartbeat'), sortable: false, width: '9%', hideBelow: 'xl' },
+  { key: 'pipeline_name', label: t('views.RunsListView.pipeline'), sortable: true, width: '11%' },
+  { key: 'queue_priority', label: t('views.RunsListView.priority'), sortable: false, width: '7%' },
+  { key: 'status', label: t('views.RunsListView.status'), sortable: true, width: '8%' },
+  { key: 'trigger_type', label: t('views.RunsListView.trigger'), sortable: true, width: '7%' },
+  { key: 'heartbeat', label: t('views.RunsListView.heartbeat'), sortable: false, width: '8%', hideBelow: 'xl' },
   { key: 'run_number', label: '#', numeric: true, sortable: true, width: '4%', hideBelow: '2xl' },
-  { key: 'started_at', label: t('views.RunsListView.start'), sortable: true, width: '10%' },
-  { key: 'completed_at', label: t('views.RunsListView.end'), sortable: true, width: '10%', hideBelow: 'xl' },
+  { key: 'started_at', label: t('views.RunsListView.start'), sortable: true, width: '9%' },
+  { key: 'completed_at', label: t('views.RunsListView.end'), sortable: true, width: '9%', hideBelow: 'xl' },
   { key: 'duration', label: t('views.RunsListView.duration'), width: '8%' },
   { key: 'total_cost_usd', label: t('views.RunsListView.cost'), numeric: true, sortable: true, width: '9%' },
   { key: 'warnings', label: t('views.RunsListView.warnings'), sortable: false, width: '5%', hideBelow: 'xl' },
@@ -338,6 +348,17 @@ function snapshotIdOf(row: unknown): string | null {
 function snapshotVersionOf(row: unknown): number | null {
   const ver = (row as { snapshot_version?: unknown }).snapshot_version
   return typeof ver === 'number' ? ver : null
+}
+
+// FAR-3739: capacity-queue priority snapshot (0..9, lower runs sooner). The
+// band name is rendered from the stored number; a missing or out-of-range
+// payload throws naming the run and field rather than showing a fallback.
+function priorityBandName(row: RunListItem): string {
+  return queuePriorityBandLabel(row.queue_priority, `run ${row.run_id} queue_priority`, t)
+}
+
+function priorityTitle(row: RunListItem): string {
+  return queuePriorityTitle(row.queue_priority, `run ${row.run_id} queue_priority`, t)
 }
 
 const confirmingIds = ref(new Set<string>())

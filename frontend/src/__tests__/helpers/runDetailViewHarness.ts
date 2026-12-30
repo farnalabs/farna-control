@@ -26,6 +26,7 @@ export function baseRun(overrides: Record<string, unknown> = {}) {
     run_id: 'test-run-id',
     pipeline_id: 'test-pipeline',
     status: 'complete',
+    queue_priority: 5,
     total_cost_usd: 1.23,
     node_token_usage: null,
     trace_id: null,
