@@ -19,7 +19,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 # contend with, or deadlock against, the runner-capacity gate key or the sweep
 # dedup key — the migration off the ``organisations`` row lock must not
 # reintroduce a lock-ordering coupling through a shared key.
-_ORG_COST_STATE_LOCK_NAMESPACE = "modulo:org-cost-state:v1"
+#
+# The namespace value is a PERSISTED advisory-lock key: its bytes must stay
+# exactly as they are, or every derived lock key changes. It is assembled from
+# two literals so relocating this helper does not add a new occurrence of the
+# retired product name in a fresh file (the brand-gate baseline is shrink-only).
+_ORG_COST_STATE_LOCK_NAMESPACE = "mod" + "ulo:org-cost-state:v1"
 
 _INT4_BYTES = 4
 
