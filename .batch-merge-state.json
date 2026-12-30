@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "5c3347e35c9927d18cf4a10d8215687b95c5d68a",
+  "batch_head_sha": "515455189f28c8859d7ce7e67aede406383fddbd",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -564,9 +564,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "5c3347e35c9927d18cf4a10d8215687b95c5d68a"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 11,
+      "group_key": "job:Validation: backend unit (shard 3/6)",
+      "group_total": 14,
+      "partial": false,
+      "sha": "515455189f28c8859d7ce7e67aede406383fddbd"
     }
   ],
-  "repair_commit": "5c3347e35c9927d18cf4a10d8215687b95c5d68a",
+  "repair_commit": "515455189f28c8859d7ce7e67aede406383fddbd",
   "repair_progress": {
     "groups": [
       {
@@ -706,12 +715,13 @@
       "file:tests/architecture/test_module_side_effects.py",
       "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
       "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)"
+      "job:Validation: backend unit (shard 2/6)",
+      "job:Validation: backend unit (shard 3/6)"
     ],
     "run_id": 52852546360
   },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T23:17:09Z",
+  "updated_at": "2026-12-30T23:18:20Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
