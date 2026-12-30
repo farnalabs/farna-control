@@ -1661,6 +1661,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "admin_rename_org_api_v1_admin_orgs__org_id__patch",
     },
     {
+        # FAR-3646 changed ``admin_create_org_user`` to refuse adopting a
+        # SCIM-managed account from another org. A live call needs a system-admin
+        # principal plus an existing target org and creates a row, so pin its
+        # 201 ``CreateOrgUserResponse`` wire shape deterministically.
+        "path": "/api/v1/admin/orgs/{org_id}/users",
+        "method": "post",
+        "operation_id": "admin_create_org_user_api_v1_admin_orgs__org_id__users_post",
+    },
+    {
         "path": "/api/v1/admin/orgs/{org_id}/members",
         "method": "get",
         "operation_id": "admin_list_org_members_api_v1_admin_orgs__org_id__members_get",
@@ -3970,6 +3979,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "is_active": True,
         "deactivated_at": None,
         "scim_managed": False,
+    },
+    "/api/v1/admin/orgs/{org_id}/users": {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "email": "created@example.com",
+        "display_name": "Contract Org User",
+        "org_role": "runner",
+        "auth_provider": "local",
+        "created_at": "2026-01-02T03:04:05Z",
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
