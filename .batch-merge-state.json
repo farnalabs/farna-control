@@ -29,6 +29,25 @@
       "pr_number": 4901
     }
   ],
+  "conflict_retries": {
+    "1798585471-74911175::4957": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798585471-74911175",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "\":\"Resolved all 8 conflicted paths, preserving both the batch branch and PR #4957 intents:\\n\\n- Merged loop-guardrail descriptor/outcome architecture with escalation, exemptions, and host-recorded escalation handling.\\n- Unified permission constants, redaction constants, guardrail capability checks, imports, and docs sections.\\n- Regenerated `behaviour_bindings_baseline.json` and `unbound-behaviours.md`; renumbered duplicate behaviour IDs to avoid collisions.\\n- Removed a merge-induced duplicate contract-roundtrip route/sample pair and aligned the incoming loop-escalation tests with the merged loop-scoped architecture.\\n\\nQuick gates all passed: `py_compile`, `ruff check`, `ruff format --check`, `git diff --check`, JSON parse, and no conflict markers remain.\",\"time\":{\"start\":1798590719950,\"end\":1798590720783}}}\n{\"type\":\"step_finish\",\"timestamp\":1798590720903,\"sessionID\":\"ses_d3bab5b4fffeH7r0FqsoOnZ3Wn\",\"part\":{\"id\":\"prt_2c45c6b12001xsBVUgnPKUFE8A\",\"reason\":\"stop\",\"messageID\":\"msg_2c45c50c4001j9nVWmNqa7zBl0\",\"sessionID\":\"ses_d3bab5b4fffeH7r0FqsoOnZ3Wn\",\"type\":\"step-finish\",\"tokens\":{\"total\":198838,\"input\":456,\"output\":168,\"reasoning\":70,\"cache\":{\"write\":0,\"read\":198144}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-30T00:32:01Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4957,
+      "timed_out": false,
+      "timeout_seconds": 1200.0
+    }
+  },
   "continuation_run_id": "7288f864-4eb8-4d09-a46b-9c01a392c454",
   "created_at": "2026-12-29T23:04:32Z",
   "dispatched_at": null,
@@ -491,6 +510,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T00:20:28Z",
+  "updated_at": "2026-12-30T00:32:01Z",
   "version": 1
 }
