@@ -1378,6 +1378,218 @@ async def test_conditional_branch_skip_with_failing_barrier_blocks_join() -> Non
 
 
 # ---------------------------------------------------------------------------
+# Loop graphs with barriers: no join-waiter deadlock and loop re-dispatch
+# ---------------------------------------------------------------------------
+
+
+def _loop_self_graph() -> dict[str, Any]:
+    return {
+        "nodes": [{"id": "entry", "role": None}, {"id": "worker", "role": None}, {"id": "done", "role": None}],
+        "edges": [
+            {"source": "entry", "target": "worker", "type": "normal"},
+            {
+                "source": "worker",
+                "target": "worker",
+                "type": "loop",
+                "max_iterations": 3,
+                "default_target": "done",
+            },
+        ],
+    }
+
+
+async def test_loop_self_passing_barrier_on_worker_runs_full_iterations_and_done() -> None:
+    """A passing block check on a self-loop target neither deadlocks nor skips the loop."""
+    runs: list[str] = []
+    check = _check_def("worker")
+    compiled = _compile(
+        _loop_self_graph(),
+        check_defs={"worker": [check]},
+        runs=runs,
+        verdicts={"worker": PASSING_PATTERN},
+    )
+    result = await _run_compiled(compiled, thread_id="loop-self-worker-pass")
+    assert runs == ["entry", "worker", "worker", "worker", "done"]
+    assert not result.get("__interrupt__")
+
+
+async def test_loop_self_passing_barrier_on_entry_runs_full_iterations_and_done() -> None:
+    """An upstream barrier before the loop still lets every iteration and exit run."""
+    runs: list[str] = []
+    check = _check_def("entry")
+    compiled = _compile(
+        _loop_self_graph(),
+        check_defs={"entry": [check]},
+        runs=runs,
+        verdicts={"entry": PASSING_PATTERN},
+    )
+    result = await _run_compiled(compiled, thread_id="loop-self-entry-pass")
+    assert runs == ["entry", "worker", "worker", "worker", "done"]
+    assert not result.get("__interrupt__")
+
+
+async def test_loop_self_passing_entry_barrier_stream_completes_all_iterations() -> None:
+    """The executor stream seam reports complete with the full loop run, not a skipped run."""
+    runs: list[str] = []
+    check = _check_def("entry")
+    status, code = await _stream_graph_status(
+        _loop_self_graph(),
+        {"entry": [check]},
+        runs=runs,
+        verdicts={"entry": PASSING_PATTERN},
+    )
+    assert status == "complete"
+    assert code is None
+    assert runs == ["entry", "worker", "worker", "worker", "done"]
+
+
+async def test_loop_self_failing_barrier_on_worker_blocks_before_done() -> None:
+    runs: list[str] = []
+    check = _check_def("worker")
+    compiled = _compile(
+        _loop_self_graph(),
+        check_defs={"worker": [check]},
+        runs=runs,
+        verdicts={"worker": FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-self-worker-fail")
+    assert runs == ["entry", "worker"]
+    assert "done" not in runs
+
+
+async def test_loop_self_failing_barrier_on_entry_blocks_before_worker() -> None:
+    runs: list[str] = []
+    check = _check_def("entry")
+    compiled = _compile(
+        _loop_self_graph(),
+        check_defs={"entry": [check]},
+        runs=runs,
+        verdicts={"entry": FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-self-entry-fail")
+    assert runs == ["entry"]
+
+
+def _loop_back_to_join_graph() -> dict[str, Any]:
+    return {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "a", "type": "normal"},
+            {"source": "source", "target": "b", "type": "normal"},
+            {"source": "a", "target": "join", "type": "normal"},
+            {"source": "b", "target": "join", "type": "normal"},
+            {
+                "source": "join",
+                "target": "join",
+                "type": "loop",
+                "max_iterations": 3,
+                "default_target": "downstream",
+            },
+        ],
+    }
+
+
+async def test_loop_back_to_join_passing_barrier_runs_join_and_downstream() -> None:
+    """A barrier-affected join that loops back to itself runs each iteration once."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_back_to_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-back-to-join-pass")
+    assert "a" in runs
+    assert "b" in runs
+    assert runs.count("join") == 3
+    assert runs.count("downstream") == 1
+
+
+async def test_loop_back_to_join_failing_barrier_blocks_join_and_downstream() -> None:
+    """A failing barrier on one incoming path blocks the looping join entirely."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_back_to_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-back-to-join-fail")
+    assert "a" in runs
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+def _loop_back_to_checked_node_graph() -> dict[str, Any]:
+    return {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "a", "type": "normal"},
+            {"source": "source", "target": "b", "type": "normal"},
+            {"source": "a", "target": "join", "type": "normal"},
+            {"source": "b", "target": "join", "type": "normal"},
+            {
+                "source": "join",
+                "target": "a",
+                "type": "loop",
+                "max_iterations": 3,
+                "default_target": "downstream",
+            },
+        ],
+    }
+
+
+async def test_loop_back_to_checked_node_passing_barrier_iterates_and_reaches_default() -> None:
+    """A checked loop target re-runs each iteration and exits to the default target."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_back_to_checked_node_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-back-to-a-pass")
+    assert runs.count("a") == 3
+    assert runs.count("join") == 3
+    assert runs.count("downstream") == 1
+
+
+async def test_loop_back_to_checked_node_failing_barrier_stops_the_loop() -> None:
+    """A failing barrier on a loop target stops the joined loop before downstream."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_back_to_checked_node_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-back-to-a-fail")
+    assert "a" in runs
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+# ---------------------------------------------------------------------------
 # Terminal, retry, routing execution, and guardrail predicate
 # ---------------------------------------------------------------------------
 

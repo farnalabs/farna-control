@@ -192,19 +192,24 @@ loudly (it never silently passes) – see `run_human_check_set`.
   all leave the barrier, so no path can bypass the block check or skip it
   through a gate condition. A HITL gate on the same node keeps its remaining
   (non-block) checks; the block check is owned by the barrier and evaluated
-  once. The barrier is check-only and never interrupts: it raises
-  `CheckBlockedError` on failure in every autonomy level (including
-  `fully_autonomous`) and otherwise lets every route proceed with no human
-  decision. A converging target with any barrier-ancestor incoming path waits
-  until all active incoming paths finish (conditional alternatives that are not
-  taken are treated as skipped rather than blocking), so a failing barrier
-  cannot let a join start early. The block check is not evaluated again
-  post-node.
+  once per node execution (multiple gates or conditional routes from that
+  execution share the single evaluation), and re-evaluated on each loop
+  iteration that re-runs the node. The barrier is check-only and never
+  interrupts: it raises `CheckBlockedError` on failure in every autonomy level
+  (including `fully_autonomous`) and otherwise lets every route proceed with no
+  human decision. A converging target with any barrier-ancestor incoming path
+  waits until all active incoming paths finish (conditional alternatives that
+  are not taken are treated as skipped rather than blocking), so a failing
+  barrier cannot let a join start early. Loop back-edges are not part of that
+  single-run wait: a loop target or looping join re-enters through its loop
+  counter, and a barrier-affected join revisited by a loop re-arms for each
+  iteration rather than suppressing later ones. The block check is not
+  evaluated again post-node.
 * **Post-node checks** – warn and observation checks attached to a node via the
   `checks` table remain evaluated after the node completes, by
   `CheckEngine.evaluate` in the pipeline executor.
 * **HITL gate checks** – non-block gate checks are evaluated before an
-  interrupt; see `pipeline_engine/node_runner.py`.
+  interrupt; see `pipeline_engine/node_hitl.py`.
 * **Feedback checks** – ad-hoc checks via `CheckEngine.standalone_evaluate`.
 
 What a blocking gate guarantees: it stops every node downstream of it (its
