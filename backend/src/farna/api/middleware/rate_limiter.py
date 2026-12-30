@@ -973,9 +973,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         override_unavailable = getattr(request.state, "scim_token_override_unavailable", False) is True
         if not self._is_limited_request(request):
-            if override_unavailable:
-                return self._authentication_configuration_unavailable()
-            return await call_next(request)
+            return await self._handle_unlimited_request(request, override_unavailable, call_next)
 
         token_key = _scim_token_key(request)
         presented_token = _bearer_token(request)
@@ -1004,7 +1002,20 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             return self._authentication_configuration_unavailable()
 
         response: Response = await call_next(request)
+        await self._record_auth_outcome(response, failure_keys, valid_token=valid_token)
+        return response
 
+    async def _handle_unlimited_request(
+        self,
+        request: Request,
+        override_unavailable: bool,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        if override_unavailable:
+            return self._authentication_configuration_unavailable()
+        return await call_next(request)
+
+    async def _record_auth_outcome(self, response: Response, failure_keys: list[str], *, valid_token: bool) -> None:
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)
@@ -1012,7 +1023,6 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
-        return response
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
         """Return a 429 when a failed-auth lockout is active, else ``None``.

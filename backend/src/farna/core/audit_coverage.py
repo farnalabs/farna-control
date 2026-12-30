@@ -606,6 +606,32 @@ async def append_machine_audit_event(
     _mark_request_audited(request)
 
 
+async def _emit_dependency_event(
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    request: Request,
+    event_type: str,
+    resource_type: str,
+    outcome: AuditOutcome,
+    fail_closed: bool,
+    request_id: str | None,
+) -> None:
+    """Emit one coarse audited() event and mark machine events once appended."""
+    emitted = await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, outcome, principal),
+        fail_closed=fail_closed,
+        request_id=request_id,
+    )
+    if emitted and _is_machine(principal):
+        _mark_request_audited(request)
+
+
 def audited(
     event_type: str,
     resource_type: str,
@@ -674,18 +700,16 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            emitted = await _emit(
+            await _emit_dependency_event(
                 session=session,
                 principal=principal,
+                request=request,
                 event_type=event_type,
                 resource_type=resource_type,
-                resource_id=_resolve_audit_resource(request),
-                payload=_coarse_payload(request, "error", principal),
+                outcome="error",
                 fail_closed=False,
                 request_id=request_id,
             )
-            if emitted and _is_machine(principal):
-                _mark_request_audited(request)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
@@ -697,18 +721,16 @@ def audited(
                 # (now committed) mutation transaction.
                 return
             if getattr(request.state, "audit_no_change", None) is not True:
-                emitted = await _emit(
+                await _emit_dependency_event(
                     session=session,
                     principal=principal,
+                    request=request,
                     event_type=event_type,
                     resource_type=resource_type,
-                    resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
+                    outcome="success",
                     fail_closed=fail_closed,
                     request_id=request_id,
                 )
-                if emitted and _is_machine(principal):
-                    _mark_request_audited(request)
 
     return dependency
 
