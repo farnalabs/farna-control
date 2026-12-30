@@ -600,6 +600,60 @@ async def append_machine_audit_event(
         raise SQLAlchemyError("SCIM audit evidence append failed") from exc
 
 
+def _request_id_for(request: Request, principal: TenantPrincipal) -> str | None:
+    """The correlation id to record: only a machine principal is traced."""
+    return _machine_request_id(request) if _is_machine(principal) else None
+
+
+def _should_emit_success(request: Request, success_event_inline: bool) -> bool:
+    """Whether the ``audited`` dependency still owns writing the SUCCESS event."""
+    if success_event_inline:
+        return False
+    return getattr(request.state, "audit_no_change", None) is not True
+
+
+async def _emit_audited_failure(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    request: Request,
+) -> None:
+    """Record the failed-attempt event, best-effort, and mark it recorded."""
+    await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, "error", principal),
+        fail_closed=False,
+        request_id=_request_id_for(request, principal),
+    )
+    setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
+
+
+async def _emit_audited_success(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    request: Request,
+    fail_closed: bool,
+) -> None:
+    """Record the SUCCESS event, applying the caller's failure policy."""
+    await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, "success", principal),
+        fail_closed=fail_closed,
+        request_id=_request_id_for(request, principal),
+    )
+
+
 def audited(
     event_type: str,
     resource_type: str,
@@ -667,38 +721,16 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            await _emit(
-                session=session,
-                principal=principal,
-                event_type=event_type,
-                resource_type=resource_type,
-                resource_id=_resolve_audit_resource(request),
-                payload=_coarse_payload(request, "error", principal),
-                fail_closed=False,
-                request_id=_machine_request_id(request) if _is_machine(principal) else None,
-            )
-            setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
+            await _emit_audited_failure(session, principal, event_type, resource_type, request)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
             # a no-op write — skip the SUCCESS event, never the attempt. Strict
             # ``is True`` so only an explicit boolean suppresses (a truthy
-            # non-bool must never silently mute the audit chain).
-            if success_event_inline:
-                # The handler already wrote the success event inside its own
-                # (now committed) mutation transaction.
-                return
-            if getattr(request.state, "audit_no_change", None) is not True:
-                await _emit(
-                    session=session,
-                    principal=principal,
-                    event_type=event_type,
-                    resource_type=resource_type,
-                    resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
-                    fail_closed=fail_closed,
-                    request_id=_machine_request_id(request) if _is_machine(principal) else None,
-                )
+            # non-bool must never silently mute the audit chain). An inline
+            # success event wrote its own inside the mutation transaction.
+            if _should_emit_success(request, success_event_inline):
+                await _emit_audited_success(session, principal, event_type, resource_type, request, fail_closed)
 
     return dependency
 
