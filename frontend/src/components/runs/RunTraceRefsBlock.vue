@@ -46,7 +46,7 @@
               size="sm"
               data-testid="run-detail-trace-ref-copy-tag"
               class="gap-1"
-              :aria-label="$t('views.RunDetailView.agent_trace_copy_tag_aria', { tag: row.ref.run_tag })"
+              :aria-label="$t('views.RunDetailView.agent_trace_copy_tag_aria', { tag: row.ref.run_tag, node: row.ref.node_id, attempt: row.ref.attempt })"
               @click="copyTag(row.ref.run_tag)"
             >
               <Copy aria-hidden="true" class="h-3 w-3" />
@@ -73,6 +73,11 @@
           class="flex flex-wrap items-center gap-1.5 text-xs"
         >
           <span class="text-muted-foreground">{{ $t('views.RunDetailView.agent_trace_attempt_label', { attempt: row.ref.attempt }) }}</span>
+          <span v-if="row.statusKey" class="text-muted-foreground">{{ $t(row.statusKey) }}</span>
+          <span v-if="row.isConfirmed" class="text-muted-foreground">
+            {{ $t('views.RunDetailView.agent_trace_confirmed') }}
+            <time v-if="row.confirmedText" :datetime="row.confirmedAt">{{ row.confirmedText }}</time>
+          </span>
           <a
             v-if="row.openHref"
             :href="row.openHref"
@@ -85,13 +90,14 @@
             {{ $t('views.RunDetailView.agent_trace_open') }}
             <span class="font-mono">{{ row.ref.host }}</span>
           </a>
+          <span v-if="row.noteKey" class="text-muted-foreground">{{ $t(row.noteKey) }}</span>
           <code class="select-all rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{{ row.ref.node_tag }}</code>
           <Button
             variant="ghost"
             size="sm"
             data-testid="run-detail-node-trace-ref-copy-tag"
             class="gap-1"
-            :aria-label="$t('views.RunDetailView.agent_trace_copy_tag_aria', { tag: row.ref.node_tag })"
+            :aria-label="$t('views.RunDetailView.agent_trace_copy_tag_aria', { tag: row.ref.node_tag, node: row.ref.node_id, attempt: row.ref.attempt })"
             @click="copyTag(row.ref.node_tag)"
           >
             <Copy aria-hidden="true" class="h-3 w-3" />

@@ -267,4 +267,91 @@ describe('RunTraceRefsBlock (FAR-3765)', () => {
     expect(wrapper.find('[data-testid="run-detail-node-trace-ref"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="run-detail-trace-ref-open"]').exists()).toBe(false)
   })
+
+  it('renders the honest inline states for configured live and terminal node refs', () => {
+    const live = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'configured', link: null, link_kind: null })],
+        runStatus: 'running',
+        nodeId: 'agent-node',
+      },
+    })
+    expect(live.get('[data-testid="run-detail-node-trace-ref"]').text()).toContain('Waiting for the agent to write a trace.')
+
+    const terminal = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'configured', link: null, link_kind: null })],
+        runStatus: 'failed',
+        nodeId: 'agent-node',
+      },
+    })
+    expect(terminal.get('[data-testid="run-detail-node-trace-ref"]').text()).toContain('No trace was recorded by the agent for this run.')
+  })
+
+  it('renders the inline caveat and link for a session-seen node ref', () => {
+    const wrapper = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'session_seen' })],
+        runStatus: 'running',
+        nodeId: 'agent-node',
+      },
+    })
+    const row = wrapper.get('[data-testid="run-detail-node-trace-ref"]')
+    expect(row.text()).toContain('Session id seen in the run; link not checked against Langfuse.')
+    expect(row.find('[data-testid="run-detail-trace-ref-open"]').exists()).toBe(true)
+    expect(row.text()).toContain('farna:node_id=agent-node')
+  })
+
+  it('renders the inline confirmation text and time for a confirmed node ref', () => {
+    const wrapper = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'confirmed', confirmed_at: '2026-12-30T16:04:10Z' })],
+        runStatus: 'complete',
+        nodeId: 'agent-node',
+      },
+    })
+    const row = wrapper.get('[data-testid="run-detail-node-trace-ref"]')
+    expect(row.text()).toContain('Confirmed in Langfuse')
+    expect(row.get('time').attributes('datetime')).toBe('2026-12-30T16:04:10Z')
+  })
+
+  it('renders the inline search instruction for an absent node ref with no dead link', () => {
+    const wrapper = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'absent' })],
+        runStatus: 'complete',
+        nodeId: 'agent-node',
+      },
+    })
+    const row = wrapper.get('[data-testid="run-detail-node-trace-ref"]')
+    expect(row.text()).toContain('Search by this tag in Langfuse.')
+    expect(row.find('[data-testid="run-detail-trace-ref-open"]').exists()).toBe(false)
+  })
+
+  it('renders the inline no-target sentence when the host or project is missing', () => {
+    const wrapper = mount(RunTraceRefsBlock, {
+      props: {
+        traceRefs: [traceRef({ status: 'unverifiable', host: null, project_id: 'proj-1' })],
+        runStatus: 'complete',
+        nodeId: 'agent-node',
+      },
+    })
+    const row = wrapper.get('[data-testid="run-detail-node-trace-ref"]')
+    expect(row.text()).toContain('No Langfuse host or project is configured for this run')
+    expect(row.find('[data-testid="run-detail-trace-ref-open"]').exists()).toBe(false)
+  })
+
+  it('gives each copy button an accessible name naming its node and attempt', () => {
+    const wrapper = mountBlock([
+      traceRef({ node_id: 'agent-node', attempt: 1, run_tag: 'farna:run_id=run-1' }),
+      traceRef({ node_id: 'agent-node', attempt: 2, run_tag: 'farna:run_id=run-1' }),
+    ])
+    const labels = wrapper
+      .findAll('[data-testid="run-detail-trace-ref-copy-tag"]')
+      .map((button) => button.attributes('aria-label') ?? '')
+    expect(labels[0]).toContain('agent-node')
+    expect(labels[0]).toContain('attempt 1')
+    expect(labels[1]).toContain('attempt 2')
+    expect(labels[0]).not.toBe(labels[1])
+  })
 })

@@ -3690,7 +3690,7 @@ export default {
       "agent_trace_open": "Open in Langfuse",
       "agent_trace_open_aria": "Open in Langfuse on {host} (opens in a new tab)",
       "agent_trace_copy_tag": "Copy tag",
-      "agent_trace_copy_tag_aria": "Copy trace tag {tag}",
+      "agent_trace_copy_tag_aria": "Copy trace tag {tag} for {node} attempt {attempt}",
       "agent_trace_copied_tag": "Copied tag {tag}",
       "agent_trace_copy_failed": "Could not copy the tag.",
       "agent_trace_attempt_label": "Attempt {attempt}",
