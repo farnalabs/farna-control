@@ -19,15 +19,24 @@ from farna.db.crud.daily_run_count import (
     DEFAULT_BUDGET_RESERVATION_USD,
     ENV_BUDGET_OVERSHOOT_TOLERANCE_USD,
     ENV_BUDGET_RESERVATION_USD,
+    RUN_BUDGET_RESERVATION_RETENTION_DAYS,
     BudgetReservationExceededError,
     budget_team_scope_key,
+    delete_run_budget_reservations_for_runs,
+    prune_terminal_budget_reservations,
     release_abandoned_budget_reservations,
     reserve_run_budget,
     resolve_budget_reservation_config,
     settle_run_budget,
     sum_created_at_day_spend,
 )
-from farna.db.crud.run import _GuardrailInterception, create_run, request_cancellation
+from farna.db.crud.run import (
+    _GuardrailInterception,
+    batch_delete_old_terminal_runs,
+    create_run,
+    purge_runs,
+    request_cancellation,
+)
 from farna.db.models.base import Base
 from farna.db.models.budget_reservation import (
     BUDGET_SCOPE_ORGANISATION,
@@ -143,8 +152,19 @@ async def _seed_ledger_spend(session: AsyncSession, amount: Decimal, *, team_id:
     await session.flush()
 
 
-async def _seed_run(session: AsyncSession, *, status: str = "pending") -> uuid.UUID:
+async def _seed_run(
+    session: AsyncSession,
+    *,
+    status: str = "pending",
+    created_at: datetime | None = None,
+    completed_at: datetime | None = None,
+) -> uuid.UUID:
     run_id = uuid.uuid4()
+    timestamps: dict[str, datetime] = {}
+    if created_at is not None:
+        timestamps["created_at"] = created_at
+    if completed_at is not None:
+        timestamps["completed_at"] = completed_at
     session.add(
         Run(
             id=run_id,
@@ -156,6 +176,7 @@ async def _seed_run(session: AsyncSession, *, status: str = "pending") -> uuid.U
             input_hash=f"hash-{run_id.hex}",
             langgraph_thread_id=f"{_ORG}:{run_id}",
             run_number=int(run_id.int % 10**9) + 1,
+            **timestamps,
         )
     )
     await session.flush()
@@ -181,6 +202,30 @@ async def _reservation_rows(session: AsyncSession, *, run_id: uuid.UUID | None =
         stmt = stmt.where(RunBudgetReservation.run_id == run_id)
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def _seed_terminal_row(
+    session: AsyncSession,
+    *,
+    state: str,
+    created_at: datetime,
+    settled_at: datetime | None = None,
+) -> uuid.UUID:
+    run_id = uuid.uuid4()
+    session.add(
+        RunBudgetReservation(
+            organisation_id=_ORG,
+            run_id=run_id,
+            scope_key=BUDGET_SCOPE_ORGANISATION,
+            run_date=_TODAY,
+            estimated_usd=Decimal("1.000000"),
+            state=state,
+            settled_at=settled_at,
+            created_at=created_at,
+        )
+    )
+    await session.flush()
+    return run_id
 
 
 def _raise_error(**overrides: object) -> BudgetReservationExceededError:
@@ -439,6 +484,135 @@ class TestBudgetReconciliation:
         assert exc.detail["day"] == _TODAY.isoformat()
         assert "budget reservation exceeded" in exc.detail["detail"]
         assert str(exc) == exc.detail["detail"]
+
+
+class TestBudgetReservationRetention:
+    async def test_prune_deletes_only_terminal_rows_older_than_the_window(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("10.00"))
+        old = _NOW - timedelta(days=RUN_BUDGET_RESERVATION_RETENTION_DAYS + 1)
+        recent = _NOW - timedelta(days=1)
+
+        old_settled = uuid.uuid4()
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=old_settled, now=_NOW)
+        await settle_run_budget(session, run_id=old_settled, actual_usd=Decimal("0.250000"))
+        old_released = uuid.uuid4()
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=old_released, now=_NOW)
+        await settle_run_budget(session, run_id=old_released)
+        old_active = uuid.uuid4()
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=old_active, now=_NOW)
+        recent_settled = uuid.uuid4()
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=recent_settled, now=_NOW)
+        await settle_run_budget(session, run_id=recent_settled, actual_usd=Decimal("0.250000"))
+
+        for run_id, created_at, settled_at in (
+            (old_settled, old, old),
+            (old_released, old, old),
+            (old_active, old, None),
+            (recent_settled, old, recent),
+        ):
+            row = (await _reservation_rows(session, run_id=run_id))[0]
+            row.created_at = created_at
+            if settled_at is not None:
+                row.settled_at = settled_at
+        await session.flush()
+        old_terminal_no_settled_at = await _seed_terminal_row(
+            session,
+            state=RESERVATION_STATE_RELEASED,
+            created_at=old,
+        )
+        recent_terminal_no_settled_at = await _seed_terminal_row(
+            session,
+            state=RESERVATION_STATE_SETTLED,
+            created_at=recent,
+        )
+
+        deleted = await prune_terminal_budget_reservations(session, now=_NOW)
+
+        assert deleted == 3
+        remaining = {row.run_id for row in await _reservation_rows(session)}
+        assert remaining == {old_active, recent_settled, recent_terminal_no_settled_at}
+        assert old_terminal_no_settled_at not in remaining
+        assert await _reserved_for(session) == Decimal("1.000000")
+
+    async def test_prune_drains_in_batches_and_is_idempotent(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        old = _NOW - timedelta(days=RUN_BUDGET_RESERVATION_RETENTION_DAYS + 1)
+        for _ in range(5):
+            await _seed_terminal_row(
+                session,
+                state=RESERVATION_STATE_RELEASED,
+                created_at=old,
+                settled_at=old,
+            )
+
+        deleted = await prune_terminal_budget_reservations(session, batch_size=2, now=_NOW)
+
+        assert deleted == 5
+        assert not await _reservation_rows(session)
+        assert await prune_terminal_budget_reservations(session, batch_size=2, now=_NOW) == 0
+
+    async def test_prune_rejects_non_positive_retention(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+
+        with pytest.raises(ValueError, match="retention_days"):
+            await prune_terminal_budget_reservations(session, retention_days=0)
+
+    async def test_delete_reservations_for_runs_releases_active_rows_and_keeps_other_runs(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("10.00"))
+        run_a = uuid.uuid4()
+        run_b = uuid.uuid4()
+        run_c = uuid.uuid4()
+        for run_id in (run_a, run_b, run_c):
+            await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=run_id, now=_NOW)
+        await settle_run_budget(session, run_id=run_b, actual_usd=Decimal("0.500000"))
+
+        deleted = await delete_run_budget_reservations_for_runs(session, run_ids=[run_a, run_b])
+
+        assert deleted == 2
+        remaining = await _reservation_rows(session)
+        assert len(remaining) == 1
+        assert remaining[0].run_id == run_c
+        assert remaining[0].state == RESERVATION_STATE_ACTIVE
+        assert await _reserved_for(session) == Decimal("1.000000")
+        assert await delete_run_budget_reservations_for_runs(session, run_ids=[]) == 0
+
+    async def test_purge_runs_removes_reservation_rows_and_releases_counter(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("10.00"))
+        old_run = await _seed_run(
+            session,
+            status="complete",
+            created_at=_NOW - timedelta(days=20),
+            completed_at=_NOW - timedelta(days=10),
+        )
+        kept_run = await _seed_run(
+            session,
+            status="complete",
+            created_at=_NOW - timedelta(days=20),
+            completed_at=_NOW - timedelta(days=1),
+        )
+        for run_id in (old_run, kept_run):
+            await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=run_id, now=_NOW)
+
+        result = await purge_runs(session, older_than=(_NOW - timedelta(days=5)).date().isoformat())
+
+        assert result == {"deleted_run_count": 1}
+        assert {row.run_id for row in await _reservation_rows(session)} == {kept_run}
+        assert await _reserved_for(session) == Decimal("1.000000")
+
+    async def test_batch_delete_old_terminal_runs_removes_reservation_rows_and_releases_counter(self, session: AsyncSession) -> None:
+        await _seed_org(session, daily_spend_limit=Decimal("10.00"))
+        old_run = await _seed_run(
+            session,
+            status="complete",
+            created_at=datetime.now(UTC) - timedelta(days=10),
+        )
+        await reserve_run_budget(session, org_id=_ORG, team_id=None, run_id=old_run, now=_NOW)
+
+        deleted = await batch_delete_old_terminal_runs(session, max_age_days=1)
+
+        assert deleted == 1
+        assert not await _reservation_rows(session)
+        assert await _reserved_for(session) == Decimal("0.000000")
 
 
 async def _seed_create_run_context(session: AsyncSession, *, daily_spend_limit: Decimal | None) -> None:

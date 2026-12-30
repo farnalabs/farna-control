@@ -104,6 +104,7 @@ from farna.db.background import apply_background_grant
 from farna.db.crud.daily_run_count import (
     BUDGET_RESERVATION_SKIP_REASON,
     BudgetReservationExceededError,
+    prune_terminal_budget_reservations,
     release_abandoned_budget_reservations,
 )
 from farna.db.crud.run import CAPACITY_MARKERS
@@ -11616,13 +11617,18 @@ async def _sweep_budget_reservations(summary: dict[str, Any]) -> None:
     try:
         async with _open_system_factory()() as session, session.begin():
             released = await release_abandoned_budget_reservations(session)
+            pruned = await prune_terminal_budget_reservations(session)
         summary["budget_reservations_released"] = released
+        summary["budget_reservations_pruned"] = pruned
         if released:
             _log.info("dispatcher_reconcile.budget_reservations_released", extra={"released": released})
+        if pruned:
+            _log.info("dispatcher_reconcile.budget_reservations_pruned", extra={"pruned": pruned})
     except asyncio.CancelledError:
         raise
     except Exception:
         summary["budget_reservations_released"] = 0
+        summary["budget_reservations_pruned"] = 0
         _log.warning("dispatcher_reconcile.budget_reservation_sweep_failed", exc_info=True)
 
 

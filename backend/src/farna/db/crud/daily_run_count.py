@@ -6,11 +6,11 @@ All functions require RLS org context to be set by the caller.
 import logging
 import os
 import uuid
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any
 
-from sqlalchemy import ColumnElement, func, or_, select, text
+from sqlalchemy import ColumnElement, delete, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.budget_reservation import (
@@ -42,6 +42,9 @@ BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL = "Daily spend budget reservation exceed
 
 _MONEY_QUANT = Decimal("0.000001")
 _ABANDONED_RESERVATION_LIMIT = 500
+RUN_BUDGET_RESERVATION_RETENTION_DAYS = 90
+_TERMINAL_RESERVATION_PRUNE_BATCH_SIZE = 500
+_TERMINAL_RESERVATION_STATES: tuple[str, ...] = (RESERVATION_STATE_SETTLED, RESERVATION_STATE_RELEASED)
 
 
 def org_level_predicate() -> ColumnElement[bool]:
@@ -564,3 +567,49 @@ async def release_abandoned_budget_reservations(
     )
     rows = list(result.scalars().all())
     return await _settle_reservation_rows(session, rows, actual_usd=None)
+
+
+async def prune_terminal_budget_reservations(
+    session: Any,
+    *,
+    retention_days: int = RUN_BUDGET_RESERVATION_RETENTION_DAYS,
+    batch_size: int = _TERMINAL_RESERVATION_PRUNE_BATCH_SIZE,
+    now: datetime | None = None,
+) -> int:
+    if retention_days < 1:
+        raise ValueError(f"retention_days must be >= 1, got {retention_days}")
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=retention_days)
+    predicate = (
+        RunBudgetReservation.state.in_(_TERMINAL_RESERVATION_STATES),
+        func.coalesce(RunBudgetReservation.settled_at, RunBudgetReservation.created_at) < cutoff,
+    )
+    deleted_total = 0
+    while True:
+        ids = list((await session.execute(select(RunBudgetReservation.id).where(*predicate).order_by(RunBudgetReservation.id).with_for_update(skip_locked=True).limit(batch_size))).scalars().all())
+        if not ids:
+            break
+        await session.execute(delete(RunBudgetReservation).where(RunBudgetReservation.id.in_(ids), *predicate))
+        deleted_total += len(ids)
+        if len(ids) < batch_size:
+            break
+    return deleted_total
+
+
+async def delete_run_budget_reservations_for_runs(
+    session: Any,
+    *,
+    run_ids: list[uuid.UUID],
+) -> int:
+    if not run_ids:
+        return 0
+    result = await session.execute(
+        select(RunBudgetReservation)
+        .where(
+            RunBudgetReservation.run_id.in_(run_ids),
+            RunBudgetReservation.state == RESERVATION_STATE_ACTIVE,
+        )
+        .with_for_update()
+    )
+    await _settle_reservation_rows(session, list(result.scalars().all()), actual_usd=None)
+    deleted = await session.execute(delete(RunBudgetReservation).where(RunBudgetReservation.run_id.in_(run_ids)))
+    return int(deleted.rowcount or 0)
