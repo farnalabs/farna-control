@@ -106,19 +106,21 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
           { run_id: 'child-degraded', run_number: 3, status: 'complete', pipeline_name: 'Child', capture_degraded: true },
           { run_id: 'child-clean', run_number: 4, status: 'complete', pipeline_name: 'Child', capture_degraded: false },
           { run_id: 'child-failed-degraded', run_number: 5, status: 'failed', pipeline_name: 'Child', capture_degraded: true },
+          { run_id: 'child-no-status', run_number: 6, pipeline_name: 'Child' },
         ],
       }),
       { outputs_json: null },
     )
 
     const childRows = wrapper.find('[data-testid="run-detail-child-runs"]').findAll('div.flex.flex-wrap.items-center.gap-2.text-xs')
-    expect(childRows).toHaveLength(3)
+    expect(childRows).toHaveLength(4)
     expect(childRows[0].text()).toContain('Capture degraded')
     expect(childRows[0].text()).not.toContain('complete')
     expect(childRows[1].text()).toContain('complete')
     expect(childRows[1].text()).not.toContain('Capture degraded')
     expect(childRows[2].text()).toContain('failed')
     expect(childRows[2].text()).toContain('Capture degraded')
+    expect(childRows[3].text()).toContain('—')
     wrapper.unmount()
   })
 
