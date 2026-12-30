@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "f70112b3eba360880a148aecee7efc349052c460",
+  "batch_head_sha": "bfb10a3df03c06dcd23748cf8209122952864cf4",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -105,13 +105,7 @@
       ],
       "number": 4967,
       "title": "fix(FAR-3566): reload pull requests when the goal switches to review"
-    }
-  ],
-  "options": {
-    "batch_size": 18,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3747-copy-leftovers",
       "head_sha": "81a8588fb81c3b7b5072e5e754e6d0d3ec79a60a",
@@ -123,7 +117,13 @@
       ],
       "number": 4968,
       "title": "fix(FAR-3747): rename leftover execution-space and Instance rules copy"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 18,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3661-scim-acceptance-gaps",
       "head_sha": "ff749ca714f409ab73ffd07f2ef9945d1bb20ac2",
@@ -302,6 +302,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T06:55:20Z",
+  "updated_at": "2026-12-30T06:59:23Z",
   "version": 1
 }
