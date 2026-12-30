@@ -31,7 +31,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.db_error_handling import handle_db_errors
-from farna.api.dependencies import get_db_session, require_org_feature, require_permission
+from farna.api.dependencies import get_db_session, require_org_feature_any_credential, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
@@ -54,9 +54,10 @@ logger = logging.getLogger(__name__)
 
 # ADR 066 D20: the judge backend registry is the hosted-egress selection
 # surface, so every route requires the org-scoped typed_judge flag (default
-# off). The routes authenticate via require_permission (JWT-only), so the gate
-# reads the override for the same principal.
-_REQUIRE_TYPED_JUDGE = require_org_feature("typed_judge", principal_dependency=get_current_tenant_user)
+# off). Read routes accept an `mk_` org API key through the any-credential
+# permission gate, so the feature gate resolves the override for the same
+# any-credential principal; write routes keep the JWT-only permission gate.
+_REQUIRE_TYPED_JUDGE = require_org_feature_any_credential("typed_judge")
 
 router = APIRouter(prefix="/api/v1/judge-backends", tags=["judge-backends"], dependencies=[_REQUIRE_TYPED_JUDGE])
 
@@ -602,7 +603,7 @@ async def _read_row_response(
 @handle_db_errors(_CODE_LIST)
 async def list_judge_backends_endpoint(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_READ),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_READ),
 ) -> JudgeBackendListResponse:
     """List the organisation's declared judge backends, ordered by name then id."""
     async with session.begin():
@@ -618,7 +619,7 @@ async def list_judge_backends_endpoint(
 async def get_judge_backend_endpoint(
     backend_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PERM_READ),
+    principal: TenantPrincipal = require_permission_any_credential(_PERM_READ),
 ) -> JudgeBackendResponse:
     async with session.begin():
         await _rls_enter(session, principal)

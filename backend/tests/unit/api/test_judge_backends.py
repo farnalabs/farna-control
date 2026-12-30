@@ -16,9 +16,9 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 import farna.api.routes.judge_backends as judge_routes
-from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
 from farna.api.main import app
-from farna.auth.dependencies import get_current_tenant_user, get_current_user
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.core.audit_coverage import audit_session
 from farna.core.check_engine.typed_judge_jev import JevProbeResult
@@ -161,8 +161,10 @@ async def _client(
         org_role=role,
     )
     app.dependency_overrides[get_current_tenant_user] = lambda: principal
+    app.dependency_overrides[get_current_tenant_user_or_api_key] = lambda: principal
     mock_plan = _PlanStub(typed_judge_plan_enabled)
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: mock_plan
     try:
         async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
             yield client
