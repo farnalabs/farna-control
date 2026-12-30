@@ -423,6 +423,22 @@ async def _defer_behind_higher_priority(
     return True
 
 
+async def _capacity_or_org_deferred(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    *,
+    job_type: str,
+) -> bool:
+    if await _capacity_deferred(session, run_id):
+        _log.info("dispatch_run: run %s capacity-deferred (no enqueue)", run_id)
+        return True
+    if await _org_capacity_deferred(session, run_id, org_id, job_type=job_type):
+        _log.info("dispatch_run: run %s org-capacity-deferred (no enqueue)", run_id)
+        return True
+    return False
+
+
 async def _saq_retries_for_run(run_id: uuid.UUID, *, org_id: uuid.UUID, job_type: str) -> int:
     """Transport retry allowance for one enqueue, bounded by the policy (FAR-2076).
 
@@ -1026,11 +1042,7 @@ async def dispatch_run(
                 return ("terminal_skipped", None)
             if await _held_by_deploy_drain(session, run, rid):
                 return ("deferred", None)
-            if await _capacity_deferred(session, rid):
-                _log.info("dispatch_run: run %s capacity-deferred (no enqueue)", rid)
-                return ("deferred", None)
-            if await _org_capacity_deferred(session, rid, oid, job_type=job_type):
-                _log.info("dispatch_run: run %s org-capacity-deferred (no enqueue)", rid)
+            if await _capacity_or_org_deferred(session, rid, oid, job_type=job_type):
                 return ("deferred", None)
             # FAR-779: slot-saturation backpressure — refuse new admissions
             # when the pipeline's active slots are at >= 90% capacity.  Under

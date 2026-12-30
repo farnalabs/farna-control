@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import PERM_PIPELINE_CREATE
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
@@ -29,7 +30,6 @@ from farna.settings import Settings, get_settings
 router = APIRouter(prefix="/api/v1/onboarding", tags=["onboarding"])
 
 _TRUTH_CLASSIFIER_NAME = "Truth Classifier"
-_PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 
 class DismissResponse(BaseModel):
@@ -111,7 +111,7 @@ async def get_first_run_readiness(
 )
 async def probe_repository_endpoint(
     request: RepositoryProbeRequest,
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PERM_PIPELINE_CREATE),
     settings: Settings = Depends(get_settings),
 ) -> RepositoryProbeResult:
     """Probe a repository for a named supported stack tuple.
@@ -157,7 +157,7 @@ async def dismiss_onboarding(
 @handle_db_errors("onboarding.seed_examples")
 async def seed_examples(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PERM_PIPELINE_CREATE),
     _agent_perm: TenantPrincipal = require_permission("agent.create"),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> SeedExamplesResponse:
@@ -295,7 +295,7 @@ async def seed_examples(
 @handle_db_errors("onboarding.create_starter_pipeline")
 async def create_starter_pipeline(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PERM_PIPELINE_CREATE),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> StarterPipelineResponse:
     async with session.begin():

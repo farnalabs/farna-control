@@ -48,7 +48,7 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.connector_team_gate import enforce_connector_team_gate
-from farna.api.constants import MSG_PIPELINE_NOT_FOUND, MSG_THIS_FEATURE_NOT_AVAILABLE
+from farna.api.constants import MSG_PIPELINE_NOT_FOUND, MSG_THIS_FEATURE_NOT_AVAILABLE, PERM_PIPELINE_CREATE
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
@@ -242,8 +242,6 @@ _SnapshotVersion = Annotated[int, Path(ge=1, le=2**31 - 1)]
 
 
 logger = logging.getLogger(__name__)
-
-_PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 router = APIRouter(prefix="/api/v1/pipelines", tags=["pipelines"])
 _CLI_APPLY_HEADER = "X-Farna-Control-Apply"
@@ -3593,7 +3591,7 @@ async def create_pipeline_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
-    principal: TenantPrincipal = require_permission_any_credential(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission_any_credential(PERM_PIPELINE_CREATE),
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
@@ -6160,7 +6158,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_PIPELINE_CREATE_PERMISSION)],
+    principal: Annotated[TenantPrincipal, require_permission(PERM_PIPELINE_CREATE)],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),
