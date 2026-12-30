@@ -145,7 +145,21 @@ def reset_durable_override_refresh_cache() -> None:
     _refresh_lock_loop = None
 
 
-register_store_reset_listener(reset_durable_override_refresh_cache)
+_listener_registered = False
+
+
+def _ensure_reset_listener_registered() -> None:
+    """Register the refresh-cache reset listener once, on first refresh.
+
+    Registration is deferred until a refresh can actually populate the
+    process-global cache so importing this module has no side effect and never
+    reaches the store's listener list on cold bootstrap.
+    """
+    global _listener_registered
+    if _listener_registered:
+        return
+    register_store_reset_listener(reset_durable_override_refresh_cache)
+    _listener_registered = True
 
 
 def _refresh_lock_for_current_loop() -> asyncio.Lock:
@@ -185,6 +199,7 @@ async def refresh_persisted_overrides(
     """
     global _refresh_expires_at, _refresh_error
 
+    _ensure_reset_listener_registered()
     if _use_cached_refresh(time.monotonic()):
         return
     lock = _refresh_lock_for_current_loop()
