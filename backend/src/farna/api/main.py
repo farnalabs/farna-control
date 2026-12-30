@@ -48,6 +48,7 @@ from farna.api.middleware.rate_limiter import (
     AuthRateLimitMiddleware,
     RateLimitMiddleware,
     ScimRateLimitMiddleware,
+    ScimTokenOverrideMiddleware,
     shutdown_rate_limiters,
 )
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
@@ -171,6 +172,7 @@ from farna.api.routes.workspace_rules import router as workspace_rules_router
 from farna.api.routes.workspaces import router as workspaces_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
+from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
 from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 from farna.auth.sso import SsoCallbackError
 from farna.core import boot_timing
@@ -709,6 +711,24 @@ async def _boot_seed(name: str, coro: Awaitable[Any]) -> None:
     except Exception as exc:
         print(f"[boot] seed {name}: FAILED ({exc!r})", flush=True)  # noqa: T201
         logger.exception("startup.seed_failed", extra={"seed": name})
+
+
+async def _hydrate_persisted_runtime_overrides(settings: Settings) -> None:
+    """Load durable runtime-config overrides into this process's store at boot.
+
+    FAR-3661: the SCIM bearer rotation is persisted (encrypted) in the
+    deployment-wide ``system_config`` store, so a restart adopts the rotated
+    token rather than the boot-time environment value. Best-effort at boot;
+    the per-request SCIM refresh fails closed if the store cannot be read.
+    """
+    from farna.core.runtime_config.durable import hydrate_persisted_overrides
+    from farna.core.runtime_config.store import get_runtime_config_store
+
+    engine = get_or_create_engine(settings)
+    factory = get_or_create_session_factory(engine)
+    store = get_runtime_config_store()
+    async with factory() as session, session.begin():
+        await hydrate_persisted_overrides(store, session, settings)
 
 
 async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
@@ -1276,6 +1296,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     from farna.core.runtime_config.store import get_runtime_config_store
 
     get_runtime_config_store()
+    try:
+        await _hydrate_persisted_runtime_overrides(settings)
+    except Exception:
+        logger.warning("startup.persisted_runtime_config_hydration_failed", exc_info=True)
 
     # NOTE: the in-process cron scheduler (run_scheduler) is intentionally NOT
     # started here. Plan F1 "single scheduler at a time": the SAQ system worker's
@@ -1575,7 +1599,6 @@ app.add_middleware(StrictQueryParameterMiddleware)
 # innermost-first: NUL guard, strict query parameters, authentication, then
 # correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
-app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
@@ -1586,6 +1609,21 @@ app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
 # FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
 # like any other rejected one.
 app.add_middleware(ScimRejectedWriteMiddleware)
+# FAR-3661: refresh the durable SCIM token override (TTL-cached, single-flight;
+# at most one store read per refresh window per process) for a bearer-bearing
+# SCIM API request. Registered OUTSIDE the rejected-write recorder and the SCIM
+# limiter so both see a rotated token, and INSIDE the refusal-audit middleware
+# (registered next) so a persisted rotation is adopted before the response is
+# audited. A failed refresh is deferred to the limiter, which enforces the
+# lockout and request ceiling first and only then fails closed with 503.
+app.add_middleware(ScimTokenOverrideMiddleware)  # type: ignore[arg-type]
+# FAR-3661: audit refused/unknown SCIM requests. Registered OUTSIDE the SCIM
+# rate limiter and rejected-write recorder so an authenticated 429 from the
+# limiter still reaches this middleware and is audited. It sits INSIDE
+# CorrelationIdMiddleware (registered next) so both the refusal event and the
+# rate-limit 429 carry the request correlation id.
+app.add_middleware(ScimRefusalAuditMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",

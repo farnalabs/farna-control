@@ -137,10 +137,10 @@ shipped proxy configs route `/scim/`. The compose-backed end-to-end suite proves
 the behaviour over HTTP through the shipped front door (`deploy/nginx/default.conf`)
 against a real migrated backend: SCIM `401`/`200`/`404`/`413`/`429` responses
 with the SCIM media type and envelopes, the SPA fallback for client routes, and
-no SPA capture of `/scim`. Every shipped nginx front door keeps the bare `/scim`
-canonicalisation redirect relative (`absolute_redirect off`), so a front door
-published on a non-default port returns a `Location` that preserves the client's
-origin and port (FAR-3493). Run it locally with Docker:
+no SPA capture of `/scim`. Every shipped nginx front door proxies both bare
+`/scim` and `/scim/` to the backend, so bare `/scim` answers the SCIM `404`
+error envelope (no redirect) while preserving the published origin and port.
+Run it locally with Docker:
 
 ```bash
 cd backend

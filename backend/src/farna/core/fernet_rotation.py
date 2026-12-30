@@ -16,6 +16,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.auth.secret_storage import _is_complete_fernet_token, is_encrypted_secret
+from farna.core.runtime_config.durable import DURABLE_OVERRIDE_CONFIG_PREFIX
 from farna.core.secret_patterns import TRIGGER_CONFIG_SECRET_KEYS
 from farna.fernet_key import canonicalise_fernet_key
 
@@ -297,6 +298,44 @@ async def _rotate_otel_config(session: AsyncSession, new_fernet: Fernet, old_fer
     return count
 
 
+async def _rotate_system_config(
+    session: AsyncSession,
+    new_fernet: Fernet,
+    old_fernet: Fernet | None,
+) -> int:
+    """Re-encrypt durable runtime-config overrides in ``system_config``.
+
+    FAR-3661: the durable SCIM bearer override is stored encrypted in
+    ``system_config`` under ``runtime_config_override:<key>`` as
+    ``{"ciphertext": "<fernet token>"}``. It is Fernet-encrypted data like the
+    sibling stores, so it must rotate with them: a key rotation that skips the
+    row leaves it undecryptable under the retired key, and every SCIM request
+    (and the admin runtime-config read) then fails closed after a rotation that
+    reported success. The write is narrowed to the ``ciphertext`` member via
+    ``jsonb_set`` keyed by the row's ``key`` (the same lost-update-safe pattern
+    as ``_rotate_triggers``/``_rotate_otel_config``); every row selected by the
+    durable-override prefix is rotated and an undecryptable value fails loud
+    rather than being silently skipped.
+    """
+    rows = (
+        await session.execute(
+            text("SELECT key, value->>'ciphertext' AS ciphertext FROM system_config WHERE key LIKE :prefix AND value->>'ciphertext' IS NOT NULL"),
+            {"prefix": f"{DURABLE_OVERRIDE_CONFIG_PREFIX}%"},
+        )
+    ).all()
+    count = 0
+    for row in rows:
+        new_ct = re_encrypt_str(row.ciphertext, new_fernet, old_fernet)
+        # CAST(:ct AS text), NOT :ct::text — SQLAlchemy's bind-param regex
+        # skips a ":name" immediately followed by "::" (see _rotate_triggers).
+        await session.execute(
+            text("UPDATE system_config SET value = jsonb_set(value, ARRAY['ciphertext'], to_jsonb(CAST(:ct AS text))) WHERE key = :key"),
+            {"ct": new_ct, "key": row.key},
+        )
+        count += 1
+    return count
+
+
 async def _rotate_checkpoints(
     session: AsyncSession,
     new_fernet: Fernet,
@@ -379,7 +418,7 @@ async def rotate_all_encrypted_data(
 ) -> RotationResult:
     """Re-encrypt all Fernet-encrypted data across all stores.
 
-    Iterates all 9 data stores and re-encrypts each row with *new_key*,
+    Iterates all 10 data stores and re-encrypts each row with *new_key*,
     falling back to *old_key* for decryption of existing data.
 
     Args:
@@ -401,7 +440,8 @@ async def rotate_all_encrypted_data(
     old_fernet = Fernet(canonicalise_fernet_key(old_key).encode()) if old_key else None
 
     # Ordered: secrets first (most critical), then connectors/backends,
-    # then notifications, then triggers, then observability, then checkpoints.
+    # then notifications, then triggers, then observability, then durable
+    # runtime-config overrides (system_config), then checkpoints.
     # ``_rotate_triggers`` also needs the raw key STRINGS (its plaintext-vs-
     # ciphertext classification is the is_encrypted_secret decryptability
     # probe, which takes keys) — bound here so every other rotator keeps the
@@ -413,6 +453,7 @@ async def rotate_all_encrypted_data(
         ("notification_endpoints", _rotate_notification_endpoints),
         ("triggers", partial(_rotate_triggers, new_key=new_key, old_key=old_key)),
         ("observability_config", _rotate_otel_config),
+        ("system_config", _rotate_system_config),
         ("checkpoints", _rotate_checkpoints),
         ("checkpoint_blobs", _rotate_checkpoint_blobs),
         ("checkpoint_writes", _rotate_checkpoint_writes),

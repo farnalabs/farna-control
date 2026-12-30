@@ -160,7 +160,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from typing import Any, Literal
 
 from fastapi import Depends, Request
@@ -241,6 +241,7 @@ async def _append_isolated_or_raise(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
+    request_id: str | None = None,
 ) -> None:
     """Append one audit event in a fresh transaction, letting errors propagate.
 
@@ -266,6 +267,7 @@ async def _append_isolated_or_raise(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=request_id,
         )
 
 
@@ -278,7 +280,8 @@ async def _append_machine_isolated_lenient(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     log_key: str,
-) -> None:
+    request_id: str | None = None,
+) -> bool:
     """Fail-open actor-less append for a MACHINE principal.
 
     ``append_audit_event_isolated`` writes ``principal.account_id`` as the
@@ -286,6 +289,9 @@ async def _append_machine_isolated_lenient(
     human account nor a user context, so its failed-attempt event is written
     ``actor_user_id=NULL`` on an org-only RLS scope. Same contract otherwise:
     a broken append is logged and never fails the request.
+
+    Returns ``True`` only when the append completed; the caller must not treat
+    a swallowed failure as evidence that an audit event exists.
     """
     try:
         async with session.begin():
@@ -298,6 +304,7 @@ async def _append_machine_isolated_lenient(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload_json=payload,
+                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise
@@ -311,6 +318,8 @@ async def _append_machine_isolated_lenient(
             },
             exc_info=True,
         )
+        return False
+    return True
 
 
 async def _emit(
@@ -322,12 +331,15 @@ async def _emit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     fail_closed: bool,
-) -> None:
+    request_id: str | None = None,
+) -> bool:
     """Record the event, applying the caller's failure policy.
 
     ``fail_closed=False`` logs and continues; ``fail_closed=True`` re-raises.
     Cancellation always propagates — a cancelled request must not be turned
-    into an audit write.
+    into an audit write. Returns ``True`` only when an event was actually
+    appended (a lenient path that logged a failure returns ``False``), so a
+    caller cannot mark a request audited when nothing was written.
     """
     log_key = _log_key(event_type)
     try:
@@ -339,9 +351,11 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
+                request_id=request_id,
             )
-        elif _is_machine(principal):
-            await _append_machine_isolated_lenient(
+            return True
+        if _is_machine(principal):
+            return await _append_machine_isolated_lenient(
                 session,
                 principal,
                 event_type=event_type,
@@ -349,17 +363,19 @@ async def _emit(
                 resource_id=resource_id,
                 payload=payload,
                 log_key=log_key,
+                request_id=request_id,
             )
-        else:
-            await append_audit_event_isolated(
-                session,
-                principal,
-                resource_type=resource_type,
-                resource_id=resource_id,
-                event_type=event_type,
-                payload=payload,
-                log_key=log_key,
-            )
+        await append_audit_event_isolated(
+            session,
+            principal,
+            resource_type=resource_type,
+            resource_id=resource_id,
+            event_type=event_type,
+            payload=payload,
+            log_key=log_key,
+            request_id=request_id,
+        )
+        return True
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -374,6 +390,7 @@ async def _emit(
             },
             exc_info=True,
         )
+        return False
 
 
 def bind_principal_kind(request: Request, kind: str) -> None:
@@ -549,6 +566,8 @@ async def append_machine_audit_event(
     resource_type: str,
     resource_id: uuid.UUID | None,
     channel: str,
+    outcome: str = "success",
+    extra_payload: Mapping[str, Any] | None = None,
 ) -> None:
     """Append a machine-principal SUCCESS event INSIDE the caller's transaction.
 
@@ -569,11 +588,13 @@ async def append_machine_audit_event(
     payload: dict[str, Any] = {
         "http_method": request.method,
         "path": request.url.path,
-        "outcome": "success",
+        "outcome": outcome,
         "principal_kind": KIND_MACHINE,
         "channel": channel,
     }
     _stamp_scim_client(request, payload)
+    if extra_payload:
+        payload.update(extra_payload)
     try:
         await append_audit_event(
             session,
@@ -583,6 +604,7 @@ async def append_machine_audit_event(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
+            request_id=_resolve_request_id(request),
         )
     except IntegrityError as exc:
         # A constraint failure INSIDE the evidence append is a server fault, not
@@ -590,6 +612,7 @@ async def append_machine_audit_event(
         # SQLAlchemyError so a route's ``except IntegrityError`` (which maps a
         # duplicate resource to 409) does not mislabel a failed audit write.
         raise SQLAlchemyError("SCIM audit evidence append failed") from exc
+    _mark_request_audited(request)
 
 
 def audited(
@@ -648,6 +671,7 @@ def audited(
         principal: TenantPrincipal = Depends(principal_dep),
     ) -> AsyncGenerator[None, None]:
         """Record ``event_type`` once the route handler has finished."""
+        request_id = _resolve_request_id(request)
         try:
             yield
         except (GeneratorExit, asyncio.CancelledError):
@@ -659,7 +683,7 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            await _emit(
+            emitted = await _emit(
                 session=session,
                 principal=principal,
                 event_type=event_type,
@@ -667,7 +691,10 @@ def audited(
                 resource_id=_resolve_audit_resource(request),
                 payload=_coarse_payload(request, "error", principal),
                 fail_closed=False,
+                request_id=request_id,
             )
+            if emitted and _is_machine(principal):
+                _mark_request_audited(request)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
@@ -679,7 +706,7 @@ def audited(
                 # (now committed) mutation transaction.
                 return
             if getattr(request.state, "audit_no_change", None) is not True:
-                await _emit(
+                emitted = await _emit(
                     session=session,
                     principal=principal,
                     event_type=event_type,
@@ -687,7 +714,10 @@ def audited(
                     resource_id=_resolve_audit_resource(request),
                     payload=_coarse_payload(request, "success", principal),
                     fail_closed=fail_closed,
+                    request_id=request_id,
                 )
+                if emitted and _is_machine(principal):
+                    _mark_request_audited(request)
 
     return dependency
 
@@ -695,6 +725,29 @@ def audited(
 # ---------------------------------------------------------------------------
 # Actor-less (system) variant
 # ---------------------------------------------------------------------------
+
+
+def _resolve_request_id(request: Request) -> str | None:
+    """The request's correlation id (``request.state.request_id``), or ``None``.
+
+    Set by ``CorrelationIdMiddleware``; a request object without it (a unit
+    double) yields ``None`` rather than a fabricated id.
+    """
+    raw = getattr(getattr(request, "state", None), "request_id", None)
+    return raw if isinstance(raw, str) and raw else None
+
+
+def _mark_request_audited(request: Request) -> None:
+    """Mark the request as already carrying an audit event (dedupes fallbacks).
+
+    The SCIM refusal-audit middleware writes an event only when a refused
+    request produced none through the route's own audit path; this flag is set
+    once that path has recorded its event.
+    """
+    try:
+        request.state.scim_audit_recorded = True
+    except AttributeError:
+        _log.debug("audit_coverage.request_state_unavailable_for_marker")
 
 
 def bind_audit_org(request: Request, org_id: uuid.UUID | str | None) -> None:
