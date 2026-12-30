@@ -110,6 +110,17 @@ describe('PipelineQueuePriorityControl (FAR-3739)', () => {
     wrapper.unmount()
   })
 
+  it('surfaces a resolved API error body and reverts to the stored value', async () => {
+    patchMock.mockResolvedValueOnce({ data: undefined, error: { detail: 'queue priority refused' } })
+    const wrapper = mountControl({ pipeline: { queue_priority: 5 } })
+    await wrapper.find(INPUT).setValue('1')
+    await flushPromises()
+
+    expect(wrapper.find(ERROR).text()).toContain('queue priority refused')
+    expect((wrapper.find(INPUT).element as HTMLInputElement).value).toBe('5')
+    wrapper.unmount()
+  })
+
   it('does nothing without update permission', async () => {
     const wrapper = mountControl({ canUpdatePipeline: false })
     expect(wrapper.find(INPUT).attributes('disabled')).toBeDefined()
