@@ -391,9 +391,10 @@ def _make_route_app(*, is_system_admin: bool, with_principal: bool = True) -> Fa
                 is_system_admin=is_system_admin,
             )
 
-        from farna.auth.dependencies import get_current_user
+        from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
 
         app.dependency_overrides[get_current_user] = _override_user
+        app.dependency_overrides[get_current_user_or_api_key] = _override_user
 
     async def _override_system_db():
         session = MagicMock()
@@ -403,10 +404,15 @@ def _make_route_app(*, is_system_admin: bool, with_principal: bool = True) -> Fa
         session.begin.return_value = cm
         yield session
 
-    from farna.api.dependencies import get_plan_context, get_system_db_session
+    from farna.api.dependencies import (
+        get_plan_context,
+        get_plan_context_any_credential,
+        get_system_db_session,
+    )
 
     app.dependency_overrides[get_system_db_session] = _override_system_db
     app.dependency_overrides[get_plan_context] = lambda: all_features()
+    app.dependency_overrides[get_plan_context_any_credential] = lambda: all_features()
     return app
 
 
@@ -764,12 +770,18 @@ class TestRealRouteRoundTrip:
             async with sqlite_db.factory() as session:
                 yield session
 
-        from farna.api.dependencies import get_plan_context, get_system_db_session
-        from farna.auth.dependencies import get_current_user
+        from farna.api.dependencies import (
+            get_plan_context,
+            get_plan_context_any_credential,
+            get_system_db_session,
+        )
+        from farna.auth.dependencies import get_current_user, get_current_user_or_api_key
 
         app.dependency_overrides[get_current_user] = _override_user
+        app.dependency_overrides[get_current_user_or_api_key] = _override_user
         app.dependency_overrides[get_system_db_session] = _override_system_db
         app.dependency_overrides[get_plan_context] = lambda: all_features()
+        app.dependency_overrides[get_plan_context_any_credential] = lambda: all_features()
 
         with TestClient(app) as client:
             list_resp = client.get("/api/v1/errors/unattributed")

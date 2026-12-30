@@ -220,7 +220,7 @@ async def list_unattributed_errors(
 ) -> list[tuple[UnattributedErrorAggregate, ErrorEvent]]:
     q = _unattributed_events_query()
     if route is not None:
-        q = q.where(UnattributedErrorAggregate.route == route)
+        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
     if error_class is not None:
         q = q.where(UnattributedErrorAggregate.error_class == error_class)
     q = q.order_by(UnattributedErrorAggregate.last_seen.desc(), UnattributedErrorAggregate.id).offset(offset).limit(limit)
@@ -244,7 +244,7 @@ async def count_unattributed_errors(
         )
     )
     if route is not None:
-        q = q.where(UnattributedErrorAggregate.route == route)
+        q = q.where(UnattributedErrorAggregate.route == unattributed_route_key(route))
     if error_class is not None:
         q = q.where(UnattributedErrorAggregate.error_class == error_class)
     result = await session.execute(q)

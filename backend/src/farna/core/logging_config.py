@@ -168,8 +168,10 @@ def _log_async_emit_error(future: asyncio.Task[None]) -> None:
 class ErrorTrackingLogHandler(logging.Handler):
     """Forward ERROR+ log records to ErrorIngestionService.
 
-    Rate-limited: at most 1 write per 5 seconds per org_id.
-    Drops records when the pending-task count exceeds the backlog limit.
+    Org-scoped writes are rate-limited per organisation and dropped when the
+    pending-task count exceeds the backlog limit. Org-less writes are retained
+    as unattributed; request-scoped ones are flushed after the response so the
+    record carries the final status and route. Unroutable writes fail closed.
     """
 
     _last_write_time: ClassVar[dict[str, float]] = {}
