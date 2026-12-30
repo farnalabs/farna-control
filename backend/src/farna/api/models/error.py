@@ -1,8 +1,15 @@
 from __future__ import annotations
 
+from enum import StrEnum
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
+
+
+class ErrorScope(StrEnum):
+    organisation = "organisation"
+    unattributed = "unattributed"
+
 
 # ---------------------------------------------------------------------------
 # Error ingestion schemas

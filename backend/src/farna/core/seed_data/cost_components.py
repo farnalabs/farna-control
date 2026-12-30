@@ -105,15 +105,6 @@ async def seed_cost_components_for_org(session: AsyncSession, org_id: uuid.UUID 
 
 
 async def seed_cost_components(factory: async_sessionmaker[AsyncSession]) -> int:
-    """Seed default components for every org. Returns the org count seeded.
-
-    Org enumeration runs in SYSTEM CONTEXT (NO set_rls_org) — the app role owns
-    ``organisations`` so a plain query sees all rows. ``set_rls_org`` applies
-    ONLY to the per-org seed inserts. Each per-org tick additionally binds
-    ``org_id_var`` (FAR-1539) so a ``seed_org_failed`` ERROR is attributed to
-    that org by ``ErrorTrackingLogHandler``; the enumeration itself stays
-    unbound as an unattributed record.
-    """
     # FAR-1539: lazy import — ``cron_helpers`` is a heavyweight module and this
     # seeder runs at API boot; the same seam the FAR-1501 call sites outside
     # the cron family use (``cost_controller.probe``, ``auth.api_key``).
@@ -127,7 +118,6 @@ async def seed_cost_components(factory: async_sessionmaker[AsyncSession]) -> int
     for org_id in org_ids:
         # FAR-1539: bind THIS org for the whole per-org tick so
         # ``cost_components.seed_org_failed`` is attributed by
-        # ErrorTrackingLogHandler.
         # ``_bound_org`` resets in finally, so the org enumeration (org-less)
         # and the next org's tick never inherit the binding.
         async with _bound_org(org_id):

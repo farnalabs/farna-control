@@ -2654,20 +2654,6 @@ def _base_worker_settings(queue_name: str, functions: list[Any]) -> dict[str, An
 
 
 async def _before_process_hook(ctx: dict[str, Any]) -> None:  # NOSONAR S7503 - SAQ async lifecycle callback seam
-    """SAQ ``before_process`` hook — bind the job's organisation for ERROR capture (FAR-1417).
-
-    ``Worker.process()`` awaits this hook BEFORE ``asyncio.create_task``-ing the
-    job function, so the contextvar set here is copied into the job's own
-    context and is visible to every log call the job makes — including the
-    synchronous ``ErrorTrackingLogHandler.emit`` read.
-
-    Org-scoped jobs (``execute_run``, ``resume_run``, ``fire_*_trigger``,
-    ``execute_suite_run``, ...) carry the organisation as an ``org_id`` kwarg.
-    System crons carry none; they bind ``None`` EXPLICITLY rather than leaving
-    whatever was there, so a job can never inherit a previous job's
-    organisation. Residual (no org to bind): those system-cron ERROR records
-    are retained as unattributed error events.
-    """
     job = ctx.get("job")
     kwargs = getattr(job, "kwargs", None) or {}
     raw_org = kwargs.get("org_id", kwargs.get("organisation_id"))

@@ -25,6 +25,21 @@ from sqlalchemy.exc import ProgrammingError
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
 org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
 _UNATTRIBUTED_METRIC_EVENT = "ErrorTrackingLogHandler.unattributed_metric_failed"
+UNATTRIBUTED_SUPPRESSION_SECONDS = 5.0
+MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES = 1024
+_unattributed_last_persisted: dict[str, float] = {}
+
+
+def _suppress_unattributed(dedupe_key: str) -> bool:
+    now = _time.monotonic()
+    last = _unattributed_last_persisted.get(dedupe_key)
+    if last is not None and now - last < UNATTRIBUTED_SUPPRESSION_SECONDS:
+        return True
+    if len(_unattributed_last_persisted) >= MAX_UNATTRIBUTED_SUPPRESSION_ENTRIES:
+        oldest = min(_unattributed_last_persisted, key=_unattributed_last_persisted.__getitem__)
+        _unattributed_last_persisted.pop(oldest, None)
+    _unattributed_last_persisted[dedupe_key] = now
+    return False
 
 
 @dataclass(slots=True)
@@ -121,7 +136,11 @@ async def persist_unattributed_error(
     version: str | None = None,
 ) -> bool:
     from farna.api.dependencies import get_or_create_system_session_factory
-    from farna.db.crud.error_tracking import record_unattributed_error
+    from farna.db.crud.error_tracking import record_unattributed_error, unattributed_dedupe_key
+
+    if _suppress_unattributed(unattributed_dedupe_key(route, status_code, error_class)):
+        record_unattributed_outcome("suppressed", logger=logger, event=metric_event)
+        return False
 
     try:
         factory = get_or_create_system_session_factory()
@@ -255,14 +274,6 @@ def _log_async_emit_error(future: asyncio.Task[None]) -> None:
 
 
 class ErrorTrackingLogHandler(logging.Handler):
-    """Forward ERROR+ log records to the error tracking store.
-
-    Org-scoped writes are rate-limited per organisation and dropped when the
-    pending-task backlog is full. Org-less writes are retained as unattributed
-    and request-scoped ones are flushed after the response. Invalid organisation
-    IDs are dropped with a warning.
-    """
-
     _last_write_time: ClassVar[dict[str, float]] = {}
 
     def __init__(self, level: int = logging.ERROR) -> None:

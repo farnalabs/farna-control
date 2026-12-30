@@ -1,18 +1,3 @@
-"""Health probes have no organisation and retain errors as unattributed.
-
-``/healthz`` and ``/healthz/ready`` are DEPLOYMENT-scoped, unauthenticated
-probes (ADR 043): there is no principal and no tenant on them, so the ERROR
-records they emit (the migration-divergence guard's
-``health._check_migrations divergence check failed``, plus any
-``handle_db_errors`` arm) have no organisation to attribute.
-``ErrorTrackingLogHandler`` persists them as unattributed error events.
-
-This test drives the REAL ``_check_migrations`` with a real failing
-``check_migration_divergence`` — a real ERROR record — through the REAL
-``ErrorTrackingLogHandler``, and asserts it is forwarded with NO organisation
-(and never a fabricated one). It never sets ``org_id_var`` itself.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -98,7 +83,6 @@ async def test_divergence_guard_failure_is_retained_as_unattributed(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A real ERROR from the real health check: no org exists, so it is unattributed."""
     with (
         patch.object(health, "get_settings", return_value=_make_settings()),
         patch("farna.db.session.get_shared_engine", return_value=_engine_double()),

@@ -617,7 +617,6 @@ class TestErrorTrackingLogHandlerEmit:
             org_id_var.reset(token)
 
     def test_marked_record_is_skipped_by_the_handler(self) -> None:
-        """CatchAllMiddleware's structured ingest sets ``error_tracking_skip``."""
         handler = ErrorTrackingLogHandler()
         record = _record(level=logging.ERROR)
         record.error_tracking_skip = True  # type: ignore[attr-defined]
@@ -890,7 +889,6 @@ class TestErrorTrackingLogHandlerAsyncEmit:
         service.ingest.assert_not_awaited()
 
     async def test_none_org_id_persists_unattributed_not_org_ingest(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        """No organisation context persists an unattributed record through the system session."""
         from farna.api import dependencies as deps_mod
         from farna.db.crud import error_tracking as crud_mod
 
@@ -934,7 +932,6 @@ class TestErrorTrackingLogHandlerAsyncEmit:
         monkeypatch: pytest.MonkeyPatch,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A persistence failure never raises and logs its reason."""
         from farna.api import dependencies as deps_mod
         from farna.db.crud import error_tracking as crud_mod
 

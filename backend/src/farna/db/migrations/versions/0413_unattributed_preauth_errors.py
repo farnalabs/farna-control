@@ -1,10 +1,3 @@
-"""Add unattributed error events and the unattributed error aggregate table.
-
-Revision ID: 0413_unattributed_preauth_errors
-Revises: 0412_scim_oauth_clients
-Create Date: 2026-12-30
-"""
-
 from __future__ import annotations
 
 import sqlalchemy as sa
@@ -56,6 +49,7 @@ BEGIN
 END $$;
 """
 
+_VALIDATE_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution"
 _VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution_consistent"
 
 _OWNER_IF_ROLE_EXISTS = """
@@ -108,6 +102,8 @@ def upgrade() -> None:
     op.execute(_ADD_ATTRIBUTION_CHECK_SQL)
     # migration-gate: additive-sql
     op.execute(_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL)
+    # migration-gate: additive-sql
+    op.execute(_VALIDATE_ATTRIBUTION_CHECK_SQL)
     # migration-gate: additive-sql
     op.execute(_VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL)
     # migration-gate: additive-sql

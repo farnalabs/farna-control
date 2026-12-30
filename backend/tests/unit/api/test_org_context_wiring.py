@@ -1,28 +1,3 @@
-"""FAR-1417 — the org context behind ``ErrorTrackingLogHandler`` must be wired by the REAL request path.
-
-The regression this guards: ``org_id_var`` was declared and read by the
-handler but never set anywhere in production code, so every backend ERROR
-record was dropped before it could reach ``error_events`` — while the existing
-tests stayed green because they set the contextvar by hand.
-
-These tests deliberately do NOT set ``org_id_var`` themselves. They drive a
-real ASGI app (real ``CorrelationIdMiddleware`` + ``CatchAllMiddleware``, real
-``get_current_user`` dependency, real signed JWT) and assert that:
-
-1. a route-level ERROR is forwarded by a real ``ErrorTrackingLogHandler``;
-2. an unhandled exception — which ``CatchAllMiddleware`` logs from OUTSIDE the
-   route's task context — is forwarded too, and its direct-ingest helper is
-   handed a real ``request.state.organisation_id``;
-3. nothing leaks into the caller's context or into the next request.
-
-The two QA-gated follow-up surfaces (same defect class) are covered by
-``TestMcpAuthSurface`` (MCP ``McpAuthMiddleware``) and
-``TestRunWebSocketSurface`` (the run-streaming WebSocket, whose scope never
-traverses ``BaseHTTPMiddleware``); ``TestMcpAuthFailureArms`` covers the four
-MCP ``mcp.auth.db_unavailable`` arms, including the one case where the org is
-genuinely unknown and the unattributed persistence policy applies.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -615,12 +590,6 @@ class TestMcpAuthFailureArms:
         sink: _RecordingSink,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Arm 1, the org-determining step — deliberately NO bind.
-
-        Here the failing statement IS ``lookup_api_key_org``: no organisation
-        exists yet, so the record is retained unattributed rather than guessed.
-        Pins the "do not fabricate" half of the verdict.
-        """
         from sqlalchemy.exc import SQLAlchemyError
 
         from farna.api.mcp_server import _authenticate_api_key

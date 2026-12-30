@@ -169,8 +169,6 @@ async def test_system_job_without_org_is_not_attributed_to_a_previous_org(
     await _drain()
 
     assert _seen["org"] is None
-    # The org-scoped job's ERROR is attributed.
-    # The system job's ERROR is retained as unattributed.
     assert sink.orgs == [_ORG_ID, None]
     assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

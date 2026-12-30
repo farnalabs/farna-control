@@ -37,7 +37,6 @@ def _format_exception(exc: BaseException | None) -> str | None:
 
 
 def _bind_request_org(request: Request) -> Token[str | None] | None:
-    """Bind ``request.state.organisation_id`` into ``org_id_var`` and return its reset token."""
     org_id = getattr(request.state, "organisation_id", None)
     if org_id is None:
         return None

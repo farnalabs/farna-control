@@ -237,18 +237,22 @@ the `error_forwarders` feature flag.
       `{id}`) + status code + error class through `unattributed_error_aggregates`
       (one aggregate plus one event per distinct key; occurrence count rises
       within a 60-second window and resets first/last-seen and count when the
-      window rolls; partial index on the read predicate, hard 1000-row cap;
-      excess new keys are discarded and counted). Rows written with an
-      organisation set `attribution='organisation'`; legacy rows with a NULL
-      marker remain legal because the migration does not backfill. A pre-auth 500 or
-      unhandled exception persists through the system session and is never
-      mixed into tenant error lists; `GET /api/v1/errors/unattributed` and
-      `GET /api/v1/errors/unattributed/{aggregate_id}` expose the records to a
-      system admin only (`errors.resolve_instance`) with route, status code,
-      error class, timestamps and correlation id, and the
-      `modulo_unattributed_error_events_total` counter distinguishes persisted
-      from discarded outcomes. The dedicated admin UI list is not yet built;
-      operators read the system-admin API surface
+      window rolls; partial index on the read predicate, hard 1000-row cap with
+      oldest and orphan aggregate eviction; identical failures are suppressed
+      in process for a bounded window, and writes lock per dedupe key). Rows
+      written with an organisation set `attribution='organisation'`; existing
+      rows with a NULL marker remain legal because the migration does not
+      backfill. Both attribution CHECK constraints are validated in the
+      migration. A pre-auth 500 or unhandled exception persists through the
+      system session and is never mixed into tenant error lists;
+      `GET /api/v1/errors/instance` and
+      `GET /api/v1/errors/instance/{error_id}` accept `scope=organisation`
+      (default, existing sentinel view) or `scope=unattributed` for a system
+      admin only (`errors.resolve_instance`), returning route, status code,
+      error class, timestamps and correlation id for unattributed records. The
+      `modulo_unattributed_error_events_total` counter distinguishes persisted,
+      discarded and suppressed outcomes. The dedicated admin UI list is not yet
+      built; operators read the system-admin API surface
       (`db/migrations/versions/0413_unattributed_preauth_errors.py`,
       `db/models/error_event.py`, `db/crud/error_tracking.py`,
       `core/logging_config.py`, `api/middleware/catch_all.py`,
@@ -259,9 +263,10 @@ the `error_forwarders` feature flag.
 
 - **Unattributed pre-auth errors have no dedicated viewer page yet** - the
   records are persisted and readable through the system-admin API
-  (`/api/v1/errors/unattributed`), but `AdminErrorsView.vue` does not yet
-  render an unattributed scope/table or detail view; the viewer UI work is
-  a follow-up.
+  (`/api/v1/errors/instance?scope=unattributed` and
+  `/api/v1/errors/instance/{error_id}?scope=unattributed`), but
+  `AdminErrorsView.vue` does not yet render an unattributed scope/table or
+  detail view; the viewer UI work is a follow-up.
 - **Forwarder end-to-end delivery is not BDD-exercised per provider** - the
   forwarder config contract is locked; actual outbound delivery to each vendor
   is unit-tested at the dispatcher boundary.

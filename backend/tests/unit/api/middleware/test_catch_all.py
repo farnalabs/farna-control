@@ -354,7 +354,6 @@ class TestIngestUnhandledError:
         assert event["environment"] == os.environ.get("FARNA_CONTROL_ENV", "development")
 
     async def test_ingest_without_org_persists_unattributed(self) -> None:
-        """A pre-auth 500 persists an unattributed record."""
         from farna.api.middleware.catch_all import _ingest_unhandled_error
         from farna.core.error_tracking import metrics as metrics_mod
         from farna.core.logging_config import correlation_id_var
@@ -396,7 +395,6 @@ class TestIngestUnhandledError:
         self,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A persistence failure never escapes and is logged with its reason."""
         from farna.api.middleware.catch_all import _ingest_unhandled_error
         from farna.core.error_tracking import metrics as metrics_mod
 

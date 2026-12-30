@@ -1,5 +1,3 @@
-"""Shape and metadata-safety tests for migration 0413."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -73,16 +71,22 @@ def test_error_event_model_matches_the_additive_schema() -> None:
 
 
 def test_attribution_consistency_check_accepts_and_rejects_shapes() -> None:
+    attribution = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution")
     consistent = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution_consistent")
     connection = sqlite3.connect(":memory:")
-    connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({consistent.sqltext}))")
+    connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({attribution.sqltext}), CHECK ({consistent.sqltext}))")
 
-    for organisation_id, attribution in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
-        connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution))
+    for organisation_id, attribution_value in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
+        connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
 
-    for organisation_id, attribution in ((None, None), (None, ATTRIBUTION_ORGANISATION), ("org-1", ATTRIBUTION_UNATTRIBUTED)):
+    for organisation_id, attribution_value in (
+        (None, None),
+        (None, ATTRIBUTION_ORGANISATION),
+        ("org-1", ATTRIBUTION_UNATTRIBUTED),
+        (None, "other"),
+    ):
         with pytest.raises(sqlite3.IntegrityError):
-            connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution))
+            connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution_value))
 
 
 def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
@@ -110,6 +114,7 @@ def test_upgrade_statements_are_metadata_only_and_idempotent() -> None:
     assert "organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "organisation_id IS NOT NULL" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "attribution IS NULL OR attribution = 'organisation'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "VALIDATE CONSTRAINT ck_error_events_attribution" in migration._VALIDATE_ATTRIBUTION_CHECK_SQL
     assert "VALIDATE CONSTRAINT ck_error_events_attribution_consistent" in migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert migration._CREATE_INDEX_SQL.startswith("CREATE INDEX IF NOT EXISTS ix_error_events_unattributed_created_at")
     assert migration._CREATE_INDEX_SQL.endswith(f"WHERE {UNATTRIBUTED_EVENT_PREDICATE}")
@@ -134,7 +139,9 @@ def test_upgrade_creates_table_only_when_absent(monkeypatch: pytest.MonkeyPatch)
     assert created == [migration._AGGREGATE_TABLE]
     assert migration._DROP_ORG_NOT_NULL_SQL in executed
     assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed
+    assert migration._VALIDATE_ATTRIBUTION_CHECK_SQL in executed
     assert migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL in executed
+    assert executed.index(migration._ADD_ATTRIBUTION_CHECK_SQL) < executed.index(migration._VALIDATE_ATTRIBUTION_CHECK_SQL)
     assert executed.index(migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL) < executed.index(migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL)
     assert migration._CREATE_INDEX_SQL in executed
     for statement in executed:

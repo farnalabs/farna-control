@@ -1,5 +1,3 @@
-"""CRUD for error tracking (error_events, error_groups, unattributed aggregates)."""
-
 from __future__ import annotations
 
 import hashlib
@@ -8,7 +6,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import case, delete, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import ProgrammingError
@@ -29,7 +27,7 @@ from farna.db.models.trigger_event import TriggerEvent
 
 UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS = 60
 MAX_UNATTRIBUTED_ERROR_AGGREGATES = 1000
-_UNATTRIBUTED_WRITE_LOCK_KEY = 7413752001
+UNATTRIBUTED_WRITE_LOCK_NAMESPACE = "farna:unattributed_error"
 _UUID_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _LONG_HEX_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 
@@ -104,9 +102,30 @@ def _is_postgres_session(session: Any) -> bool:
     return bool(dialect_name == "postgresql")
 
 
-async def _lock_unattributed_writes(session: Any) -> None:
+def unattributed_write_lock_key(dedupe_key: str) -> int:
+    digest = hashlib.sha256(f"{UNATTRIBUTED_WRITE_LOCK_NAMESPACE}:{dedupe_key}".encode()).digest()
+    return int.from_bytes(digest[:8], "big", signed=True)
+
+
+async def _lock_unattributed_writes(session: Any, dedupe_key: str) -> None:
     if _is_postgres_session(session):
-        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _UNATTRIBUTED_WRITE_LOCK_KEY})
+        await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": unattributed_write_lock_key(dedupe_key)})
+
+
+async def _evict_unattributed_aggregates(session: AsyncSession, claimed_id: uuid.UUID, excess: int) -> None:
+    if excess <= 0:
+        return
+    oldest_ids = (
+        select(UnattributedErrorAggregate.id)
+        .where(UnattributedErrorAggregate.id != claimed_id)
+        .order_by(
+            case((UnattributedErrorAggregate.event_id.is_(None), 0), else_=1),
+            UnattributedErrorAggregate.updated_at.asc(),
+            UnattributedErrorAggregate.id.asc(),
+        )
+        .limit(excess)
+    )
+    await session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id.in_(oldest_ids)))
 
 
 async def record_unattributed_error(
@@ -125,12 +144,12 @@ async def record_unattributed_error(
     version: str | None = None,
     now: datetime | None = None,
 ) -> UnattributedErrorAggregate | None:
-    await _lock_unattributed_writes(session)
     observed_at = _as_utc(now or datetime.now(UTC))
     safe_route = unattributed_route_key(route or "unknown")[:512]
     safe_error_class = (error_class or "Exception")[:255]
     window_start = unattributed_window_start(observed_at)
     dedupe_key = unattributed_dedupe_key(safe_route, status_code, safe_error_class)
+    await _lock_unattributed_writes(session, dedupe_key)
 
     claim_stmt = (
         _dialect_insert(session, UnattributedErrorAggregate)
@@ -154,9 +173,7 @@ async def record_unattributed_error(
 
     if claimed_id is not None:
         aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
-        if (aggregate_count or 0) > MAX_UNATTRIBUTED_ERROR_AGGREGATES:
-            await session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id))
-            return None
+        await _evict_unattributed_aggregates(session, claimed_id, (aggregate_count or 0) - MAX_UNATTRIBUTED_ERROR_AGGREGATES)
         event_context = dict(context_json or {})
         event_context.setdefault("route", safe_route)
         if method is not None:

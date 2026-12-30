@@ -26,16 +26,19 @@ keyed by normalised route (UUID and long hex path segments collapse to
 ``{id}``), HTTP status and error class; the occurrence count rises within a
 60-second window and resets with new first/last-seen timestamps when the window
 rolls. One error event row is created per distinct key, and the aggregate table
-has a hard 1000-row cap: once full, new distinct keys are discarded and the
-discarded counter increments, so internet-facing pre-auth routes cannot grow
-the table without bound. Unattributed records are excluded from
-organisation error lists and exposed only to system administrators through
-`GET /api/v1/errors/unattributed` and
-`GET /api/v1/errors/unattributed/{aggregate_id}`; the
-`modulo_unattributed_error_events_total` counter separates persisted from
-discarded outcomes. The error dashboard UI does not yet render the unattributed
-scope, so during an incident check these system-admin endpoints or the
-persisted `unattributed_error_aggregates` rows directly.
+has a hard 1000-row cap: when an insert exceeds the cap, the oldest aggregate
+rows are evicted, with orphan rows (no event) evicted first, so new failure
+classes remain recordable. Identical failures within a short in-process
+suppression window increment a counter without a database round trip, and
+database writes lock per dedupe key rather than on one instance-wide lock.
+Unattributed records are excluded from organisation error lists and exposed
+only to system administrators through the `scope=unattributed` value on
+`GET /api/v1/errors/instance` and
+`GET /api/v1/errors/instance/{error_id}`; the
+`modulo_unattributed_error_events_total` counter separates persisted,
+discarded and suppressed outcomes. The error dashboard UI does not yet render
+the unattributed scope, so during an incident check these system-admin
+endpoints or the persisted `unattributed_error_aggregates` rows directly.
 
 ## Configuration
 

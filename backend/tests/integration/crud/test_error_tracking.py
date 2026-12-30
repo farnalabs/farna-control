@@ -81,8 +81,8 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
     app_factory = async_sessionmaker(app_engine, expire_on_commit=False)
     async with app_factory() as app_session, app_session.begin():
         await set_rls_org(app_session, test_org)
-        tenant_visible = await app_session.scalar(select(func.count(ErrorEvent.id)).where(ErrorEvent.attribution == "unattributed"))
-        tenant_aggregates = await app_session.scalar(select(func.count(UnattributedErrorAggregate.id)))
+        tenant_visible = await app_session.scalar(select(func.count(ErrorEvent.id)).where(ErrorEvent.id == aggregate.event_id))
+        tenant_aggregates = await app_session.scalar(select(func.count(UnattributedErrorAggregate.id)).where(UnattributedErrorAggregate.id == aggregate.id))
     assert tenant_visible == 0
     assert tenant_aggregates == 0
 

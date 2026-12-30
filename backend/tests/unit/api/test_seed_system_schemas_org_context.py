@@ -1,24 +1,3 @@
-"""FAR-1546 — per-org isolation + ERROR attribution for ``_seed_system_schemas``.
-
-``farna.api.main._seed_system_schemas`` looped every organisation with NO
-per-org ``try/except`` inside ONE shared transaction: the first org's failure
-poisoned that transaction for every org after it, and the exception bubbled to
-``_boot_seed``'s ORG-LESS ``startup.seed_failed`` ERROR — which
-``ErrorTrackingLogHandler`` retains as an unattributed record.
-
-These tests drive the REAL entry point — real ``_seed_system_schemas``, real
-``seed_system_schemas``, the real ``_bound_org`` bind, a real
-``ErrorTrackingLogHandler`` — and never set ``org_id_var`` themselves: the org
-on each forwarded record comes solely from the production bind.
-
-Session I/O runs against a real in-memory SQLite engine carrying only the five
-tables this seeder touches. A SQLite trigger aborts the ``schemas`` INSERT for
-ORG1 ONLY (scoped by an org id bound as a parameter), so that org's seed fails
-for real while ORG2's succeeds — exactly the isolation + attribution pair under
-test. The two org-less phases (enumeration, and the failure it reports through
-``_boot_seed``) are pinned to retain as unattributed records.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -265,11 +244,6 @@ async def test_boot_seed_failure_retains_unattributed(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An org-less failure reported through ``_boot_seed`` is retained unattributed.
-
-    ``startup.seed_failed`` is logged with no organisation to attribute, so the
-    handler records it unattributed rather than dropping or fabricating an org.
-    """
     assert org_id_var.get() is None
     _patch_seams(monkeypatch, engine, factory)
     async with engine.begin() as conn:

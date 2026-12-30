@@ -1,26 +1,3 @@
-"""FAR-1484 — webhook ingress must attribute its ERRORs to the trigger's org.
-
-The webhook route resolves its organisation ONLY at the trigger bootstrap
-(``load_trigger_and_org_global``): the unauthenticated HMAC delivery path has
-no principal at all. Before FAR-1484 nothing bound ``org_id_var`` there, so
-every ERROR logged after the bootstrap — including the ``db_transient`` 503s
-of the 2026-09-04 incident — was dropped by ``ErrorTrackingLogHandler`` with
-only a ``no_org_context`` WARNING.
-
-These tests drive the REAL route through a real ASGI app (real
-``CorrelationIdMiddleware`` + ``CatchAllMiddleware``, real bootstrap helper,
-real ``handle_db_errors``/``log_service_unavailable``, real
-``ErrorTrackingLogHandler``) and deliberately do NOT set ``org_id_var``
-themselves:
-
-1. a DB failure AFTER the bootstrap is forwarded with the trigger's org, and
-   the scope carrier (``request.state.organisation_id``) is published for the
-   outer middleware;
-2. a failure BEFORE the bootstrap (malformed body) has no organisation to
-   resolve and is persisted as an unattributed record, pinning that the bind
-   sits at the resolution point and is never fabricated earlier.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -222,12 +199,6 @@ async def test_failure_before_the_bootstrap_is_retained_as_unattributed(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A pre-resolution ERROR has no organisation and is retained as unattributed.
-
-    A JSON-array body fails the object check BEFORE the trigger bootstrap, so
-    there is no org to attribute; the record is persisted as unattributed and
-    never inherits a previous request's organisation.
-    """
     app, seen = _build_app()
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:

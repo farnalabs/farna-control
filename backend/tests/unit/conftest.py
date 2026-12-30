@@ -777,3 +777,10 @@ def _isolate_expiry_evidence_redrive(request: pytest.FixtureRequest, monkeypatch
     from farna.core import cron_helpers as ch
 
     monkeypatch.setattr(ch, "record_pending_expiry_evidence", AsyncMock(return_value=0))
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()

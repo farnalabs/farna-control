@@ -500,34 +500,6 @@ def _bind_org_context(
     org_id: uuid.UUID,
     account_id: uuid.UUID | None = None,
 ) -> None:
-    """Publish the MCP-resolved organisation where ERROR capture can see it (FAR-1417).
-
-    ``McpAuthMiddleware`` resolves the tenant into ``_ctx_org_id`` for the tool
-    handlers, but ``ErrorTrackingLogHandler`` reads a DIFFERENT contextvar
-    (``org_id_var``) synchronously on every log record — left unwired, every
-    ``_log.exception`` on this surface (auth DB failures, the tool-shell error
-    mapping, the HITL decision-budget check) was dropped before it could reach
-    ``error_events``.
-
-    Same two carriers as ``auth.dependencies.bind_principal_context``:
-
-    * ``org_id_var`` — visible to the middleware's own frame and, once
-      ``call_next`` creates the downstream task, to every tool handler
-      (asyncio copies the caller's context at task creation — the same
-      propagation the ``_ctx_*`` vars above rely on);
-    * ``request.state`` — ASGI-scope-backed, so an OUTER middleware
-      (``CatchAllMiddleware``) can re-bind after a failure raised above this
-      mounted sub-app, where the contextvar is not visible.
-
-    Call it (a) exactly where ``_ctx_org_id`` is set on the success paths, and
-    (b) BEFORE any database operation whose org was already resolved by an
-    earlier step — that is what makes the ``mcp.auth.db_unavailable`` failure
-    arms attributable. Never bind earlier than the resolution itself: when the
-    failing operation IS the org lookup, the record stays unattributed.
-
-    ``request`` is ``None`` only where the caller frame has no request object
-    (``_verify_oauth_token_family``) — the contextvar carrier still applies.
-    """
     org = str(org_id)
     org_id_var.set(org)
     if request is not None:
@@ -1706,7 +1678,6 @@ async def _authenticate_api_key(
         # then reaches `_log.exception(_MSG_MCP_AUTH_DB_UNAVAILABLE)` with the
         # org in scope. A failure INSIDE the lookup itself stays unbound on
         # purpose: that operation is what determines the org, so there is
-        # nothing real to attribute it to; the record is retained unattributed.
         _bind_org_context(request, org_id)
 
         # Now re-validate within the correct RLS context.

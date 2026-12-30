@@ -455,7 +455,6 @@ class TestAsyncEmitEventData:
         async_emit_chain: tuple[AsyncMock, AsyncMock, MagicMock],
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """No org context routes to unattributed persistence."""
         from farna.api import dependencies as deps_mod
         from farna.core.logging_config import ErrorTrackingLogHandler
         from farna.db.crud import error_tracking as crud_mod

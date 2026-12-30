@@ -1,21 +1,3 @@
-"""FAR-1484 — ``fire_due_triggers`` must attribute per-org tick ERRORs to that org.
-
-``fire_due_triggers`` is an org-less SYSTEM cron at the JOB level — the SAQ
-``before_process`` hook correctly binds ``None`` for it — but its loop scans
-ONE organisation per iteration, and every ERROR logged inside that iteration
-(``cron read failed (org ...)``, enqueue/advance/catch-up failures) has a
-resolvable org. Before FAR-1484 nothing bound ``org_id_var`` there, so those
-records were dropped with only a ``no_org_context`` WARNING.
-
-These tests drive the REAL ``fire_due_triggers`` (real scan/error handlers,
-real ``ErrorTrackingLogHandler``) and never set ``org_id_var`` themselves:
-
-1. a failed per-org cron read is forwarded with the org of the tick it
-   happened in, and the caller's context is clean afterwards;
-2. a failure BEFORE the loop (the org-less pause read) has no organisation —
-   it is retained unattributed, pinning the bind at the resolution point.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -219,13 +201,6 @@ async def test_pause_read_failure_before_the_loop_retains_unattributed(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The org-collection/pause phase runs before ANY org tick — no org exists there.
-
-    ``_read_pause_by_org`` logs the failure at ERROR and re-raises (the tick
-    fails so the SAQ system cron retries). With no organisation resolved yet,
-    the record must be retained unattributed — never attributed to a
-    fabricated org, never silent.
-    """
     session = _SeqSession(
         [
             _org_result([ORG]),

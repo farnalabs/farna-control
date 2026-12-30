@@ -12341,7 +12341,7 @@ export interface paths {
         };
         /**
          * List Instance Error Groups
-         * @description List instance-scope error groups visible to a system admin.
+         * @description List system-admin errors for the selected scope.
          */
         get: operations["list_instance_error_groups_api_v1_errors_instance_get"];
         put?: never;
@@ -12361,7 +12361,7 @@ export interface paths {
         };
         /**
          * Get Instance Error Group Detail
-         * @description Read one instance-scope error group — system admin only.
+         * @description Read one system-admin error record for the selected scope.
          */
         get: operations["get_instance_error_group_detail_api_v1_errors_instance__error_id__get"];
         put?: never;
@@ -12384,46 +12384,6 @@ export interface paths {
          * @description List the raw events of one instance-scope error group — system admin only.
          */
         get: operations["list_instance_error_events_api_v1_errors_instance__error_id__events_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/errors/unattributed": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * List Unattributed Error Events
-         * @description List unattributed error records visible to a system admin.
-         */
-        get: operations["list_unattributed_error_events_api_v1_errors_unattributed_get"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/v1/errors/unattributed/{aggregate_id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /**
-         * Get Unattributed Error Detail
-         * @description Read one unattributed error record visible to a system admin.
-         */
-        get: operations["get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -18435,6 +18395,11 @@ export interface components {
             /** Cooldown Seconds */
             cooldown_seconds?: number | null;
         };
+        /**
+         * ErrorScope
+         * @enum {string}
+         */
+        ErrorScope: "organisation" | "unattributed";
         /**
          * EvidenceIndex
          * @description The generated per-instance evidence index.
@@ -55744,6 +55709,8 @@ export interface operations {
     list_instance_error_groups_api_v1_errors_instance_get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
                 status?: string | null;
                 level?: string | null;
                 source?: string | null;
@@ -55765,7 +55732,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorListResponse"];
+                    "application/json": components["schemas"]["ErrorListResponse"] | components["schemas"]["UnattributedErrorListResponse"];
                 };
             };
             /** @description Validation Error */
@@ -55782,6 +55749,8 @@ export interface operations {
     get_instance_error_group_detail_api_v1_errors_instance__error_id__get: {
         parameters: {
             query?: {
+                /** @description organisation keeps the existing instance-sentinel view; unattributed returns NULL-organisation records. */
+                scope?: components["schemas"]["ErrorScope"];
                 _fresh?: boolean;
             };
             header?: never;
@@ -55798,7 +55767,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ErrorGroupDetail"];
+                    "application/json": components["schemas"]["ErrorGroupDetail"] | components["schemas"]["UnattributedErrorEvent"];
                 };
             };
             /** @description Validation Error */
@@ -55834,74 +55803,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEventListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    list_unattributed_error_events_api_v1_errors_unattributed_get: {
-        parameters: {
-            query?: {
-                route?: string | null;
-                error_class?: string | null;
-                limit?: number;
-                offset?: number;
-                _fresh?: boolean;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnattributedErrorListResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ProblemDetail"];
-                };
-            };
-        };
-    };
-    get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get: {
-        parameters: {
-            query?: {
-                _fresh?: boolean;
-            };
-            header?: never;
-            path: {
-                aggregate_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["UnattributedErrorEvent"];
                 };
             };
             /** @description Validation Error */
