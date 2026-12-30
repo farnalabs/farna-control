@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "bfb10a3df03c06dcd23748cf8209122952864cf4",
+  "batch_head_sha": "710837b7c7cafdb8b130cc998373a345057439b4",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -117,13 +117,7 @@
       ],
       "number": 4968,
       "title": "fix(FAR-3747): rename leftover execution-space and Instance rules copy"
-    }
-  ],
-  "options": {
-    "batch_size": 18,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3661-scim-acceptance-gaps",
       "head_sha": "ff749ca714f409ab73ffd07f2ef9945d1bb20ac2",
@@ -138,7 +132,13 @@
       ],
       "number": 4970,
       "title": "fix(FAR-3661): close SCIM acceptance contract gaps"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 18,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3743-run-dialog-error",
       "head_sha": "932ec6a3bbf7c8036c2bec80af2fe3732b08a3e7",
@@ -302,6 +302,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T07:00:20Z",
+  "updated_at": "2026-12-30T07:13:27Z",
   "version": 1
 }
