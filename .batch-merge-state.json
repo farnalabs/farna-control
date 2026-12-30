@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "edab1e47fe8ff75f01ec09244a333223f3a450b0",
+  "batch_head_sha": "54247ac5108fc8d0e1099f5d240428a19e9d557e",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -305,7 +305,40 @@
       "message": "multiple Alembic migration heads detected: 0412_pipeline_run_queue_priority (backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py), 0412_typed_judge_backends (backend/src/farna/db/migrations/versions/0412_typed_judge_backends.py), 0412_workspaces (backend/src/farna/db/migrations/versions/0412_workspaces.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:migration_heads",
+      "group_total": 1,
+      "partial": false,
+      "sha": "54247ac5108fc8d0e1099f5d240428a19e9d557e"
+    }
+  ],
+  "repair_commit": "54247ac5108fc8d0e1099f5d240428a19e9d557e",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py",
+          "backend/src/farna/db/migrations/versions/0412_typed_judge_backends.py",
+          "backend/src/farna/db/migrations/versions/0412_workspaces.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:migration_heads"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-30T11:02:28Z",
+  "updated_at": "2026-12-30T11:07:13Z",
   "version": 1
 }
