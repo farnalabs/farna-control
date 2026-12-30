@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9",
+  "batch_head_sha": "1f805d6e944b43907403f7b8aa2f5ccb3fd007d4",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -32,8 +32,8 @@
   "continuation_run_id": "9822f594-3fc9-4100-b446-3e2acd0d6e11",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T01:17:07Z",
-    "attempt": 1,
+    "at": "2026-12-30T01:24:06Z",
+    "attempt": 2,
     "attempted_transforms": [
       "ruff"
     ],
@@ -175,7 +175,7 @@
     ],
     "outcome": "unchanged",
     "reason": "deterministic transforms produced no changes",
-    "run_id": 52652779606,
+    "run_id": 52653672021,
     "status": "fallback",
     "transforms": []
   },
@@ -698,11 +698,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend lint",
+      "group_total": 1,
+      "partial": false,
+      "sha": "1f805d6e944b43907403f7b8aa2f5ccb3fd007d4"
     }
   ],
-  "repair_commit": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9",
+  "repair_commit": "1f805d6e944b43907403f7b8aa2f5ccb3fd007d4",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "job:Validation: backend lint",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend lint"
+    ],
+    "run_id": 52653672021
+  },
   "run_id": 52653672021,
-  "updated_at": "2026-12-30T01:23:20Z",
+  "updated_at": "2026-12-30T01:27:57Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
