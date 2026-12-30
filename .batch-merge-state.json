@@ -690,8 +690,64 @@
     ],
     "run_id": 52852546360
   },
+  "repair_retries": {
+    "52852546360::job:Validation: backend unit (shard 1/6)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": " in the `pipelines_create_prog` session-error case so the request reaches the DB error path (501) instead of failing the new required-workspace check (422).\\n- Added `\\\"workspaces\\\"` to the expected team-scoped resolver set in `test_team_scope_dependencies.py` (registered by the workspace-core change).\\n- Added the `0412_assistant_context_sources_personal_unique` revision to `BLOCKING_INDEX_ACCEPTANCES` with a rationale, matching the migration-gate declared-acceptance mechanism for justified non-concurrent index builds.\\n\\nConfirmation executed in this environment: the affected tests (81 passed) across the five changed test files with `backend/.venv/bin/python -m pytest`, plus `py_compile`, `ruff check`, `ruff format --check`, and `git diff --check` all passed.\",\"time\":{\"start\":1798671988448,\"end\":1798671989467}}}\n{\"type\":\"step_finish\",\"timestamp\":1798671989519,\"sessionID\":\"ses_d36cd09fbffeINDFLzOdSWq1Ri\",\"part\":{\"id\":\"prt_2c9347ade0015j7I1PAOoqRdyc\",\"reason\":\"stop\",\"messageID\":\"msg_2c9346d65001dcpOvyDECnb5s8\",\"sessionID\":\"ses_d36cd09fbffeINDFLzOdSWq1Ri\",\"type\":\"step-finish\",\"tokens\":{\"total\":69115,\"input\":503,\"output\":255,\"reasoning\":5,\"cache\":{\"write\":0,\"read\":68352}},\"cost\":0}}\n",
+        "quick_gate_failure": "- python_syntax: File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "last_failure_at": "2026-12-30T23:06:29Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/migration_gate/acceptances.py",
+          "backend/tests/unit/api/test_error_handling.py",
+          "backend/tests/unit/auth/test_team_scope_dependencies.py",
+          "backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py",
+          "backend/tests/unit/db/test_seed_boot_first_human.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
+            "name": "python_syntax",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
+            "name": "python_syntax"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 52852546360,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T23:04:46Z",
+  "updated_at": "2026-12-30T23:06:29Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
