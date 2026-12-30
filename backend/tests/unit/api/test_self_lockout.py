@@ -229,7 +229,7 @@ class TestSelfLockoutEndpoint:
             # would call ``result.scalar_one_or_none()`` on the AsyncMock result
             # and leak a never-awaited coroutine (FAR-2289).
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -265,7 +265,7 @@ class TestSelfLockoutEndpoint:
             patch("farna.api.routes.admin.set_rls_org"),
             patch("farna.api.routes.admin.get_account_by_id", return_value=mock_account),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -301,7 +301,7 @@ class TestSelfLockoutEndpoint:
             patch("farna.api.routes.admin.set_rls_org"),
             patch("farna.api.routes.admin.get_account_by_id", return_value=mock_account),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -324,7 +324,7 @@ class TestSelfLockoutEndpoint:
             patch("farna.api.routes.admin.set_rls_org"),
             patch("farna.api.routes.admin.get_account_by_id", return_value=mock_account),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -350,7 +350,7 @@ class TestSelfLockoutEndpoint:
             # ``scalar_one_or_none()`` read cannot leak a never-awaited
             # coroutine (FAR-2289).
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -386,7 +386,7 @@ class TestSelfLockoutEndpoint:
             patch("farna.api.routes.admin.set_rls_org"),
             patch("farna.api.routes.admin.get_account_by_id", return_value=mock_account),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):
@@ -424,7 +424,7 @@ class TestSelfLockoutEndpoint:
             patch("farna.api.routes.admin.set_rls_org"),
             patch("farna.api.routes.admin.get_account_by_id", return_value=mock_account),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 return_value=mock_membership,
             ),
         ):

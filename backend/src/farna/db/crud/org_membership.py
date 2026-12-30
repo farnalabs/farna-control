@@ -27,6 +27,21 @@ async def get_membership_by_account_and_org(session: AsyncSession, account_id: u
     return result.scalar_one_or_none()
 
 
+async def get_membership_for_update(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> OrgMembership | None:
+    """Load an org membership while holding its row lock for the current transaction."""
+    statement = (
+        select(OrgMembership)
+        .where(
+            OrgMembership.account_id == account_id,
+            OrgMembership.organisation_id == org_id,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    result = await session.execute(statement)
+    return result.scalar_one_or_none()
+
+
 async def list_memberships_for_account(session: AsyncSession, account_id: uuid.UUID, *, active_only: bool = False) -> list[OrgMembership]:
     """List the account's org memberships ordered by join date.
 

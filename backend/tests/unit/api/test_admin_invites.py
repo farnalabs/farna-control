@@ -189,6 +189,24 @@ def test_invite_user_tombstoned_member_can_be_reinvited(admin_client: TestClient
     assert create_mock.await_args.kwargs["organisation_id"] == _ORG_ID
 
 
+def test_invite_user_existing_account_outside_org_can_be_invited(admin_client: TestClient) -> None:
+    invitation, plaintext = _invitation_mock()
+    create_mock = AsyncMock(return_value=(invitation, plaintext))
+    with (
+        patch("farna.api.routes.admin.get_account_by_email", new=AsyncMock(return_value=MagicMock())),
+        patch("farna.api.routes.admin.get_membership_by_account_and_org", new=AsyncMock(return_value=None)),
+        patch("farna.api.routes.admin.has_live_for_email", new=AsyncMock(return_value=False)),
+        patch("farna.api.routes.admin.create_invitation", new=create_mock),
+        patch("farna.api.routes.admin.append_audit_event", new=AsyncMock()),
+    ):
+        resp = admin_client.post(
+            "/api/v1/admin/users/invite",
+            json={"email": "existing@example.com", "display_name": "Existing", "org_role": "runner"},
+        )
+    assert resp.status_code == 201
+    create_mock.assert_awaited_once()
+
+
 def test_invite_user_duplicate_pending_invitation_conflicts(admin_client: TestClient) -> None:
     with (
         patch("farna.api.routes.admin.get_account_by_email", new=AsyncMock(return_value=None)),

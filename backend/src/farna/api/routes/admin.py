@@ -72,6 +72,7 @@ from farna.core.scim_managed import (
     account_is_scim_managed_anywhere,
     is_scim_marked_team,
     is_scim_marked_user,
+    scim_enforced_for_org,
     scim_marks_shown,
     team_is_scim_locked,
     user_is_scim_locked,
@@ -98,6 +99,7 @@ from farna.db.crud.org_membership import (
     create_membership,
     deactivate_org_membership,
     get_membership_by_account_and_org,
+    get_membership_for_update,
     has_membership_outside_org,
     list_members_for_org_page,
     set_org_membership_role,
@@ -156,7 +158,7 @@ from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.db.rls import bootstrap_read, set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import Settings, get_settings
 
@@ -322,6 +324,88 @@ async def _refuse_scim_managed_team_membership(
 ) -> None:
     if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account_id=account_id):
         _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+
+
+async def _refuse_cross_org_scim_managed_deactivation(
+    session: AsyncSession,
+    settings: Settings,
+    current_user: TenantPrincipal,
+    user_id: uuid.UUID,
+    account: Account,
+) -> None:
+    """Refuse an offboarding the definer would apply to a SCIM-locked org.
+
+    ``deactivate_break_glass`` tombstones the target's active memberships in
+    every organisation where the caller is a live admin, not only the caller's
+    current organisation. The guard therefore reads the cross-org membership
+    set through the bootstrap grant, checks SCIM-enforced user and team locks
+    there, and locks every target team in ascending team-id order before the
+    definer runs. Organisation RLS is restored to the caller's organisation
+    even when a refusal raises.
+    """
+    async with bootstrap_read(session):
+        target_memberships = list(
+            (
+                await session.execute(
+                    select(OrgMembership).where(
+                        OrgMembership.account_id == user_id,
+                        OrgMembership.deactivated_at.is_(None),
+                    )
+                )
+            ).scalars()
+        )
+        caller_admin_org_ids = set(
+            (
+                await session.execute(
+                    select(OrgMembership.organisation_id).where(
+                        OrgMembership.account_id == current_user.account_id,
+                        OrgMembership.role == "admin",
+                        OrgMembership.deactivated_at.is_(None),
+                    )
+                )
+            ).scalars()
+        )
+    relevant = [membership for membership in target_memberships if membership.organisation_id in caller_admin_org_ids]
+    if not relevant:
+        return
+
+    relevant_org_ids = sorted({membership.organisation_id for membership in relevant})
+    current_org_id = current_user.organisation_id
+    try:
+        enforced_org_ids: set[uuid.UUID] = set()
+        for org_id in relevant_org_ids:
+            if await scim_enforced_for_org(session, settings, org_id):
+                enforced_org_ids.add(org_id)
+        for membership in relevant:
+            if membership.organisation_id in enforced_org_ids and is_scim_marked_user(account, membership):
+                _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
+
+        team_org_by_id: dict[uuid.UUID, uuid.UUID] = {}
+        for org_id in relevant_org_ids:
+            if org_id not in enforced_org_ids:
+                continue
+            await set_rls_org(session, org_id)
+            team_ids = list(
+                (
+                    await session.execute(
+                        select(TeamMembership.team_id).where(
+                            TeamMembership.account_id == user_id,
+                            TeamMembership.organisation_id == org_id,
+                        )
+                    )
+                ).scalars()
+            )
+            for team_id in team_ids:
+                team_org_by_id[team_id] = org_id
+
+        for team_id in sorted(team_org_by_id):
+            org_id = team_org_by_id[team_id]
+            await set_rls_org(session, org_id)
+            team = await get_team_for_update(session, team_id)
+            if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+                _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+    finally:
+        await set_rls_org(session, current_org_id)
 
 
 def _require_org_admin(current_user: TenantPrincipal, action: str) -> None:
@@ -1619,7 +1703,7 @@ async def admin_update_user(
 
             # SECURITY (#1188): verify the target has membership in the caller's org
             # before allowing any mutation — prevents cross-tenant account interference.
-            target_membership = await get_membership_by_account_and_org(session, user_id, current_user.organisation_id)
+            target_membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if target_membership is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -1860,6 +1944,7 @@ async def _deactivate_target_membership(
     current_user: TenantPrincipal,
     user_id: uuid.UUID,
     account: Account,
+    settings: Settings,
 ) -> str:
     """Tombstone + revoke the target's membership, returning its org role.
 
@@ -1877,7 +1962,10 @@ async def _deactivate_target_membership(
     await session.refresh(account)
 
     team_memberships = await list_team_memberships_for_account(session, user_id)
-    for tm in team_memberships:
+    for tm in sorted(team_memberships, key=lambda membership: membership.team_id):
+        team = await get_team_for_update(session, tm.team_id)
+        if await team_is_scim_locked(session, settings, org_id=current_user.organisation_id, team=team):
+            _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
         await remove_team_member(session, tm.id)
 
     # Call-time import: tests patch farna.core.audit_logger.append_audit_event.
@@ -1934,7 +2022,7 @@ async def admin_deactivate_user(
                     detail="Break-glass accounts cannot be deactivated via the admin API",
                 )
 
-            membership = await get_membership_by_account_and_org(session, user_id, current_user.organisation_id)
+            membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -1947,6 +2035,7 @@ async def admin_deactivate_user(
             _reject_service_account_target(account)
             _reject_system_admin_target(account, current_user)
             await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
+            await _refuse_cross_org_scim_managed_deactivation(session, settings, current_user, user_id, account)
             await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, user_id)
 
             await assert_not_last_admin(
@@ -1957,7 +2046,7 @@ async def admin_deactivate_user(
                 target_active_after=False,
             )
 
-            org_role = await _deactivate_target_membership(session, current_user, user_id, account)
+            org_role = await _deactivate_target_membership(session, current_user, user_id, account, settings)
     except LastAdminLockoutError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -2042,7 +2131,7 @@ async def admin_reactivate_user(
 
             # SECURITY (#1188): verify the target has membership in the caller's org
             # before reactivating — prevents cross-tenant account interference.
-            membership = await get_membership_by_account_and_org(session, user_id, current_user.organisation_id)
+            membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -2159,7 +2248,7 @@ async def admin_reset_password(
 
             # SECURITY (#1186): verify the target is a member of the caller's org
             # before resetting password — prevents cross-tenant credential takeover.
-            membership = await get_membership_by_account_and_org(session, user_id, current_user.organisation_id)
+            membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
                 raise HTTPException(
                     status_code=status.HTTP_404_NOT_FOUND,
@@ -2171,7 +2260,8 @@ async def admin_reset_password(
             _reject_service_account_target(account)
             _reject_system_admin_target(account, current_user)
             _reject_shared_account_reset(shared_account, current_user, user_id)
-            await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
+            if await account_is_scim_managed_anywhere(session, settings, account):
+                _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
             temporary_password = secrets.token_urlsafe(18)[:24]
             account.password_hash = hash_password(temporary_password)

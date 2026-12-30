@@ -1070,31 +1070,39 @@ identity provider owns:
   refuses a changed `is_active`; `POST /api/v1/admin/users/{user_id}/deactivate`
   and `POST /api/v1/admin/users/{user_id}/reactivate` are refused; inviting a
   deactivated SCIM-managed user back is refused; `POST
-  /api/v1/admin/users/{user_id}/reset-password` is refused without touching the
-  stored password; and the system-admin
+  /api/v1/admin/users/{user_id}/reset-password` is refused when the account is
+  SCIM-managed in any SCIM-enforced organisation, without touching the stored
+  password; and the system-admin
   `DELETE /api/v1/admin/orgs/{org_id}/members/{account_id}` and
   `POST /api/v1/admin/orgs/{org_id}/members/{account_id}/restore` routes are
-  refused. Adopting a SCIM-managed account into another organisation (setting a
-  local password through `POST /api/v1/admin/users` or `POST
-  /api/v1/admin/orgs/{org_id}/users`) is refused in the same way, whichever
-  organisation's SCIM is enforcing the lock. Each refusal is `409` with a
-  `scim_managed:` detail. SSO sign-in and invitation acceptance cannot
-  reactivate a deactivated SCIM-managed membership. The organisation role stays
-  editable.
+  refused. Deactivation checks every organisation where the caller is a live
+  admin (the organisations the deactivation definer applies to), not only the
+  caller's current organisation. Adopting a SCIM-managed account into another
+  organisation (setting a local password through `POST /api/v1/admin/users` or
+  `POST /api/v1/admin/orgs/{org_id}/users`) is refused in the same way,
+  whichever organisation's SCIM is enforcing the lock. Each refusal is `409`
+  with a `scim_managed:` detail. SSO sign-in and invitation acceptance cannot
+  reactivate a deactivated SCIM-managed membership, and invitation acceptance
+  cannot set a local password on a SCIM-managed account. The organisation role
+  stays editable.
 - A SCIM-managed team: renaming it (a changed `name` on
   `PUT /api/v1/teams/{team_id}` or `PUT /api/v1/admin/teams/{team_id}`),
   deleting it, and adding or removing a member are refused with `409` (a
   `scim_managed:` detail), and SSO group mappings do not add members to it. Its
   description and its members' team roles stay editable.
 - A member of a SCIM-managed team: `POST
-  /api/v1/admin/users/{user_id}/deactivate` and `DELETE
+  /api/v1/admin/users/{user_id}/deactivate` (across every organisation the
+  caller administers) and `DELETE
   /api/v1/admin/orgs/{org_id}/members/{account_id}` are refused with `409` (a
   `scim_managed:` team-membership detail). Service account decommission still
   runs and preserves the SCIM-managed team memberships, recording the preserved
   count `team_memberships_preserved_scim_managed` in its audit payload.
 
-Team mutations take the team row lock before checking the lock or writing, so
-concurrent SCIM writes and hand edits serialise.
+Team mutations (including SSO group mappings) take the team row lock before
+checking the lock or writing, and admin user-route membership mutations and SCIM
+user membership writes take the membership row lock, so concurrent SCIM writes
+and hand edits serialise. Removal re-checks the team lock after removing the membership and
+rolls the transaction back with `409` if the team became SCIM-managed.
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report

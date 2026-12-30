@@ -76,7 +76,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
+from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, get_membership_for_update, reactivate_membership
 from farna.db.crud.team import create_team, delete_team, get_team, get_team_for_update, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
@@ -472,7 +472,7 @@ async def scim_create_user(
         # reset its password.
         _refuse_if_break_glass(existing, "create")
         _refuse_if_system_admin(existing, "create")
-        membership = await get_membership_by_account_and_org(session, existing.id, org_id)
+        membership = await get_membership_for_update(session, existing.id, org_id)
         if membership is None:
             if scim_has_local_password(existing):
                 _refuse_protected(existing, "create")
@@ -546,7 +546,7 @@ async def scim_revive_user(
     """
     _refuse_if_break_glass(account, "create")
     _refuse_if_system_admin(account, "create")
-    membership = await get_membership_by_account_and_org(session, account.id, org_id)
+    membership = await get_membership_for_update(session, account.id, org_id)
     if membership is None:
         raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
     apply_updates(account, {"email": email, "display_name": display_name})
@@ -592,14 +592,11 @@ async def scim_set_user_external_id(
     external_id: str | None,
 ) -> None:
     """Persist the membership-scoped SCIM externalId for a User resource."""
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == account_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(scim_external_id=external_id, scim_managed=True)
-    )
+    membership = await get_membership_for_update(session, account_id, org_id)
+    if membership is None:
+        return
+    membership.scim_external_id = external_id
+    membership.scim_managed = True
     await session.flush()
 
 
@@ -608,14 +605,11 @@ async def scim_mark_user_managed(session: AsyncSession, *, org_id: uuid.UUID, ac
 
     For writes that touch only the account row (a userName or displayName PATCH).
     """
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == account_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(scim_managed=True)
-    )
+    membership = await get_membership_for_update(session, account_id, org_id)
+    if membership is None:
+        return
+    membership.scim_managed = True
+    await session.flush()
 
 
 async def scim_get_user(
@@ -752,6 +746,9 @@ async def scim_update_user(
     _refuse_if_system_admin(account, "update")
     if active is False:
         raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
+    membership = None
+    if org_role is not None or active is True:
+        membership = await get_membership_for_update(session, account.id, org_id)
     updates: dict[str, object] = {}
     if email is not None:
         updates["email"] = email
@@ -768,7 +765,6 @@ async def scim_update_user(
             .values(role=org_role)
         )
     if active is True:
-        membership = await get_membership_by_account_and_org(session, account.id, org_id)
         if membership is None:
             # Unreachable through the routes (scim_get_user guarantees a
             # membership) — fail loud rather than echo a false re-enable.
@@ -818,6 +814,9 @@ async def scim_deactivate_user(
         return None
     _refuse_if_break_glass(account, "deactivate")
     _refuse_if_system_admin(account, "deactivate")
+    membership = await get_membership_for_update(session, user_id, org_id)
+    if membership is None:
+        return None
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
@@ -855,6 +854,9 @@ async def scim_delete_user_by_id(
         return False
     _refuse_if_break_glass(account, "delete")
     _refuse_if_system_admin(account, "delete")
+    membership = await get_membership_for_update(session, user_id, org_id)
+    if membership is None:
+        return False
     # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
     # with the deprovisioning reason before the definer tombstones the account.
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)

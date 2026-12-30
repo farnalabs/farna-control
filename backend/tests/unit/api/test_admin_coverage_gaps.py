@@ -610,7 +610,7 @@ def test_list_users_programming_error_501(api: tuple[TestClient, AsyncMock]) -> 
 def test_update_user_role_uses_durable_top_level_transaction(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, session = api
     membership = _membership(role="runner")
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=membership))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=membership))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
 
@@ -628,7 +628,7 @@ def test_update_user_role_uses_durable_top_level_transaction(api: tuple[TestClie
 
 def test_update_user_account_missing_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=None))
     resp = client.put(f"/api/v1/admin/users/{_TARGET_USER_ID}", json={"org_role": "viewer"})
@@ -638,7 +638,7 @@ def test_update_user_account_missing_404(api: tuple[TestClient, AsyncMock], monk
 
 def test_update_user_last_admin_guard_unavailable_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock(side_effect=admin.LastAdminLockoutUnavailableError(org_id=_ORG_ID)))
     resp = client.put(f"/api/v1/admin/users/{_TARGET_USER_ID}", json={"org_role": "viewer"})
     assert resp.status_code == 503
@@ -646,7 +646,7 @@ def test_update_user_last_admin_guard_unavailable_503(api: tuple[TestClient, Asy
 
 def test_update_user_programming_error_501(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock(side_effect=ProgrammingError("s", {}, Exception("x"))))
     resp = client.put(f"/api/v1/admin/users/{_TARGET_USER_ID}", json={"org_role": "viewer"})
     assert resp.status_code == 501
@@ -665,7 +665,7 @@ def test_deactivate_break_glass_422(api: tuple[TestClient, AsyncMock], monkeypat
 def test_deactivate_membership_missing_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=None))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=None))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
     assert resp.status_code == 404
     assert resp.json()["detail"] == "User not found in this organisation"
@@ -674,7 +674,7 @@ def test_deactivate_membership_missing_404(api: tuple[TestClient, AsyncMock], mo
 def test_deactivate_last_admin_lockout_422(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(
         admin,
         "assert_not_last_admin",
@@ -688,7 +688,7 @@ def test_deactivate_last_admin_lockout_422(api: tuple[TestClient, AsyncMock], mo
 def test_deactivate_guard_unavailable_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock(side_effect=admin.LastAdminLockoutUnavailableError(org_id=_ORG_ID)))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
     assert resp.status_code == 503
@@ -697,7 +697,7 @@ def test_deactivate_guard_unavailable_503(api: tuple[TestClient, AsyncMock], mon
 def test_deactivate_integrity_error_409(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "list_team_memberships_for_account", AsyncMock(side_effect=IntegrityError("s", {}, Exception("x"))))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
@@ -707,7 +707,7 @@ def test_deactivate_integrity_error_409(api: tuple[TestClient, AsyncMock], monke
 def test_deactivate_programming_error_501(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "list_team_memberships_for_account", AsyncMock(side_effect=ProgrammingError("s", {}, Exception("x"))))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
@@ -729,7 +729,7 @@ class _PgWrappedSQLAlchemyError(SQLAlchemyError):
 def test_deactivate_pgcode_m2010_403(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(
         admin,
@@ -743,7 +743,7 @@ def test_deactivate_pgcode_m2010_403(api: tuple[TestClient, AsyncMock], monkeypa
 def test_deactivate_sqlalchemy_error_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "list_team_memberships_for_account", AsyncMock(side_effect=SQLAlchemyError("boom")))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
@@ -753,7 +753,7 @@ def test_deactivate_sqlalchemy_error_503(api: tuple[TestClient, AsyncMock], monk
 def test_deactivate_unexpected_error_500(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "list_team_memberships_for_account", AsyncMock(side_effect=RuntimeError("boom")))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
@@ -765,7 +765,7 @@ def test_deactivate_success(api: tuple[TestClient, AsyncMock], monkeypatch: pyte
     account = _account()
     membership = _membership(role="runner")
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=account))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=membership))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=membership))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock())
     monkeypatch.setattr(admin, "list_team_memberships_for_account", AsyncMock(return_value=[]))
     monkeypatch.setattr("farna.core.audit_logger.append_audit_event", AsyncMock())
@@ -811,7 +811,7 @@ def test_reactivate_break_glass_422(api: tuple[TestClient, AsyncMock], monkeypat
 def test_reactivate_membership_missing_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=None))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=None))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/reactivate")
     assert resp.status_code == 404
     assert resp.json()["detail"] == "User not found in this organisation"
@@ -822,7 +822,7 @@ def test_reactivate_success(api: tuple[TestClient, AsyncMock], monkeypatch: pyte
     account = _account()
     membership = _membership(role="runner")
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=account))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=membership))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=membership))
     monkeypatch.setattr("farna.core.audit_logger.append_audit_event", AsyncMock())
     set_rls_calls: list[uuid.UUID] = []
     real_set_rls_org = admin.set_rls_org
@@ -850,7 +850,7 @@ def test_reactivate_error_mapping(
 ) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr("farna.core.audit_logger.append_audit_event", AsyncMock(side_effect=exc))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/reactivate")
     assert resp.status_code == expected
@@ -869,7 +869,7 @@ def test_reset_password_account_missing_404(api: tuple[TestClient, AsyncMock], m
 def test_reset_password_membership_missing_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=None))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=None))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/reset-password")
     assert resp.status_code == 404
 
@@ -877,7 +877,7 @@ def test_reset_password_membership_missing_404(api: tuple[TestClient, AsyncMock]
 def test_reset_password_programming_error_501(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "list_families_for_account", AsyncMock(side_effect=ProgrammingError("s", {}, Exception("x"))))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/reset-password")
     assert resp.status_code == 501
@@ -887,7 +887,7 @@ def test_reset_password_success(api: tuple[TestClient, AsyncMock], monkeypatch: 
     client, _ = api
     account = _account()
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=account))
-    monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
     monkeypatch.setattr(admin, "list_families_for_account", AsyncMock(return_value=[]))
     # Patch the name ``admin`` actually calls (it is imported into the route
     # module), not the defining module: patching only ``farna.core.audit_logger``

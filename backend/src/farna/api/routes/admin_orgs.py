@@ -45,6 +45,7 @@ from farna.core.scim_managed import (
     account_is_scim_managed_anywhere,
     is_scim_marked_user,
     scim_marks_shown,
+    team_is_scim_locked,
     user_is_scim_locked,
 )
 from farna.core.seed_data.cost_components import seed_cost_components_for_org
@@ -73,6 +74,7 @@ from farna.db.crud.organisation import (
     list_organisations,
     update_organisation,
 )
+from farna.db.crud.team import get_team_for_update
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.models.organisation import REGISTRY_ORG_ID, SYSTEM_ORG_ID, Organisation
 from farna.db.rls import set_rls_org
@@ -904,7 +906,10 @@ async def admin_delete_org_member(
                 revocation_reason=REVOCATION_REASON_OPERATOR,
             )
             team_memberships = await list_team_memberships_for_account(session, account_id)
-            for team_membership in team_memberships:
+            for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
+                team = await get_team_for_update(session, team_membership.team_id)
+                if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
                 await remove_team_member(session, team_membership.id)
             await session.flush()
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:

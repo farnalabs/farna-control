@@ -165,7 +165,7 @@ async def test_apply_group_mappings_adds_new_member():
     team_id = uuid.uuid4()
     with (
         patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=None)) as get_mem,
-        patch("farna.auth.sso.get_team", new=AsyncMock(return_value=None)),
+        patch("farna.auth.sso.get_team_for_update", new=AsyncMock(return_value=None)) as get_team,
         patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
     ):
         await apply_group_mappings(
@@ -176,10 +176,39 @@ async def test_apply_group_mappings_adds_new_member():
             [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
         )
     get_mem.assert_awaited_once()
+    get_team.assert_awaited_once_with(session, team_id)
     add_member.assert_awaited_once()
     _, kwargs = add_member.call_args
     assert kwargs["team_id"] == team_id
     assert kwargs["role"] == "operator"
+
+
+async def test_apply_group_mappings_locks_team_and_uses_injected_settings():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    team_id = uuid.uuid4()
+    settings = SimpleNamespace(scim_enabled=True)
+    team = SimpleNamespace(scim_managed=True)
+    with (
+        patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=None)),
+        patch("farna.auth.sso.get_team_for_update", new=AsyncMock(return_value=team)) as get_team,
+        patch("farna.auth.sso.team_is_scim_locked", new=AsyncMock(return_value=True)) as locked,
+        patch("farna.auth.sso.get_settings") as get_settings,
+        patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
+    ):
+        await apply_group_mappings(
+            session,
+            account,
+            org_id,
+            ["team-a"],
+            [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
+            settings=settings,  # type: ignore[arg-type]
+        )
+    get_team.assert_awaited_once_with(session, team_id)
+    locked.assert_awaited_once_with(session, settings, org_id=org_id, team=team)
+    get_settings.assert_not_called()
+    add_member.assert_not_awaited()
 
 
 async def test_apply_group_mappings_updates_existing_role():

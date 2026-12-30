@@ -9,8 +9,10 @@ can never be stranded with no one able to change it. The marker is kept, so the
 locks return when SCIM does.
 
 A membership of a SCIM-managed team is also protected from hand removal
-(deactivation / organisation removal) while SCIM is enforced, and a SCIM-managed
-account cannot have a local password set by reset or adoption.
+(deactivation / organisation removal) while SCIM is enforced in any
+organisation the caller administers, and a SCIM-managed account cannot have a
+local password set by reset, adoption or invitation acceptance in any
+organisation where SCIM is enforced.
 
 System-admin and break-glass accounts are never locked: SCIM cannot write them.
 There is no override.

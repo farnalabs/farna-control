@@ -83,7 +83,7 @@ class TestScimCreateUser:
         new_account = _make_account()
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=None)),
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock()) as get_membership,
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock()) as get_membership,
             patch("farna.db.crud.scim.create_membership", AsyncMock()) as create_membership,
             patch("farna.db.crud.scim.Account", return_value=new_account) as account_cls,
         ):
@@ -143,7 +143,7 @@ class TestScimCreateUser:
         existing = _make_account(password_hash=None)
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)),
             patch("farna.db.crud.scim.create_membership", AsyncMock()) as create_membership,
         ):
             from farna.db.crud.scim import scim_create_user
@@ -169,7 +169,7 @@ class TestScimCreateUser:
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
             patch(
-                "farna.db.crud.scim.get_membership_by_account_and_org",
+                "farna.db.crud.scim.get_membership_for_update",
                 AsyncMock(return_value=membership),
             ),
         ):
@@ -191,7 +191,7 @@ class TestScimCreateUser:
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
             patch(
-                "farna.db.crud.scim.get_membership_by_account_and_org",
+                "farna.db.crud.scim.get_membership_for_update",
                 AsyncMock(return_value=membership),
             ),
         ):
@@ -412,7 +412,11 @@ class TestScimUpdateUser:
 
             result = await scim_update_user(mock_session, account, org_id=_ORG_ID, org_role="admin")
         assert result is account
-        mock_session.execute.assert_awaited_once()
+        assert mock_session.execute.await_count == 2
+        lock_stmt, role_update_stmt = mock_session.execute.await_args_list
+        assert lock_stmt.args[0]._for_update_arg is not None
+        assert "UPDATE org_memberships" in str(role_update_stmt.args[0])
+        assert "role" in str(role_update_stmt.args[0])
 
     async def test_no_updates_is_noop(self, mock_session: AsyncMock) -> None:
         account = _make_account()
@@ -433,7 +437,7 @@ class TestScimUpdateUser:
         from farna.db.crud.scim import scim_update_user
 
         with (
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)),
             patch("farna.db.crud.scim.reactivate_membership", new_callable=AsyncMock) as reactivate,
         ):
             result = await scim_update_user(mock_session, account, org_id=_ORG_ID, active=True)
@@ -450,7 +454,7 @@ class TestScimUpdateUser:
         from farna.db.crud.scim import scim_update_user
 
         with (
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)),
             patch("farna.db.crud.scim.reactivate_membership", new_callable=AsyncMock) as reactivate,
         ):
             await scim_update_user(mock_session, account, org_id=_ORG_ID, active=True)
@@ -463,7 +467,7 @@ class TestScimUpdateUser:
         from farna.db.crud.scim import scim_update_user
 
         with (
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)),
             pytest.raises(ValueError, match="has no membership"),
         ):
             await scim_update_user(mock_session, account, org_id=_ORG_ID, active=True)
@@ -499,14 +503,16 @@ class TestScimDeactivateDelete:
                 caller_account_id=_ACCOUNT_ID,
             )
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
+        lock_stmt = mock_session.execute.call_args_list[0].args[0]
+        assert lock_stmt._for_update_arg is not None
         # KEYS-05: the IdP deprovisioning seam revokes the account's live keys
         # with the account_decommissioned reason before the definer tombstone.
-        key_revoke_stmt = mock_session.execute.call_args_list[0].args[0]
+        key_revoke_stmt = mock_session.execute.call_args_list[1].args[0]
         assert "org_api_keys" in str(key_revoke_stmt)
-        executed_stmt, params = mock_session.execute.call_args_list[1].args
+        executed_stmt, params = mock_session.execute.call_args_list[2].args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
-        update_stmt = mock_session.execute.call_args_list[2].args[0]
+        update_stmt = mock_session.execute.call_args_list[3].args[0]
         assert "scim_deleted_at" in str(update_stmt)
         mock_session.refresh.assert_awaited_once_with(account)
         assert result is account
@@ -519,6 +525,32 @@ class TestScimDeactivateDelete:
         assert result is False
         mock_session.execute.assert_not_awaited()
 
+    async def test_deactivate_returns_none_when_membership_vanishes_after_lookup(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)) as lock,
+        ):
+            from farna.db.crud.scim import scim_deactivate_user
+
+            result = await scim_deactivate_user(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        assert result is None
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID, _ORG_ID)
+        mock_session.execute.assert_not_awaited()
+
+    async def test_delete_returns_false_when_membership_vanishes_after_lookup(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        with (
+            patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)) as lock,
+        ):
+            from farna.db.crud.scim import scim_delete_user_by_id
+
+            result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        assert result is False
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID, _ORG_ID)
+        mock_session.execute.assert_not_awaited()
+
     async def test_delete_user_tombstones_and_returns_true(self, mock_session: AsyncMock) -> None:
         with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=_make_account())) as get_user:
             from farna.db.crud.scim import scim_delete_user_by_id
@@ -526,8 +558,9 @@ class TestScimDeactivateDelete:
             result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is True
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID, include_deleted=True)
-        assert mock_session.execute.await_count == 3
-        key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
+        assert mock_session.execute.await_count == 4
+        lock_call, key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
+        assert lock_call.args[0]._for_update_arg is not None
         assert "org_api_keys" in str(key_revoke_call.args[0])
         assert str(deactivate_call.args[0]) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
         assert "scim_deleted_at" in str(delete_marker_call.args[0])
@@ -835,7 +868,7 @@ class TestScimNeverWritesGlobalActive:
         from farna.db.crud.scim import scim_update_user
 
         with (
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)),
             patch("farna.db.crud.scim.apply_updates") as apply_updates,
         ):
             await scim_update_user(mock_session, banned, org_id=_ORG_ID, email="new@example.com", active=True)
@@ -850,7 +883,7 @@ class TestScimNeverWritesGlobalActive:
 
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=banned)),
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)),
         ):
             await scim_create_user(mock_session, org_id=_ORG_ID, email="scim-user@example.com", display_name="SCIM User", active=True)
         assert banned.active is False
@@ -1139,7 +1172,7 @@ class TestScimExternalIdCrud:
         membership = _make_membership()
         with (
             patch("farna.db.crud.scim.get_account_by_email", AsyncMock(return_value=existing)),
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)),
         ):
             from farna.db.crud.scim import scim_create_user
 
@@ -1160,7 +1193,7 @@ class TestScimExternalIdCrud:
             scim_deleted_at=object(),
             scim_external_id="idp-revive",
         )
-        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+        with patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)):
             from farna.db.crud.scim import scim_revive_user
 
             result = await scim_revive_user(
@@ -1191,7 +1224,7 @@ class TestScimExternalIdCrud:
             scim_deleted_at=object(),
             scim_external_id="idp-revive",
         )
-        with patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=membership)):
+        with patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=membership)):
             from farna.db.crud.scim import scim_revive_user
 
             await scim_revive_user(
@@ -1211,7 +1244,7 @@ class TestScimExternalIdCrud:
 
         account = _make_account()
         with (
-            patch("farna.db.crud.scim.get_membership_by_account_and_org", AsyncMock(return_value=None)),
+            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)),
             pytest.raises(ValueError, match="has no membership"),
         ):
             await scim_revive_user(
@@ -1259,6 +1292,24 @@ class TestScimExternalIdCrud:
 
         mock_session.execute.assert_awaited_once()
         mock_session.flush.assert_awaited_once()
+
+    async def test_set_user_external_id_skips_when_membership_vanishes(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_set_user_external_id
+
+        with patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)):
+            await scim_set_user_external_id(mock_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID, external_id="idp-set")
+
+        mock_session.execute.assert_not_awaited()
+        mock_session.flush.assert_not_awaited()
+
+    async def test_mark_user_managed_skips_when_membership_vanishes(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.scim import scim_mark_user_managed
+
+        with patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)):
+            await scim_mark_user_managed(mock_session, org_id=_ORG_ID, account_id=_ACCOUNT_ID)
+
+        mock_session.execute.assert_not_awaited()
+        mock_session.flush.assert_not_awaited()
 
     async def test_get_group_by_external_id_returns_team(self, mock_session: AsyncMock) -> None:
         team = _make_team()

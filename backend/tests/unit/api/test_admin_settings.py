@@ -284,7 +284,7 @@ class TestUserUpdate:
                 AsyncMock(),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=fake_membership),
             ),
         ):
@@ -351,7 +351,7 @@ class TestUserDeactivate:
                 AsyncMock(return_value=[]),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=fake_membership),
             ),
             patch(
@@ -405,7 +405,7 @@ class TestUserReactivate:
                 AsyncMock(return_value=fake_account),
             ),
             patch(
-                "farna.api.routes.admin.get_membership_by_account_and_org",
+                "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=fake_membership),
             ),
             patch(
