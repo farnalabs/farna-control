@@ -551,6 +551,25 @@ class TestUnattributedReads:
         assert count_by_route == 1
         assert count_by_class == 1
 
+    async def test_dynamic_route_is_stored_normalised_and_filtered(self, sqlite_db: _SqliteDb) -> None:
+        raw_route = "/api/v1/pipelines/123e4567-e89b-12d3-a456-426614174000"
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route=raw_route,
+                status_code=404,
+                error_class="HTTPException",
+                message="missing pipeline",
+            )
+
+        async with sqlite_db.factory() as session, session.begin():
+            rows = await list_unattributed_errors(session, route=raw_route)
+            count = await count_unattributed_errors(session, route=raw_route)
+
+        assert len(rows) == 1
+        assert rows[0][0].route == "/api/v1/pipelines/{id}"
+        assert count == 1
+
     async def test_get_unattributed_error_returns_row_and_none(self, sqlite_db: _SqliteDb) -> None:
         from farna.db.crud.error_tracking import get_unattributed_error
 

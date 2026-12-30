@@ -126,7 +126,7 @@ async def record_unattributed_error(
 ) -> UnattributedErrorAggregate | None:
     await _lock_unattributed_writes(session)
     observed_at = now or datetime.now(UTC)
-    safe_route = (route or "unknown")[:512]
+    safe_route = unattributed_route_key(route or "unknown")[:512]
     safe_error_class = (error_class or "Exception")[:255]
     window_start = unattributed_window_start(observed_at)
     dedupe_key = unattributed_dedupe_key(safe_route, status_code, safe_error_class)
