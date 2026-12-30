@@ -160,6 +160,7 @@ from farna.api.routes.system_maps import router as system_maps_router
 from farna.api.routes.tags import router as tags_router
 from farna.api.routes.teams import router as teams_router
 from farna.api.routes.templates import router as templates_router
+from farna.api.routes.tool_events import router as tool_events_router
 from farna.api.routes.triggers import pipeline_triggers_router
 from farna.api.routes.triggers import router as triggers_router
 from farna.api.routes.variant_batches import router as variant_batches_router
@@ -1631,6 +1632,7 @@ app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(tool_events_router)
 app.include_router(agent_activity_router)
 app.include_router(detection_only_router)
 app.include_router(workspace_rules_router)

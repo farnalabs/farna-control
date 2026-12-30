@@ -1,0 +1,482 @@
+"""Authenticated runtime tool-event ingest.
+
+Every accepted event is ``reported`` provenance (``PROVENANCE_REPORTED``) and
+stamped ``witnessed_via: <runtime>@<version>/plugin@<hash>``. It is never
+``observed``, never ``attested``, and is never an input to guardrail
+enforcement or seam coverage: no mechanism can prove the event came from our
+plugin, because the hook executes inside the runtime's process, in the agent's
+address space, under the agent's uid. Anything the plugin can read a
+prompt-injected agent can read and replay; a per-run HMAC embedded in the
+plugin authenticates "a process that read our file", not the plugin; a unix
+socket is unavailable on E2B; a per-run loopback port is obscurity and not even
+reachable on E2B. What is attainable is per-run attribution, revocation and
+replay resistance, which the per-run runner credential already provides.
+
+Failed authentication and rejected events fail closed on the EVENT, never on
+the run: the event is dropped, audited, and counted, and sustained rejection
+(or a configured absence window) marks the per-run stream ``unavailable`` as a
+reported fact with a notifier alert. The node is never failed.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from farna.core.audit_logger import append_audit_event
+from farna.core.guardrails.action_descriptor import ActionDescriptor
+from farna.core.notifier import EVENT_TOOL_EVENT_STREAM_UNAVAILABLE
+from farna.core.provenance import PROVENANCE_REPORTED
+from farna.db.models.run import TERMINAL_STATUSES, Run
+from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
+
+_log = logging.getLogger(__name__)
+
+TOOL_EVENT_REJECTION_THRESHOLD: int = 5
+TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS: int = 1800
+TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS: float = 5.0
+
+TOOL_EVENT_REJECTED_AUDIT_EVENT: str = "guardrail.tool_event_rejected"
+TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT: str = "guardrail.tool_event_stream_unavailable"
+
+UNAVAILABLE_REASON_REJECTION_THRESHOLD: str = "rejection_threshold"
+UNAVAILABLE_REASON_ABSENCE_WINDOW: str = "absence_window"
+
+REJECTION_REASON_RUN_NOT_FOUND: str = "run_not_found"
+REJECTION_REASON_RUN_TERMINAL: str = "run_terminal"
+REJECTION_REASON_OUT_OF_ORDER: str = "out_of_order"
+
+EventStatus = Literal["accepted", "duplicate", "rejected"]
+
+
+@dataclass(frozen=True)
+class RejectionRecord:
+    reason: str
+    rejected_count: int
+    unavailable_transitioned: bool
+    unavailable_reason: str | None
+
+
+@dataclass(frozen=True)
+class ToolEventOutcome:
+    status: EventStatus
+    call_id: str
+    seq: int
+    provenance: str
+    witnessed_via: str
+    stream_unavailable: bool
+    http_status: int
+    reason: str | None
+    rejected_count: int
+    unavailable_transitioned: bool
+    unavailable_reason: str | None
+
+
+def build_witnessed_via(runtime: str, plugin_hash: str) -> str:
+    """Build the reported channel stamp ``<runtime>@<version>/plugin@<hash>``."""
+    return f"{runtime}/plugin@{plugin_hash}"
+
+
+async def _get_locked_stream(session: AsyncSession, *, org_id: uuid.UUID, run_id: uuid.UUID) -> RunToolEventStream:
+    statement = select(RunToolEventStream).where(RunToolEventStream.organisation_id == org_id, RunToolEventStream.run_id == run_id).with_for_update()
+    stream = (await session.execute(statement)).scalar_one_or_none()
+    if stream is not None:
+        return stream
+    stream = RunToolEventStream(
+        organisation_id=org_id,
+        run_id=run_id,
+        last_seq=0,
+        accepted_count=0,
+        rejected_count=0,
+        unavailable=False,
+    )
+    session.add(stream)
+    await session.flush()
+    return stream
+
+
+async def _mark_unavailable(
+    session: AsyncSession,
+    stream: RunToolEventStream,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    reason: str,
+    now: datetime,
+) -> bool:
+    if stream.unavailable:
+        return False
+    stream.unavailable = True
+    stream.unavailable_reason = reason
+    stream.unavailable_at = now
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT,
+        resource_type="run",
+        resource_id=run_id,
+        payload_json={
+            "run_id": str(run_id),
+            "reason": reason,
+            "rejected_count": stream.rejected_count,
+            "provenance": PROVENANCE_REPORTED,
+            "stream_state": "unavailable",
+            "unavailable_at": _aware(stream.unavailable_at).isoformat(),
+        },
+    )
+    return True
+
+
+async def _append_rejection_audit(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    reason: str,
+    call_id: str | None,
+    rejected_count: int,
+    rejected_at: datetime,
+) -> None:
+    payload: dict[str, Any] = {
+        "run_id": str(run_id),
+        "reason": reason,
+        "rejected_count": rejected_count,
+        "rejected_at": _aware(rejected_at).isoformat(),
+    }
+    if call_id is not None:
+        payload["call_id"] = call_id
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=TOOL_EVENT_REJECTED_AUDIT_EVENT,
+        resource_type="run",
+        resource_id=run_id,
+        payload_json=payload,
+    )
+
+
+async def _apply_rejection(
+    session: AsyncSession,
+    stream: RunToolEventStream,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    reason: str,
+    call_id: str | None,
+    now: datetime,
+) -> RejectionRecord:
+    stream.rejected_count += 1
+    stream.last_rejected_at = now
+    await _append_rejection_audit(
+        session,
+        org_id=org_id,
+        run_id=run_id,
+        reason=reason,
+        call_id=call_id,
+        rejected_count=stream.rejected_count,
+        rejected_at=stream.last_rejected_at,
+    )
+    transitioned = False
+    if stream.rejected_count >= TOOL_EVENT_REJECTION_THRESHOLD:
+        transitioned = await _mark_unavailable(
+            session,
+            stream,
+            org_id=org_id,
+            run_id=run_id,
+            reason=UNAVAILABLE_REASON_REJECTION_THRESHOLD,
+            now=now,
+        )
+    return RejectionRecord(
+        reason=reason,
+        rejected_count=stream.rejected_count,
+        unavailable_transitioned=transitioned,
+        unavailable_reason=stream.unavailable_reason,
+    )
+
+
+def _aware(value: datetime) -> datetime:
+    return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
+
+
+async def _evaluate_absence(
+    session: AsyncSession,
+    stream: RunToolEventStream,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    now: datetime,
+) -> bool:
+    if stream.unavailable or stream.accepted_count == 0 or stream.last_accepted_at is None:
+        return False
+    elapsed = now - _aware(stream.last_accepted_at)
+    if elapsed <= timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS):
+        return False
+    return await _mark_unavailable(
+        session,
+        stream,
+        org_id=org_id,
+        run_id=run_id,
+        reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
+        now=now,
+    )
+
+
+def _rejected_outcome(
+    *,
+    http_status: int,
+    call_id: str,
+    seq: int,
+    witnessed_via: str,
+    stream_unavailable: bool,
+    rejection: RejectionRecord,
+) -> ToolEventOutcome:
+    return ToolEventOutcome(
+        status="rejected",
+        call_id=call_id,
+        seq=seq,
+        provenance=PROVENANCE_REPORTED,
+        witnessed_via=witnessed_via,
+        stream_unavailable=stream_unavailable,
+        http_status=http_status,
+        reason=rejection.reason,
+        rejected_count=rejection.rejected_count,
+        unavailable_transitioned=rejection.unavailable_transitioned,
+        unavailable_reason=rejection.unavailable_reason,
+    )
+
+
+async def _duplicate_exists(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    call_id: str,
+    direction: str,
+) -> bool:
+    statement = select(RunToolEvent.id).where(
+        RunToolEvent.organisation_id == org_id,
+        RunToolEvent.run_id == run_id,
+        RunToolEvent.call_id == call_id,
+        RunToolEvent.direction == direction,
+    )
+    return (await session.execute(statement)).scalar_one_or_none() is not None
+
+
+async def ingest_tool_event(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    descriptor: ActionDescriptor,
+    call_id: str,
+    seq: int,
+    plugin_hash: str,
+    now: datetime | None = None,
+) -> ToolEventOutcome:
+    """Accept, collapse or reject one reported tool event inside the caller's transaction."""
+    current = now if now is not None else datetime.now(UTC)
+    witnessed_via = build_witnessed_via(descriptor.runtime, plugin_hash)
+    run_status = (await session.execute(select(Run.status).where(Run.id == run_id, Run.organisation_id == org_id))).scalar_one_or_none()
+    if run_status is None:
+        rejection = RejectionRecord(
+            reason=REJECTION_REASON_RUN_NOT_FOUND,
+            rejected_count=0,
+            unavailable_transitioned=False,
+            unavailable_reason=None,
+        )
+        return _rejected_outcome(
+            http_status=404,
+            call_id=call_id,
+            seq=seq,
+            witnessed_via=witnessed_via,
+            stream_unavailable=False,
+            rejection=rejection,
+        )
+    stream = await _get_locked_stream(session, org_id=org_id, run_id=run_id)
+    if run_status in TERMINAL_STATUSES:
+        rejection = await _apply_rejection(
+            session,
+            stream,
+            org_id=org_id,
+            run_id=run_id,
+            reason=REJECTION_REASON_RUN_TERMINAL,
+            call_id=call_id,
+            now=current,
+        )
+        return _rejected_outcome(
+            http_status=409,
+            call_id=call_id,
+            seq=seq,
+            witnessed_via=witnessed_via,
+            stream_unavailable=stream.unavailable,
+            rejection=rejection,
+        )
+    if await _duplicate_exists(
+        session,
+        org_id=org_id,
+        run_id=run_id,
+        call_id=call_id,
+        direction=descriptor.direction,
+    ):
+        return ToolEventOutcome(
+            status="duplicate",
+            call_id=call_id,
+            seq=seq,
+            provenance=PROVENANCE_REPORTED,
+            witnessed_via=witnessed_via,
+            stream_unavailable=stream.unavailable,
+            http_status=200,
+            reason=None,
+            rejected_count=stream.rejected_count,
+            unavailable_transitioned=False,
+            unavailable_reason=None,
+        )
+    if seq <= stream.last_seq:
+        rejection = await _apply_rejection(
+            session,
+            stream,
+            org_id=org_id,
+            run_id=run_id,
+            reason=REJECTION_REASON_OUT_OF_ORDER,
+            call_id=call_id,
+            now=current,
+        )
+        return _rejected_outcome(
+            http_status=409,
+            call_id=call_id,
+            seq=seq,
+            witnessed_via=witnessed_via,
+            stream_unavailable=stream.unavailable,
+            rejection=rejection,
+        )
+    absence_transitioned = await _evaluate_absence(session, stream, org_id=org_id, run_id=run_id, now=current)
+    event = RunToolEvent(
+        organisation_id=org_id,
+        run_id=run_id,
+        call_id=call_id,
+        direction=descriptor.direction,
+        seq=seq,
+        seam=descriptor.seam,
+        runtime=descriptor.runtime,
+        tool=descriptor.tool,
+        kind=str(descriptor.kind),
+        subject=descriptor.subject,
+        args_json=dict(descriptor.args),
+        provenance=PROVENANCE_REPORTED,
+        witnessed_via=witnessed_via,
+        received_at=current,
+    )
+    session.add(event)
+    stream.last_seq = seq
+    stream.accepted_count += 1
+    stream.last_accepted_at = current
+    await session.flush()
+    return ToolEventOutcome(
+        status="accepted",
+        call_id=call_id,
+        seq=seq,
+        provenance=PROVENANCE_REPORTED,
+        witnessed_via=witnessed_via,
+        stream_unavailable=stream.unavailable,
+        http_status=200,
+        reason=None,
+        rejected_count=stream.rejected_count,
+        unavailable_transitioned=absence_transitioned,
+        unavailable_reason=stream.unavailable_reason if absence_transitioned else None,
+    )
+
+
+async def record_auth_rejection(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    reason: str,
+    now: datetime | None = None,
+) -> RejectionRecord | None:
+    """Count and audit one rejected credential attempt against an existing run."""
+    current = now if now is not None else datetime.now(UTC)
+    run_exists = (await session.execute(select(Run.id).where(Run.id == run_id, Run.organisation_id == org_id))).scalar_one_or_none()
+    if run_exists is None:
+        return None
+    stream = await _get_locked_stream(session, org_id=org_id, run_id=run_id)
+    return await _apply_rejection(
+        session,
+        stream,
+        org_id=org_id,
+        run_id=run_id,
+        reason=reason,
+        call_id=None,
+        now=current,
+    )
+
+
+def _build_notifier(engine: AsyncEngine | None) -> Any:
+    if engine is None:
+        return None
+    from farna.core.notifier import Notifier
+    from farna.settings import get_settings
+
+    return Notifier(engine, get_settings().fernet_key)
+
+
+async def dispatch_stream_unavailable_alert(
+    *,
+    org_id: uuid.UUID,
+    run_id: uuid.UUID,
+    reason: str,
+    rejected_count: int,
+    engine: AsyncEngine | None = None,
+    notifier: Any = None,
+) -> bool:
+    """Best-effort notifier alert for a stream marked unavailable."""
+    try:
+        target = notifier if notifier is not None else _build_notifier(engine)
+        if target is None:
+            return False
+        payload = {
+            "run_id": str(run_id),
+            "reason": reason,
+            "rejected_count": rejected_count,
+            "provenance": PROVENANCE_REPORTED,
+        }
+        await asyncio.wait_for(
+            target.dispatch_event(org_id, EVENT_TOOL_EVENT_STREAM_UNAVAILABLE, payload),
+            timeout=TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS,
+        )
+        return True
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        _log.warning("guardrail.tool_event_stream_unavailable_notify_timeout", extra={"run_id": str(run_id)})
+        return False
+    except Exception:
+        _log.warning("guardrail.tool_event_stream_unavailable_notify_failed", extra={"run_id": str(run_id)}, exc_info=True)
+        return False
+
+
+__all__ = [
+    "REJECTION_REASON_OUT_OF_ORDER",
+    "REJECTION_REASON_RUN_NOT_FOUND",
+    "REJECTION_REASON_RUN_TERMINAL",
+    "TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS",
+    "TOOL_EVENT_REJECTED_AUDIT_EVENT",
+    "TOOL_EVENT_REJECTION_THRESHOLD",
+    "TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS",
+    "TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT",
+    "UNAVAILABLE_REASON_ABSENCE_WINDOW",
+    "UNAVAILABLE_REASON_REJECTION_THRESHOLD",
+    "RejectionRecord",
+    "ToolEventOutcome",
+    "build_witnessed_via",
+    "dispatch_stream_unavailable_alert",
+    "ingest_tool_event",
+    "record_auth_rejection",
+]

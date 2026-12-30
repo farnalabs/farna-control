@@ -109,6 +109,7 @@ from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
 from farna.db.models.run_node_outputs import RunNodeOutput
+from farna.db.models.run_tool_event import RunToolEvent, RunToolEventStream
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
@@ -252,6 +253,8 @@ __all__ = [
     "RunEventRecord",
     "RunEvidence",
     "RunNodeOutput",
+    "RunToolEvent",
+    "RunToolEventStream",
     "RunnerProbeCache",
     "ScheduledReport",
     "Schema",

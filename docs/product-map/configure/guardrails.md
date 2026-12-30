@@ -304,6 +304,8 @@ Policy-gate `escalate` (FAR-1694 S5): a policy gate accepts `escalate`;
       `policy_gate.action` and `farna-control apply` accept the widened
       action, and the baseline schema's CHECK constraints already carry it
       without a new migration
+- [x] Authenticated tool-event ingest (FAR-2086): `POST /api/v1/runs/{run_id}/tool-events` accepts a plugin-reported event on the existing run-scoped runner API key (no new secret, listener or HMAC), records every accepted row with `provenance='reported'` and `witnessed_via=<runtime>/plugin@<plugin_hash>`, and never feeds enforcement, coverage or any observed/derived verdict; a duplicate `(call_id, direction)` is an idempotent 200, a stale `seq` or terminal run is a 409, and a forged/wrong-run/non-run-scoped credential is refused and audited; rejected events fail closed on the event, never the run, and a rejection threshold or absence window marks the stream `unavailable` as a reported fact with audit + notification events while the node keeps running
+      <!-- behaviour: guardrails-20 | tests: backend/tests/integration/test_tool_event_ingest.py::test_accepted_event_is_reported_and_never_raises_coverage_to_enforced -->
 
 ## Known Gaps
 

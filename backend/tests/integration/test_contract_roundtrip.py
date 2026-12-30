@@ -1952,6 +1952,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    {
+        "path": "/api/v1/runs/{run_id}/tool-events",
+        "method": "post",
+        "operation_id": "ingest_run_tool_event_api_v1_runs__run_id__tool_events_post",
+    },
 )
 
 
@@ -4892,6 +4897,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
     "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/runs/{run_id}/tool-events": {
+        "status": "accepted",
+        "call_id": "call-1",
+        "seq": 1,
+        "provenance": "reported",
+        "witnessed_via": "opencode@1.2.3/plugin@abc123",
+        "stream_unavailable": False,
+    },
     "/api/v1/schemas": {
         "items": [
             {

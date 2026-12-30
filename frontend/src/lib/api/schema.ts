@@ -6278,6 +6278,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/runs/{run_id}/tool-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Ingest Run Tool Event
+         * @description Ingest one reported runtime tool event for the run bound to the credential.
+         */
+        post: operations["ingest_run_tool_event_api_v1_runs__run_id__tool_events_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runs/{run_id}/agent-activity": {
         parameters: {
             query?: never;
@@ -13033,6 +13053,11 @@ export interface components {
              */
             revision: number;
         };
+        /**
+         * ActionKind
+         * @enum {string}
+         */
+        ActionKind: "command" | "tool";
         /** ActivityReportFactResponse */
         ActivityReportFactResponse: {
             /** Value */
@@ -27983,6 +28008,57 @@ export interface components {
             /** Position */
             position?: ("off" | "available" | "on") | null;
         };
+        /** ToolEventIngestResponse */
+        ToolEventIngestResponse: {
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "accepted" | "duplicate";
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Provenance
+             * @constant
+             */
+            provenance: "reported";
+            /** Witnessed Via */
+            witnessed_via: string;
+            /** Stream Unavailable */
+            stream_unavailable: boolean;
+        };
+        /** ToolEventRequest */
+        ToolEventRequest: {
+            /** Call Id */
+            call_id: string;
+            /** Seq */
+            seq: number;
+            /**
+             * Seam
+             * @enum {string}
+             */
+            seam: "loop" | "ingestion_edge" | "node_output_edge";
+            /** Runtime */
+            runtime: string;
+            /** Tool */
+            tool: string;
+            kind: components["schemas"]["ActionKind"];
+            /** Subject */
+            subject: string;
+            /** Args */
+            args?: {
+                [key: string]: unknown;
+            };
+            /**
+             * Direction
+             * @enum {string}
+             */
+            direction: "before" | "after";
+            /** Plugin Hash */
+            plugin_hash: string;
+        };
         /**
          * TrackerIntakeResponse
          * @description Outcome of a tracker event intake.
@@ -42705,6 +42781,43 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+        };
+    };
+    ingest_run_tool_event_api_v1_runs__run_id__tool_events_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ToolEventRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ToolEventIngestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
             };
         };
     };

@@ -77,6 +77,7 @@ from farna.core.notifier import (
     EVENT_QUEUE_PRESSURE_WARNING,
     EVENT_RUN_FAILED,
     EVENT_RUN_STALLED,
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE,
     EVENT_TRIGGER_DEACTIVATED,
     EVENT_TRIGGER_STREAK_ALERT,
 )
@@ -381,6 +382,14 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 24,
     },
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: {
+        "level": "warning",
+        "scope": "admin",
+        "category": "guardrails.tool_event_stream_unavailable",
+        "dismiss_strategy": "org_admin",
+        "dismissible_at_scope": True,
+        "ttl_hours": 168,
+    },
 }
 
 _TITLE_TEMPLATES: dict[str, str] = {
@@ -414,6 +423,7 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_PIPELINE_DECAY: "Pipeline degraded — {pipeline_name}",
     EVENT_PIPELINE_DECAY_RECOVERED: "Pipeline recovered — {pipeline_name}",
     EVENT_AUDIT_CHAIN_LAPSE: "Audit chain continuity lapse detected — {status}",
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: "Runtime tool-event stream unavailable — run {run_id}",
 }
 
 _BODY_TEMPLATES: dict[str, str] = {
@@ -464,6 +474,7 @@ _BODY_TEMPLATES: dict[str, str] = {
         "expected max gap: {gap_threshold_minutes} minutes. Gap window: {gap_started_at} to "
         "{gap_ended_at}. Review the Audit Log page."
     ),
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: ("The reported runtime tool-event stream for run {run_id} is unavailable ({reason}; {rejected_count} rejected event(s)). This is a reported fact about the runtime plugin, not evidence that a guardrail enforced in-loop."),
 }
 
 _ACTION_URL_TEMPLATES: dict[str, str | None] = {
@@ -504,6 +515,7 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     EVENT_PIPELINE_DECAY: "/analytics?pipeline_id={pipeline_id}",
     EVENT_PIPELINE_DECAY_RECOVERED: "/analytics?pipeline_id={pipeline_id}",
     EVENT_AUDIT_CHAIN_LAPSE: "/admin/audit",
+    EVENT_TOOL_EVENT_STREAM_UNAVAILABLE: _RUN_DETAIL_URL,
 }
 
 # FAR-1410 — payload-driven wording overrides, selected from the payload's
