@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "3f9ffcdfa3cd7bfe1a3edc628f852dc3227ddc84",
+  "batch_head_sha": "63bf8322711f16230c4023eaff8b65c3bf694dd4",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -320,13 +320,7 @@
       ],
       "number": 4976,
       "title": "fix(FAR-3744): report model backend initialisation failures instead of BackendNotFoundError"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3661-scim-contract-gaps",
       "head_sha": "61352246f94487a624a9f9a42d899a80216c98c4",
@@ -340,8 +334,13 @@
       "title": "docs(FAR-3659): record Okta PUT/no-DELETE and recreate contract decisions"
     }
   ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T22:19:22Z",
+  "updated_at": "2026-12-30T22:23:19Z",
   "version": 1
 }
