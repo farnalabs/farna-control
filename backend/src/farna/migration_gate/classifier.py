@@ -536,7 +536,7 @@ def _parse_in_list_predicate(sql: str | None) -> tuple[str, frozenset[str]] | No
 
 
 def _validate_constraint_target(op: RecordedOp) -> tuple[str, str] | None:
-    if op.name not in {"execute", "bind.execute"}:
+    if op.name not in {"execute", _BIND_EXECUTE}:
         return None
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
     sql = _sql_text(raw)
@@ -617,7 +617,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_create_index(op, created_tables)
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
             result = _classify_create_constraint(op, created_tables)
-        elif op.name in {"execute", "bind.execute"}:
+        elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, annotation_cache)
         elif _is_expand_check_replacement(op, ops[index + 1 :], annotation_cache):
             result = None
