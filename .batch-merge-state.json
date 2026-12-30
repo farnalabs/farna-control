@@ -178,6 +178,37 @@
       "title": "feat(FAR-3441): attach typed bounded page context to assistant messages"
     }
   ],
+  "failed_at": "2026-12-30T20:50:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163551070496,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163561719154,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 17,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163551070496,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163561719154,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52833754215
+  },
   "head_refresh": {
     "adopted_prs": [
       4963
@@ -338,7 +369,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -434,7 +465,8 @@
   ],
   "repair_commit": "9a3281eac047a0beed26be4310b820511594bfc1",
   "run_id": 52833754215,
-  "updated_at": "2026-12-30T20:29:04Z",
+  "updated_at": "2026-12-30T20:50:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
 }
