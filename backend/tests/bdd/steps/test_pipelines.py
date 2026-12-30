@@ -293,7 +293,10 @@ def crud_post_pipeline(client, url: str, name: str, request: pytest.FixtureReque
     patcher.start()
     patches.append(patcher)
 
-    resp = client.post(actual_url, json={"name": name})
+    resp = client.post(
+        actual_url,
+        json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name},
+    )
     _store_response(request, resp)
 
 
