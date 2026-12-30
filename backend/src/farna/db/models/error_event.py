@@ -7,17 +7,8 @@ from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, Base, OrgScoped, TimestampMixin
 
-#: Explicit attribution marker values for ``error_events.attribution``.
-#:
-#: ``organisation`` — an organisation-scoped error (``organisation_id`` set).
-#: ``unattributed`` — a genuinely unattributed error (pre-auth / no org), with
-#: ``organisation_id IS NULL``. The marker is a stated fact so the viewer never
-#: has to infer "belongs to nobody" from a NULL organisation.
 ATTRIBUTION_ORGANISATION = "organisation"
 ATTRIBUTION_UNATTRIBUTED = "unattributed"
-
-#: The exact predicate selecting unattributed error events. Both the ORM partial
-#: index and the crud read path use this spelling so the index supports the scan.
 UNATTRIBUTED_EVENT_PREDICATE = "attribution = 'unattributed' AND organisation_id IS NULL"
 
 
@@ -37,8 +28,6 @@ class ErrorEvent(OrgScoped):
             name="ck_error_events_attribution_consistent",
         ),
         Index("ix_error_events_org_fingerprint_created_at", "organisation_id", "fingerprint", "created_at"),
-        # Supports the system-admin unattributed read (migration 0413). Partial
-        # index whose predicate matches the exact read predicate.
         Index(
             "ix_error_events_unattributed_created_at",
             "created_at",
@@ -47,12 +36,7 @@ class ErrorEvent(OrgScoped):
         ),
     )
 
-    # Overridden from ``OrgScoped``: unattributed (pre-auth) errors have no
-    # organisation, so the column is nullable. Org-scoped rows still set it and
-    # the FK/RLS behaviour is unchanged for them. The base mixin types the
-    # attribute non-nullable for every other model; this model deliberately
-    # widens it (the CHECK constraint ties attribution to the NULL).
-    organisation_id: Mapped[uuid.UUID | None] = mapped_column(  # type: ignore[assignment]
+    organisation_id: Mapped[uuid.UUID | None] = mapped_column(  # type: ignore[assignment]  # base declares non-null; CHECK ties NULL to attribution
         Uuid(),
         ForeignKey("organisations.id", ondelete="CASCADE"),
         nullable=True,
@@ -69,8 +53,6 @@ class ErrorEvent(OrgScoped):
     version: Mapped[str | None] = mapped_column(String(50))
     status: Mapped[str] = mapped_column(String(20), nullable=False, server_default="new")
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    # Explicit attribution marker (see module-level constants). NULL on legacy
-    # rows written before migration 0413.
     attribution: Mapped[str | None] = mapped_column(String(20))
     # Per-signal ingestion marker (FAR-151, §15.8): ``agent.failed``,
     # ``agent.no_op``, ``agent.stall``, ``contract.schema``, or a
@@ -81,23 +63,6 @@ class ErrorEvent(OrgScoped):
 
 
 class UnattributedErrorAggregate(TimestampMixin, Base):
-    """Bounded dedupe counter for unattributed (pre-auth) error events.
-
-    Pre-auth routes are internet-facing, so one row per hit would be a
-    self-inflicted incident. Hits are collapsed by
-    ``(dedupe_key, window_start)`` — where ``dedupe_key`` hashes
-    ``route|status_code|error_class`` and ``window_start`` is the tumbling
-    ``UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS`` bucket — holding an occurrence
-    count and first/last seen timestamps. The unique constraint enforces the
-    ceiling: at most one row per distinct key per window, no matter the rate.
-
-    ``event_id`` points at the single unattributed ``error_events`` row created
-    for the bucket. This table is instance-global (no organisation_id): the
-    error payload itself stays in ``error_events`` under RLS, and both this
-    table and the unattributed reads are written/read with the system
-    (BYPASSRLS) role behind the system-admin gate.
-    """
-
     __tablename__ = "unattributed_error_aggregates"
 
     __table_args__ = (

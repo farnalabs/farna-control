@@ -24,11 +24,14 @@ EXPLICIT, queryable fact rather than a dropped record or a borrowed sentinel:
 
 Metadata safety
 ----------------
-Every DDL statement on the already-populated ``error_events`` table is
-additive/metadata-only and idempotent: no ``ALTER COLUMN TYPE``, no table
+Column and constraint changes on the already-populated ``error_events`` table
+are additive/metadata-only and idempotent: no ``ALTER COLUMN TYPE``, no table
 rewrite, no backfill. ``ADD COLUMN IF NOT EXISTS`` and ``DROP NOT NULL`` are
 catalog updates; the CHECK constraints are added ``NOT VALID`` (enforced for new
-rows without scanning existing ones).
+rows without scanning existing ones). The partial index is created non-concurrently
+and therefore takes a SHARE lock on the table for its build. Downgrade disables
+the append-only delete trigger only for its own data-loss delete and restores it
+in a finally block.
 
 Revision ID: 0413_unattributed_preauth_errors
 Revises: 0412_scim_oauth_clients
@@ -115,6 +118,8 @@ _DROP_ATTRIBUTION_CONSISTENT_CHECK_SQL = "ALTER TABLE public.error_events DROP C
 _DROP_ATTRIBUTION_COLUMN_SQL = "ALTER TABLE public.error_events DROP COLUMN IF EXISTS attribution"
 _DROP_INDEX_SQL = f"DROP INDEX IF EXISTS public.{_INDEX_NAME}"
 _RESTORE_ORG_NOT_NULL_SQL = "ALTER TABLE public.error_events ALTER COLUMN organisation_id SET NOT NULL"
+_DISABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL = "ALTER TABLE public.error_events DISABLE TRIGGER error_events_no_delete"
+_ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL = "ALTER TABLE public.error_events ENABLE TRIGGER error_events_no_delete"
 
 
 def _is_postgres() -> bool:
@@ -189,7 +194,13 @@ def downgrade() -> None:
     if _table_exists(_AGGREGATE_TABLE):
         op.drop_table(_AGGREGATE_TABLE)
     # migration-gate: data-only
-    op.execute("DELETE FROM public.error_events WHERE organisation_id IS NULL")
+    op.execute(_DISABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL)
+    try:
+        # migration-gate: data-only
+        op.execute("DELETE FROM public.error_events WHERE organisation_id IS NULL")
+    finally:
+        # migration-gate: additive-sql
+        op.execute(_ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL)
     # migration-gate: additive-sql
     op.execute(_DROP_INDEX_SQL)
     # migration-gate: additive-sql

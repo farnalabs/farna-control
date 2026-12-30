@@ -13,7 +13,7 @@ real ``ErrorTrackingLogHandler``) and never set ``org_id_var`` themselves:
 1. a failed per-org cron read is forwarded with the org of the tick it
    happened in, and the caller's context is clean afterwards;
 2. a failure BEFORE the loop (the org-less pause read) has no organisation —
-   it keeps the announced drop, pinning the bind at the resolution point.
+   it is retained unattributed, pinning the bind at the resolution point.
 """
 
 from __future__ import annotations
@@ -214,7 +214,7 @@ async def test_per_org_read_failure_is_attributed_to_that_org(
     assert org_id_var.get() is None
 
 
-async def test_pause_read_failure_before_the_loop_keeps_the_announced_drop(
+async def test_pause_read_failure_before_the_loop_retains_unattributed(
     capture: None,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
@@ -223,8 +223,8 @@ async def test_pause_read_failure_before_the_loop_keeps_the_announced_drop(
 
     ``_read_pause_by_org`` logs the failure at ERROR and re-raises (the tick
     fails so the SAQ system cron retries). With no organisation resolved yet,
-    the record must be the announced drop — never attributed to a fabricated
-    org, never silent.
+    the record must be retained unattributed — never attributed to a
+    fabricated org, never silent.
     """
     session = _SeqSession(
         [
@@ -237,6 +237,7 @@ async def test_pause_read_failure_before_the_loop_keeps_the_announced_drop(
         await _drive_await(session)
     await _drain()
 
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.messages
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

@@ -17,7 +17,7 @@ set ``org_id_var`` themselves:
    carrying the org of the tick it happened in — proving both attribution AND
    that the second org's tick never inherits the first org's context;
 2. a failure BEFORE the loop (the org collection) has no organisation — it
-   keeps the announced drop, pinning the bind at the resolution point.
+   is retained as unattributed, pinning the bind at the resolution point.
 """
 
 from __future__ import annotations
@@ -218,15 +218,15 @@ async def test_per_org_read_failures_are_attributed_to_their_own_orgs(
     assert org_id_var.get() is None
 
 
-async def test_org_collection_failure_before_the_loop_keeps_the_announced_drop(
+async def test_org_collection_failure_before_the_loop_retains_unattributed(
     capture: None,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     """The org collection runs BEFORE any org tick — no org exists there.
 
-    With no organisation resolved yet, the ERROR must be the announced drop —
-    never attributed to a fabricated org, never silently forwarded.
+    With no organisation resolved yet, the ERROR is retained as an unattributed
+    record — never attributed to a fabricated org, never silently dropped.
     """
     session = _ReconcileSession([ORG1, ORG2], fail_org_index=True)
     factory = MagicMock(return_value=session)
@@ -244,6 +244,7 @@ async def test_org_collection_failure_before_the_loop_keeps_the_announced_drop(
             await ch.dispatcher_reconcile()
     await _drain()
 
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.messages
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

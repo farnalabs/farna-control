@@ -78,6 +78,26 @@ class TestDispatch:
         assert response.status_code == 200
         assert _get_unhandled_exception_count() == 0
 
+    async def test_successful_request_binds_request_context_and_updates_status(self) -> None:
+        from farna.core.logging_config import request_context_var
+
+        middleware = CatchAllMiddleware(app=object())
+        observed: list[Any] = []
+
+        async def ok(request: object) -> JSONResponse:
+            ctx = request_context_var.get()
+            observed.append(ctx)
+            assert ctx is not None
+            assert ctx.method == "POST"
+            assert ctx.path == "/api/v1/auth/login"
+            assert ctx.status_code is None
+            return JSONResponse({"ok": True}, status_code=201)
+
+        response = await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), ok)
+        assert response.status_code == 201
+        assert observed[0].status_code == 201
+        assert request_context_var.get() is None
+
     async def test_http_exception_is_re_raised_untouched(self, caplog: pytest.LogCaptureFixture) -> None:
         middleware = CatchAllMiddleware(app=object())
 
@@ -221,8 +241,9 @@ class TestIngestUnhandledError:
         _session, factory, _service, _ingest_calls = await self._fixtures()
         recorded_kwargs: list[dict[str, Any]] = []
 
-        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> None:
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> object:
             recorded_kwargs.append(kwargs)
+            return object()
 
         outcomes: list[str] = []
         token = correlation_id_var.set("corr-preauth")
@@ -270,6 +291,7 @@ class TestIngestUnhandledError:
         messages = [record.message for record in caplog.records]
         assert any("unattributed_persist_failed" in message for message in messages)
         assert any("middleware.error_ingest_failed" in message for message in messages)
+        assert all(getattr(record, "error_tracking_skip", False) is True for record in caplog.records)
 
     async def test_ingest_without_org_and_without_exception_uses_fallback_class(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error
@@ -278,8 +300,9 @@ class TestIngestUnhandledError:
         _session, factory, _service, _ingest_calls = await self._fixtures()
         recorded_kwargs: list[dict[str, Any]] = []
 
-        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> None:
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> object:
             recorded_kwargs.append(kwargs)
+            return object()
 
         with (
             mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
@@ -290,6 +313,26 @@ class TestIngestUnhandledError:
 
         assert recorded_kwargs[0]["error_class"] == "UnhandledException"
         assert recorded_kwargs[0]["stacktrace"] is None
+
+    async def test_ingest_without_org_capacity_exhausted_discards_and_logs(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        outcomes: list[str] = []
+        with (
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+            mock.patch("farna.db.crud.error_tracking.record_unattributed_error", mock.AsyncMock(return_value=None)),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("WARNING", logger="farna.api.middleware.catch_all"),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
+
+        assert outcomes == ["discarded"]
+        assert any("unattributed_capacity_exhausted" in record.getMessage() for record in caplog.records)
 
     def test_metric_record_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
         from farna.api.middleware.catch_all import _record_unattributed_outcome

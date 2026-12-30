@@ -17,8 +17,8 @@ themselves:
    the scope carrier (``request.state.organisation_id``) is published for the
    outer middleware;
 2. a failure BEFORE the bootstrap (malformed body) has no organisation to
-   resolve — it keeps the announced drop, pinning that the bind sits at the
-   resolution point and is never fabricated earlier.
+   resolve and is persisted as an unattributed record, pinning that the bind
+   sits at the resolution point and is never fabricated earlier.
 """
 
 from __future__ import annotations

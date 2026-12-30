@@ -16,35 +16,36 @@ import time as _time
 import traceback as tb_module
 import uuid
 from contextvars import ContextVar
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from pythonjsonlogger.json import JsonFormatter
 from sqlalchemy.exc import ProgrammingError
 
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
-#: Organisation whose context an ERROR record is attributed to. Set ONLY at
-#: the points where the organisation becomes known — the auth/principal
-#: resolution dependencies (``farna.auth.dependencies.bind_principal_context``,
-#: plus its catch-all re-bind in ``api/middleware/catch_all.py``) and the SAQ
-#: worker's ``before_process`` hook (``core/saq_worker.py``). A record logged
-#: while this is ``None`` is persisted as an UNATTRIBUTED error event
-#: (``organisation_id`` NULL, ``attribution='unattributed'``) through the
-#: bounded pre-auth dedupe store — never dropped.
 org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
 
 
+@dataclass(slots=True)
+class RequestContext:
+    method: str
+    path: str
+    status_code: int | None = None
+
+
+request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
+
+
 def _record_unattributed_outcome(outcome: str) -> None:
-    """Emit the persisted/discarded counter for an unattributed error (best effort)."""
     try:
         from farna.core.error_tracking.metrics import record_unattributed_error_outcome
 
         record_unattributed_error_outcome(outcome)
     except Exception:
-        _log.debug("ErrorTrackingLogHandler.unattributed_metric_failed", exc_info=True)
+        _log.debug("ErrorTrackingLogHandler.unattributed_metric_failed", exc_info=True, extra={"error_tracking_skip": True})
 
 
 def _error_class_from_record(record: logging.LogRecord) -> str:
-    """Best-effort exception class name for an unattributed log record."""
     exc_info = record.exc_info
     if exc_info and exc_info[0] is not None:
         return str(exc_info[0].__name__)
@@ -55,7 +56,6 @@ def _error_class_from_record(record: logging.LogRecord) -> str:
 
 
 def _status_code_from_record(record: logging.LogRecord) -> int:
-    """Best-effort HTTP status carried on a log record (0 when not applicable)."""
     raw = getattr(record, "status_code", None)
     if isinstance(raw, bool):
         return 0
@@ -181,9 +181,6 @@ class ErrorTrackingLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if record.levelno < self.level:
             return
-        # A producer that persists the record itself (CatchAllMiddleware's
-        # structured 500 ingest) sets this marker so the handler does not
-        # double-count the same failure.
         if getattr(record, "error_tracking_skip", False):
             return
 
@@ -196,14 +193,11 @@ class ErrorTrackingLogHandler(logging.Handler):
             return
 
         if org_id is not None:
-            # Per-org write throttle (existing behaviour for attributed errors).
             now = _time.time()
             last = self._last_write_time.get(org_id, 0.0)
             if now - last < 5.0:
                 return
             self._last_write_time[org_id] = now
-        # Unattributed (pre-auth) records are NOT throttled here: volume is
-        # bounded by the DB-level dedupe window (see crud.error_tracking).
 
         try:
             loop = asyncio.get_running_loop()
@@ -219,13 +213,7 @@ class ErrorTrackingLogHandler(logging.Handler):
         self._pending_tasks -= 1
 
     async def _async_emit(self, record: logging.LogRecord) -> None:
-        """Async emit — creates a DB session and persists the record.
-
-        With an organisation context the existing org-scoped ingestion path runs
-        unchanged. Without one (pre-auth), the record is persisted as an
-        unattributed error event through the bounded dedupe store — never
-        dropped.
-        """
+        """Async emit — creates a DB session and calls ErrorIngestionService."""
         try:
             from farna.api.dependencies import (
                 get_or_create_engine,
@@ -295,9 +283,6 @@ class ErrorTrackingLogHandler(logging.Handler):
                     raise
 
         except Exception as exc:
-            # An unattributed persist failure must be logged WITH THE REASON and
-            # never break the (already failing) response path; the metric marks
-            # the discarded record so a silent regression is observable.
             if org_id_var.get() is None:
                 _record_unattributed_outcome("discarded")
                 _log.error(
@@ -305,43 +290,64 @@ class ErrorTrackingLogHandler(logging.Handler):
                     type(exc).__name__,
                     exc,
                     exc_info=True,
+                    extra={"error_tracking_skip": True},
                 )
-            _log.exception("ErrorTrackingLogHandler.ingest_failed")
+            _log.exception("ErrorTrackingLogHandler.ingest_failed", extra={"error_tracking_skip": True})
 
     async def _persist_unattributed(self, record: logging.LogRecord, event_data: dict[str, Any]) -> None:
-        """Persist one pre-auth log record as an unattributed error event.
-
-        Uses the system (BYPASSRLS) session because the tenant app role has no
-        organisation context (RLS cannot authorise a NULL-organisation write).
-        Raises on failure; ``_async_emit`` logs the reason and marks the record
-        discarded.
-        """
         from farna.api.dependencies import get_or_create_system_session_factory
+        from farna.core.pipeline_engine.error_codes import sanitize_error_text
         from farna.db.crud.error_tracking import record_unattributed_error
 
+        request_ctx = request_context_var.get()
         declared_route = getattr(record, "route", None) or getattr(record, "path", None)
-        route = declared_route if isinstance(declared_route, str) and declared_route else record.name
+        if isinstance(declared_route, str) and declared_route:
+            route = declared_route
+        elif request_ctx is not None and request_ctx.path:
+            route = request_ctx.path
+        else:
+            route = record.name
         declared_method = getattr(record, "method", None)
-        method = declared_method if isinstance(declared_method, str) else None
+        if isinstance(declared_method, str):
+            method: str | None = declared_method
+        elif request_ctx is not None:
+            method = request_ctx.method
+        else:
+            method = None
         status_code = _status_code_from_record(record)
+        if status_code == 0 and request_ctx is not None and request_ctx.status_code is not None:
+            status_code = request_ctx.status_code
+        if status_code == 0 and record.exc_info:
+            status_code = 500
         error_class = _error_class_from_record(record)
+        message = sanitize_error_text(event_data["message"])
+        raw_stacktrace = event_data.get("stacktrace")
+        stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
 
         factory = get_or_create_system_session_factory()
+        aggregate = None
         async with factory() as session, session.begin():
-            await record_unattributed_error(
+            aggregate = await record_unattributed_error(
                 session,
                 route=route,
                 status_code=status_code,
                 error_class=error_class,
-                message=event_data["message"],
+                message=message,
                 method=method,
-                stacktrace=event_data.get("stacktrace"),
+                stacktrace=stacktrace,
                 context_json=event_data.get("context_json"),
                 level=event_data["level"],
                 source="backend",
                 environment=event_data.get("environment"),
                 version=event_data.get("version"),
             )
+        if aggregate is None:
+            _record_unattributed_outcome("discarded")
+            _log.warning(
+                "ErrorTrackingLogHandler.unattributed_capacity_exhausted",
+                extra={"error_tracking_skip": True},
+            )
+            return
         _record_unattributed_outcome("persisted")
 
 

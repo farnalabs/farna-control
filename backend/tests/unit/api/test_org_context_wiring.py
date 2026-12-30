@@ -20,7 +20,7 @@ The two QA-gated follow-up surfaces (same defect class) are covered by
 ``TestRunWebSocketSurface`` (the run-streaming WebSocket, whose scope never
 traverses ``BaseHTTPMiddleware``); ``TestMcpAuthFailureArms`` covers the four
 MCP ``mcp.auth.db_unavailable`` arms, including the one case where the org is
-genuinely unknown and the drop is correct.
+genuinely unknown and the unattributed persistence policy applies.
 """
 
 from __future__ import annotations
@@ -620,8 +620,8 @@ class TestMcpAuthFailureArms:
         """Arm 1, the org-determining step — deliberately NO bind.
 
         Here the failing statement IS ``lookup_api_key_org``: no organisation
-        exists yet, so the record must be the announced drop rather than a
-        guess. Pins the "do not fabricate" half of the verdict.
+        exists yet, so the record is retained unattributed rather than guessed.
+        Pins the "do not fabricate" half of the verdict.
         """
         from sqlalchemy.exc import SQLAlchemyError
 

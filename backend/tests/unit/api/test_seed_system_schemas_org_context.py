@@ -4,7 +4,7 @@
 per-org ``try/except`` inside ONE shared transaction: the first org's failure
 poisoned that transaction for every org after it, and the exception bubbled to
 ``_boot_seed``'s ORG-LESS ``startup.seed_failed`` ERROR — which
-``ErrorTrackingLogHandler`` announces and drops as ``no_org_context``.
+``ErrorTrackingLogHandler`` retains as an unattributed record.
 
 These tests drive the REAL entry point — real ``_seed_system_schemas``, real
 ``seed_system_schemas``, the real ``_bound_org`` bind, a real
@@ -16,7 +16,7 @@ tables this seeder touches. A SQLite trigger aborts the ``schemas`` INSERT for
 ORG1 ONLY (scoped by an org id bound as a parameter), so that org's seed fails
 for real while ORG2's succeeds — exactly the isolation + attribution pair under
 test. The two org-less phases (enumeration, and the failure it reports through
-``_boot_seed``) are pinned to keep the announced ``no_org_context`` drop.
+``_boot_seed``) are pinned to retain as unattributed records.
 """
 
 from __future__ import annotations
@@ -257,7 +257,7 @@ async def test_org_enumeration_failure_stays_unbound(
     assert org_id_var.get() is None
 
 
-async def test_boot_seed_failure_keeps_the_announced_drop(
+async def test_boot_seed_failure_retains_unattributed(
     monkeypatch: pytest.MonkeyPatch,
     engine: AsyncEngine,
     factory: async_sessionmaker[AsyncSession],
@@ -265,11 +265,10 @@ async def test_boot_seed_failure_keeps_the_announced_drop(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An org-less failure reported through ``_boot_seed`` keeps the drop.
+    """An org-less failure reported through ``_boot_seed`` is retained unattributed.
 
     ``startup.seed_failed`` is logged with no organisation to attribute, so the
-    handler must announce ``no_org_context`` rather than forward the record —
-    the org-less phases of this seeder are deliberately unbound (FAR-1546).
+    handler records it unattributed rather than dropping or fabricating an org.
     """
     assert org_id_var.get() is None
     _patch_seams(monkeypatch, engine, factory)
@@ -279,6 +278,6 @@ async def test_boot_seed_failure_keeps_the_announced_drop(
     await main._boot_seed("system_schemas", main._seed_system_schemas(_make_settings()))
     await _drain()
 
-    assert not sink.orgs_for("system_schemas.seed_org_failed")
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.orgs_for("startup.seed_failed") == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

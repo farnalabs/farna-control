@@ -12,7 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from farna.api.models.problem import ProblemDetail, ProblemType
-from farna.core.logging_config import correlation_id_var, org_id_var
+from farna.core.logging_config import RequestContext, correlation_id_var, org_id_var, request_context_var
 from farna.version import get_version
 
 logger = logging.getLogger(__name__)
@@ -22,13 +22,12 @@ _unhandled_count_lock = threading.Lock()
 
 
 def _record_unattributed_outcome(outcome: str) -> None:
-    """Metric for the unattributed persistence outcome (best effort)."""
     try:
         from farna.core.error_tracking.metrics import record_unattributed_error_outcome
 
         record_unattributed_error_outcome(outcome)
     except Exception:
-        logger.debug("middleware.unattributed_metric_failed", exc_info=True)
+        logger.debug("middleware.unattributed_metric_failed", exc_info=True, extra={"error_tracking_skip": True})
 
 
 def _format_exception(exc: BaseException | None) -> str | None:
@@ -49,8 +48,7 @@ def _bind_request_org(request: Request) -> Token[str | None] | None:
     before logging.
 
     Returns the ``org_id_var`` token for the caller's ``finally`` reset, or
-    ``None`` when no organisation was ever resolved (pre-auth failures stay
-    stdout-only — see ``ErrorTrackingLogHandler.emit``).
+    ``None`` when no organisation was ever resolved.
     """
     org_id = getattr(request.state, "organisation_id", None)
     if org_id is None:
@@ -60,55 +58,49 @@ def _bind_request_org(request: Request) -> Token[str | None] | None:
 
 class CatchAllMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        request_context = RequestContext(method=request.method, path=str(request.url.path))
+        request_context_token = request_context_var.set(request_context)
         try:
-            return await call_next(request)
-        except HTTPException:
-            raise
-        except Exception as exc:
-            global _unhandled_exception_count
-            with _unhandled_count_lock:
-                _unhandled_exception_count += 1
-
-            rid = getattr(request.state, "request_id", None)
-            org_token = _bind_request_org(request)
-            pre_auth = getattr(request.state, "organisation_id", None) is None
             try:
-                logger.exception(
-                    "middleware.unhandled_exception",
-                    extra={
-                        "method": request.method,
-                        "path": str(request.url.path),
-                        "request_id": rid,
-                        "status_code": 500,
-                        # For a pre-auth failure the structured ingest below owns
-                        # the unattributed persistence; stop the logging handler
-                        # double-counting the same failure. An org-attributed
-                        # record keeps its existing handler path.
-                        "error_tracking_skip": pre_auth,
-                        "total_unhandled": _unhandled_exception_count,
-                    },
-                )
+                response = await call_next(request)
+            except HTTPException:
+                raise
+            except Exception as exc:
+                global _unhandled_exception_count
+                with _unhandled_count_lock:
+                    _unhandled_exception_count += 1
+
+                rid = getattr(request.state, "request_id", None)
+                org_token = _bind_request_org(request)
+                pre_auth = getattr(request.state, "organisation_id", None) is None
                 try:
-                    await _ingest_unhandled_error(request, exc)
-                except Exception:
-                    # Best-effort ingest must never abort the 500 response. The helper
-                    # swallows most failures internally, but this guard guarantees the
-                    # catch-all contract (a structured 500 for every unhandled
-                    # exception) even if the ingest path itself raises.
-                    logger.exception("middleware.error_ingest_dispatch_failed")
-                return _make_500_response(rid)
-            finally:
-                if org_token is not None:
-                    org_id_var.reset(org_token)
+                    logger.exception(
+                        "middleware.unhandled_exception",
+                        extra={
+                            "method": request.method,
+                            "path": str(request.url.path),
+                            "request_id": rid,
+                            "status_code": 500,
+                            "error_tracking_skip": pre_auth,
+                            "total_unhandled": _unhandled_exception_count,
+                        },
+                    )
+                    try:
+                        await _ingest_unhandled_error(request, exc)
+                    except Exception:
+                        logger.exception("middleware.error_ingest_dispatch_failed", extra={"error_tracking_skip": True})
+                    return _make_500_response(rid)
+                finally:
+                    if org_token is not None:
+                        org_id_var.reset(org_token)
+            request_context.status_code = getattr(response, "status_code", None)
+            return response
+        finally:
+            request_context_var.reset(request_context_token)
 
 
 async def _ingest_unhandled_error(request: Request, exc: BaseException | None = None) -> None:
-    """Best-effort ingest of unhandled exceptions to error tracking.
-
-    With an organisation context this is the existing org-attributed ingest.
-    Without one (pre-auth) the failure is persisted as an UNATTRIBUTED error
-    event through the bounded pre-auth dedupe store — never dropped.
-    """
+    """Best-effort ingest of unhandled exceptions to error tracking."""
     try:
         org_id = getattr(request.state, "organisation_id", None)
         user_id = getattr(request.state, "user_id", None)
@@ -120,19 +112,22 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
 
         if org_id is None:
             from farna.api.dependencies import get_or_create_system_session_factory
+            from farna.core.pipeline_engine.error_codes import sanitize_error_text
             from farna.db.crud.error_tracking import record_unattributed_error
 
             system_factory = get_or_create_system_session_factory()
             error_class = type(exc).__name__ if exc is not None else "UnhandledException"
+            raw_stacktrace = _format_exception(exc)
+            stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
             async with system_factory() as session, session.begin():
-                await record_unattributed_error(
+                aggregate = await record_unattributed_error(
                     session,
                     route=route,
                     status_code=500,
                     error_class=error_class,
-                    message=f"Unhandled exception: {request.method} {route}",
+                    message=sanitize_error_text(f"Unhandled exception: {request.method} {route}"),
                     method=request.method,
-                    stacktrace=_format_exception(exc),
+                    stacktrace=stacktrace,
                     context_json={
                         "method": request.method,
                         "path": route,
@@ -145,6 +140,10 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
                     environment=environment,
                     version=version,
                 )
+            if aggregate is None:
+                _record_unattributed_outcome("discarded")
+                logger.warning("middleware.unattributed_capacity_exhausted", extra={"error_tracking_skip": True})
+                return
             _record_unattributed_outcome("persisted")
             return
 
@@ -185,8 +184,9 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
                 "middleware.unattributed_persist_failed reason=%s: %s",
                 type(error).__name__,
                 error,
+                extra={"error_tracking_skip": True},
             )
-        logger.exception("middleware.error_ingest_failed")
+        logger.exception("middleware.error_ingest_failed", extra={"error_tracking_skip": True})
 
 
 def _make_500_response(request_id: str | None) -> JSONResponse:

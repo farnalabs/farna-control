@@ -23,8 +23,10 @@ organisation and records pre-auth or otherwise organisation-less failures as
 unattributed events (`organisation_id` NULL, `attribution='unattributed'`,
 never a borrowed organisation). Repeated failures with the same route, HTTP
 status and error class collapse into 60-second dedupe windows with occurrence
-counts and first/last-seen timestamps, so internet-facing pre-auth routes
-cannot grow the table without bound. Unattributed records are excluded from
+counts and first/last-seen timestamps, and the aggregate table has a hard
+1000-row cap: once full, new distinct key/window pairs are discarded and the
+discarded counter increments, so internet-facing pre-auth routes cannot grow
+the table without bound. Unattributed records are excluded from
 organisation error lists and exposed only to system administrators through
 `GET /api/v1/errors/unattributed` and
 `GET /api/v1/errors/unattributed/{aggregate_id}`; the

@@ -660,7 +660,6 @@ def _serialize_error_event_detail(e: ErrorEvent) -> dict[str, Any]:
 
 
 def _iso(value: Any) -> str:
-    """Render a datetime-ish value as ISO text (empty string for None)."""
     if value is None:
         return ""
     if hasattr(value, "isoformat"):
@@ -669,7 +668,6 @@ def _iso(value: Any) -> str:
 
 
 def _serialize_unattributed_error(aggregate: Any, event: ErrorEvent | None) -> dict[str, Any]:
-    """Render one unattributed aggregate + its error event with provenance explicit."""
     context = (event.context_json if event is not None else None) or {}
     correlation_id = context.get("correlation_id")
     method = context.get("method")
@@ -1023,22 +1021,6 @@ async def list_instance_error_events(
 ) -> dict[str, Any]:
     """List the raw events of one instance-scope error group — system admin only."""
     return await _error_group_events_body(session, SYSTEM_ORG_ID, error_id, limit=limit, offset=offset)
-
-
-# ---------------------------------------------------------------------------
-# Unattributed (pre-auth) error records
-#
-# Pre-auth failures have no organisation, so they are stored as error_events
-# with ``organisation_id IS NULL`` and ``attribution='unattributed'`` (deduped
-# per window by unattributed_error_aggregates). They are instance-level, never
-# part of an organisation's list: every tenant route pins the tenant org (DB RLS
-# hides the NULL-organisation rows), and this surface is gated by the SAME
-# strict system-admin permission as the instance-scope reads
-# (``errors.resolve_instance`` via ``require_system_permission``), evaluated
-# before the handler. Reads run on the system (BYPASSRLS) session and filter
-# ONLY the unattributed rows (attribution='unattributed' AND organisation_id IS
-# NULL — the partial-index predicate), so no other tenant's data can surface.
-# ---------------------------------------------------------------------------
 
 
 @router.get(

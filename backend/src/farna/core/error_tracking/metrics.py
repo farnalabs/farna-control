@@ -38,10 +38,6 @@ _runs_claim_count_histogram: Any = None
 # is observable independently.
 _connector_unknown_total: Any = None
 
-# Unattributed (pre-auth) error retention outcome instrument. Label
-# ``outcome`` distinguishes "persisted" (stored as an unattributed error_event)
-# from "discarded" (the persist path failed / was refused). A regression that
-# silently loses pre-auth errors moves this counter, instead of only logging.
 _unattributed_error_total: Any = None
 _UNATTRIBUTED_ERROR_OUTCOMES: frozenset[str] = frozenset({"persisted", "discarded"})
 

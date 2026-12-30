@@ -143,3 +143,46 @@ def test_upgrade_is_idempotent_when_aggregate_table_already_exists(monkeypatch: 
     assert not created
     assert migration._DROP_ORG_NOT_NULL_SQL in executed
     assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed
+
+
+def test_downgrade_disables_and_restores_append_only_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _load_migration()
+    executed: list[str] = []
+    fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
+    fake_bind.execute = lambda *_a, **_k: type("_Res", (), {"scalar": lambda self: None})()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
+    monkeypatch.setattr(op, "execute", executed.append)
+
+    migration.downgrade()
+
+    disable = migration._DISABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL
+    delete = "DELETE FROM public.error_events WHERE organisation_id IS NULL"
+    enable = migration._ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL
+    assert disable in executed
+    assert delete in executed
+    assert enable in executed
+    assert executed.index(disable) < executed.index(delete) < executed.index(enable)
+
+
+def test_downgrade_reenables_trigger_when_delete_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _load_migration()
+    executed: list[str] = []
+
+    def _execute(statement: str) -> None:
+        executed.append(statement)
+        if statement.startswith("DELETE FROM public.error_events"):
+            raise RuntimeError("delete boom")
+
+    fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
+    fake_bind.execute = lambda *_a, **_k: type("_Res", (), {"scalar": lambda self: None})()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
+    monkeypatch.setattr(op, "execute", _execute)
+
+    with pytest.raises(RuntimeError, match="delete boom"):
+        migration.downgrade()
+
+    assert migration._DISABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL in executed
+    assert migration._ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL in executed
+    assert executed.index(migration._DISABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL) < executed.index(migration._ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL)

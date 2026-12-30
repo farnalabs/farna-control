@@ -349,7 +349,7 @@ async def test_additional_bound_sites_attribute_their_per_org_errors(
     assert org_id_var.get() is None
 
 
-async def test_api_key_sweep_job_level_failure_keeps_the_announced_drop(
+async def test_api_key_sweep_job_level_failure_retains_unattributed(
     capture: None,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
@@ -357,9 +357,9 @@ async def test_api_key_sweep_job_level_failure_keeps_the_announced_drop(
     """The job-level sweep failure runs BEFORE any org tick — no org exists.
 
     ``api_key.revoke_run_api_key_sweep_failed`` (the org-collection failure)
-    must stay the announced drop: never attributed to a fabricated org, never
-    silently forwarded — pinning that the FAR-1501 bind covers only the
-    per-org loop body.
+    must be retained unattributed: never attributed to a fabricated org, never
+    silently dropped — pinning that the FAR-1501 bind covers only the per-org
+    loop body.
     """
     from farna.auth.api_key import revoke_run_api_key_sweep
 
@@ -371,6 +371,7 @@ async def test_api_key_sweep_job_level_failure_keeps_the_announced_drop(
     await _drain()
 
     assert result == {"scanned": 0, "revoked": 0, "errors": 1}
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.messages
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None
