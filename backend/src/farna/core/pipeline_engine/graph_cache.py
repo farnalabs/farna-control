@@ -315,10 +315,8 @@ def _is_blocking_check_dto(dto: Any) -> bool:
 
 def _block_check_node_ids(
     nodes: list[dict[str, Any]],
-    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
+    check_definitions_by_node: dict[str, list[CheckDefDTO]],
 ) -> list[str]:
-    if not check_definitions_by_node:
-        return []
     graph_node_ids = {str(n["id"]) for n in nodes if n.get("id") is not None}
     return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in graph_node_ids and any(_is_blocking_check_dto(dto) for dto in defs)]
 
