@@ -117,21 +117,21 @@ the `error_forwarders` feature flag.
       <!-- behaviour: observability-04 | tests: backend/tests/unit/error_tracking/test_error_dashboard.py -->
 - [x] Two-partition read boundary (FAR-1547): error rows live in two partitions
       that never leak into each other. Every tenant read route is pinned to
-      `principal.organisation_id`, so instance-level / unattributed rows (the
-      public frontend ingest path and org-less backend ERRORs) written into the
-      `SYSTEM_ORG_ID` sentinel partition were write-only. Three system-admin
-      read routes now expose that partition - `GET /api/v1/errors/instance`,
-      `/instance/{error_id}` and `/instance/{error_id}/events` - each gated by
-      the system permission `errors.resolve_instance` as a route-level
-      dependency (a tenant principal is refused 403 before any query runs, with
-      or without a forged scope parameter) and each RLS-pinning its transaction
-      to the sentinel org so the org-only policies pass. The instance read is
-      deliberately read-only: there is no instance-scope PATCH. On the frontend,
-      `/admin/errors` switches scope through a toggle rendered only for a
-      system admin (`is_system_admin` claim) and a scope-aware detail view that
-      renders the sentinel group read-only; a forged `?scope=instance` falls
-      back to the tenant scope client-side (`routes/errors.py`,
-      `AdminErrorsView.vue` / `AdminErrorDetailView.vue`,
+      `principal.organisation_id`, so instance-level rows written by the public
+      frontend ingest path into the `SYSTEM_ORG_ID` sentinel partition were
+      write-only. Three system-admin read routes now expose that partition -
+      `GET /api/v1/errors/instance`, `/instance/{error_id}` and
+      `/instance/{error_id}/events` - each gated by the system permission
+      `errors.resolve_instance` as a route-level dependency (a tenant principal
+      is refused 403 before any query runs, with or without a forged scope
+      parameter) and each RLS-pinning its transaction to the sentinel org so the
+      org-only policies pass. The instance read is deliberately read-only:
+      there is no instance-scope PATCH. On the frontend, `/admin/errors`
+      switches scope through a toggle rendered only for a system admin
+      (`is_system_admin` claim) and a scope-aware detail view that renders the
+      sentinel group read-only; a forged `?scope=instance` falls back to the
+      tenant scope client-side (`routes/errors.py`, `AdminErrorsView.vue` /
+      `AdminErrorDetailView.vue`,
       `unit/error_tracking/test_error_instance_scope.py`,
       `__tests__/AdminErrorsView.spec.ts` / `AdminErrorDetailView.spec.ts`;
       also recorded in the manifest `feat-observability` registry)
@@ -230,9 +230,34 @@ the `error_forwarders` feature flag.
       `backend/tests/unit/api/models/test_problem.py`,
       `frontend/src/lib/api/formatError.ts`)
       <!-- behaviour: observability-12 | tests: backend/tests/unit/api/models/test_problem.py -->
+- [x] Pre-auth and unhandled no-organisation errors are retained as explicitly
+      unattributed records (never a borrowed or sentinel organisation id):
+      `error_events.organisation_id` is NULL with `attribution='unattributed'`,
+      deduped per route + status code + error class in 60-second windows through
+      `unattributed_error_aggregates` (occurrence count plus first/last seen,
+      one row per key per window, partial index on the read predicate), while
+      authenticated errors keep `attribution='organisation'`. A pre-auth 500 or
+      unhandled exception persists through the system session and is never
+      mixed into tenant error lists; `GET /api/v1/errors/unattributed` and
+      `GET /api/v1/errors/unattributed/{aggregate_id}` expose the records to a
+      system admin only (`errors.resolve_instance`) with route, status code,
+      error class, timestamps and correlation id, and the
+      `modulo_unattributed_error_events_total` counter distinguishes persisted
+      from discarded outcomes. The dedicated admin UI list is not yet built;
+      operators read the system-admin API surface
+      (`db/migrations/versions/0413_unattributed_preauth_errors.py`,
+      `db/models/error_event.py`, `db/crud/error_tracking.py`,
+      `core/logging_config.py`, `api/middleware/catch_all.py`,
+      `api/routes/errors.py`, `unit/error_tracking/test_unattributed_errors.py`)
+      <!-- behaviour: observability-15 | tests: backend/tests/unit/error_tracking/test_unattributed_errors.py -->
 
 ## Known Gaps
 
+- **Unattributed pre-auth errors have no dedicated viewer page yet** - the
+  records are persisted and readable through the system-admin API
+  (`/api/v1/errors/unattributed`), but `AdminErrorsView.vue` does not yet
+  render an unattributed scope/table or detail view; the viewer UI work is
+  a follow-up.
 - **Forwarder end-to-end delivery is not BDD-exercised per provider** - the
   forwarder config contract is locked; actual outbound delivery to each vendor
   is unit-tested at the dispatcher boundary.

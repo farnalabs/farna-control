@@ -16,6 +16,23 @@ Four monitor backends are shipped with the app. At least one is always active.
 | `datadog-rum` | Community | `@datadog/browser-rum` | Optional | Datadog RUM + Logs |
 | `grafana-faro` | Community | `@grafana/faro-web-sdk` | Optional | Grafana Faro / OpenTelemetry |
 
+## Built-in error capture
+
+The built-in tracker records authenticated failures against the caller's
+organisation and records pre-auth or otherwise organisation-less failures as
+unattributed events (`organisation_id` NULL, `attribution='unattributed'`,
+never a borrowed organisation). Repeated failures with the same route, HTTP
+status and error class collapse into 60-second dedupe windows with occurrence
+counts and first/last-seen timestamps, so internet-facing pre-auth routes
+cannot grow the table without bound. Unattributed records are excluded from
+organisation error lists and exposed only to system administrators through
+`GET /api/v1/errors/unattributed` and
+`GET /api/v1/errors/unattributed/{aggregate_id}`; the
+`modulo_unattributed_error_events_total` counter separates persisted from
+discarded outcomes. The error dashboard UI does not yet render the unattributed
+scope, so during an incident check these system-admin endpoints or the
+persisted `unattributed_error_aggregates` rows directly.
+
 ## Configuration
 
 Backend selection uses two layers:
