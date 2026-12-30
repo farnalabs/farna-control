@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import uuid
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -63,6 +63,8 @@ __all__ = [
     "AgentVersionImportPlan",
     "PlannedParentVersion",
     "apply_agent_version_plan",
+    "collect_imported_agent_slugs",
+    "derive_imported_agent_slug",
     "ensure_imported_agent_slug",
     "export_agent_version_fields",
     "is_versioned_agent_entry",
@@ -1280,6 +1282,49 @@ async def plan_agent_version_import(
     )
 
 
+async def collect_imported_agent_slugs(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    *,
+    exclude_agent_id: uuid.UUID | None = None,
+) -> set[str]:
+    """Return the slugs already assigned to live agents in ``org_id``."""
+    stmt = select(Agent.slug).where(
+        Agent.organisation_id == org_id,
+        Agent.slug.is_not(None),
+    )
+    if exclude_agent_id is not None:
+        stmt = stmt.where(Agent.id != exclude_agent_id)
+    return {str(slug) for slug in (await session.execute(stmt)).scalars().all()}
+
+
+def derive_imported_agent_slug(agent_name: str, declared_slug: Any, taken_slugs: Collection[str]) -> str:
+    """Return the org-unique slug an imported agent is assigned.
+
+    Shared by :func:`ensure_imported_agent_slug` (the write path) and library
+    preflight's planned-parent resolution so both agree on the slug an install
+    will actually assign, including the ``-2``/``-3`` org-collision suffix.
+    """
+    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in agent_name.lower()).strip("-")
+    while "--" in slug:
+        slug = slug.replace("--", "-")
+    slug = slug[:64].strip("-") or "agent"
+    chosen = slug
+    if isinstance(declared_slug, str) and declared_slug:
+        with contextlib.suppress(AgentCompositionError):
+            chosen = validate_identifier(declared_slug, "agent slug")
+    if chosen in taken_slugs:
+        suffix = 2
+        while True:
+            stem = chosen[: 64 - len(str(suffix)) - 1].rstrip("-")
+            trial = f"{stem}-{suffix}"
+            if trial not in taken_slugs:
+                chosen = trial
+                break
+            suffix += 1
+    return chosen
+
+
 async def ensure_imported_agent_slug(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -1287,39 +1332,12 @@ async def ensure_imported_agent_slug(
     declared_slug: Any,
 ) -> str:
     """Assign a valid, org-unique slug to an imported agent before publishing."""
-    base = str(getattr(agent, "name", "") or "")
-    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in base.lower()).strip("-")
-    while "--" in slug:
-        slug = slug.replace("--", "-")
-    slug = slug[:64].strip("-") or "agent"
-    candidates: list[str] = []
-    if isinstance(declared_slug, str) and declared_slug:
-        with contextlib.suppress(AgentCompositionError):
-            candidates.append(validate_identifier(declared_slug, "agent slug"))
-    candidates.append(slug)
-    existing = set(
-        (
-            await session.execute(
-                select(Agent.slug).where(
-                    Agent.organisation_id == org_id,
-                    Agent.slug.is_not(None),
-                    Agent.id != getattr(agent, "id", None),
-                )
-            )
-        )
-        .scalars()
-        .all()
+    taken = await collect_imported_agent_slugs(
+        session,
+        org_id,
+        exclude_agent_id=getattr(agent, "id", None),
     )
-    chosen = candidates[0]
-    if chosen in existing:
-        suffix = 2
-        while True:
-            stem = chosen[: 64 - len(str(suffix)) - 1].rstrip("-")
-            trial = f"{stem}-{suffix}"
-            if trial not in existing:
-                chosen = trial
-                break
-            suffix += 1
+    chosen = derive_imported_agent_slug(str(getattr(agent, "name", "") or ""), declared_slug, taken)
     agent.slug = chosen
     await session.flush()
     return chosen

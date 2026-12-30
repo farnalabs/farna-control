@@ -41,6 +41,7 @@ from tests.unit.api.farna_agents_db import (
     ACCOUNT_ID,
     ORG_ID,
     create_test_engine,
+    seed_agent,
     seed_model_backend,
     session_factory,
 )
@@ -293,6 +294,42 @@ class TestReviewerStarterInstall:
         assert not report.unresolvable_connector_types
         assert not report.pending_connector_requirements
         assert not report.slug_collisions
+
+    async def test_preflight_collision_uses_assigned_parent_slug_and_matches_install_refusal(
+        self,
+        session: AsyncSession,
+        registry: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        await seed_agent(session, name="Existing Reviewer Base", slug="reviewer-base", kind="harness")
+        await seed_model_backend(session)
+        monkeypatch.setattr(
+            preflight_mod,
+            "get_registry",
+            lambda: SimpleNamespace(resolve_flag=AsyncMock(return_value=False)),
+        )
+        report = await preflight_bundle(
+            session,
+            ORG_ID,
+            _collection(),
+            viewer_team_id=None,
+            role="admin",
+            grants=None,
+        )
+        assert not report.installable
+        invalid = [issue for issue in report.issues if issue.code == "agent_definition_invalid"]
+        assert invalid
+        assert "extends parent agent 'reviewer-base' version 1" in invalid[0].detail
+        assert "not found in this organisation" in invalid[0].detail
+        with pytest.raises(ValueError, match="extends parent agent 'reviewer-base' version 1"):
+            await install_collection(
+                session,
+                ORG_ID,
+                ACCOUNT_ID,
+                _collection().id,
+                secret_use_allowed=True,
+                secret_use_actor=_admin_actor(),
+            )
 
     async def test_install_materialises_reviewers_with_parent_links_and_valid_pipeline(
         self,
@@ -578,11 +615,12 @@ class TestPlannedParentResolution:
 
 
 class TestPreflightBundleParentHelpers:
-    def test_planned_parent_slug_uses_declared_or_slugified_name(self) -> None:
-        assert preflight_mod._planned_parent_slug({"slug": "good-slug"}, "Named Agent") == "good-slug"
-        assert preflight_mod._planned_parent_slug({"slug": "Bad Slug"}, "Named Agent") == "named-agent"
-        assert preflight_mod._planned_parent_slug({}, "A -- B") == "a-b"
-        assert preflight_mod._planned_parent_slug({}, "!!!") == "agent"
+    def test_derived_slug_uses_declared_or_slugified_name(self) -> None:
+        assert transfer.derive_imported_agent_slug("Named Agent", "good-slug", set()) == "good-slug"
+        assert transfer.derive_imported_agent_slug("Named Agent", "Bad Slug", set()) == "named-agent"
+        assert transfer.derive_imported_agent_slug("A -- B", None, set()) == "a-b"
+        assert transfer.derive_imported_agent_slug("!!!", None, set()) == "agent"
+        assert transfer.derive_imported_agent_slug("Reviewer Base", "reviewer-base", {"reviewer-base"}) == "reviewer-base-2"
 
     @pytest.mark.parametrize(
         ("publish", "kind"),
@@ -596,6 +634,7 @@ class TestPreflightBundleParentHelpers:
     ) -> None:
         plan = SimpleNamespace(publish=publish, kind=kind)
         monkeypatch.setattr(preflight_mod, "plan_agent_version_import", AsyncMock(return_value=plan))
+        monkeypatch.setattr(preflight_mod, "_imported_agent_identity_state", AsyncMock(return_value=(set(), set())))
         issues = await preflight_mod._agent_definition_issues(
             AsyncMock(),
             ORG_ID,

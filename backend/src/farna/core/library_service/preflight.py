@@ -28,7 +28,6 @@ bundle's graph uses a model (FAR-2840). A model-free bundle never touches the
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -43,8 +42,14 @@ from farna.auth.permissions import (
     resolve_required,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
-from farna.core.agent_composition import AgentCompositionError, validate_identifier
-from farna.core.agent_version_transfer import AgentVersionImportPlan, PlannedParentVersion, plan_agent_version_import, validate_agent_entry_content_pins
+from farna.core.agent_version_transfer import (
+    AgentVersionImportPlan,
+    PlannedParentVersion,
+    collect_imported_agent_slugs,
+    derive_imported_agent_slug,
+    plan_agent_version_import,
+    validate_agent_entry_content_pins,
+)
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
@@ -65,7 +70,9 @@ from farna.core.workflow_import_export import (
     get_existing_agent_names,
     get_existing_pipeline_names,
     resolve_connector_type,
+    suggest_import_name,
 )
+from farna.db.crud.agent_version import collision_safe_slug, slugify_agent_name
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
 
@@ -359,10 +366,12 @@ async def _agent_definition_issues(
     agents = bundle.get("agents")
     if not isinstance(agents, list):
         return issues
+    agent_entries = [agent for agent in agents if isinstance(agent, dict)]
+    if not agent_entries:
+        return issues
     planned_parents: dict[tuple[str, int], PlannedParentVersion] = {}
-    for agent in agents:
-        if not isinstance(agent, dict):
-            continue
+    identity: tuple[set[str], set[str]] | None = None
+    for agent in agent_entries:
         agent_name = str(agent.get("name") or "Imported Agent")
         try:
             validate_agent_entry_content_pins(agent_name, agent)
@@ -382,23 +391,25 @@ async def _agent_definition_issues(
         except ValueError as exc:
             issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
             continue
+        if identity is None:
+            identity = await _imported_agent_identity_state(session, org_id)
+        taken_slugs, existing_names = identity
+        import_name = suggest_import_name(existing_names, agent_name)
+        existing_names.add(import_name)
+        slug = derive_imported_agent_slug(import_name, agent.get("slug"), taken_slugs) if plan is not None and plan.publish else collision_safe_slug(slugify_agent_name(import_name), taken_slugs)
+        taken_slugs.add(slug)
         if plan is not None and plan.publish and plan.kind == "harness":
-            slug = _planned_parent_slug(agent, agent_name)
             planned_parents.setdefault((slug, plan.version_no), _planned_parent_from_plan(slug, plan))
     return issues
 
 
-def _planned_parent_slug(agent: Mapping[str, Any], agent_name: str) -> str:
-    declared = agent.get("slug")
-    if isinstance(declared, str) and declared:
-        try:
-            return validate_identifier(declared, "agent slug")
-        except AgentCompositionError:
-            pass
-    slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in agent_name.lower()).strip("-")
-    while "--" in slug:
-        slug = slug.replace("--", "-")
-    return slug[:64].strip("-") or "agent"
+async def _imported_agent_identity_state(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+) -> tuple[set[str], set[str]]:
+    taken_slugs = await collect_imported_agent_slugs(session, org_id)
+    existing_names = await get_existing_agent_names(session, org_id)
+    return taken_slugs, existing_names
 
 
 def _planned_parent_from_plan(slug: str, plan: AgentVersionImportPlan) -> PlannedParentVersion:

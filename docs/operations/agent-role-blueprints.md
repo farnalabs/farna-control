@@ -112,7 +112,10 @@ ordinary editable rows and the catalogue agent primitives remain copyable.
 Preflight validates a bundle-internal parent (an earlier bundle agent that a later
 bundle agent extends) against the earlier agent's validated plan without writing,
 so a fresh organisation sees the collection as installable; a child extending a
-missing, unpublished or wrong-kind parent is still refused.
+missing, unpublished or wrong-kind parent is still refused. Each planned parent is
+keyed on the slug install will actually assign in the target organisation
+(including the `-2`/`-3` suffix when an existing agent already holds the declared
+slug), so a colliding declared slug resolves the child exactly as install does.
 
 ## Permissions and interactive versus unattended runs
 
