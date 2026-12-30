@@ -11,20 +11,7 @@
       <!-- Run Header -->
       <PageHeader :title="$t('views.RunDetailView.run_detail')" :subtitle="$t('views.RunDetailView.subtitle')">
         <div class="flex flex-wrap items-center gap-3">
-            <span
-              v-if="!captureDegraded || run.status !== 'complete'"
-              :class="statusBadgeClass"
-              :title="runStatusDescription(run.status, t, run.error_code)"
-              :aria-label="runStatusDescription(run.status, t, run.error_code)"
-              :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"
-            ><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
-            <span
-              v-if="captureDegraded"
-              class="badge badge-status-warning"
-              :title="$t('views.RunDetailView.capture_degraded_status_description')"
-              :aria-label="$t('views.RunDetailView.capture_degraded_status_description')"
-              data-testid="run-detail-status-capture-degraded"
-            >{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
+            <span v-if="run.capture_degraded !== true || run.status !== 'complete'" :class="statusBadgeClass" :title="runStatusDescription(run.status, t, run.error_code)" :aria-label="runStatusDescription(run.status, t, run.error_code)" :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span><span v-if="run.capture_degraded === true" class="badge badge-status-warning" :title="$t('views.RunDetailView.capture_degraded_status_description')" :aria-label="$t('views.RunDetailView.capture_degraded_status_description')" data-testid="run-detail-status-capture-degraded">{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
             <!-- FAR-1141: run provenance — a dispatched run (part of its work
                  ran outside Modulo) must never read indistinguishably from one
                  Modulo executed itself. Static label, so the visible text is
@@ -71,28 +58,7 @@
         </div>
         </template>
       </PageHeader>
-      <!-- OBS-07: a run whose capture scrub failed is capture-degraded and its
-           record is never presented as complete. The marker survives even when
-           the run execution status itself is 'complete'. -->
-      <Notice
-        v-if="captureDegraded"
-        id="capture-degraded"
-        variant="warning"
-        :icon="false"
-        padding="sm"
-        class="mb-4 text-sm"
-        data-testid="run-detail-capture-degraded"
-        :title="$t('views.RunDetailView.capture_degraded_title')"
-        :message="$t('views.RunDetailView.capture_degraded_note')"
-      >
-        <p
-          v-if="degradedCaptureClasses.length > 0"
-          data-testid="run-detail-capture-degraded-classes"
-          class="mt-1 text-xs"
-        >
-          {{ $t('views.RunDetailView.capture_degraded_classes', { classes: degradedCaptureClasses.join(', ') }) }}
-        </p>
-      </Notice>
+      <RunCaptureDegradedNotice :run="run" />
       <!-- Run-level warnings summary strip: surfaces run-level issues at the
            top of the page so they are visible without scrolling to the
            dedicated detail sections below. -->
@@ -1127,6 +1093,7 @@ import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
+import RunCaptureDegradedNotice from '../components/runs/RunCaptureDegradedNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
@@ -1143,7 +1110,6 @@ import { buildRunSupportReference } from '../lib/supportReference'
 import { attemptElapsedRows, formatCompactDuration, parseAttemptNumber, worstCaseForEvent, type AttemptElapsed, type WorstCase } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
 import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
-
 type RunResponse = components['schemas']['RunResponse'] & {
   created_at?: string | null
   started_at?: string | null
@@ -1170,7 +1136,6 @@ interface ChildRunRef {
   status?: string
   pipeline_name?: string | null
 }
-
 // FAR-704: one cancelled sandbox attempt's retained triage evidence
 // (RunResponse.deadline_triage). All strings arrive pre-redacted from the
 // backend marker store.
@@ -1665,15 +1630,6 @@ function statusBadgeClassFor(status: string | undefined): string {
 }
 
 const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
-
-// OBS-07: the run's existing capture-degraded state, derived server-side from
-// observation_captures.capture_degraded. A capture-degraded record is never
-// labelled complete, regardless of the execution status.
-const captureDegraded = computed(() => run.value?.capture_degraded === true)
-const degradedCaptureClasses = computed<string[]>(() => {
-  const classes = run.value?.degraded_capture_classes
-  return Array.isArray(classes) ? classes.filter((name): name is string => typeof name === 'string' && name.length > 0) : []
-})
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 
