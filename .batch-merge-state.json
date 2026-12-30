@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "e0b1eba5b7a59891292e69a6be6dc4baceadc3bf",
+  "batch_head_sha": "214064de71da0ee78f2762c3ee4c2fdf0acf0f1b",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -376,13 +376,7 @@
       ],
       "number": 4951,
       "title": "fix(FAR-3721): exclude ambiguous host-port URL prefixes from the config digest"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "improve-arch-1798551995",
       "head_sha": "30544a7e2cd801ba17251a1edf4c4b085fc780e9",
@@ -393,7 +387,13 @@
       ],
       "number": 4954,
       "title": "improve: add egress broker BDD coverage"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3357-floor-fail-closed",
       "head_sha": "86eb27e4a9f2932a7d8c5cf30fcecd6b0e4524d6",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T00:13:04Z",
+  "updated_at": "2026-12-30T00:14:25Z",
   "version": 1
 }
