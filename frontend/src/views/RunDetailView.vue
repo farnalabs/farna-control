@@ -2485,7 +2485,6 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
         api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
         api.GET('/api/v1/runs/{run_id}/io', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
       ])
-      // openapi-fetch RESOLVES a non-2xx as `{ error }` instead of throwing; route it to the error channel.
       if (runResp.error) throw runResp.error
       if (ioResp.error) throw ioResp.error
       const runData = runResp?.data

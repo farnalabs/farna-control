@@ -2157,7 +2157,6 @@ describe('PipelineListView', () => {
     const alert = wrapper.findComponent({ name: 'ErrorAlert' })
     expect(alert.exists()).toBe(true)
     expect(String(alert.props('message'))).toContain('Rename rejected')
-    // The dialog stays open on failure so the name can be corrected.
     expect(lastDialogByText('Rename Pipeline')).not.toBeNull()
     wrapper.unmount()
   })

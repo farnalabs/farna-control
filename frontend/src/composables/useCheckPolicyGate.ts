@@ -125,9 +125,6 @@ export function useCheckPolicyGate({
           const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
             params: { path: { check_id: ev.id } },
           })
-          // openapi-fetch resolves a non-2xx as `{ error }` (it never throws).
-          // A 404 means this check has no gate and is expected; log any other
-          // failure at warn so a real error is not silently swallowed.
           if (error) {
             const status = (error as { status?: number }).status ?? response?.status
             if (status !== 404) {

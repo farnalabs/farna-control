@@ -435,10 +435,6 @@ const { loading, error: pageError, load: retry } = useDataFetch(
         params: { path: { template_id: compositeId } },
       }).catch(() => ({ data: null, error: undefined })),
     ])
-    // openapi-fetch RESOLVES a non-2xx as `{ error }` instead of throwing, so
-    // the `.catch` guards above only cover transport rejections. Surface an
-    // HTTP error through useDataFetch's error channel (pageError + Retry)
-    // instead of silently rendering an empty composite.
     if (templateResp?.error) throw new Error(formatApiError(templateResp.error))
     if (editorResp?.error) throw new Error(formatApiError(editorResp.error))
     const templateData = templateResp?.data ?? null
