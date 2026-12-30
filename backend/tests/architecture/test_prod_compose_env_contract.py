@@ -78,6 +78,8 @@ _NON_SETTINGS_ENV: dict[str, tuple[str, ...]] = {
         "src/farna/core/error_tracking/saq_hooks.py",
         "src/farna/core/error_tracking/__init__.py",
     ),
+    "FARNA_CONTROL_DOCKER_HOST": ("src/farna/core/runtime_provider/docker.py",),
+    "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER": ("src/farna/core/egress_broker.py",),
 }
 
 #: The values an operator supplies in ``deploy/compose/.env`` for the compose's
@@ -234,6 +236,28 @@ def test_every_non_settings_env_var_has_a_live_read_site():
                 path = _REPO_ROOT / relative
             assert path.is_file(), f"_NON_SETTINGS_ENV[{name}] cites a missing file: {relative}"
             assert name in path.read_text(encoding="utf-8"), f"{relative} no longer mentions {name} - the read site moved or was deleted, so the allowlist entry (and the compose's use of the name) must be revisited"
+
+
+@pytest.mark.parametrize(
+    ("overlay_file", "service"),
+    [
+        ("deploy/compose/runner.yml", "backend"),
+        ("deploy/compose/runner.yml", "saq-runner"),
+        ("deploy/compose/runner.yml", "saq-system"),
+        ("deploy/compose/runner.yml", "egress-mediator"),
+        ("deploy/compose/runner-all-in-one.yml", _APP_SERVICE),
+        ("deploy/compose/runner-all-in-one.yml", "egress-mediator"),
+    ],
+)
+def test_runner_overlay_env_vars_are_read_by_the_app(overlay_file: str, service: str):
+    """FAR-3369 overlay wiring uses real Settings/direct-read env names only."""
+    path = _REPO_ROOT / overlay_file
+    if not path.exists():
+        pytest.skip(f"Compose file not present: {overlay_file}")
+    environment = yaml.safe_load(path.read_text(encoding="utf-8"))["services"][service].get("environment") or {}
+    known = set(_settings_env_names()) | set(_NON_SETTINGS_ENV)
+    unknown = sorted(name for name in environment if name not in known)
+    assert not unknown, f"{overlay_file}:{service} passes env var(s) the application never reads: {unknown}"
 
 
 def test_required_settings_fields_are_satisfied_by_the_compose():

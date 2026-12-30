@@ -1,4 +1,5 @@
 import { shortId } from '@/utils/format'
+import { isFailureStatus } from '@/constants/runStatuses'
 
 /**
  * Run facts the Analyze action hands to the Assistant for a root-cause
@@ -19,26 +20,19 @@ export interface AnalyzeRunInfo {
 
 /**
  * Terminal run outcomes that represent a FAILURE worth analysing: every
- * terminal status except `complete` (the run succeeded) and `cancelled`
- * (a user stopped it deliberately — there is no failure to root-cause) and
- * `rejected` (FAR-1487: a reviewer's HITL rejection ended the run — a decision,
- * not a failure, so there is nothing to root-cause either).
+ * terminal status except `complete` (the run succeeded), `cancelled` (a user
+ * stopped it deliberately — there is no failure to root-cause) and `rejected`
+ * (FAR-1487: a reviewer's HITL rejection ended the run — a decision, not a
+ * failure, so there is nothing to root-cause either).
  *
- * Kept in sync with TERMINAL_STATUSES in constants/runStatuses.ts; a future
- * terminal failure status must be added here to get the Analyze action.
+ * Re-exported from the shared FAILURE_STATUSES vocabulary in
+ * constants/runStatuses.ts so the Analyze action and the runs-list status
+ * categories cannot drift from TERMINAL_STATUSES.
  */
-export const ANALYZABLE_FAILURE_STATUSES = [
-  'failed',
-  'check_failed',
-  'stalled',
-  'budget_exceeded',
-  'cost_ceiling_exceeded',
-  'router_no_match',
-  'compensation_failed',
-] as const
+export { FAILURE_STATUSES as ANALYZABLE_FAILURE_STATUSES } from '@/constants/runStatuses'
 
 export function isAnalyzableFailure(status: string): boolean {
-  return (ANALYZABLE_FAILURE_STATUSES as readonly string[]).includes(status)
+  return isFailureStatus(status)
 }
 
 /** `#123` when the run carries a number, otherwise the short run id. */

@@ -2374,20 +2374,33 @@ def _map_pin_entity_ids(
     return out
 
 
-def _add_connector_entry(seen: dict[str, dict[str, Any]], ctid: str, group: Any) -> None:
+def _add_connector_entry(
+    seen: dict[str, dict[str, Any]],
+    ctid: str,
+    group: Any,
+    *,
+    group_key: str = "alternative_group",
+) -> None:
     if not ctid or ctid in seen:
         return
     entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
-    if isinstance(group, str) and group:
-        entry["alternative_group"] = group
+    if isinstance(group, str) and group.strip():
+        entry[group_key] = group.strip()
     seen[ctid] = entry
+
+
+def _requirement_group(declaration: dict[str, Any]) -> tuple[str, Any]:
+    if declaration.get("requirement_group"):
+        return "requirement_group", declaration.get("requirement_group")
+    return "alternative_group", declaration.get("alternative_group")
 
 
 def _collect_requirement_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
     for requirement in bundle.get("connector_requirements", []) or []:
         if not isinstance(requirement, dict) or requirement.get("optional") is True:
             continue
-        _add_connector_entry(seen, str(requirement.get("connector_type_id") or ""), requirement.get("alternative_group"))
+        group_key, group = _requirement_group(requirement)
+        _add_connector_entry(seen, str(requirement.get("connector_type_id") or ""), group, group_key=group_key)
 
 
 def _collect_agent_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
@@ -2397,8 +2410,8 @@ def _collect_agent_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str,
         for ref in agent.get("connector_type_refs", []) or []:
             if isinstance(ref, dict) and ref.get("optional") is True:
                 continue
-            group = ref.get("alternative_group") if isinstance(ref, dict) else None
-            _add_connector_entry(seen, connector_ref_type_id(ref), group)
+            group_key, group = _requirement_group(ref) if isinstance(ref, dict) else ("alternative_group", None)
+            _add_connector_entry(seen, connector_ref_type_id(ref), group, group_key=group_key)
 
 
 def _build_connector_checklist(

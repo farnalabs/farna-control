@@ -427,7 +427,7 @@ class ApplyGraphPolicyGate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["warn", "block"]
+    action: Literal["warn", "escalate", "block"]
     check_id: uuid.UUID
 
 

@@ -72,6 +72,8 @@ SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
+# Shared by every route module that creates pipelines (REST + template copy).
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -302,6 +304,8 @@ PERMISSIONS: dict[str, str] = {
     # FAR-3735: report-only directory membership checks
     "directory_check.read": "admin",
     "directory_check.manage": "admin",
+    # FAR-3657: SCIM OAuth client credentials (mint, rotate, revoke, list).
+    "scim_oauth_client.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",

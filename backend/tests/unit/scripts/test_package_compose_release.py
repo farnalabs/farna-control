@@ -8,12 +8,16 @@ from __future__ import annotations
 import copy
 import hashlib
 import re
+import shutil
+import subprocess
 import sys
 import tarfile
 from pathlib import Path
 
 import pytest
 import yaml
+
+from farna.db.bundled_runner_template import BUNDLED_RUNNER_WORKSPACE_NETWORK
 
 # Locate the repo root by walking up from this file until the packaged script is
 # found. A fixed parents[N] index silently resolves to the wrong tree once the
@@ -34,6 +38,7 @@ from package_compose_release import (  # noqa: E402
     generate_quickstart_md,
     transform_compose_content,
     validate_release_tag,
+    validate_runner_overlay,
 )
 
 #: The compose service that runs the application (and is the only writer). This
@@ -189,6 +194,59 @@ def test_quickstart_never_claims_tag_alone_moves_the_image() -> None:
     for line in md.splitlines():
         if "docker compose up" in line:
             assert "TAG" not in line, f"the quickstart's start command implies TAG selects the image: {line!r}"
+
+
+def test_quickstart_executor_rollback_override_moves_both_pinned_services() -> None:
+    """The printed executor rollback override must move the mediator too."""
+    md = generate_quickstart_md("0.4.0", "v0.4.0")
+    override_line = next(line for line in md.splitlines() if "printf 'services:" in line and "egress-mediator" in line)
+
+    assert "farna-control:" in override_line
+    assert "egress-mediator:" in override_line
+    assert override_line.count("ghcr.io/farnalabs/farna-control:%s") == 2
+    assert override_line.count('"$previous"') == 2
+
+
+def test_quickstart_executor_rollback_override_renders_valid_compose_yaml(tmp_path: Path) -> None:
+    md = generate_quickstart_md("0.4.0", "v0.4.0")
+    override_line = next(line for line in md.splitlines() if "printf 'services:" in line and "egress-mediator" in line)
+    match = re.fullmatch(r"printf '(.*)' \"\$previous\" \"\$previous\" > \"\$override\"", override_line)
+    assert match is not None
+    format_text = match.group(1)
+    bash = shutil.which("bash") if sys.platform != "win32" else None
+    if bash is not None:
+        override = tmp_path / "override.yml"
+        script = f"previous=v0.3.0\noverride={override.as_posix()}\n{override_line}\n"
+        result = subprocess.run([bash, "-lc", script], cwd=tmp_path, capture_output=True, text=True, timeout=30, check=False)  # noqa: S603 - resolved bash path
+        assert result.returncode == 0, result.stderr
+        override_text = override.read_text(encoding="utf-8")
+    else:
+        decoded = format_text.encode("utf-8").decode("unicode_escape")
+        override_text = decoded.replace("%s", "v0.3.0")
+    parsed = yaml.safe_load(override_text)
+    assert set(parsed["services"]) == {"farna-control", "egress-mediator"}
+    assert parsed["services"]["farna-control"]["image"] == "ghcr.io/farnalabs/farna-control:v0.3.0"
+    assert parsed["services"]["egress-mediator"]["image"] == "ghcr.io/farnalabs/farna-control:v0.3.0"
+
+
+def test_validate_runner_overlay_rejects_extra_mediator_network() -> None:
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["egress-mediator"]["networks"].append(BUNDLED_RUNNER_WORKSPACE_NETWORK)
+
+    with pytest.raises(ValueError, match="only to farna-egress-control"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
+
+
+def test_validate_runner_overlay_rejects_malformed_network_lists() -> None:
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["egress-mediator"]["networks"] = "farna-egress-control"
+    with pytest.raises(ValueError, match="networks must be a list of names"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
+
+    overlay = yaml.safe_load(_bundled_files()["runner-all-in-one.yml"])
+    overlay["services"]["farna-control"]["networks"] = "default"
+    with pytest.raises(ValueError, match="attach farna-control to farna-egress-control"):
+        validate_runner_overlay(yaml.safe_dump(overlay))
 
 
 def test_quickstart_names_only_files_the_bundle_ships() -> None:
@@ -487,6 +545,8 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     services = overlay["services"]
     assert _APP_SERVICE in services
     assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_DOCKER_HOST"] == "tcp://docker-socket-proxy:2375"
+    assert services[_APP_SERVICE]["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"] == "http://farna-control:80"
+    assert "FARNA_CONTROL_EGRESS_BROKER_URL" not in services[_APP_SERVICE]["environment"]
 
     for absent in ("backend", "saq-runner", "saq-system", "postgres", "redis"):
         assert absent not in services, f"the overlay must not re-define the packaged '{absent}' service"
@@ -496,12 +556,26 @@ def test_bundle_ships_the_all_in_one_executor_overlay() -> None:
     assert proxy["volumes"] == ["/var/run/docker.sock:/var/run/docker.sock:ro"]
     assert proxy["networks"] == ["default"]
 
+    mediator = services["egress-mediator"]
+    assert mediator["image"] == "ghcr.io/farnalabs/farna-control:v0.4.0"
+    assert mediator["restart"] == "unless-stopped"
+    assert mediator["entrypoint"] == ["python", "-m", "farna.core.egress_mediator_entrypoint"]
+    assert "command" not in mediator
+    assert "ports" not in mediator
+    assert mediator["environment"]["FARNA_CONTROL_EGRESS_BROKER_URL"] == "http://farna-control:80"
+    assert mediator["environment"]["FERNET_KEY"]
+    assert set(mediator["networks"]) == {"farna-egress-control", "farna-runner-mediated"}
+
     networks = overlay["networks"]
     pinned = [key for key, value in networks.items() if value.get("name") == key]
-    assert len(pinned) == 1, "the workspace network must be declared with exactly one explicit name pin"
-    workspace_network = pinned[0]
+    assert set(pinned) == {BUNDLED_RUNNER_WORKSPACE_NETWORK, "farna-runner-mediated"}
+    workspace_network = BUNDLED_RUNNER_WORKSPACE_NETWORK
     assert workspace_network not in (services["docker-socket-proxy"].get("networks") or [])
-    assert any(workspace_network in (service.get("networks") or []) for service in services.values()), "a service must reference the workspace network, or compose will not create it"
+    assert workspace_network in (services["runner-workspace-network-holder"].get("networks") or []), "the workspace network holder must reference the workspace network, or compose will not create it"
+    assert "farna-runner-mediated" in (mediator.get("networks") or []), "the mediator must reference the mediated network, or compose will not create it"
+    mediated = networks["farna-runner-mediated"]
+    assert mediated["internal"] is True
+    assert mediated["name"] == "farna-runner-mediated"
 
 
 def test_bundled_stack_without_the_overlay_keeps_executor_wiring_off() -> None:

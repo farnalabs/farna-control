@@ -6,11 +6,11 @@ at NODE START against a LIVE manifest — the promise that a connector scope or
 sandbox/environment policy change between run-creation and a node actually
 executing is re-validated, not carved out.
 
-Behaviour on change (fail-closed for block-action guardrails, per
+Behaviour on change (fail-closed for block/escalate-action guardrails, per
 ``ConformanceDerivation`` semantics):
-  - ``absent`` or ``unknown`` on a ``block``-action guardrail -> BLOCK the node
-    and route to HITL (never silently abort, never fail open). The run pauses
-    ``awaiting_human`` with a machine-readable detail.
+  - ``absent`` or ``unknown`` on a ``block`` or ``escalate`` action guardrail
+    -> BLOCK the node and route to HITL (never silently abort, never fail
+    open). The run pauses ``awaiting_human`` with a machine-readable detail.
   - ``absent`` or ``unknown`` on ``warn``/``observe`` guardrails -> log + audit
     warning, continue (advisory never blocks).
   - ``present`` (or no conformance claim) -> continue normally (fast path).
@@ -142,7 +142,7 @@ def _reported(capability: str) -> str:
 class ConformanceRecheckResult:
     """Outcome of a mid-run capability re-check at node start.
 
-    ``blocked`` is True when a block-action guardrail is absent/unknown and the
+    ``blocked`` is True when a block/escalate-action guardrail is absent/unknown and the
     node must be blocked + routed to HITL. ``review_id`` is the HITL gate to open.
     ``detail`` is a machine-readable reason. ``warned`` records that at least
     one advisory (warn/observe) guardrail flagged a conformance gap.
@@ -215,7 +215,7 @@ def _type_capabilities(row: Any) -> set[str]:
     """Capability set of the row's connector TYPE (FAR-1564 unrestricted).
 
     An unknown/non-string type id contributes nothing (the claim then resolves
-    ``None``/absent and a block-action guardrail fails CLOSED) — we cannot
+    ``None``/absent and a block/escalate-action guardrail fails CLOSED) — we cannot
     certify capabilities for a type we cannot identify. So does a KNOWN type
     whose capability mapping is empty (``custom`` and any unmapped member):
     the declared set is genuinely empty, and it is logged the same way an
@@ -649,7 +649,7 @@ async def build_live_manifest(
     False when we confirmed a relevant surface but it does not declare it.
     ``None`` (unknown) is recorded for a surface that could not be read (a
     missing connector instance, profile, or agent, or a read failure) — a
-    block-action guardrail then fails CLOSED (unknown blocks).
+    block/escalate-action guardrail then fails CLOSED (unknown blocks).
 
     For a ``sandbox_agent`` node, *node_def* additionally contributes the
     sandbox capability surface (``sandbox.egress`` — mechanically certified
@@ -783,7 +783,7 @@ def worst_state(derivations: list[ConformanceDerivation]) -> ConformanceState:
 #
 # FAR-1594 made a type-qualified claim bind to its connector type, so a
 # LEGACY claim that used a type-qualified spelling (``github.read``) now
-# resolves ``unknown`` and BLOCKS block-action guardrails where it previously
+# resolves ``unknown`` and BLOCKS block/escalate-action guardrails where it previously
 # loose-matched to any surface declaring bare ``read``. Fail-closed and
 # deliberate — the binding is NOT weakened — but an existing guardrail relying
 # on the loose matching starts routing runs to HITL at rollout. The helpers
@@ -862,8 +862,13 @@ def _record_guardrail_gap(
     blocking_guardrails: list[str],
     blocked_detail_parts: list[str],
 ) -> bool:
-    """Record a non-present derivation; return True when the gap is advisory."""
-    if action == GuardrailAction.BLOCK.value:
+    """Record a non-present derivation; return True when the gap is advisory.
+
+    ``block`` and ``escalate`` are both fail-closed at this node-start seam
+    (an escalate action cannot suspend synchronously, so it blocks like
+    ``block``); warn, observe and redact stay advisory.
+    """
+    if action in (GuardrailAction.BLOCK.value, GuardrailAction.ESCALATE.value):
         blocking_guardrails.append(gr.name)
         blocked_detail_parts.append(f"guardrail {gr.name!r} requires capabilities {required} which are no longer present (state={derivation.state})")
         return False
@@ -985,7 +990,7 @@ async def load_claimed_guardrails(
 
     Returns ``(claimed, load_failed)``. ``load_failed`` is True when the load
     could not be completed — the caller MUST fail CLOSED (treat as unknown for
-    block-action claims), never silently skip claims.
+    block/escalate-action claims), never silently skip claims.
 
     The read acquires its session from ``background_session`` (ADR 070 §3):
     guardrails are bound to pipelines, and the live manifest resolves

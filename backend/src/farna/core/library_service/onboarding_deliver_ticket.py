@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from farna.connectors.code_source import CodeSourceProvider
-from farna.core.library_service._seed_data import BUILTIN_TRUST_SOURCE
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_COST_USD,
@@ -56,7 +56,7 @@ _CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = (
     + [
         {
             "connector_type_id": LOCAL_CONNECTOR_TYPE,
-            "description": "An allowlisted local host workspace folder with repository read and branch/commit write access",
+            "description": "An allowlisted local host run directory with repository read and branch/commit write access",
             "capabilities": ["read", "write"],
             "alternative_group": "code_source",
         }
@@ -76,7 +76,7 @@ DELIVER_PIPELINE: dict[str, Any] = {
     "name": COLLECTION_NAME,
     "description": (
         "Take a freeform task description or ticket text and turn it into a code change on a dedicated branch. The onboarding job runtime "
-        "selects one code source (a git forge or an allowlisted local host workspace) and one model backend, implements the change, runs "
+        "selects one code source (a git forge or an allowlisted local host run directory) and one model backend, implements the change, runs "
         "checks through the local OS process sandbox, and opens a pull request or merge request, pushes a branch without a pull request when "
         "requested, or leaves a local branch and worktree path. It never merges, tags, releases, force-pushes, changes workflows or settings, "
         "or accesses secrets. It refuses missing or ambiguous repository context, preserves the branch and diff when a check or pull request "
@@ -209,7 +209,7 @@ DELIVER_TICKET_PRIMITIVES: tuple[dict[str, Any], ...] = (
         "content_json": {
             **DELIVER_COLLECTION,
             "prerequisites": [
-                {"kind": "connector", "label": "A code-source connector token with repository read and write access, or an allowlisted local host workspace folder"},
+                {"kind": "connector", "label": "A code-source connector token with repository read and write access, or an allowlisted local host run directory"},
                 {"kind": "model_backend", "label": MODEL_BACKEND_PREREQUISITE_LABEL},
                 {"kind": "sandbox_runner", "label": "A host with the local OS sandbox executor (MXC) for check execution"},
                 {"kind": "run_input", "label": "A freeform task description, PRD or ticket text"},

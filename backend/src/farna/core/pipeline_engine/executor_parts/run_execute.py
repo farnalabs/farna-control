@@ -41,7 +41,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from inspect import isawaitable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import NodeCancelledError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -51,14 +51,21 @@ from farna.binding_snapshot import (
     ensure_run_binding_snapshot_in_session,
     set_run_binding_snapshot,
 )
+from farna.connectors.credential_issuance import (
+    agent_identities_from_snapshot,
+    set_run_agent_identities,
+)
+from farna.core.check_engine.policy_gate_escalation import POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY
 from farna.core.environment_profile_pinning import set_run_environment_profile_pins
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.error_codes import (
+    canonicalize_error_code_for_write,
     canonicalize_error_for_write,
     exception_error_code,
     is_check_blocked_code,
+    sanitize_error_text,
 )
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.event_broker import RunEventBroker
@@ -78,6 +85,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
+from .hitl import resolve_post_node_policy_gate_escalation
 from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
 
 
@@ -107,6 +115,24 @@ class RequeueGateFacts:
     transport_retry_available: bool | None = None
 
 
+@dataclass(frozen=True)
+class _OnboardingJobRunContext:
+    run_id: uuid.UUID
+    org_id: uuid.UUID
+    pipeline_id: uuid.UUID
+    graph_json: dict[str, Any]
+    input_payload: dict[str, Any]
+    policy: Any
+    node_type_map: dict[str, str]
+    model_backend_hub: ModelBackendHub | None
+    connector_hub: Any | None
+    pipeline_owner_team_id: uuid.UUID | None = None
+    scope: _RunScope | None = None
+    stream_config: _StreamConfig | None = None
+    is_correction_run: bool = False
+    graph_idempotent: bool = False
+
+
 def _agent_bundle_error_code(exc: BaseException) -> str | None:
     """Return the canonical code for a typed agent-bundle/bootstrap failure."""
     from farna.core.agent_bundle_grants import AgentBundleGrantError
@@ -115,6 +141,177 @@ def _agent_bundle_error_code(exc: BaseException) -> str | None:
     if isinstance(exc, AgentBundleGrantError):
         return map_bootstrap_error_code(getattr(exc, "code", None))
     return None
+
+
+def _apply_attached_outcome(
+    node_id: str | None,
+    attached: Any,
+    completed_node_outputs: dict[str, Any],
+    current_usage: dict[str, dict[str, int]] | None,
+) -> dict[str, dict[str, int]] | None:
+    if attached is None:
+        return current_usage
+    recorded = _record_onboarding_outcome(node_id, attached, completed_node_outputs)
+    return recorded if recorded is not None else current_usage
+
+
+def _record_onboarding_outcome(node_id: str | None, outcome: Any, completed_node_outputs: dict[str, Any]) -> dict[str, dict[str, int]] | None:
+    if node_id is None:
+        return None
+    completed_node_outputs[node_id] = _onboarding_outcome_envelope(node_id, outcome)
+    usage = outcome.observed.get("model_usage")
+    if not isinstance(usage, dict):
+        return None
+    tokens = {key: int(usage.get(key) or 0) for key in ("input_tokens", "output_tokens", "total_tokens")}
+    if not any(value > 0 for value in tokens.values()):
+        return None
+    return {node_id: tokens}
+
+
+def _checks_for_node(check_defs_by_node: dict[str, list[CheckDefDTO]] | None, node_id: str | None) -> bool:
+    return node_id is not None and check_defs_by_node is not None and bool(check_defs_by_node.get(node_id))
+
+
+def _register_onboarding_node_timeout(executor: Any, *, node_id: str, graph_nodes: list[dict[str, Any]], pipeline_node_timeout_seconds: int | None) -> None:
+    node_timeouts = getattr(executor, "_node_timeouts", None)
+    if not isinstance(node_timeouts, dict) or node_id in node_timeouts:
+        return
+    configured_timeout = next((node.get("timeout_seconds") for node in graph_nodes if str(node.get("id")) == node_id), None)
+    if not (isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0):
+        configured_timeout = pipeline_node_timeout_seconds
+    if isinstance(configured_timeout, int) and not isinstance(configured_timeout, bool) and configured_timeout > 0:
+        node_timeouts[node_id] = configured_timeout
+
+
+def _start_onboarding_node(
+    executor: Any,
+    *,
+    graph_json: dict[str, Any],
+    node_id: str | None,
+    pipeline_node_timeout_seconds: int | None,
+    progress: Any,
+    node_started: Any,
+) -> bool:
+    from farna.core.onboarding_jobs.find_and_fix import FindFixError
+
+    graph_nodes = [node for node in graph_json.get("nodes", []) if isinstance(node, dict)]
+    if len(graph_nodes) > 1 or graph_json.get("edges"):
+        raise FindFixError("the onboarding job pipeline must contain a single node and no edges", error_code="find_fix.validation_failed")
+    if callable(progress):
+        progress()
+    if node_id is None or not callable(node_started):
+        return False
+    _register_onboarding_node_timeout(executor, node_id=node_id, graph_nodes=graph_nodes, pipeline_node_timeout_seconds=pipeline_node_timeout_seconds)
+    from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+
+    tracker = getattr(executor, "_dispatch_phase_tracker", None)
+    if tracker is not None:
+        tracker.enter_phase(PHASE_FIRST_NODE_DISPATCHED)
+    node_started(node_id)
+    return True
+
+
+def _is_find_fix_policy(policy: Any) -> bool:
+    from farna.core.onboarding_jobs.contracts import JobKind
+
+    return policy is not None and policy.job is JobKind.FIND_AND_FIX
+
+
+async def _complete_onboarding_node(node_completed: Any, *, started: bool, node_id: str | None) -> None:
+    if not started or node_id is None or not callable(node_completed):
+        return
+    completion = node_completed(node_id)
+    if isawaitable(completion):
+        await completion
+
+
+def _attached_code(attached: Any, fallback: str) -> str:
+    return attached.failure_code if attached is not None and attached.failure_code else fallback
+
+
+def _classify_onboarding_exception(exc: Exception, *, run_id: uuid.UUID) -> tuple[str, str, Any]:
+    from farna.core.onboarding_jobs.branch_safety import BranchSafetyError
+    from farna.core.onboarding_jobs.contracts import CredentialScopeError
+    from farna.core.onboarding_jobs.find_and_fix import FindFixError
+
+    attached = getattr(exc, "outcome", None)
+    detail = sanitize_error_text(str(exc))
+    if isinstance(exc, FindFixError):
+        error_code = _attached_code(attached, exc.error_code)
+        _log.error("pipeline.onboarding_job_failed", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    elif isinstance(exc, BranchSafetyError):
+        error_code = _attached_code(attached, "find_fix.branch_safety_refused")
+        _log.warning("pipeline.onboarding_job_refused", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    elif isinstance(exc, CredentialScopeError):
+        error_code = _attached_code(attached, "find_fix.credential_scope_exceeded")
+        _log.warning("pipeline.onboarding_job_refused", extra={"run_id": str(run_id), "error_code": error_code, "error_detail": detail})
+    else:
+        error_code = _attached_code(attached, exception_error_code(exc))
+        _log.error(
+            "pipeline.onboarding_job_failed",
+            extra={
+                "run_id": str(run_id),
+                "error_code": error_code,
+                "error_detail": detail,
+                "exception_type": type(exc).__name__,
+            },
+        )
+    return error_code, detail, attached
+
+
+async def _run_onboarding_checks(
+    executor: Any,
+    *,
+    node_id: str,
+    node_ids: set[str],
+    completed_node_outputs: dict[str, Any],
+    check_defs_by_node: dict[str, list[CheckDefDTO]],
+    broker: Any | None,
+    run_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    org_id: uuid.UUID,
+    node_type_map: dict[str, str],
+) -> None:
+    from .support import _StreamContext
+
+    ctx = _StreamContext(
+        node_ids=node_ids,
+        guard=None,
+        completed_node_outputs=completed_node_outputs,
+        run_trace_id=None,
+        broker=cast(Any, broker),
+        run_id=run_id,
+        pipeline_id=pipeline_id,
+        org_id=org_id,
+        node_token_budgets=None,
+        check_definitions_by_node=check_defs_by_node,
+        node_type_map=node_type_map,
+    )
+    completed_node_outputs[node_id] = await executor._intercept_node_output_and_run_checks(
+        name=node_id,
+        output=completed_node_outputs[node_id],
+        ctx=ctx,
+    )
+
+
+def _onboarding_outcome_envelope(node_id: str, outcome: Any) -> dict[str, Any]:
+    result = outcome.to_dict()
+    artifact_status = "failed" if outcome.status == "failed" else "completed"
+    return {
+        "output": result,
+        "telemetry": {"status": outcome.status, "summary": outcome.summary},
+        "artifacts": [
+            {
+                "node_id": node_id,
+                "status": artifact_status,
+                "output": {
+                    "status": outcome.status,
+                    "summary": outcome.summary,
+                    "output_json": result,
+                },
+            }
+        ],
+    }
 
 
 def _attempt_reset_error_code(exc: Exception, provider_code: str | None) -> str:
@@ -174,6 +371,7 @@ if TYPE_CHECKING:
         _session_factory: async_sessionmaker[AsyncSession]
         _claim_token: str | None
         _checkpointer_conn_string: str | None
+        _policy_gate_escalation_exemptions: list[dict[str, Any]]
         _node_timeouts: dict[str, int]
         _registry_gated_agents: set[str]
         _stall_requested: asyncio.Event | None
@@ -300,6 +498,14 @@ if TYPE_CHECKING:
             node_type_map: dict[str, str] | None = None,
         ) -> tuple[str, str | None, str | None, dict[str, Any] | None]: ...
 
+        async def _intercept_node_output_and_run_checks(
+            self,
+            *,
+            name: str,
+            output: dict[str, Any],
+            ctx: Any,
+        ) -> dict[str, Any]: ...
+
 else:
 
     class _ExecutorHost:
@@ -318,7 +524,7 @@ def _resolve_onboarding_policy(snapshot: Any) -> tuple[Any, Any, bool]:
         return None, exc, True
     if policy is None:
         return None, None, False
-    if policy.job is not JobKind.DELIVER_A_TICKET:
+    if policy.job not in (JobKind.FIND_AND_FIX, JobKind.DELIVER_A_TICKET):
         return None, None, False
     return policy, None, True
 
@@ -360,9 +566,8 @@ def _resolve_onboarding_placeholder_node(graph_json: Any) -> str:
         raise DeliverValidationError("onboarding job placeholder node must have a non-empty id")
     if node.get("node_type") != "manual":
         raise DeliverValidationError("onboarding job placeholder node must be a manual node")
-    schema = node.get("input_schema_json")
-    if schema is not None and schema != DELIVER_INPUT_SCHEMA:
-        raise DeliverValidationError("onboarding job placeholder node carries an unexpected input schema")
+    if node.get("input_schema_json") != DELIVER_INPUT_SCHEMA:
+        raise DeliverValidationError("onboarding job placeholder node must carry the onboarding input schema")
     return node_id
 
 
@@ -393,6 +598,43 @@ def _publish_onboarding_failure_event(broker: Any, *, run_id: uuid.UUID, error_c
         broker.publish("run_failed", {"error": error_code, "detail": error_detail})
     except Exception:
         _log.exception("pipeline.run_failed_publish_failed", extra={"run_id": str(run_id)})
+
+
+def _operation_record_from_item(item: Any) -> Any | None:
+    from farna.core.onboarding_jobs.idempotency import OperationRecord
+
+    if not isinstance(item, Mapping):
+        return None
+    key = item.get("key")
+    operation = item.get("operation")
+    if not (isinstance(key, str) and key and isinstance(operation, str) and operation):
+        return None
+    identifier = item.get("identifier")
+    return OperationRecord(key=key, operation=operation, identifier=identifier if isinstance(identifier, str) else None)
+
+
+def _operation_records_from_output(output: Any) -> list[Any]:
+    if not isinstance(output, Mapping):
+        return []
+    raw_records = output.get("operation_records")
+    if not isinstance(raw_records, list):
+        return []
+    records: list[Any] = []
+    for item in raw_records:
+        record = _operation_record_from_item(item)
+        if record is not None:
+            records.append(record)
+    return records
+
+
+def _operation_records_from_blobs(blobs: Any) -> tuple[Any, ...]:
+    outputs = getattr(blobs, "outputs", None)
+    if not isinstance(outputs, Mapping):
+        return ()
+    records: list[Any] = []
+    for output in outputs.values():
+        records.extend(_operation_records_from_output(output))
+    return tuple(records)
 
 
 class RunExecuteMixin(_ExecutorHost):
@@ -599,6 +841,7 @@ class RunExecuteMixin(_ExecutorHost):
             run_id,
         )
         set_run_environment_profile_pins(getattr(snapshot, "environment_profile_pins_json", None))
+        set_run_agent_identities(agent_identities_from_snapshot(snapshot))
         # FAR-3134: the broker owns the run's durable event write-behind.
         event_store, start_seq = await self._open_event_store(run_id)
         broker = _ref("get_registry")().get_or_create(run_id, event_store=event_store, start_seq=start_seq)
@@ -634,6 +877,24 @@ class RunExecuteMixin(_ExecutorHost):
             )
             return store, 0
 
+    def _resume_runtime_error_result(self, exc: RuntimeError, run_id: uuid.UUID) -> tuple[str, str, str] | None:
+        if "checkpointer" in str(exc):
+            _log.warning("pipeline.resume_no_checkpointer", extra={"run_id": str(run_id)})
+            return "failed", "config.error", "Pipeline configuration is invalid (checkpointer unavailable)."
+        bootstrap_code = _agent_bundle_error_code(exc)
+        if bootstrap_code is None:
+            return None
+        error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
+        return "failed", bootstrap_code, error_detail
+
+    @staticmethod
+    def _resume_exception_log_extra(exc: Exception, run_id: uuid.UUID) -> dict[str, Any]:
+        extra: dict[str, Any] = {"run_id": str(run_id)}
+        if _ref("_ATTRIBUTION_AVAILABLE"):
+            extra["failure_build_sha"] = _ref("_failure_build_sha")()
+            extra["failing_column"] = _ref("_failure_column")(exc)
+        return extra
+
     async def _resume_stream_and_handle_errors(
         self,
         *,
@@ -661,6 +922,20 @@ class RunExecuteMixin(_ExecutorHost):
         conn_string = self._checkpointer_conn_string
         assert conn_string is not None, "Checkpointer connection string must be set"
         try:
+            # FAR-1694 S5: a post-node policy-gate escalation fires outside a
+            # LangGraph node, so its decision is resolved here from the claim's
+            # stamped escalation context (never left to node re-execution).
+            # Rejection / a missing or malformed record fails closed before any
+            # graph work; approval grants a one-shot exemption + state update.
+            escalation_terminal, escalation_state_update = await resolve_post_node_policy_gate_escalation(
+                self._session_factory,
+                run_id=run_id,
+                org_id=org_id,
+                resume_data=resume_data,
+            )
+            if escalation_terminal is not None:
+                final_status, error_code, error_detail = escalation_terminal
+                return final_status, error_code, error_detail, None
             # The scope open MUST sit inside this try: a checkpointer-connection
             # failure (a transient Postgres blip in ``__aenter__``, an invalid
             # conn string) must be terminalized through the same failure path as
@@ -680,8 +955,22 @@ class RunExecuteMixin(_ExecutorHost):
                 # through from ``resume()`` (it is not optional).
                 await compiled.aupdate_state(
                     config,
-                    {"_hitl_decision": resume_data, "_claim_lease": self._claim_token},
+                    {
+                        "_hitl_decision": resume_data,
+                        "_claim_lease": self._claim_token,
+                        **escalation_state_update,
+                    },
                 )
+                # Read the exemptions back from the checkpoint rather than
+                # overwriting them with this resume's update: prior exemptions
+                # must survive ordinary resumes and sequential approvals now
+                # that the reducer concatenates the key.
+                snapshot = compiled.aget_state(config)
+                if isawaitable(snapshot):
+                    snapshot = await snapshot
+                values = getattr(snapshot, "values", None)
+                stored_exemptions = values.get(POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY) if isinstance(values, dict) else None
+                self._policy_gate_escalation_exemptions = list(stored_exemptions) if isinstance(stored_exemptions, list) else []
                 final_status, error_code, error_detail, node_token_usage = await self._stream_graph(
                     compiled,
                     None,
@@ -698,18 +987,10 @@ class RunExecuteMixin(_ExecutorHost):
                     node_type_map=node_type_map,
                 )
         except RuntimeError as exc:
-            if "checkpointer" in str(exc):
-                _log.warning("pipeline.resume_no_checkpointer", extra={"run_id": str(run_id)})
-                final_status = "failed"
-                error_code = "config.error"
-                error_detail = "Pipeline configuration is invalid (checkpointer unavailable)."
-            else:
-                bootstrap_code = _agent_bundle_error_code(exc)
-                if bootstrap_code is None:
-                    raise
-                error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
-                final_status = "failed"
-                error_code = bootstrap_code
+            outcome = self._resume_runtime_error_result(exc, run_id)
+            if outcome is None:
+                raise
+            final_status, error_code, error_detail = outcome
         except asyncio.CancelledError:
             raise
         except SandboxCapacityExceededError:
@@ -723,17 +1004,7 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
             _log.error(
                 "pipeline.resume_error",
-                extra={
-                    "run_id": str(run_id),
-                    **(
-                        {
-                            "failure_build_sha": _ref("_failure_build_sha")(),
-                            "failing_column": _ref("_failure_column")(exc),
-                        }
-                        if _ref("_ATTRIBUTION_AVAILABLE")
-                        else {}
-                    ),
-                },
+                extra=self._resume_exception_log_extra(exc, run_id),
                 exc_info=exc,
             )
             final_status = "failed"
@@ -913,8 +1184,11 @@ class RunExecuteMixin(_ExecutorHost):
         # config fault. Persist its canonical code and skip the retry policy
         # rather than letting a generic catch publish the class name.
         from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+        from farna.floor_components import FloorComponentAbsentError
 
-        if isinstance(exc, EnvironmentProfilePinMismatchError):
+        if isinstance(exc, (EnvironmentProfilePinMismatchError, FloorComponentAbsentError)):
+            # FAR-3512/FLOOR-04: deterministic config or deployment refusals —
+            # persist the canonical code and never retry.
             error_code = exc.error_code
             retry_policy_eligible = False
         elif (bootstrap_code := _agent_bundle_error_code(exc)) is not None:
@@ -1360,7 +1634,12 @@ class RunExecuteMixin(_ExecutorHost):
             node_type_map=node_type_map,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
+            check_defs_by_node=check_defs_by_node,
+            broker=broker,
             pipeline_owner_team_id=getattr(pipeline, "owner_team_id", None),
+            max_duration_seconds=getattr(pipeline, "max_duration_seconds", None),
+            token_budget=getattr(pipeline, "token_budget", None),
+            pipeline_node_timeout_seconds=getattr(pipeline, "node_timeout_seconds", None),
             scope=scope,
             stream_config=stream_config,
             is_correction_run=is_correction_run,
@@ -1519,68 +1798,179 @@ class RunExecuteMixin(_ExecutorHost):
         node_type_map: dict[str, str],
         model_backend_hub: ModelBackendHub | None,
         connector_hub: Any | None,
+        check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None,
+        broker: Any | None = None,
         pipeline_owner_team_id: uuid.UUID | None = None,
+        max_duration_seconds: int | None = None,
+        token_budget: int | None = None,
+        pipeline_node_timeout_seconds: int | None = None,
         scope: _RunScope | None = None,
         stream_config: _StreamConfig | None = None,
         is_correction_run: bool = False,
         graph_idempotent: bool = False,
     ) -> Run | None:
-        from farna.core.onboarding_jobs.deliver_ticket import canonicalize_onboarding_error_code
-
         policy, policy_error, applies = _resolve_onboarding_policy(snapshot)
         if not applies:
             return None
-        node_ids = self._onboarding_node_ids(graph_json)
-        completed_node_outputs: dict[str, Any] = stream_config.completed_node_outputs if stream_config is not None else {}
-        progress = getattr(self, "on_first_progress", None)
-        if progress is not None:
-            progress()
-        node_token_usage, final_status, error_code, error_detail = await self._run_onboarding_job_attempt(
+        ctx = _OnboardingJobRunContext(
             run_id=run_id,
             org_id=org_id,
             pipeline_id=pipeline_id,
+            graph_json=graph_json,
             input_payload=input_payload,
             policy=policy,
-            policy_error=policy_error,
-            graph_json=graph_json,
-            completed_node_outputs=completed_node_outputs,
+            node_type_map=node_type_map,
             model_backend_hub=model_backend_hub,
             connector_hub=connector_hub,
             pipeline_owner_team_id=pipeline_owner_team_id,
             scope=scope,
-        )
-        error_code = canonicalize_onboarding_error_code(error_code)
-        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
-            run_id=run_id,
-            scope=scope,
             stream_config=stream_config,
+            is_correction_run=is_correction_run,
+            graph_idempotent=graph_idempotent,
+        )
+        if policy_error is None and _is_find_fix_policy(policy):
+            assert policy is not None
+            return await self._execute_find_fix_onboarding_job_run(
+                ctx,
+                check_defs_by_node=check_defs_by_node,
+                broker=broker,
+                max_duration_seconds=max_duration_seconds,
+                token_budget=token_budget,
+                pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
+            )
+        return await self._execute_deliver_ticket_onboarding_job_run(
+            ctx,
+            policy_error=policy_error,
+        )
+
+    async def _execute_find_fix_onboarding_job_run(
+        self,
+        ctx: _OnboardingJobRunContext,
+        *,
+        check_defs_by_node: dict[str, list[CheckDefDTO]] | None = None,
+        broker: Any | None = None,
+        max_duration_seconds: int | None = None,
+        token_budget: int | None = None,
+        pipeline_node_timeout_seconds: int | None = None,
+    ) -> Run | None:
+        from farna.core.check_engine import CheckBlockedError
+        from farna.core.onboarding_jobs.find_and_fix import STATUS_FAILED
+        from farna.core.onboarding_jobs.find_and_fix_runtime import run_find_and_fix_onboarding_job
+
+        node_ids = {str(node.get("id")) for node in ctx.graph_json.get("nodes", []) if isinstance(node, dict) and node.get("id") is not None}
+        node_id = next(iter(sorted(node_ids)), None)
+        completed_node_outputs: dict[str, Any] = ctx.stream_config.completed_node_outputs if ctx.stream_config is not None else {}
+        node_token_usage: dict[str, dict[str, int]] | None = None
+        final_status = "complete"
+        error_code: str | None = None
+        error_detail: str | None = None
+        node_lifecycle_started = False
+        outcome_for_checks: Any | None = None
+        progress = getattr(self, "on_first_progress", None)
+        node_started = getattr(self, "on_node_started", None)
+        node_completed = getattr(self, "on_node_completed", None)
+        try:
+            async with self._session_factory() as attempt_session, attempt_session.begin():
+                await _ref("set_rls_org")(attempt_session, ctx.org_id)
+                await _ref("set_rls_execution_context")(attempt_session)
+                await attempt_session.execute(
+                    _ref("text")("UPDATE runs SET node_attempt_count = node_attempt_count + 1 WHERE id = :rid"),
+                    {"rid": str(ctx.run_id)},
+                )
+            node_lifecycle_started = _start_onboarding_node(
+                self,
+                graph_json=ctx.graph_json,
+                node_id=node_id,
+                pipeline_node_timeout_seconds=pipeline_node_timeout_seconds,
+                progress=progress,
+                node_started=node_started,
+            )
+            outcome = await run_find_and_fix_onboarding_job(
+                run_id=str(ctx.run_id),
+                org_id=ctx.org_id,
+                input_payload=ctx.input_payload,
+                policy=ctx.policy,
+                session_factory=self._session_factory,
+                connector_hub=ctx.connector_hub,
+                model_backend_hub=ctx.model_backend_hub,
+                graph_json=ctx.graph_json,
+                pipeline_owner_team_id=ctx.pipeline_owner_team_id,
+                max_duration_seconds=max_duration_seconds,
+                token_budget=token_budget,
+            )
+            recorded_usage = _record_onboarding_outcome(node_id, outcome, completed_node_outputs)
+            if recorded_usage is not None:
+                node_token_usage = recorded_usage
+            outcome_for_checks = outcome
+            if outcome.status == STATUS_FAILED:
+                final_status = "failed"
+                error_code = outcome.failure_code or "find_fix.error"
+                error_detail = outcome.summary
+        except Exception as exc:
+            error_code, error_detail, attached = _classify_onboarding_exception(exc, run_id=ctx.run_id)
+            node_token_usage = _apply_attached_outcome(node_id, attached, completed_node_outputs, node_token_usage)
+            outcome_for_checks = attached
+            final_status = "failed"
+        if outcome_for_checks is not None and _checks_for_node(check_defs_by_node, node_id) and node_id is not None and check_defs_by_node is not None:
+            try:
+                await _run_onboarding_checks(
+                    self,
+                    node_id=node_id,
+                    node_ids=node_ids,
+                    completed_node_outputs=completed_node_outputs,
+                    check_defs_by_node=check_defs_by_node,
+                    broker=broker,
+                    run_id=ctx.run_id,
+                    pipeline_id=ctx.pipeline_id,
+                    org_id=ctx.org_id,
+                    node_type_map=ctx.node_type_map,
+                )
+            except CheckBlockedError as exc:
+                detail = sanitize_error_text(str(exc))
+                _log.warning(
+                    "pipeline.onboarding_job_check_blocked",
+                    extra={"run_id": str(ctx.run_id), "error_code": "check.blocked", "error_detail": detail},
+                )
+                final_status = "check_failed"
+                error_code = "check.blocked"
+                error_detail = detail
+            except Exception as exc:
+                error_code, error_detail, attached = _classify_onboarding_exception(exc, run_id=ctx.run_id)
+                node_token_usage = _apply_attached_outcome(node_id, attached, completed_node_outputs, node_token_usage)
+                final_status = "failed"
+        await _complete_onboarding_node(node_completed, started=node_lifecycle_started, node_id=node_id)
+        error_code = canonicalize_error_code_for_write(error_code)
+        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
+            run_id=ctx.run_id,
+            scope=ctx.scope,
+            stream_config=ctx.stream_config,
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
-            is_correction_run=is_correction_run,
-            graph_idempotent=graph_idempotent,
-            model_backend_hub=model_backend_hub,
-            connector_hub=connector_hub,
+            is_correction_run=ctx.is_correction_run,
+            graph_idempotent=ctx.graph_idempotent,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
         )
         final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
             completed_node_outputs=completed_node_outputs,
-            model_backend_hub=model_backend_hub,
-            connector_hub=connector_hub,
-            node_type_map=_ref("extend_node_type_map_from_edges")(node_type_map, graph_json),
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+            node_type_map=ctx.node_type_map,
         )
         error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
         return await self._finalize_then_publish_completed(
             defer_close=final_status == "complete",
-            run_id=run_id,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            node_type_map=node_type_map,
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            node_type_map=ctx.node_type_map,
             final_status=final_status,
             error_code=error_code,
             error_detail=error_detail,
@@ -1589,36 +1979,72 @@ class RunExecuteMixin(_ExecutorHost):
             node_ids=node_ids,
         )
 
-    @staticmethod
-    def _operation_record_from_item(item: Any) -> Any | None:
-        from farna.core.onboarding_jobs.idempotency import OperationRecord
+    async def _execute_deliver_ticket_onboarding_job_run(
+        self,
+        ctx: _OnboardingJobRunContext,
+        *,
+        policy_error: Any,
+    ) -> Run | None:
+        from farna.core.onboarding_jobs.deliver_ticket import canonicalize_onboarding_error_code
 
-        if not isinstance(item, Mapping):
-            return None
-        key = item.get("key")
-        operation = item.get("operation")
-        if not (isinstance(key, str) and key and isinstance(operation, str) and operation):
-            return None
-        identifier = item.get("identifier")
-        return OperationRecord(
-            key=key,
-            operation=operation,
-            identifier=identifier if isinstance(identifier, str) else None,
+        node_ids = self._onboarding_node_ids(ctx.graph_json)
+        completed_node_outputs: dict[str, Any] = ctx.stream_config.completed_node_outputs if ctx.stream_config is not None else {}
+        progress = getattr(self, "on_first_progress", None)
+        if progress is not None:
+            progress()
+        node_token_usage, final_status, error_code, error_detail = await self._run_onboarding_job_attempt(
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            input_payload=ctx.input_payload,
+            policy=ctx.policy,
+            policy_error=policy_error,
+            graph_json=ctx.graph_json,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+            pipeline_owner_team_id=ctx.pipeline_owner_team_id,
+            scope=ctx.scope,
         )
-
-    @classmethod
-    def _operation_records_from_output(cls, output: Any) -> list[Any]:
-        if not isinstance(output, Mapping):
-            return []
-        raw_records = output.get("operation_records")
-        if not isinstance(raw_records, list):
-            return []
-        records: list[Any] = []
-        for item in raw_records:
-            record = cls._operation_record_from_item(item)
-            if record is not None:
-                records.append(record)
-        return records
+        error_code = canonicalize_onboarding_error_code(error_code)
+        _, final_status, error_code, error_detail = await self._apply_onboarding_retry_policy(
+            run_id=ctx.run_id,
+            scope=ctx.scope,
+            stream_config=ctx.stream_config,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            is_correction_run=ctx.is_correction_run,
+            graph_idempotent=ctx.graph_idempotent,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+        )
+        final_status, error_code, error_detail = await self._run_post_stream_and_teardown(
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            completed_node_outputs=completed_node_outputs,
+            model_backend_hub=ctx.model_backend_hub,
+            connector_hub=ctx.connector_hub,
+            node_type_map=_ref("extend_node_type_map_from_edges")(ctx.node_type_map, ctx.graph_json),
+        )
+        error_code, error_detail = canonicalize_error_for_write(error_code, error_detail)
+        return await self._finalize_then_publish_completed(
+            defer_close=final_status == "complete",
+            run_id=ctx.run_id,
+            org_id=ctx.org_id,
+            pipeline_id=ctx.pipeline_id,
+            node_type_map=ctx.node_type_map,
+            final_status=final_status,
+            error_code=error_code,
+            error_detail=error_detail,
+            node_token_usage=node_token_usage,
+            completed_node_outputs=completed_node_outputs,
+            node_ids=node_ids,
+        )
 
     async def _load_onboarding_operation_records(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[Any, ...]:
         """Load idempotency records persisted by a previous attempt of this run."""
@@ -1626,12 +2052,7 @@ class RunExecuteMixin(_ExecutorHost):
             await _ref("set_rls_org")(session, org_id)
             await _ref("set_rls_execution_context")(session)
             blobs = await _ref("read_run_blobs")(session, run_id=run_id, organisation_id=org_id)
-        outputs = getattr(blobs, "outputs", None)
-        records: list[Any] = []
-        if isinstance(outputs, Mapping):
-            for output in outputs.values():
-                records.extend(self._operation_records_from_output(output))
-        return tuple(records)
+        return _operation_records_from_blobs(blobs)
 
     async def _execute_admit_pre_stream(
         self,
@@ -2659,6 +3080,7 @@ class RunExecuteMixin(_ExecutorHost):
             scope.run_id,
         )
         set_run_environment_profile_pins(getattr(config.snapshot, "environment_profile_pins_json", None))
+        set_run_agent_identities(agent_identities_from_snapshot(config.snapshot))
 
         async with self._session_factory() as session, session.begin():
             await _ref("set_rls_org")(session, scope.org_id)

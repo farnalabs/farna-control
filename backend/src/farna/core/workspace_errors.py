@@ -26,7 +26,7 @@ class SandboxDispatchUnboundError(ValueError):
 
 
 class WorkspaceFolderRefusedError(SandboxDispatchUnboundError):
-    """The run's selected host workspace folder is not allowlisted or unusable.
+    """The run's selected host run directory is not allowlisted or unusable.
 
     A :class:`SandboxDispatchUnboundError` subclass so every existing handler of
     the dispatch-unbound family catches it, while the typed ``code`` gives the

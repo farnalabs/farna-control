@@ -973,3 +973,105 @@ def test_resolve_egress_posture_table(
     )
     expected = _expected_posture(tier, expected_policy, expect_refusal)
     assert result.posture is expected, f"{description}: expected posture {expected!r}, got {result.posture!r}"
+
+
+# ---------------------------------------------------------------------------
+# FAR-3369: mediated Docker dispatch (internal network + egress mediator)
+# ---------------------------------------------------------------------------
+
+
+def test_mediated_docker_tier_enforces_selected_policy_with_allowlist() -> None:
+    result = resolve_egress(
+        node_egress_policy="selected",
+        node_egress_allowlist=_SAMPLE_ALLOWLIST,
+        profile_network_policy=None,
+        tier="docker",
+        mediated=True,
+    )
+    assert result.refusal is None
+    assert result.policy == "selected"
+    assert result.allowlist == _SAMPLE_ALLOWLIST
+    assert result.posture is EgressPosture.ENFORCED_BY_SUBSTRATE
+
+
+def test_mediated_docker_tier_default_policy_has_enforced_posture() -> None:
+    result = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy=None,
+        tier="docker",
+        mediated=True,
+    )
+    assert result.refusal is None
+    assert result.policy is None
+    assert result.posture is EgressPosture.ENFORCED_BY_SUBSTRATE
+
+
+def test_mediated_docker_tier_deny_all_has_enforced_posture() -> None:
+    result = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy="none",
+        tier="docker",
+        mediated=True,
+    )
+    assert result.refusal is None
+    assert result.policy == "deny_all"
+    assert result.posture is EgressPosture.ENFORCED_BY_SUBSTRATE
+
+
+def test_mediated_flag_does_not_change_non_docker_tiers(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(egress_mod.WORKSPACE_NETWORK_POLICY_ENV, "enabled")
+    kubernetes_selected = resolve_egress(
+        node_egress_policy="selected",
+        node_egress_allowlist=_SAMPLE_ALLOWLIST,
+        profile_network_policy=None,
+        tier="kubernetes",
+        mediated=True,
+    )
+    assert kubernetes_selected.refusal is not None
+    assert kubernetes_selected.posture is EgressPosture.NONE
+
+    kubernetes_default = resolve_egress(
+        node_egress_policy=None,
+        node_egress_allowlist=None,
+        profile_network_policy=None,
+        tier="kubernetes",
+        mediated=True,
+    )
+    assert kubernetes_default.refusal is None
+    assert kubernetes_default.posture is EgressPosture.NONE
+
+    local_selected = resolve_egress(
+        node_egress_policy="selected",
+        node_egress_allowlist=_SAMPLE_ALLOWLIST,
+        profile_network_policy=None,
+        tier="local",
+        mediated=True,
+    )
+    assert local_selected.refusal is not None
+
+
+def test_unmediated_docker_selected_refusal_names_mediation() -> None:
+    result = resolve_egress(
+        node_egress_policy="selected",
+        node_egress_allowlist=_SAMPLE_ALLOWLIST,
+        profile_network_policy=None,
+        tier="docker",
+        mediated=False,
+    )
+    assert result.refusal is not None
+    assert "egress mediation" in result.refusal
+    assert "FARNA_CONTROL_EGRESS_MEDIATION=required" in result.refusal
+    assert result.posture is EgressPosture.NONE
+
+
+def test_sandbox_capability_agrees_for_mediated_docker(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "required")
+    selected = derive_sandbox_capabilities(
+        {"node_type": "sandbox_agent", "egress_policy": "selected", "egress_allowlist": _SAMPLE_ALLOWLIST},
+        provider_type="runner_docker",
+    )
+    assert selected[SANDBOX_CAPABILITY_EGRESS] is False
+    default = derive_sandbox_capabilities({"node_type": "sandbox_agent"}, provider_type="runner_docker")
+    assert default[SANDBOX_CAPABILITY_EGRESS] is True

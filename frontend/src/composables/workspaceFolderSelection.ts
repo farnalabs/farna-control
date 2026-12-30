@@ -1,5 +1,5 @@
 /**
- * Shared contract for selecting an allowlisted host workspace folder.
+ * Shared contract for selecting an allowlisted host run directory.
  *
  * Used by the environment-profile form and the onboarding source step (local
  * filesystem source) so both surfaces read the same operator-readable
@@ -26,7 +26,7 @@ import type { components } from '../lib/api/schema'
 export type WorkspaceCapability = components['schemas']['RunnerWorkspaceCapabilityResponse']
 export type WorkspaceFolderSummary = components['schemas']['WorkspaceFolderSummary']
 
-/** Providers that can mount an allowlisted host workspace folder. */
+/** Providers that can mount an allowlisted host run directory. */
 export const WORKSPACE_SELECTION_PROVIDERS: ReadonlySet<string> = new Set(['local', 'runner_docker'])
 
 export function normalizeProviderType(providerType: string | null | undefined): string {
@@ -38,7 +38,7 @@ export function supportsWorkspaceSelection(providerType: string | null | undefin
 }
 
 /**
- * Whether the chosen provider can enforce a read-only workspace folder.
+ * Whether the chosen provider can enforce a read-only run directory.
  *
  * Local (OS-sandboxed) runs cannot enforce read-only; the Docker runner can
  * when the deployment's capability reports it.
@@ -73,7 +73,7 @@ export type WorkspaceSelectionIssue =
  * Resolve the blocking issue for a selected folder, or null when it is usable.
  *
  * Mirrors the backend save-time validation: a selection must be on a provider
- * that supports host workspace folders (`workspace_selection_unsupported`
+ * that supports host run directories (`workspace_selection_unsupported`
  * otherwise), name a folder in the capability allowlist, exist on disk, and
  * (when read-only) be supported by the chosen provider. It also refuses to
  * treat an unloaded/failed capability read as valid when a selection is present.

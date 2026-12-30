@@ -536,7 +536,7 @@ async def test_host_backed_workspace_input_dest_maps_into_selected_workspace_and
         assert mapped_env["NESTED"] == "/workspace/repo/file.txt"
         assert mapped_env["PLAIN"] == "plain"
         assert mapped_env["NONE"] is None
-        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+        with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
             provider.map_workspace_input_dest(ref, "/home/user/../escape")
     finally:
         await provider.destroy_workspace(ref)
@@ -588,7 +588,7 @@ _RESERVED_CONTROL_DESTS = (
 @pytest.mark.parametrize("dest", _RESERVED_CONTROL_DESTS)
 def test_host_backed_workspace_input_dest_rejects_reserved_control_names(dest: str) -> None:
     provider, ref = _seeded_host_provider()
-    with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+    with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
         provider.map_workspace_input_dest(ref, dest)
     assert ref not in provider._workspace_input_roots
 

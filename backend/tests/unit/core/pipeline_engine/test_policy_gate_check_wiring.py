@@ -349,9 +349,10 @@ def test_replaced_pinned_gate_is_skipped() -> None:
 
 
 def test_malformed_pin_action_never_blocks() -> None:
-    """A pin whose ``action`` is outside the warn/block vocabulary cannot
-    drive a decision row (a stray value would land verbatim in
-    ``PolicyGateDecision.resolved_action``) — it degrades to warn."""
+    """A pin whose ``action`` is outside the policy-gate action vocabulary
+    (warn/escalate/block) cannot drive a decision row (a stray value would
+    land verbatim in ``PolicyGateDecision.resolved_action``) — it degrades to
+    warn."""
     check_row = _check_row()
     gate_row = _gate_row(check_row, action="block", enabled=True)
     pin = _pin(check_row, gate_row, action="block")
@@ -679,6 +680,117 @@ def test_legacy_stand_in_without_the_field_reads_automatic() -> None:
     dto = _only([(check_row, gate_row)], None)
 
     assert dto.policy_gate_evaluation_mode == "automatic"
+
+
+# ---------------------------------------------------------------------------
+# FAR-1694: a snapshot pin carrying ``action: "escalate"`` stays governing
+# ---------------------------------------------------------------------------
+
+
+def test_governed_gate_from_pin_accepts_escalate(caplog: pytest.LogCaptureFixture) -> None:
+    """FAR-1694 regression: ``escalate`` is in the policy-gate action
+    vocabulary (the snapshot pin carries the gate's action verbatim) — the
+    pin resolver must return the governed escalate verdict, never degrade it
+    to the ungoverned warn fallback or log ``pin_action_invalid``."""
+    import logging
+
+    check_row = _check_row()
+    gate_row = _gate_row(check_row, action="warn", enabled=True)
+    pin = _pin(check_row, gate_row, action="escalate")
+
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.executor"):
+        verdict = _from_pin(gate_row, pin)
+
+    assert verdict[0] == "escalate"
+    assert verdict[1] == gate_row.id
+    assert verdict[2] == gate_row.version
+    assert verdict[3] == gate_row.node_id
+    assert not [r for r in caplog.records if r.getMessage() == "check_defs.pin_action_invalid"]
+
+
+def test_snapshot_pin_resolver_preserves_escalate(caplog: pytest.LogCaptureFixture) -> None:
+    """The REAL snapshot-pin resolver path (``_build_check_defs_by_node`` ->
+    ``_resolve_governed_gate`` -> ``_governed_gate_from_pin``) preserves a
+    pinned ``escalate`` as the DTO's governing action and does not log
+    ``check_defs.pin_action_invalid`` or return the ungoverned verdict."""
+    import logging
+
+    check_row = _check_row()
+    gate_row = _gate_row(check_row, action="warn", enabled=True)
+    pins = [_pin(check_row, gate_row, action="escalate")]
+
+    with caplog.at_level(logging.WARNING, logger="farna.core.pipeline_engine.executor"):
+        dto = _only([(check_row, gate_row)], pins)
+
+    assert dto.failure_behaviour == "escalate"
+    assert dto.policy_gate_id == gate_row.id
+    assert dto.policy_gate_version == gate_row.version
+    assert dto.policy_gate_node_id == gate_row.node_id
+    assert not [r for r in caplog.records if r.getMessage() == "check_defs.pin_action_invalid"]
+
+
+def _async_cm(target: Any = None) -> Any:
+    from unittest.mock import AsyncMock, MagicMock
+
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=target if target is not None else cm)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
+@pytest.mark.asyncio
+async def test_pinned_escalate_reaches_escalation_suspend_and_writes_decision_row() -> None:
+    """End-to-end unit regression: the pinned escalate DTO built by the REAL
+    snapshot-pin resolver reaches the check evaluation loop, writes the
+    ``PolicyGateDecision`` row with ``resolved_action="escalate"`` and raises
+    the typed escalation that routes the run through the shared suspension
+    path."""
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock, MagicMock, patch
+
+    from farna.core.check_engine.policy_gate_escalation import PolicyGateEscalationRequiredError
+    from farna.core.pipeline_engine.check_persist_order import run_checks_persist_before_decide
+
+    check_row = _check_row()
+    gate_row = _gate_row(check_row, action="warn", enabled=True)
+    dto = _only([(check_row, gate_row)], [_pin(check_row, gate_row, action="escalate")])
+    assert dto.failure_behaviour == "escalate"
+
+    added: list[Any] = []
+    session = MagicMock()
+    session.add = added.append
+    session.flush = AsyncMock()
+    session.begin = MagicMock(side_effect=lambda: _async_cm(session))
+    session.begin_nested = MagicMock(side_effect=lambda: _async_cm(session))
+
+    @asynccontextmanager
+    async def _factory() -> Any:
+        yield session
+
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    with (
+        patch("farna.core.pipeline_engine.check_persist_order.set_rls_org", new=AsyncMock()),
+        patch("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", new=AsyncMock()),
+        pytest.raises(PolicyGateEscalationRequiredError) as excinfo,
+    ):
+        await run_checks_persist_before_decide(
+            check_defs=[dto],
+            resolve_check_target=lambda _dto: {"out": "does-not-match"},
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=_factory,
+            node_id=str(check_row.node_id),
+            resolve_model_judge=lambda _dto: None,
+        )
+
+    assert excinfo.value.check_name == "wiring-check"
+    assert excinfo.value.policy_gate_id == str(gate_row.id)
+    decision_rows = [row for row in added if row.__class__.__name__ == "PolicyGateDecision"]
+    assert len(decision_rows) == 1
+    assert decision_rows[0].resolved_action == "escalate"
+    assert decision_rows[0].policy_gate_id == gate_row.id
+    assert decision_rows[0].run_id == run_id
 
 
 # ---------------------------------------------------------------------------

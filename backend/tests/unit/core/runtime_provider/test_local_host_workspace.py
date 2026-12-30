@@ -292,7 +292,7 @@ async def test_existing_file_symlink_escaping_workspace_is_refused(
         await provider.destroy_workspace(ref)
         pytest.skip("symlinks unavailable on this host")
     try:
-        with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+        with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
             await provider.read_file(ref, "/home/user/escape.txt")
         assert outside.read_text(encoding="utf-8") == "OUTSIDE"
     finally:
@@ -519,7 +519,7 @@ class TestHostBackedControlIsolation:
             return str(nested)
 
         monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _inside)
-        with pytest.raises(RuntimeProviderError, match="inside the selected host workspace"):
+        with pytest.raises(RuntimeProviderError, match="inside the selected host run directory"):
             await provider.create_workspace(_spec(host_workspace_path=str(folder)))
         assert marker.read_text(encoding="utf-8") == "host data"
         assert nested_marker.read_text(encoding="utf-8") == "nested host data"
@@ -690,7 +690,7 @@ async def test_control_dir_equal_to_host_workspace_is_refused_without_deletion(
         return str(folder)
 
     monkeypatch.setattr("farna.core.runtime_provider.local.tempfile.mkdtemp", _same_as_workspace)
-    with pytest.raises(RuntimeProviderError, match="inside the selected host workspace"):
+    with pytest.raises(RuntimeProviderError, match="inside the selected host run directory"):
         await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     assert folder.is_dir()
     assert marker.read_text(encoding="utf-8") == "host data"
@@ -940,7 +940,7 @@ async def test_map_agent_text_and_path_translate_logical_roots(provider: LocalRu
         assert provider.map_agent_path(ref, "/workspace/src/app.py") == str(folder.resolve() / "src" / "app.py")
         assert provider.map_workspace_input_dest(ref, "/home/user/repo") == "/workspace/repo"
         for unsafe in ("/home/user", "/home/user/", "/home/user/../escape", "/workspace/other"):
-            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
                 provider.map_workspace_input_dest(ref, unsafe)
         from types import SimpleNamespace
 
@@ -1003,7 +1003,7 @@ async def test_map_workspace_input_dest_canonicalises_validated_destinations(pro
         for dest in ("repo", "/home/user/repo/", "/home/user/./repo", " /home/user/repo ", "/home/user/a/../repo"):
             assert provider.map_workspace_input_dest(ref, dest) == "/workspace/repo"
         for empty in ("", "   "):
-            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
                 provider.map_workspace_input_dest(ref, empty)
         assert provider.map_agent_text(ref, "read /home/user/repo/file.txt") == f"read {folder.resolve() / 'repo' / 'file.txt'}"
         assert provider.map_agent_text(ref, "read /home/user/repo.bak/file.txt") == f"read {control_dir / 'repo.bak' / 'file.txt'}"
@@ -1075,7 +1075,7 @@ async def test_map_workspace_input_dest_rejects_reserved_control_names(
     folder.mkdir()
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     try:
-        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+        with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
             provider.map_workspace_input_dest(ref, dest)
         assert ref not in provider._workspace_input_roots
     finally:
@@ -1142,9 +1142,9 @@ async def test_register_workspace_input_dests_rejects_invalid_destination(provid
     folder.mkdir()
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     try:
-        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+        with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
             _register_workspace_input_dests_for_provider(provider, ref, [SimpleNamespace(dest="/home/user/../escape")])
-        with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+        with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
             _register_workspace_input_dests_for_provider(provider, ref, [SimpleNamespace(dest="prompt.md")])
     finally:
         await provider.destroy_workspace(ref)
@@ -1202,7 +1202,7 @@ async def test_map_workspace_input_dest_rejects_drive_segments_and_escaping_link
     ref = await provider.create_workspace(_spec(host_workspace_path=str(folder)))
     try:
         for unsafe in ("/home/user/C:/escape", "/home/user/C:relative", "/home/user/nested/D:/other"):
-            with pytest.raises(RuntimeProviderError, match="not a safe workspace subdirectory"):
+            with pytest.raises(RuntimeProviderError, match="not a safe run directory subdirectory"):
                 provider.map_workspace_input_dest(ref, unsafe)
         outside = tmp_path / "outside"
         outside.mkdir()
@@ -1211,7 +1211,7 @@ async def test_map_workspace_input_dest_rejects_drive_segments_and_escaping_link
             link.symlink_to(outside, target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks unavailable on this host")
-        with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+        with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
             provider.map_workspace_input_dest(ref, "/home/user/link")
     finally:
         await provider.destroy_workspace(ref)
@@ -1258,13 +1258,13 @@ async def test_map_sandbox_env_normalises_backslash_logical_paths(
         passthrough = provider.map_sandbox_env(ref, cast("dict[str, str]", {"COUNT": 2}))
         assert passthrough["COUNT"] == 2
         for escaped in ("/home/user/../escape", "/home/user\\..\\escape"):
-            with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+            with pytest.raises(RuntimeProviderError, match="outside the sandbox run directory"):
                 provider.map_sandbox_env(ref, {"VALUE": escaped})
         if host_backed:
             assert forward["HOME"] == str(Path(provider._control_dirs[ref]) / "prompt.md")
             assert forward["WORKSPACE"] == str(folder.resolve() / "src")
             for escaped in ("/workspace/../escape", "/workspace\\..\\escape"):
-                with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                with pytest.raises(RuntimeProviderError, match="outside the sandbox run directory"):
                     provider.map_sandbox_env(ref, {"VALUE": escaped})
         else:
             workspace_dir = await asyncio.to_thread(lambda: Path(provider._workspaces[ref]).resolve())

@@ -690,9 +690,9 @@ class TestFileIo:
         ref = await provider.create_workspace(spec)
         try:
             for path in ("/home/user/../escape.txt", "/home/user/../../escape.txt", "../escape.txt"):
-                with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
                     await provider.write_file(ref, path, b"nope")
-                with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+                with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
                     await provider.read_file(ref, path)
             assert not await (Path(tempfile.gettempdir()) / "escape.txt").exists()
         finally:
@@ -704,9 +704,9 @@ class TestFileIo:
         ref = await provider.create_workspace(spec)
         try:
             for path in (str(outside), "/etc/passwd"):
-                with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+                with pytest.raises(RuntimeProviderError, match="outside the sandbox run directory"):
                     await provider.read_file(ref, path)
-            with pytest.raises(RuntimeProviderError, match="outside the sandbox workspace"):
+            with pytest.raises(RuntimeProviderError, match="outside the sandbox run directory"):
                 await provider.write_file(ref, str(outside), b"WRITE")
             assert await outside.read_text(encoding="utf-8") == "OUTSIDE"
         finally:
@@ -726,11 +726,11 @@ class TestFileIo:
             await provider.destroy_workspace(ref)
             pytest.skip(f"symlink creation not permitted on this host: {exc}")
         try:
-            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
                 await provider.read_file(ref, "/home/user/link.txt")
-            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
                 await provider.write_file(ref, "/home/user/link.txt", b"WRITE")
-            with pytest.raises(RuntimeProviderError, match="escapes the sandbox workspace"):
+            with pytest.raises(RuntimeProviderError, match="escapes the sandbox run directory"):
                 await provider.get_info(ref, "/home/user/link.txt")
             assert outside.read_text(encoding="utf-8") == "OUTSIDE"
         finally:
@@ -749,9 +749,9 @@ class TestFileIo:
             await provider.destroy_workspace(ref)
 
     def test_resolve_workspace_path_rejects_nul_and_non_string(self, tmp_path: Path) -> None:
-        with pytest.raises(RuntimeProviderError, match="Invalid workspace path"):
+        with pytest.raises(RuntimeProviderError, match="Invalid run directory path"):
             _resolve_workspace_path(str(tmp_path), "/home/user/bad\x00name")
-        with pytest.raises(RuntimeProviderError, match="Invalid workspace path"):
+        with pytest.raises(RuntimeProviderError, match="Invalid run directory path"):
             _resolve_workspace_path(str(tmp_path), 123)  # type: ignore[arg-type]
 
     def test_resolve_workspace_path_maps_oserror_to_typed_error(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -61,6 +61,7 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.routes.checks import _CHECK_TYPE_PATTERN
 from farna.auth.permissions import grants_permit, resolve_required
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
+from farna.core.check_engine.policy_gate import is_policy_gate_raising, is_policy_gate_weakening
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 
 
@@ -168,11 +169,16 @@ def _normalize_gate_reason(reason: str | None) -> str | None:
 
 
 def _apply_gate_transition(current_action: str, new_action: str, reason: str | None) -> str | None:
-    """Apply a change between two distinct, non-null PolicyGate actions."""
-    if current_action == "warn" and new_action == "block":
+    """Apply a change between two distinct, non-null PolicyGate actions.
+
+    Enforcement order is warn < escalate < block FAR-1694 S5: a move to a
+    higher rank needs ``gate.enforcement.raise``; a move to a lower rank needs
+    ``gate.enforcement.weaken`` and a non-blank audit reason.
+    """
+    if is_policy_gate_raising(current_action, new_action):
         _assert_gate_write_scope("gate.enforcement.raise")
         return _normalize_gate_reason(reason)
-    if current_action == "block" and new_action == "warn":
+    if is_policy_gate_weakening(current_action, new_action):
         _assert_gate_write_scope("gate.enforcement.weaken")
         normalized = _normalize_gate_reason(reason)
         if not normalized:
@@ -183,10 +189,10 @@ def _apply_gate_transition(current_action: str, new_action: str, reason: str | N
 
 def _assert_gate_transition_scope(current_action: str | None, new_action: str, reason: str | None) -> str | None:
     """Enforce the transition-specific gate permission and normalize its reason."""
-    if new_action not in {"warn", "block"}:
-        raise MCPAuthorizationError("PolicyGate action must be 'warn' or 'block'")
+    if new_action not in {"warn", "escalate", "block"}:
+        raise MCPAuthorizationError("PolicyGate action must be 'warn', 'escalate' or 'block'")
     if current_action is None or current_action == new_action:
-        if current_action is None and new_action == "block":
+        if current_action is None and new_action in {"escalate", "block"}:
             _assert_gate_write_scope("gate.enforcement.raise")
         return _normalize_gate_reason(reason)
     return _apply_gate_transition(current_action, new_action, reason)

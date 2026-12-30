@@ -62,6 +62,7 @@ from tests.unit.db.test_pipeline_snapshot import (
 _ORG = uuid.uuid4()
 _PROFILE_ID = uuid.uuid4()
 _PIPELINE_ID = uuid.uuid4()
+_EGRESS_POSTURE_KEY = "modulo.egress.posture"
 
 
 class _NullTransaction:
@@ -582,14 +583,15 @@ def test_workspace_spec_carries_structured_labels_and_network() -> None:
         "modulo.org.id": str(_ORG),
         "modulo.node.id": "node-9",
         # FAR-1690: the typed egress posture rides the workspace metadata —
-        # never a boolean. The default (unrestricted) posture asserts none.
-        "modulo.egress.posture": "none",
+        # never a boolean. A mediated Docker dispatch (the default mode)
+        # enforces the posture through its internal job network.
+        _EGRESS_POSTURE_KEY: "enforced_by_substrate",
         # FAR-2693 dual-write: the current key is stamped alongside the
         # legacy spelling so the reconciler can prefer it.
         "farna-control.run.id": "run-123",
         "farna-control.org.id": str(_ORG),
         "farna-control.node.id": "node-9",
-        "farna-control.egress.posture": "none",
+        "farna-control.egress.posture": "enforced_by_substrate",
     }
     assert spec.workspace_network == "modulo-runner-workspace"
     assert spec.egress_policy == "outbound"
@@ -684,7 +686,7 @@ def test_workspace_spec_kubernetes_deny_all_accepted_when_chart_policy_deployed(
         run_uuid=uuid.uuid4(),
     )
     assert spec.egress_policy == "none"
-    assert spec.workspace_metadata["modulo.egress.posture"] == "declared"
+    assert spec.workspace_metadata[_EGRESS_POSTURE_KEY] == "declared"
 
 
 def test_workspace_spec_kubernetes_deny_all_refused_without_chart_policy(
@@ -786,14 +788,21 @@ def test_workspace_spec_unknown_canonical_policy_fails_closed(
 def test_workspace_spec_blank_metadata_values_dropped() -> None:
     spec = _workspace_spec_for_dispatch(_profile("runner_docker"), org_id=None, run_id="", node_id="node-9", run_uuid=None)
     # Empty run/org values are dropped (both spellings, FAR-2693); the
-    # FAR-1690 typed egress posture ("none" for the default posture) is
-    # always present under both keys.
+    # FAR-1690 typed egress posture is always present under both keys
+    # (enforced_by_substrate for the default mediated Docker dispatch).
     assert spec.workspace_metadata == {
         "modulo.node.id": "node-9",
-        "modulo.egress.posture": "none",
+        _EGRESS_POSTURE_KEY: "enforced_by_substrate",
         "farna-control.node.id": "node-9",
-        "farna-control.egress.posture": "none",
+        "farna-control.egress.posture": "enforced_by_substrate",
     }
+
+
+def test_workspace_spec_unmediated_docker_keeps_none_posture(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+    spec = _workspace_spec_for_dispatch(_profile("runner_docker"), org_id=_ORG, run_id="run-123", node_id="node-9", run_uuid=uuid.uuid4())
+    assert spec.workspace_metadata["farna-control.egress.posture"] == "none"
+    assert spec.workspace_metadata[_EGRESS_POSTURE_KEY] == "none"
 
 
 # ---------------------------------------------------------------------------

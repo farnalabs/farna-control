@@ -18,6 +18,7 @@ from farna.compliance.artifacts import (
     ARTIFACT_AUDIT_CHAIN,
     ARTIFACT_CHECK_RESULT,
     ARTIFACT_HITL_DECISION,
+    ARTIFACT_RELEASE_EVIDENCE,
     ARTIFACT_RUN_SNAPSHOT,
     INDEXED_ARTIFACT_TYPES,
 )
@@ -38,6 +39,7 @@ from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 
 pytestmark = pytest.mark.integration
@@ -170,6 +172,25 @@ async def _seed_org(session: AsyncSession, slug: str) -> dict[str, uuid.UUID]:
             event_count=3,
         )
     )
+    session.add(
+        ReleaseEvidenceRecord(
+            id=uuid.uuid4(),
+            organisation_id=org_id,
+            from_ref="v1.0.0",
+            to_ref="v1.1.0",
+            head_sha="a" * 40,
+            outcome="signed",
+            detail="sign-off accepted",
+            policy="refuse_author",
+            signer_identity="Rae",
+            commit_shas=["a" * 40],
+            tickets=["FAR-101"],
+            run_count=1,
+            pack_size=2,
+            pack_zip=b"PK",
+            created_at=_BASE_TIME,
+        )
+    )
     await session.commit()
 
     return {"org_id": org_id, "snapshot_id": snapshot_id}
@@ -196,6 +217,9 @@ async def test_seeded_org_index_includes_every_mapped_artefact_type(
     assert entries[ARTIFACT_CHECK_RESULT].detail["passed"] == 2
     assert entries[ARTIFACT_CHECK_RESULT].detail["failed"] == 1
     assert entries["autonomy_change"].record_count == 2
+    assert entries[ARTIFACT_RELEASE_EVIDENCE].record_count == 1
+    assert len(index.releases) == 1
+    assert index.releases[0].pack_path == f"/api/v1/compliance/release-evidence/{index.releases[0].release_id}/pack"
     assert index.pack_version == load_mapping_pack().pack_version
 
 

@@ -88,6 +88,14 @@ class TestBuildPollingConnector:
         [
             ("filesystem", {"base_path": "/tmp"}, {}, "FilesystemConnector", None),
             ("github", {}, {"token": "ghp_xxx"}, "GitHubConnector", None),
+            (
+                "github",
+                {"base_url": "https://ghes.example.com/api/v3"},
+                {"token": "ghp_xxx"},
+                "GitHubConnector",
+                None,
+            ),
+            ("github", {}, {"app_private_key": "pem"}, None, "requires a static 'token' credential"),
             ("gitlab", {}, {"token": "glpat_xxx"}, "GitLabConnector", None),
             (
                 "gitlab",
@@ -112,6 +120,8 @@ class TestBuildPollingConnector:
         ids=[
             "filesystem",
             "github",
+            "github-base-url",
+            "github-app-only-rejected",
             "gitlab",
             "gitlab-base-url",
             "slack",
