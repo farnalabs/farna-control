@@ -342,6 +342,7 @@ class TestProbe:
         assert result.ok is False
         assert result.error_code == JudgeErrorCode.JUDGE_CONFIGURATION.value
         assert "farna-control[jev]" in result.detail
+        assert result.detail.startswith("The optional 'jev' extra is not installed; install it with farna-control[jev]")
         assert "typesafe-sdk==0.7.6" in result.detail
         assert _SECRET_KEY not in result.detail
 
@@ -796,6 +797,7 @@ class TestJudgeQuestionsWithJev:
         assert error.code is JudgeErrorCode.JUDGE_CONFIGURATION
         assert error.judge == identity
         assert "farna-control[jev]" in error.detail
+        assert error.detail.startswith("The optional 'jev' extra is not installed; install it with farna-control[jev]")
         assert "typesafe-sdk==0.7.6" in error.detail
         assert _SECRET_KEY not in error.detail
 
