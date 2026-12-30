@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncGenerator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -23,7 +23,12 @@ from farna.capture.contract import (
 )
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
-from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload, list_observation_captures
+from farna.db.crud.observation_capture import (
+    capture_record,
+    configuration_snapshot_payload,
+    list_observation_captures,
+    policy_decision_capture_payload,
+)
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -568,3 +573,41 @@ async def test_create_run_input_scrub_failure_stores_tombstone_only(
     assert _SEEDED_CREDENTIAL not in _serialized(run.input_payload)
     rows = await _captures(session, run.id)
     assert _SEEDED_CREDENTIAL not in _serialized([row.payload for row in rows])
+
+
+def test_policy_decision_capture_payload_covers_fields_and_omits_absent_optionals() -> None:
+    decided_at = datetime(2026, 12, 15, 9, 0, 0, tzinfo=UTC)
+    payload = policy_decision_capture_payload(
+        decision_id="decision-1",
+        run_id="run-1",
+        policy_id="policy-1",
+        policy_version=3,
+        action="block",
+        decided_at=decided_at,
+        node_id="node-1",
+        evidence_ref="evidence-1",
+    )
+    assert payload == {
+        "decision_id": "decision-1",
+        "run_id": "run-1",
+        "policy_id": "policy-1",
+        "policy_version": 3,
+        "action": "block",
+        "decided_at": decided_at.isoformat(),
+        "node_id": "node-1",
+        "evidence_ref": "evidence-1",
+        "provenance": "attested",
+    }
+    assert validate_capture_payload("policy_decision", payload) == payload
+    minimal = policy_decision_capture_payload(
+        decision_id=_SNAPSHOT,
+        run_id=_PIPELINE,
+        policy_id=_ORG,
+        policy_version=1,
+        action="continue",
+        decided_at=decided_at,
+    )
+    assert "node_id" not in minimal
+    assert "evidence_ref" not in minimal
+    assert "provenance" in minimal
+    assert validate_capture_payload("policy_decision", minimal) == minimal

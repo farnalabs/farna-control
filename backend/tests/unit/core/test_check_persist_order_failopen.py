@@ -204,7 +204,66 @@ class TestDecisionRecordPersistSuccessPath:
 
         set_org.assert_awaited_once_with(session, org_id)
         set_ctx.assert_awaited_once_with(session)
-        session.add.assert_called_once()
+        added = [call.args[0] for call in session.add.call_args_list]
+        assert [row.__class__.__name__ for row in added] == ["PolicyGateDecision", "ObservationCapture"]
+
+    @pytest.mark.asyncio
+    async def test_records_allowlisted_policy_decision_capture(self) -> None:
+        session = _ok_session()
+        snapshot = _snapshot()
+        outcome = resolve_policy_gate(snapshot)
+        with (
+            patch("farna.core.pipeline_engine.check_persist_order.set_rls_org", AsyncMock()),
+            patch("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", AsyncMock()),
+        ):
+            await _persist_decision_row(
+                snapshot,
+                outcome,
+                run_id,
+                session_factory=_session_factory(session),
+                org_id=org_id,
+            )
+
+        added = [call.args[0] for call in session.add.call_args_list]
+        captures = [row for row in added if row.__class__.__name__ == "ObservationCapture"]
+        assert len(captures) == 1
+        capture = captures[0]
+        assert capture.run_id == run_id
+        assert capture.capture_class == "policy_decision"
+        payload = capture.payload
+        assert payload["decision_id"] == str(added[0].id)
+        assert payload["run_id"] == str(run_id)
+        assert payload["policy_id"] == str(snapshot.policy_gate.id)
+        assert payload["policy_version"] == snapshot.policy_gate.version
+        assert payload["action"] == outcome.action
+        assert payload["node_id"] == str(snapshot.policy_gate.node_id)
+        assert payload["evidence_ref"] == str(outcome.check_result_id)
+        assert payload["provenance"] == "attested"
+        assert payload["decided_at"]
+
+    @pytest.mark.asyncio
+    async def test_capture_failure_does_not_break_decision_record(self, caplog: pytest.LogCaptureFixture) -> None:
+        session = _ok_session()
+        with (
+            patch("farna.core.pipeline_engine.check_persist_order.set_rls_org", AsyncMock()),
+            patch("farna.core.pipeline_engine.check_persist_order.set_rls_execution_context", AsyncMock()),
+            patch(
+                "farna.core.pipeline_engine.check_persist_order.capture_record",
+                side_effect=RuntimeError("capture boom"),
+            ),
+            caplog.at_level(logging.WARNING, logger=_MODULE_LOGGER),
+        ):
+            await _persist_decision_row(
+                _snapshot(),
+                _outcome(),
+                run_id,
+                session_factory=_session_factory(session),
+                org_id=org_id,
+            )
+
+        added = [call.args[0] for call in session.add.call_args_list]
+        assert [row.__class__.__name__ for row in added] == ["PolicyGateDecision"]
+        assert any(record.message == "policy_decision_capture.persist_failed" for record in caplog.records)
 
     @pytest.mark.asyncio
     async def test_run_warns_when_policy_gate_node_id_missing(self, caplog: pytest.LogCaptureFixture) -> None:

@@ -13,6 +13,7 @@ import json
 import logging
 import uuid
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy import select
@@ -26,6 +27,7 @@ __all__ = [
     "capture_record",
     "configuration_snapshot_payload",
     "list_observation_captures",
+    "policy_decision_capture_payload",
 ]
 
 _log = logging.getLogger(__name__)
@@ -74,6 +76,34 @@ def configuration_snapshot_payload(
     if isinstance(graph_json, Mapping):
         payload["content_hash"] = _canonical_digest(graph_json)
         payload["node_count"] = _node_count(graph_json)
+    return payload
+
+
+def policy_decision_capture_payload(
+    *,
+    decision_id: uuid.UUID | str,
+    run_id: uuid.UUID | str,
+    policy_id: uuid.UUID | str,
+    policy_version: int,
+    action: str,
+    decided_at: datetime,
+    node_id: uuid.UUID | str | None = None,
+    evidence_ref: uuid.UUID | str | None = None,
+) -> dict[str, Any]:
+    """Build the allowlisted policy-decision capture payload for a recorded decision."""
+    payload: dict[str, Any] = {
+        "decision_id": str(decision_id),
+        "run_id": str(run_id),
+        "policy_id": str(policy_id),
+        "policy_version": policy_version,
+        "action": action,
+        "decided_at": decided_at.isoformat(),
+        "provenance": "attested",
+    }
+    if node_id is not None:
+        payload["node_id"] = str(node_id)
+    if evidence_ref is not None:
+        payload["evidence_ref"] = str(evidence_ref)
     return payload
 
 

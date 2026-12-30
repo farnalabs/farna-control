@@ -27,6 +27,7 @@ import logging
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
@@ -51,6 +52,7 @@ from farna.core.check_engine.policy_gate_escalation import (
     find_matching_escalation_exemption,
 )
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
+from farna.db.crud.observation_capture import capture_record, policy_decision_capture_payload
 from farna.db.models.check_result import CheckResult as CheckResultModel
 from farna.db.rls import set_rls_execution_context, set_rls_org
 
@@ -210,6 +212,40 @@ def _record_decision_persist_failure(*, resolved_action: str, failure_class: str
         _log.warning("check_persist_order.metrics_unavailable", exc_info=True)
 
 
+def _record_policy_decision_capture(session: Any, *, decision_row: Any, run_id: uuid.UUID) -> None:
+    """Best-effort allowlisted capture of a recorded policy-gate decision.
+
+    Runs in the same savepoint as the decision row so the capture commits with
+    the decision. A capture failure is logged and swallowed so it can never
+    block, delay or reverse the decision; the decision row is already staged.
+    """
+    try:
+        capture_record(
+            session,
+            run_id=run_id,
+            record_class="policy_decision",
+            payload=policy_decision_capture_payload(
+                decision_id=decision_row.id,
+                run_id=run_id,
+                policy_id=decision_row.policy_gate_id,
+                policy_version=decision_row.policy_gate_version,
+                action=decision_row.resolved_action,
+                decided_at=datetime.now(UTC),
+                node_id=decision_row.node_id,
+                evidence_ref=decision_row.check_result_id,
+            ),
+        )
+    except Exception:
+        _log.warning(
+            "policy_decision_capture.persist_failed",
+            extra={
+                "run_id": str(run_id),
+                "policy_gate_id": str(decision_row.policy_gate_id),
+            },
+            exc_info=True,
+        )
+
+
 async def _persist_decision_row(
     snapshot: CheckPolicySnapshot,
     outcome: Any,
@@ -229,11 +265,15 @@ async def _persist_decision_row(
     is acceptable.
     """
     decision_row = build_decision_row(snapshot, outcome, run_id)
+    # Mint the id up front so the observation capture references the same
+    # decision id before the ORM assigns its insert-time default.
+    decision_row.id = uuid.uuid4()
     try:
         async with session_factory() as session, session.begin(), session.begin_nested():
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
             session.add(decision_row)
+            _record_policy_decision_capture(session, decision_row=decision_row, run_id=run_id)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
