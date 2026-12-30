@@ -1,7 +1,7 @@
 {
   "attempt": 6,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "eb00e2897798740058898f792ca1a5dd873b70f1",
+  "batch_head_sha": "6583836f0cea9032655317c970fc41540e1e2cf0",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -32,13 +32,13 @@
   "continuation_run_id": "6e709952-5b09-4795-81b2-d4faac6fc0b0",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T03:43:07Z",
+    "at": "2026-12-30T03:54:54Z",
     "attempt": 6,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
     "run_id": 52670571208,
     "status": "fallback",
     "transforms": []
@@ -693,9 +693,18 @@
       "group_total": 2,
       "partial": false,
       "sha": "eb00e2897798740058898f792ca1a5dd873b70f1"
+    },
+    {
+      "attempt": 6,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "job:Validation: backend unit (shard 3/6)",
+      "group_total": 2,
+      "partial": false,
+      "sha": "6583836f0cea9032655317c970fc41540e1e2cf0"
     }
   ],
-  "repair_commit": "eb00e2897798740058898f792ca1a5dd873b70f1",
+  "repair_commit": "6583836f0cea9032655317c970fc41540e1e2cf0",
   "repair_progress": {
     "groups": [
       {
@@ -716,30 +725,13 @@
       }
     ],
     "groups_done": [
-      "job:Validation: backend non-unit suites"
+      "job:Validation: backend non-unit suites",
+      "job:Validation: backend unit (shard 3/6)"
     ],
     "run_id": 52670571208
   },
-  "repair_retries": {
-    "52670571208::job:Validation: backend unit (shard 3/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "| head -20\",\"time\":{\"start\":1798602777688,\"end\":1798602777716}},\"id\":\"prt_2c51463ce001xkavU3bpARxL50\",\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"messageID\":\"msg_2c5145335001JNkqahQYoKrLpd\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798602777732,\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"part\":{\"id\":\"prt_2c5146477001Ch2lRN0RIUqj0B\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c5145335001JNkqahQYoKrLpd\",\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"type\":\"step-finish\",\"tokens\":{\"total\":64326,\"input\":3554,\"output\":206,\"reasoning\":150,\"cache\":{\"write\":0,\"read\":60416}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798602779901,\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"part\":{\"id\":\"prt_2c5146cfa0013L6k1FuOTRk0LR\",\"messageID\":\"msg_2c514647f001i2jhSNvjy5Hdp8\",\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"type\":\"step-start\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798602780062,\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"part\":{\"id\":\"prt_2c5146d6c001aC66NNBuoC9713\",\"reason\":\"stop\",\"messageID\":\"msg_2c514647f001i2jhSNvjy5Hdp8\",\"sessionID\":\"ses_d3aebea84ffeOggwFcbT08ktNx\",\"type\":\"step-finish\",\"tokens\":{\"total\":64869,\"input\":601,\"output\":0,\"reasoning\":12,\"cache\":{\"write\":0,\"read\":64256}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 3/6)",
-      "last_failure_at": "2026-12-30T03:53:00Z",
-      "last_reason": "repair_failed_empty_diff",
-      "run_id": 52670571208,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 52670571208,
-  "updated_at": "2026-12-30T03:53:02Z",
+  "updated_at": "2026-12-30T03:58:50Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
