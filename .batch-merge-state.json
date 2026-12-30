@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "a1e968b02d9385c3161041785fc734c30661b3cd",
+  "batch_head_sha": "677c38a5e7a68f8e47cbffcd174b049b38e0e870",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -469,13 +469,7 @@
       ],
       "number": 4965,
       "title": "feat(FAR-3562): find-and-fix bug starter workflow"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3658-scim-group-lastmod",
       "head_sha": "e87995ca9eb3d1f41b83cd92632e4ba310b0e77d",
@@ -489,8 +483,32 @@
       "title": "fix(FAR-3658): update SCIM group meta.lastModified on membership changes"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py",
+        "backend/src/farna/db/migrations/versions/0412_release_evidence_records.py",
+        "backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py",
+        "backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0412_assistant_context_sources_personal_unique (backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py), 0412_release_evidence_records (backend/src/farna/db/migrations/versions/0412_release_evidence_records.py), 0412_run_budget_reservations (backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py), 0412_scim_oauth_clients (backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py); reconcile down_revision so exactly one head remains"
+    },
+    {
+      "files": [
+        "db/crud/scim_oauth.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/scim_oauth.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-30T01:06:05Z",
+  "updated_at": "2026-12-30T01:07:37Z",
   "version": 1
 }
