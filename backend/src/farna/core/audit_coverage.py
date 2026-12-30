@@ -600,6 +600,53 @@ async def append_machine_audit_event(
         raise SQLAlchemyError("SCIM audit evidence append failed") from exc
 
 
+def _event_request_id(request: Request, principal: TenantPrincipal) -> str | None:
+    """Correlation id for a MACHINE event; human-principal events carry none."""
+    return _machine_request_id(request) if _is_machine(principal) else None
+
+
+async def _record_audited_attempt(
+    session: AsyncSession,
+    request: Request,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+) -> None:
+    """Best-effort attempt event for a failed handler, and mark the request recorded."""
+    await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, "error", principal),
+        fail_closed=False,
+        request_id=_event_request_id(request, principal),
+    )
+    setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
+
+
+async def _record_audited_success(
+    session: AsyncSession,
+    request: Request,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    fail_closed: bool,
+) -> None:
+    """Record the handler's success event."""
+    await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, "success", principal),
+        fail_closed=fail_closed,
+        request_id=_event_request_id(request, principal),
+    )
+
+
 def audited(
     event_type: str,
     resource_type: str,
@@ -667,17 +714,7 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            await _emit(
-                session=session,
-                principal=principal,
-                event_type=event_type,
-                resource_type=resource_type,
-                resource_id=_resolve_audit_resource(request),
-                payload=_coarse_payload(request, "error", principal),
-                fail_closed=False,
-                request_id=_machine_request_id(request) if _is_machine(principal) else None,
-            )
-            setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
+            await _record_audited_attempt(session, request, principal, event_type, resource_type)
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
@@ -689,16 +726,7 @@ def audited(
                 # (now committed) mutation transaction.
                 return
             if getattr(request.state, "audit_no_change", None) is not True:
-                await _emit(
-                    session=session,
-                    principal=principal,
-                    event_type=event_type,
-                    resource_type=resource_type,
-                    resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
-                    fail_closed=fail_closed,
-                    request_id=_machine_request_id(request) if _is_machine(principal) else None,
-                )
+                await _record_audited_success(session, request, principal, event_type, resource_type, fail_closed)
 
     return dependency
 
