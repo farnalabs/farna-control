@@ -73,12 +73,14 @@ import sqlalchemy
 from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -601,6 +603,43 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
         "seed": "ongoing_trigger",
         "request_json": {"scan_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/pipelines",
+        "method": "get",
+        "operation_id": "list_pipelines_endpoint_api_v1_pipelines_get",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/clone",
+        "method": "post",
+        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
+        "seed": "clone_pipeline",
+        "request_json": {"name": "Contract Roundtrip Clone"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "get",
+        "operation_id": "list_workspaces_endpoint_api_v1_workspaces_get",
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "post",
+        "operation_id": "create_workspace_endpoint_api_v1_workspaces_post",
+        "request_json": {"name": "Contract Roundtrip Workspace"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "get",
+        "operation_id": "get_workspace_endpoint_api_v1_workspaces__workspace_id__get",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "patch",
+        "operation_id": "update_workspace_endpoint_api_v1_workspaces__workspace_id__patch",
+        "request_json": {"description": "Updated by the contract round-trip"},
+        "expected_status": 200,
     },
 )
 
@@ -1902,12 +1941,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_schema_version_endpoint_api_v1_schemas__schema_id__versions_post",
     },
     {
-        "path": "/api/v1/pipelines/{pipeline_id}/clone",
-        "method": "post",
-        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
-        "status": "201",
-    },
-    {
         # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
         # failed SCIM request, so the wire shapes are pinned deterministically.
         "path": "/api/v1/admin/scim/rejected-writes",
@@ -2070,6 +2103,110 @@ _SCIM_CLIENT_SAMPLE: dict[str, Any] = {
 _SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "get /api/v1/pipelines": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000030",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Pipeline",
+                "description": None,
+                "visibility": "private",
+                "max_concurrent_runs": 1,
+                "lock_wait_timeout_seconds": 30,
+                "node_timeout_seconds": 600,
+                "run_context_defaults": {},
+                "stale_run_timeout_minutes": 30,
+                "retry_policy": {},
+                "circuit_breaker_tripped": False,
+                "run_enabled": True,
+                "snapshot_count": 0,
+                "node_count": 0,
+                "connector_rebind_required": False,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/pipelines/{pipeline_id}/clone": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Clone",
+        "description": None,
+        "visibility": "org",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Workspace",
+                "description": "Created by the contract round-trip",
+                "owner_team_id": None,
+                "visibility": "org",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Created by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "patch /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Updated by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
     "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
@@ -4969,27 +5106,6 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
-    "/api/v1/pipelines/{pipeline_id}/clone": {
-        "id": "00000000-0000-0000-0000-000000000030",
-        "organisation_id": "00000000-0000-0000-0000-000000000001",
-        "name": "Contract Roundtrip Clone",
-        "description": None,
-        "visibility": "private",
-        "max_concurrent_runs": 1,
-        "lock_wait_timeout_seconds": 30,
-        "node_timeout_seconds": 600,
-        "run_context_defaults": {},
-        "stale_run_timeout_minutes": 30,
-        "retry_policy": {},
-        "circuit_breaker_tripped": False,
-        "run_enabled": True,
-        "snapshot_count": 0,
-        "node_count": 0,
-        "connector_rebind_required": False,
-        "created_by": "00000000-0000-0000-0000-000000000002",
-        "created_at": "2026-01-02T03:04:05Z",
-        "updated_at": "2026-01-02T03:04:05Z",
-    },
 }
 
 
@@ -5076,11 +5192,12 @@ async def rerun_source_run(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6519,11 +6636,12 @@ async def _seed_minimal_pipeline(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6630,11 +6748,12 @@ async def _seed_run_start(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6829,6 +6948,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded_folder.status_code == 201, f"seed POST /api/v1/runners/workspaces -> {seeded_folder.status_code}: {seeded_folder.text}"
         url = url.replace("{folder_id}", seeded_folder.json()["id"])
+    if "{workspace_id}" in url:
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        url = url.replace("{workspace_id}", seeded_workspace.json()["id"])
     request_json = sample.get("request_json")
     if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
         request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
@@ -6856,6 +6983,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         # fresh write_org account has a non-loggable placeholder, so stamp a
         # real password and target that account's actual email in the body.
         request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
+    elif sample.get("seed") == "clone_pipeline":
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        seeded_pipeline = await integration_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": seeded_workspace.json()["id"], "name": f"contract-source-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
+        url = url.replace("{pipeline_id}", seeded_pipeline.json()["id"])
+        request_json = {**(request_json or {}), "workspace_id": seeded_workspace.json()["id"]}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -7075,6 +7217,84 @@ async def test_live_valid_invite_token_reports_the_invited_identity(
     assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
 
 
+async def test_workspace_contract_refusals(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    """Pin the workspace contract's refusal arms through the real ASGI app."""
+    org_id, account_id = write_org
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    workspace = await integration_client.post(
+        "/api/v1/workspaces",
+        json={"name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert workspace.status_code == 201, workspace.text
+    workspace_id = workspace.json()["id"]
+    pipeline = await integration_client.post(
+        "/api/v1/pipelines",
+        json={"workspace_id": workspace_id, "name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert pipeline.status_code == 201, pipeline.text
+
+    missing_workspace = await integration_client.post(
+        f"/api/v1/pipelines/{pipeline.json()['id']}/clone",
+        json={"name": "Copy without a workspace"},
+        headers=headers,
+    )
+    assert missing_workspace.status_code == 422, missing_workspace.text
+    assert missing_workspace.json()["code"] == "workspace_required"
+
+    missing = await integration_client.get(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing.status_code == 404, missing.text
+    missing_delete = await integration_client.delete(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing_delete.status_code == 404, missing_delete.text
+
+    team = await integration_client.post(
+        "/api/v1/admin/teams",
+        json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert team.status_code == 201, team.text
+    private_workspace = uuid.uuid4()
+    operator_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO workspaces (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, :name, 'team', :team)",
+            ),
+            {"id": str(private_workspace), "oid": str(org_id), "name": f"private-{private_workspace.hex[:8]}", "team": team.json()["id"]},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)",
+            ),
+            {"id": str(operator_id), "email": f"contract-operator-{operator_id.hex[:8]}@example.com", "name": "Contract Operator"},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'operator')",
+            ),
+            {"mid": str(uuid.uuid4()), "aid": str(operator_id), "oid": str(org_id)},
+        )
+    operator_token = create_access_token(
+        subject=f"user-{operator_id.hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(org_id),
+        account_id=str(operator_id),
+        org_role="operator",
+        is_system_admin=False,
+        client_kind="browser",
+    )
+    forbidden = await integration_client.get(
+        f"/api/v1/workspaces/{private_workspace}",
+        headers={"Authorization": f"Bearer {operator_token}"},
+    )
+    assert forbidden.status_code == 404, forbidden.text
+
+
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
     integration_client: AsyncClient,
     test_org: uuid.UUID,
@@ -7285,6 +7505,14 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "media_type": "application/zip",
         "binary_magic_hex": "504b0304",
         "seed": "release_evidence_pack",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "request_path": "/api/v1/workspaces/{workspace_id}",
+        "method": "delete",
+        "operation_id": "delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete",
+        "response_shape": "empty",
+        "seed": "workspace",
     },
 )
 
@@ -7835,7 +8063,7 @@ async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
-    db_engine: Any,
+    db_engine: AsyncEngine,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -7898,7 +8126,7 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
         seeded_pipeline = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
             headers=headers,
         )
         assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
@@ -7936,6 +8164,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "workspace":
+        seeded = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{workspace_id}", seeded.json()["id"])
     elif sample.get("seed") == "org_member":
         seeded = await integration_client.post(
             f"/api/v1/admin/orgs/{org_id}/users",

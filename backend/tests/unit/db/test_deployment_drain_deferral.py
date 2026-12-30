@@ -94,7 +94,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 async def _seed(session: AsyncSession, graph: dict[str, Any] | None = None) -> None:
     session.add(Organisation(id=_ORG, name="org", slug="org"))
     await session.flush()
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ORG, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ORG, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     from tests.helpers.run_binding import seed_bound_local_profile
 

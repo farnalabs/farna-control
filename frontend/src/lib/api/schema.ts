@@ -6374,6 +6374,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Workspaces Endpoint */
+        get: operations["list_workspaces_endpoint_api_v1_workspaces_get"];
+        put?: never;
+        /** Create Workspace Endpoint */
+        post: operations["create_workspace_endpoint_api_v1_workspaces_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/workspaces/{workspace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Workspace Endpoint */
+        get: operations["get_workspace_endpoint_api_v1_workspaces__workspace_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete Workspace Endpoint */
+        delete: operations["delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Workspace Endpoint */
+        patch: operations["update_workspace_endpoint_api_v1_workspaces__workspace_id__patch"];
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -21914,6 +21951,11 @@ export interface components {
              * @description Overrides the default 'Copy of {original_name}' name
              */
             name?: string | null;
+            /**
+             * Workspace Id
+             * @description Workspace the copied pipeline belongs to (required).
+             */
+            workspace_id?: string | null;
         };
         /** PipelineCreate */
         PipelineCreate: {
@@ -21928,6 +21970,11 @@ export interface components {
             name: string;
             /** Description */
             description?: string | null;
+            /**
+             * Workspace Id
+             * @description Workspace this pipeline belongs to (required).
+             */
+            workspace_id?: string | null;
             /**
              * Max Concurrent Runs
              * @default 5
@@ -22705,6 +22752,8 @@ export interface components {
             owner_team_id?: string | null;
             /** Folder Id */
             folder_id?: string | null;
+            /** Workspace Id */
+            workspace_id?: string | null;
             /** Business Owner Id */
             business_owner_id?: string | null;
             /** Reliability Owner Id */
@@ -28873,6 +28922,20 @@ export interface components {
             /** Items */
             items?: components["schemas"]["WorkItemEnrichmentItem"][];
         };
+        /** WorkspaceCreate */
+        WorkspaceCreate: {
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+            /**
+             * Visibility
+             * @default org
+             */
+            visibility: string;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
+        };
         /** WorkspaceFolderCreateRequest */
         WorkspaceFolderCreateRequest: {
             /** Path */
@@ -28921,6 +28984,50 @@ export interface components {
             is_default: boolean;
             /** Exists On Disk */
             exists_on_disk?: boolean | null;
+        };
+        /** WorkspaceListResponse */
+        WorkspaceListResponse: {
+            /** Items */
+            items: components["schemas"]["WorkspaceResponse"][];
+            /** Total */
+            total: number;
+            /** Page */
+            page: number;
+            /** Page Size */
+            page_size: number;
+        };
+        /** WorkspaceResponse */
+        WorkspaceResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Organisation Id
+             * Format: uuid
+             */
+            organisation_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            /** Owner Team Id */
+            owner_team_id: string | null;
+            /** Visibility */
+            visibility: string;
+            /** Created By */
+            created_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /**
          * WorkspaceRuleRepositorySource
@@ -29181,6 +29288,17 @@ export interface components {
              * @default Reported by the runtime or rule projector. Detection-only data; not prevention.
              */
             disclosure: string;
+        };
+        /** WorkspaceUpdate */
+        WorkspaceUpdate: {
+            /** Name */
+            name?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Visibility */
+            visibility?: string | null;
+            /** Owner Team Id */
+            owner_team_id?: string | null;
         };
         /** WsTokenResponse */
         WsTokenResponse: {
@@ -35895,6 +36013,7 @@ export interface operations {
                 cursor?: string | null;
                 include_archived?: boolean;
                 folder_id?: string | null;
+                workspace_id?: string | null;
                 _fresh?: boolean;
             };
             header?: never;
@@ -42825,6 +42944,175 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["WorkspaceRulesRunSnapshotResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_workspaces_endpoint_api_v1_workspaces_get: {
+        parameters: {
+            query?: {
+                page?: number;
+                page_size?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    create_workspace_endpoint_api_v1_workspaces_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_workspace_endpoint_api_v1_workspaces__workspace_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    update_workspace_endpoint_api_v1_workspaces__workspace_id__patch: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WorkspaceUpdate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceResponse"];
                 };
             };
             /** @description Validation Error */

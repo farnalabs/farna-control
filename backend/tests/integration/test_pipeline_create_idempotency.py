@@ -37,6 +37,7 @@ from farna.db.crud.pipeline import (
     get_pipeline_by_idempotency_key,
     pipeline_idempotency_entry_expired,
 )
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -141,7 +142,7 @@ async def test_endpoint_same_key_replays_and_creates_one_row(
     try:
         first = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name},
             headers=headers,
         )
         assert first.status_code == 201, first.text
@@ -150,7 +151,7 @@ async def test_endpoint_same_key_replays_and_creates_one_row(
 
         second = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name},
             headers=headers,
         )
         assert second.status_code == 201, second.text
@@ -175,7 +176,7 @@ async def test_endpoint_different_keys_create_two_pipelines(
     try:
         first = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_a},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name_a},
             headers={**auth, "Idempotency-Key": f"key-a-{uuid.uuid4().hex}"},
         )
         assert first.status_code == 201, first.text
@@ -184,7 +185,7 @@ async def test_endpoint_different_keys_create_two_pipelines(
 
         second = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_b},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name_b},
             headers={**auth, "Idempotency-Key": f"key-b-{uuid.uuid4().hex}"},
         )
         assert second.status_code == 201, second.text
@@ -212,7 +213,7 @@ async def test_endpoint_expired_entry_does_not_replay_and_releases_key(
     try:
         first = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_a},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name_a},
             headers=headers,
         )
         assert first.status_code == 201, first.text
@@ -228,7 +229,7 @@ async def test_endpoint_expired_entry_does_not_replay_and_releases_key(
 
         second = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_b},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name_b},
             headers=headers,
         )
         assert second.status_code == 201, second.text
@@ -258,7 +259,7 @@ async def test_endpoint_soft_delete_then_replay_with_same_key_succeeds(
     try:
         first = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name},
             headers=headers,
         )
         assert first.status_code == 201, first.text
@@ -276,7 +277,7 @@ async def test_endpoint_soft_delete_then_replay_with_same_key_succeeds(
 
         second = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name},
             headers=headers,
         )
         assert second.status_code == 201, second.text
@@ -305,7 +306,7 @@ async def test_endpoint_same_key_in_second_org_is_independent(
     try:
         resp_a = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_a},
+            json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": name_a},
             headers=headers_a,
         )
         assert resp_a.status_code == 201, resp_a.text
@@ -314,7 +315,7 @@ async def test_endpoint_same_key_in_second_org_is_independent(
 
         resp_b = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_b},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_b)), "name": name_b},
             headers=headers_b,
         )
         assert resp_b.status_code == 201, resp_b.text
@@ -324,7 +325,7 @@ async def test_endpoint_same_key_in_second_org_is_independent(
         assert id_a != id_b
         replay_b = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": name_b},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_b)), "name": name_b},
             headers=headers_b,
         )
         assert replay_b.status_code == 201, replay_b.text

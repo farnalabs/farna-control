@@ -470,7 +470,7 @@ async def test_pipeline_check_constraints_reject_non_positive_values(rls_session
     pid = uuid.uuid4()
     with pytest.raises(IntegrityError):
         await rls_session.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, max_duration_seconds) VALUES (:id, :oid, :name, :aid, '{}'::jsonb, 0)"),
+            text("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, max_duration_seconds, workspace_id) VALUES (:id, :oid, :name, :aid, '{}'::jsonb, 0, test_default_workspace(:oid))"),
             {"id": str(pid), "oid": str(test_org), "name": "bad-duration", "aid": str(test_user)},
         )
 
@@ -478,7 +478,7 @@ async def test_pipeline_check_constraints_reject_non_positive_values(rls_session
 
     nullable_pid = uuid.uuid4()
     await rls_session.execute(
-        text("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, max_steps, token_budget, circuit_breaker_threshold) VALUES (:id, :oid, :name, :aid, '{}'::jsonb, NULL, NULL, NULL)"),
+        text("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, max_steps, token_budget, circuit_breaker_threshold, workspace_id) VALUES (:id, :oid, :name, :aid, '{}'::jsonb, NULL, NULL, NULL, test_default_workspace(:oid))"),
         {"id": str(nullable_pid), "oid": str(test_org), "name": "nullable-ok", "aid": str(test_user)},
     )
     await rls_session.flush()

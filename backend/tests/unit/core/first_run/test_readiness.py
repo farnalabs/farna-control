@@ -118,6 +118,7 @@ def _pipeline(*, org_id: uuid.UUID = _ORG_ID, name: str | None = None) -> Pipeli
         account_id=_ACCOUNT_ID,
         name=name or f"pipeline-{uuid.uuid4().hex[:8]}",
         description="pipeline",
+        workspace_id=uuid.uuid4(),
     )
 
 

@@ -796,7 +796,7 @@ class TestCiFailureInflightSuppression:
         from tests.helpers.run_binding import seed_bound_local_profile
 
         session.add(Organisation(id=ORG_ID, name="org", slug=f"org-{ORG_ID}"))
-        session.add(Pipeline(id=PIPELINE_ID, organisation_id=ORG_ID, name="p", account_id=ORG_ID, visibility="org"))
+        session.add(Pipeline(id=PIPELINE_ID, organisation_id=ORG_ID, name="p", account_id=ORG_ID, visibility="org", workspace_id=uuid.uuid4()))
         await session.flush()
         profile_id = await seed_bound_local_profile(session, org_id=ORG_ID)
         session.add(

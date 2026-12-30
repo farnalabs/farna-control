@@ -587,6 +587,7 @@ async def _seed_pipeline(session: AsyncSession, *, default: str = "notify_on_com
             default_autonomy_level=default,
             earned_autonomy_level=earned,
             max_autonomy_level=ceiling,
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()
@@ -1050,9 +1051,9 @@ class TestSweep:
             await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
             await _seed_pipeline(session)
             session.add(Organisation(id=other_org, name="other", slug="other", settings_json={}, otel_config_json={}))
-            session.add(Pipeline(id=other_pipeline, organisation_id=other_org, name="p2", account_id=_ACCOUNT))
+            session.add(Pipeline(id=other_pipeline, organisation_id=other_org, name="p2", account_id=_ACCOUNT, workspace_id=uuid.uuid4()))
             session.add(Organisation(id=suspended_org, name="suspended", slug="suspended", status="suspended", settings_json={}, otel_config_json={}))
-            session.add(Pipeline(id=suspended_pipeline, organisation_id=suspended_org, name="p3", account_id=_ACCOUNT))
+            session.add(Pipeline(id=suspended_pipeline, organisation_id=suspended_org, name="p3", account_id=_ACCOUNT, workspace_id=uuid.uuid4()))
             await session.flush()
 
         outcomes: dict[uuid.UUID, Any] = {
@@ -1078,7 +1079,7 @@ class TestSweep:
         async with maker() as session, session.begin():
             await _seed_org(session)
             for index, pipeline_id in enumerate(pipeline_ids):
-                session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=f"p{index}", account_id=_ACCOUNT))
+                session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=f"p{index}", account_id=_ACCOUNT, workspace_id=uuid.uuid4()))
             await session.flush()
 
         calls: dict[uuid.UUID, Any] = {

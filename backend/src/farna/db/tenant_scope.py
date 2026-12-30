@@ -86,7 +86,7 @@ __all__ = [
 # rls_team_isolation alongside check_datasets and check_suites: 13 total. A
 # change to that number is a reviewed act (Phase 1B flips the runs family), so
 # the number lives next to the declaration it constrains.
-ADR_070_TEAM_TABLE_COUNT = 13
+ADR_070_TEAM_TABLE_COUNT = 14
 
 # An org-wide declaration must say what the data is and why it cannot be
 # narrowed. The banned list is two-tier on purpose: exact matches catch a
@@ -222,6 +222,10 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("model_backends", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("pipelines", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("system_maps", TenantScope.TEAM, owner_column="owner_team_id"),
+    # ADR 077 §1 / FAR-3678: the workspace grouping container is team-scoped
+    # (owner_team_id + visibility, rls_team_isolation); Phase 1 exposes only
+    # org-visible rows, the policy still carries the full team matrix for Phase 2.
+    TableScope("workspaces", TenantScope.TEAM, owner_column="owner_team_id"),
     # ── account: the row is private to one account ──────────────────────────
     # Three of these carry the identity indirectly: a message inherits its
     # session's account, a notification is addressed to target_user_id (the
