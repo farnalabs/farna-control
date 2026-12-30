@@ -486,6 +486,16 @@ class TestHandlerPerEventAuth:
         assert "Capture degraded: yes" in no_classes
         assert "classes:" not in no_classes
 
+        with patch.object(
+            mcp_runs,
+            "_load_capture_degradation",
+            new=AsyncMock(return_value=CaptureDegradedSummary()),
+        ):
+            clean = await resource_run(run_id=str(run_id))
+        assert "Status: complete" in clean
+        assert "capture state unknown" not in clean
+        assert "capture-degraded" not in clean
+
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     @patch("farna.api.mcp_server._session")
     async def test_resource_hitl_review_returns_auth_error(
