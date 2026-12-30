@@ -54,6 +54,25 @@ export const useLocaleStore = defineStore('locale', () => {
     }
   }
 
+  async function fetchBackendLocale(): Promise<SupportedLocale | null> {
+    if (!getAccessToken()) return null
+    try {
+      const res = await withTimeout(
+        api.GET('/api/v1/me/settings'),
+        10000,
+        'Locale fetch request',
+      )
+      if (res.error) throw res.error
+      const settingsData = res.data as { locale?: string } | undefined
+      if (settingsData?.locale && isSupportedLocale(settingsData.locale)) {
+        return settingsData.locale
+      }
+    } catch (err) {
+      console.warn('[locale] Failed to fetch locale from backend', err)
+    }
+    return null
+  }
+
   async function initLocale(): Promise<void> {
     if (initialized.value) return
     if (initPromise) return initPromise
@@ -63,21 +82,9 @@ export const useLocaleStore = defineStore('locale', () => {
 
       // 1. Try backend preferences — skip if not authenticated to avoid
       //    401 race on initial page load before auto-login completes.
-      if (getAccessToken()) {
-        try {
-          const res = await withTimeout(
-            api.GET('/api/v1/me/settings'),
-            10000,
-            'Locale fetch request',
-          )
-          if (res.error) throw res.error
-          const settingsData = res.data as { locale?: string } | undefined
-          if (settingsData?.locale && isSupportedLocale(settingsData.locale)) {
-            detected = settingsData.locale
-          }
-        } catch (err) {
-          console.warn('[locale] Failed to fetch locale from backend', err)
-        }
+      const backendLocale = await fetchBackendLocale()
+      if (backendLocale) {
+        detected = backendLocale
       }
 
       // 2. Try localStorage
