@@ -1,7 +1,7 @@
 {
   "attempt": 7,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "6583836f0cea9032655317c970fc41540e1e2cf0",
+  "batch_head_sha": "076927bb6c1de10271b3b9bd23364d656d611494",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -32,7 +32,7 @@
   "continuation_run_id": "04a87f7d-9808-442b-96af-e17b9d54fd76",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T04:27:17Z",
+    "at": "2026-12-30T04:37:56Z",
     "attempt": 7,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -693,29 +693,36 @@
       "group_total": 2,
       "partial": false,
       "sha": "6583836f0cea9032655317c970fc41540e1e2cf0"
+    },
+    {
+      "attempt": 7,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend unit (shard 6/6)",
+      "group_total": 1,
+      "partial": false,
+      "sha": "076927bb6c1de10271b3b9bd23364d656d611494"
     }
   ],
-  "repair_commit": "6583836f0cea9032655317c970fc41540e1e2cf0",
-  "repair_retries": {
-    "52675234519::job:Validation: backend unit (shard 6/6)": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 6/6)",
-      "last_failure_at": "2026-12-30T04:36:00Z",
-      "last_reason": "repair_failed_agent_exit",
-      "run_id": 52675234519,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+  "repair_commit": "076927bb6c1de10271b3b9bd23364d656d611494",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 6/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 6/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend unit (shard 6/6)"
+    ],
+    "run_id": 52675234519
   },
   "run_id": 52675234519,
-  "updated_at": "2026-12-30T04:36:02Z",
+  "updated_at": "2026-12-30T04:43:52Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
