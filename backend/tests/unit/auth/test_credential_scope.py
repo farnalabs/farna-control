@@ -94,6 +94,7 @@ def test_derivation_follows_the_server_bound_key_row() -> None:
     persists a key and never enters the binding.
     """
     from farna.auth.dependencies import _bind_api_key_principal
+    from farna.core.logging_config import org_id_var
 
     def _key_row(team_id: uuid.UUID | None) -> SimpleNamespace:
         return SimpleNamespace(
@@ -105,8 +106,12 @@ def test_derivation_follows_the_server_bound_key_row() -> None:
             team_id=team_id,
         )
 
-    org_key_principal = _bind_api_key_principal(None, _key_row(None), "operator", None)
-    team_key_principal = _bind_api_key_principal(None, _key_row(_TEAM_ID), "operator", None)
+    previous_org = org_id_var.get()
+    try:
+        org_key_principal = _bind_api_key_principal(None, _key_row(None), "operator", None)
+        team_key_principal = _bind_api_key_principal(None, _key_row(_TEAM_ID), "operator", None)
+    finally:
+        org_id_var.set(previous_org)
 
     assert credential_scope_for_principal(org_key_principal) == CREDENTIAL_SCOPE_ORG
     assert credential_scope_for_principal(team_key_principal) is None
