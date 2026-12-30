@@ -145,7 +145,15 @@ def reset_durable_override_refresh_cache() -> None:
     _refresh_lock_loop = None
 
 
-register_store_reset_listener(reset_durable_override_refresh_cache)
+_store_reset_listener_registered: bool = False
+
+
+def _ensure_store_reset_listener_registered() -> None:
+    """Register the refresh-cache reset hook once, on first use rather than at import."""
+    global _store_reset_listener_registered
+    if not _store_reset_listener_registered:
+        register_store_reset_listener(reset_durable_override_refresh_cache)
+        _store_reset_listener_registered = True
 
 
 def _refresh_lock_for_current_loop() -> asyncio.Lock:
@@ -185,6 +193,7 @@ async def refresh_persisted_overrides(
     """
     global _refresh_expires_at, _refresh_error
 
+    _ensure_store_reset_listener_registered()
     if _use_cached_refresh(time.monotonic()):
         return
     lock = _refresh_lock_for_current_loop()

@@ -11,6 +11,8 @@ fails closed when a persisted value cannot be decrypted.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator
 from pathlib import Path
@@ -600,3 +602,17 @@ async def test_refresh_failure_still_enforces_the_request_ceiling() -> None:
     assert response.headers["retry-after"] == "42"
     assert response.json()["detail"] == "SCIM rate limit exceeded. Try again later."
     assert registry.checked
+
+
+def test_importing_durable_does_not_register_a_store_listener() -> None:
+    """The durable module must not run a module-level registration at import."""
+    probe = "from farna.core.runtime_config import store\nimport farna.core.runtime_config.durable\nassert store._store_reset_listeners == [], store._store_reset_listeners\n"
+    completed = subprocess.run(  # noqa: S603 - fixed argv; the current interpreter, no shell
+        [sys.executable, "-c", probe],
+        cwd=str(Path(__file__).resolve().parents[4]),
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert completed.returncode == 0, f"importing durable in a clean interpreter registered a listener:\nstdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"

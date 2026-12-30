@@ -606,6 +606,58 @@ async def append_machine_audit_event(
     _mark_request_audited(request)
 
 
+async def _emit_audit_for_outcome(
+    request: Request,
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    outcome: AuditOutcome,
+    fail_closed: bool,
+    request_id: str | None,
+) -> None:
+    """Append one coarse audit event and mark machine requests as audited."""
+    emitted = await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, outcome, principal),
+        fail_closed=fail_closed,
+        request_id=request_id,
+    )
+    if emitted and _is_machine(principal):
+        _mark_request_audited(request)
+
+
+async def _emit_success_after_handler(
+    request: Request,
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    fail_closed: bool,
+    request_id: str | None,
+    success_event_inline: bool,
+) -> None:
+    """Append the SUCCESS event unless the handler already recorded it or made no change."""
+    if success_event_inline or getattr(request.state, "audit_no_change", None) is True:
+        return
+    await _emit_audit_for_outcome(
+        request,
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        outcome="success",
+        fail_closed=fail_closed,
+        request_id=request_id,
+    )
+
+
 def audited(
     event_type: str,
     resource_type: str,
@@ -674,41 +726,30 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            emitted = await _emit(
+            await _emit_audit_for_outcome(
+                request,
                 session=session,
                 principal=principal,
                 event_type=event_type,
                 resource_type=resource_type,
-                resource_id=_resolve_audit_resource(request),
-                payload=_coarse_payload(request, "error", principal),
+                outcome="error",
                 fail_closed=False,
                 request_id=request_id,
             )
-            if emitted and _is_machine(principal):
-                _mark_request_audited(request)
             raise
         else:
-            # ``audit_no_change`` (see the docstring): the handler marked this
-            # a no-op write — skip the SUCCESS event, never the attempt. Strict
-            # ``is True`` so only an explicit boolean suppresses (a truthy
-            # non-bool must never silently mute the audit chain).
-            if success_event_inline:
-                # The handler already wrote the success event inside its own
-                # (now committed) mutation transaction.
-                return
-            if getattr(request.state, "audit_no_change", None) is not True:
-                emitted = await _emit(
-                    session=session,
-                    principal=principal,
-                    event_type=event_type,
-                    resource_type=resource_type,
-                    resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
-                    fail_closed=fail_closed,
-                    request_id=request_id,
-                )
-                if emitted and _is_machine(principal):
-                    _mark_request_audited(request)
+            # ``audit_no_change`` / ``success_event_inline``: skip the SUCCESS
+            # event, never the attempt.
+            await _emit_success_after_handler(
+                request,
+                session=session,
+                principal=principal,
+                event_type=event_type,
+                resource_type=resource_type,
+                fail_closed=fail_closed,
+                request_id=request_id,
+                success_event_inline=success_event_inline,
+            )
 
     return dependency
 
