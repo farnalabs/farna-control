@@ -1,10 +1,3 @@
-/**
- * Ref-picker preload for `ParameterSchemasView.vue`.
- *
- * The model-backend and schema pickers settle independently: a failed
- * model-backends read must not blank the schema picker, and a rejected schema
- * read must not blank the model-backend picker.
- */
 import type { Ref } from 'vue'
 import { api } from '../lib/api/client'
 import { fetchAllModelBackends } from '../lib/api/modelBackends'
