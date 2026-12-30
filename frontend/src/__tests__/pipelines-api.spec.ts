@@ -11,6 +11,7 @@ import { createBlankPipeline } from '../lib/api/pipelines'
 const blankDefaults = {
   visibility: 'org',
   max_concurrent_runs: 10,
+  queue_priority: 5,
   lock_wait_timeout_seconds: 30,
   node_timeout_seconds: 300,
   default_autonomy_level: 'manual_approval',

@@ -14,6 +14,7 @@ const completedRun = {
   run_id: 'run-1',
   status: 'complete',
   pipeline_id: 'pipe-1',
+  queue_priority: 5,
   pipeline_name: 'Simplest Workflow',
   langgraph_thread_id: 'thread-1',
   total_cost_usd: '0.0123',
