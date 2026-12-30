@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "1bd6c3ca875947a2b88c5efb03585715fdaf356a",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "81e40154-330e-45e8-82b8-5b6303a07ec9",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T12:03:01Z",
@@ -157,7 +156,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T12:00:19Z",
+  "dispatched_at": "2026-12-30T12:06:21Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -234,37 +233,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T12:02:20Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163249082174,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163249994547,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163249082174,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163249994547,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52745482537
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -471,10 +439,11 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52737165373,
-    52738325332
+    52738325332,
+    52745482537
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -597,25 +566,8 @@
     }
   ],
   "repair_commit": "1bd6c3ca875947a2b88c5efb03585715fdaf356a",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "job:Validation: backend lint",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend lint"
-    ],
-    "run_id": 52745482537
-  },
-  "run_id": 52745482537,
-  "updated_at": "2026-12-30T12:06:17Z",
-  "validation_conclusion": "failure",
+  "run_id": 52746465851,
+  "updated_at": "2026-12-30T12:06:52Z",
   "validation_pr_number": 4992,
   "version": 1
 }
