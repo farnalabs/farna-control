@@ -15,12 +15,21 @@ code:
   - backend/src/farna/db/crud/hitl_review_config.py
   - backend/src/farna/core/run_context/autonomy.py
   - backend/src/farna/db/models/hitl_claim.py
+  - backend/src/farna/core/guardrails/loop_intercept.py
+  - backend/src/farna/core/check_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/policy_gate_escalation.py
+  - backend/src/farna/core/pipeline_engine/executor_parts/hitl.py
+  - backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py
   - frontend/src/views/SettingsHitlReviewView.vue
   - frontend/src/components/HitlBriefing.vue
 unit-tests:
   - backend/tests/unit/hitl_manager/test_hitl_manager.py
   - backend/tests/unit/pipeline_engine/test_hitl_reject_terminate.py
   - backend/tests/unit/pipeline_engine/test_executor.py
+  - backend/tests/unit/core/guardrails/test_loop_interception_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py
+  - backend/tests/unit/core/check_engine/test_policy_gate_escalation.py
+  - backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py
   - backend/tests/integration/test_hitl_resume_roundtrip.py
   - backend/tests/unit/hitl_manager/test_output_delivery_audit.py
   - backend/tests/unit/hitl_manager/test_overdue_warning.py
@@ -294,8 +303,9 @@ capacity projection is never exceeded.
       and stamped as the absolute `hitl_claims.terminalize_at`, so a later
       config change never moves a live gate's deadline; the
       dispatcher-reconcile terminalizer cancels the run at that deadline with
-      cancel reason `hitl_timeout` (`core/pipeline_engine/classify.py`) instead
-      of a generic cancel. The org control is deliberately NOT plan-gated: the
+      raw cancel reason `hitl_review_expired` (classified into the
+      `hitl_timeout` bucket by `core/pipeline_engine/classify.py`) instead of a
+      generic cancel. The org control is deliberately NOT plan-gated: the
       `org-hitl-review-window` card on `/admin/org` renders outside the
       team_rbac FeatureGate and the route stays community-tier with an explicit
       `admin` role (`test_admin_hitl_review_window`,
@@ -380,6 +390,43 @@ capacity projection is never exceeded.
       (`test_rate_limit_hitl_review` aggregate/throttle cases,
       `test_middleware_internals`)
       <!-- behaviour: hitl-gates-29 | tests: none -->
+- [x] Escalation reviews (FAR-1694) use the existing HITL pause rather than a
+      new run status: an in-loop guardrail escalation (a `sandbox_agent`
+      `before`-direction `escalate` verdict) and a policy-gate escalation
+      (gate-node or post-node `escalate` check) each record a `HitlClaim` and
+      park the run in `awaiting_human` with a summary-only interrupt payload
+      (tool / guardrail / direction / reason / args hash, or policy gate /
+      check / node), holding no pipeline capacity slot (`awaiting_human` is
+      outside `PIPELINE_CAPACITY_STATUSES`). Approving the escalation records
+      the decision and resumes with a one-shot capability exemption for the
+      guardrail + tool or policy gate + check (the gate-node re-check skips
+      and the in-loop node restarts in a fresh sandbox); rejecting fails
+      closed as `check_failed` / `check.blocked`; an undecided gate expires
+      through the standard review-window deadline and the run is cancelled at
+      it with raw cancel reason `hitl_review_expired` (classified into the
+      `hitl_timeout` bucket). A snapshot-pinned policy-gate `escalate` stays
+      governing: the pin resolver accepts `escalate` in the policy-gate action
+      vocabulary (`warn` / `escalate` / `block`) instead of degrading it to the
+      ungoverned warn fallback. The escalation review id is not topology-derived
+      (`guardrail_escalation_*`, `policy_gate_escalation_node_*`,
+      `policy_gate_escalation_post_*`), so no edge/node `hitl_review_config`
+      resolves for it, but escalation reviews are gate-like
+      (`is_escalation_review_id` / `is_gate_like_review_id`) and obey the
+      default `human_only` rule: the executor stamps `human_only: true` on the
+      escalation claim's `gate_config_json` at fire time (defaulted only when
+      no explicit value is supplied), an unresolvable fired escalation review
+      fails closed for non-browser credentials, and a non-browser credential
+      cannot claim or approve an escalation review (REST and MCP share the
+      resolver; MCP denies reject outright and REST reject requires a claim
+      token a non-browser credential cannot obtain), while a browser JWT stays
+      allowed. `required_team_id` still does not apply (no edge/node gate
+      config and no team binding - escalation reviews are org-scoped) and
+      `on_reject` does not apply (a rejection always fails closed). Claim-token,
+      pending-queue, review-window and `hitl_awaiting` notification rules apply
+      through the normal gate row
+      (`backend/src/farna/core/pipeline_engine/executor_parts/hitl.py`,
+      `backend/src/farna/db/crud/hitl_review_config.py`)
+      <!-- behaviour: hitl-gates-30 | tests: backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_host_recorded_escalation_suspends_node, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_approved_escalation_resumes_with_exemption, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_rejected_escalation_fails_closed_without_sandbox, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_failed_escalate_check_suspends_gate_node, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_resume_records_exemption_and_fires_the_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_resume_fails_closed, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_chain_end_suspends_post_node_escalation, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_returns_exemption_state_update, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_terminalises_and_records, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_guardrail_escalation_stamps_human_only_and_guardrail_context, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_guardrail_escalation_review_id_stamps_human_only_without_payload, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_escalation_stamp_fills_missing_human_only_and_preserves_explicit, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_escalation_interrupt_creates_claim_row_with_human_only_stamp, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py::test_snapshot_pin_resolver_preserves_escalate, backend/tests/unit/core/pipeline_engine/test_policy_gate_check_wiring.py::test_pinned_escalate_reaches_escalation_suspend_and_writes_decision_row, backend/tests/unit/api/test_hitl_resilience.py::test_claim_stamped_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_escalation_stamp_without_human_only_defaults_true_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_unresolved_fired_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_approve_stamped_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_approve_unresolved_fired_escalation_api_key_denied, backend/tests/unit/api/test_hitl_resilience.py::test_claim_stamped_escalation_browser_jwt_allowed, backend/tests/unit/api/test_hitl_resilience.py::test_approve_stamped_escalation_browser_jwt_allowed, backend/tests/unit/db/test_hitl_review_config.py::test_recognizes_guardrail_escalation_ids, backend/tests/unit/db/test_hitl_review_config.py::test_recognizes_policy_gate_escalation_ids, backend/tests/unit/db/test_hitl_review_config.py::test_stamped_escalation_config_is_returned_for_both_families, backend/tests/unit/db/test_hitl_review_config.py::test_unstamped_escalation_config_resolves_none, backend/tests/unit/db/test_hitl_review_config.py::test_true_when_escalation_claim_row_exists, backend/tests/unit/db/test_hitl_review_config.py::test_false_when_escalation_claim_row_absent -->
 
 ## Known Gaps
 
@@ -406,7 +453,8 @@ capacity projection is never exceeded.
 - 2026-09-29: **product-map review pass** – reconciled this tracker with the
   manifest `feat-hitl` behaviors: the configurable review window (FAR-1257 /
   FAR-1269: three-level resolution stamped once as `hitl_claims.terminalize_at`,
-  `hitl_timeout` cancel reason, org control on every tier) and the
+  `hitl_review_expired` cancel reason classified as `hitl_timeout`, org
+  control on every tier) and the
   approaching-deadline warning cron (FAR-1270) both shipped without behavior
   lines here. Added them, cited `deadline_warning.py`, the org window route in
   `admin.py`, and the review-window/deadline unit and integration suites, and

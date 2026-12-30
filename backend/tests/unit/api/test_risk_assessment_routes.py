@@ -805,9 +805,40 @@ class TestRiskAssessmentRowActions:
         from farna.api.routes import evidence as mod
 
         assert mod._most_severe(None, "continue") == "continue"
-        assert mod._most_severe("continue", "escalate") == "escalate"
+        # FAR-1694 S5: escalate is a routing transition, never a terminal
+        # resolution — it is ignored by the terminal severity fold.
+        assert mod._most_severe("continue", "escalate") == "continue"
+        assert mod._most_severe(None, "escalate") is None
         assert mod._most_severe("block", "escalate") == "block"
         assert mod._most_severe("warn", "continue") == "warn"
+
+    def test_aggregate_decision_actions_ignores_routing_escalate_rows(self) -> None:
+        from farna.api.routes import evidence as mod
+
+        run_id = _RUN_ID
+        node_id = uuid.uuid4()
+        run_actions, node_actions = mod._aggregate_decision_actions(
+            [
+                (run_id, None, "escalate"),
+                (run_id, node_id, "escalate"),
+            ]
+        )
+
+        assert not run_actions
+        assert not node_actions
+
+    def test_aggregate_decision_actions_folds_only_terminal_actions(self) -> None:
+        from farna.api.routes import evidence as mod
+
+        run_actions, _ = mod._aggregate_decision_actions(
+            [
+                (uuid.UUID(int=1), None, "continue"),
+                (uuid.UUID(int=1), None, "escalate"),
+                (uuid.UUID(int=1), None, "warn"),
+            ]
+        )
+
+        assert run_actions[uuid.UUID(int=1)] == "warn"
 
 
 class TestRiskAssessmentRowActionInResponse:

@@ -9475,8 +9475,10 @@ export interface paths {
          * Update Policy Gate
          * @description Update a PolicyGate's action (operator or admin).
          *
-         *     The gate inherits the check's edit permission — no separate permission
-         *     check is performed (criterion 14).
+         *     Requires ``gate.edit``; a transition that raises enforcement order
+         *     (``warn < escalate < block``) additionally requires
+         *     ``gate.enforcement.raise``, while a weakening transition requires the
+         *     admin-only ``gate.enforcement.weaken`` plus a non-blank reason.
          *
          *     Version increments on each edit (1→2→3).  ``pre_version_raw`` captures
          *     ALL currently-mutable fields as ``{"action": <value>,
@@ -9507,8 +9509,10 @@ export interface paths {
          *     path. With ``evaluation_mode`` omitted, a fresh create defaults to
          *     ``automatic``.
          *
-         *     The gate inherits the check's edit permission — no separate permission
-         *     check is performed (criterion 14).
+         *     Requires ``gate.create``; creating a ``block`` or ``escalate`` gate
+         *     additionally requires ``gate.enforcement.raise`` (both enforced inside the
+         *     handler, above the route's check-definition update floor). Creating a
+         *     ``warn`` gate needs only ``gate.create``.
          *
          *     ``validate_binding`` is called to verify the gate-to-check binding is
          *     valid (cross-tenancy, guardrail-typed, suite-scoped, node_id mismatch).
@@ -22305,7 +22309,7 @@ export interface components {
              * @description licence_gate node: optional run-input key carrying package -> licence metadata. Defaults to 'licence_inventory' when absent.
              */
             licence_inventory_input_key?: string | null;
-            /** @description Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node. */
+            /** @description Node-attached policy gate: {action: 'warn'|'escalate'|'block', check_id: <uuid>}. Absent means no gate is declared on this node. */
             policy_gate?: components["schemas"]["PipelineGraphPolicyGate"] | null;
             fan_out?: components["schemas"]["FanOutConfig"] | null;
             /** Collect */
@@ -22519,7 +22523,7 @@ export interface components {
              * Action
              * @enum {string}
              */
-            action: "warn" | "block";
+            action: "warn" | "escalate" | "block";
             /**
              * Check Id
              * Format: uuid

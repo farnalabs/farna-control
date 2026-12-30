@@ -19,11 +19,13 @@ Real semantics pinned here (quoting the deciding line):
   projects to ``passed is False`` (``CheckResult._project_passed_from_outcome``),
   so FAIL and ERROR are handled identically by the gate.
 
-* Guardrail gate — ``core/guardrails/__init__.py:844-862`` (``_detect_block``):
-  blocks iff a violation is detected AND ``config.action == GuardrailAction.BLOCK``.
-  ``evaluate_guardrails`` raises ``GuardrailBlockedError`` for such a violation
-  (lines 708-710). ``observe`` / ``warn`` / ``redact`` / ``escalate`` never
-  block here.
+* Guardrail gate — ``core/guardrails/__init__.py`` (``_detect_block``):
+  fails closed iff a violation is detected AND ``config.action`` is
+  ``block`` or ``escalate``. FAR-1694 S5: a direct ``escalate`` action has no
+  suspension primitive at this synchronous seam, so it fails CLOSED like
+  ``block`` (never a silent continue). ``evaluate_guardrails`` raises
+  ``GuardrailBlockedError`` for such a violation. ``observe`` / ``warn`` /
+  ``redact`` never block here.
 
 * Threshold boundary — ``check_engine/typed_judge/envelope.py:828-834``
   (``_aggregate_passed``): ``return aggregate >= threshold``. A score EQUAL to
@@ -94,16 +96,19 @@ CHECK_GATE_DECISION: dict[str, dict[str, str]] = {
 #: to ``passed is False`` at the gate; PASS is the sole pass.
 _GATE_OUTCOMES = ("PASS", "FAIL", "ERROR")
 
-#: The guardrail gate, as a decision table: action -> "block" | "continue".
+#: The guardrail gate, as a decision table: action -> "block" (fails closed) | "continue".
 #: ``redact`` is a separate (redaction) phase and does not block here; a
 #: ``redact`` guardrail can still block via a FIELD policy's ``block`` mode,
 #: which is a different axis (``FieldRedactionMode``) — not the guardrail action.
+#: ``escalate`` fails closed at this synchronous seam (FAR-1694 S5): there is
+#: no suspension primitive here (in-loop escalate suspends at the sandbox
+#: interception seam instead).
 GUARDRAIL_ACTION_DECISION: dict[str, str] = {
     "observe": "continue",
     "warn": "continue",
     "block": "block",
     "redact": "continue",
-    "escalate": "continue",
+    "escalate": "block",
 }
 
 #: The threshold gate: (threshold, score) -> passed, from ``aggregate >= threshold``.
@@ -262,14 +267,14 @@ class TestCheckGateDecisionTable:
 class TestGuardrailActionDecisionTable:
     @pytest.mark.parametrize("action", sorted(GUARDRAIL_ACTION_DECISION))
     def test_detect_block_matches_the_table(self, action: str) -> None:
-        """``_detect_block`` blocks a violation iff the action is ``block``."""
+        """``_detect_block`` fails closed a violation iff the table says ``block``."""
         check_def = _guardrail_def(action)
         decision = _detect_block([check_def], [_violation_result(check_def)])
         assert decision.blocked == (GUARDRAIL_ACTION_DECISION[action] == "block")
 
     @pytest.mark.parametrize("action", sorted(GUARDRAIL_ACTION_DECISION))
     def test_evaluate_guardrails_raises_only_for_block(self, action: str) -> None:
-        """``evaluate_guardrails(raise_on_block=True)`` raises only for ``block``."""
+        """``evaluate_guardrails(raise_on_block=True)`` raises iff the table says ``block``."""
         check_def = _guardrail_def(action)
         raised = False
         try:

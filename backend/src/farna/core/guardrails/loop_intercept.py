@@ -27,18 +27,35 @@ reimplemented. Action semantics:
   redact -> the payload is masked BEFORE the tool executes (``before``) or the
             result summary is masked before it re-enters the model context
             (``after``).
+  escalate -> the tool call is REFUSED and the loop stops for a human decision
+            (FAR-1694, ``before`` direction only). On the ``after`` direction
+            the call already ran, so an ``escalate`` verdict is downgraded to
+            ``warn`` + the normal audit record (FAR-1694 D2). The host records
+            the refusal on ``LoopInterceptCallbackServer`` — that host-side
+            record is the authenticated suspension signal the node acts on;
+            the sandbox stdout marker is evidence only.
   pass   -> no bound guardrail fired, or the tool is not in the intercepted
             pattern set (read-only/local-only calls pass through).
 
 Per-call latency budget: the evaluation runs under ``asyncio.wait_for`` with
 ``latency_budget_ms``. On timeout or bridge error the call is ALLOWED
 (best-effort fail-open WITH a log + audit) — the interior interception must
-never wedge the agent loop.
+never wedge the agent loop. The callback NEVER waits for a human: an
+``escalate`` returns immediately and the node suspends via ``interrupt()``
+(FAR-1694 S3), so the 1 s fail-open budget is never breached.
+
+Approved escalations (FAR-1694 S4): a human approval grants a one-shot
+capability exemption for the run — keyed to the approved ``review_id``, the
+guardrail name, the tool name and the run id (the args hash is recorded for
+evidence, never required to match). The resumed node injects the exemption
+into its callback server; a matching ``escalate`` guardrail passes instead of
+suspending again.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import threading
@@ -177,11 +194,14 @@ class LoopInterceptOutcome:
     ``action`` is ``pass`` | ``block`` | ``warn`` | ``redact`` | ``escalate``.
     ``blocked`` is
     True only when the bridge client must REFUSE the call (a ``before`` block
-    with ``block_on_guardrail``) — an ``after`` block is recorded but cannot
-    refuse an already-executed call. ``masked_args`` carries the post-redaction
-    args when ``action == "redact"``. ``bridge_failed`` is True when the
-    evaluation itself failed (timeout / mechanism error) and the call was
-    ALLOWED (fail-open with audit).
+    with ``block_on_guardrail``, or an ``escalate`` on the ``before``
+    direction) — an ``after`` block is recorded but cannot refuse an
+    already-executed call. ``masked_args`` carries the post-redaction args
+    when ``action == "redact"``. ``bridge_failed`` is True when the evaluation
+    itself failed (timeout / mechanism error) and the call was ALLOWED
+    (fail-open with audit). An ``escalate`` outcome only ever occurs on the
+    ``before`` direction; an ``after``-direction escalate guardrail is
+    downgraded to ``warn`` (FAR-1694 D2).
     """
 
     tool_name: str
@@ -197,6 +217,139 @@ class LoopInterceptOutcome:
     descriptor: ActionDescriptor | None = None
     guardrail_outcomes: tuple[GuardrailOutcomeRecord, ...] = ()
     guardrail_summary: GuardrailSummary | None = None
+
+
+@dataclass(frozen=True)
+class HostEscalation:
+    """A host-side ``escalate`` decision recorded by the callback server (FAR-1694 S3).
+
+    Unlike :class:`BridgeEscalation` (parsed from agent-controlled stdout),
+    this record is produced by the host-side callback evaluation itself when
+    it returns an ``escalate`` verdict. It is the authenticated signal the
+    node suspends on; summary-only (never raw args).
+    """
+
+    tool_name: str
+    direction: str
+    guardrail: str
+    reason: str
+    args_sha256: str
+
+    def to_payload(self) -> dict[str, str]:
+        """The summary-only dict persisted in the escalation interrupt payload."""
+        return {
+            "tool": self.tool_name,
+            "direction": self.direction,
+            "guardrail": self.guardrail,
+            "reason": self.reason,
+            "args_sha256": self.args_sha256,
+        }
+
+
+@dataclass(frozen=True)
+class EscalationExemption:
+    """A one-shot human-approved capability exemption for a loop escalation.
+
+    Keyed to the approved ``review_id`` + ``run_id`` + guardrail name + tool
+    name. ``args_sha256`` is recorded for evidence only — the approval is a
+    capability exemption for the run, NOT a pin on one byte-identical call
+    (FAR-1694 D4 / Decision 2).
+    """
+
+    review_id: str
+    run_id: str
+    guardrail: str
+    tool_name: str
+    args_sha256: str = ""
+
+    def matches(self, *, run_id: str | None, guardrail: str, tool_name: str) -> bool:
+        """True when this exemption authorises *guardrail* on *tool_name* for *run_id*."""
+        return bool(self.review_id and self.run_id and self.guardrail and self.tool_name and run_id == self.run_id and guardrail == self.guardrail and tool_name == self.tool_name)
+
+    def evidence(self) -> dict[str, str]:
+        """The honesty-boundary evidence record stamped on the run / audit."""
+        return {
+            "review_id": self.review_id,
+            "run_id": self.run_id,
+            "guardrail": self.guardrail,
+            "tool": self.tool_name,
+            "args_sha256": self.args_sha256,
+            "scope": "capability_exemption_for_run",
+            "honesty_boundary": ESCALATION_HONESTY_BOUNDARY,
+        }
+
+
+class LoopEscalationRequiredError(Exception):
+    """Raised by the sandbox execution path to suspend the node for a human.
+
+    Carries the host-recorded :class:`HostEscalation`. The node entrypoint
+    raises LangGraph ``interrupt()`` with the summary-only escalation context,
+    routing the run to ``awaiting_human`` through the existing HITL machinery;
+    the context is persisted on the claim's ``gate_config_json`` at fire time.
+    """
+
+    def __init__(self, escalation: HostEscalation) -> None:
+        super().__init__(f"in-loop guardrail escalation required ({escalation.guardrail or 'guardrail'})")
+        self.escalation = escalation
+
+
+#: Stated on the review, the node record and the audit trail (FAR-1694 D4).
+ESCALATION_HONESTY_BOUNDARY = "The human approved a capability exemption for this run (this guardrail and tool), not one exact call: the node restarts in a fresh sandbox and the resumed agent loop may never re-issue the original call."
+
+#: Claim ``gate_config_json`` member carrying the pending in-loop escalation context.
+GUARDRAIL_ESCALATION_CONFIG_KEY = "guardrail_escalation"
+#: Kind discriminant stamped into the pending escalation context.
+GUARDRAIL_ESCALATION_KIND = "guardrail_loop"
+_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX = "guardrail_escalation_"
+
+
+def make_escalation_review_id(node_id: str) -> str:
+    """Build a unique review id for a mid-loop escalation gate (FAR-1694 S3).
+
+    Not a topology-derived ``hitl_review_<source>_<target>`` id — there is no
+    edge gate — so the id matches ``guardrail_conformance_<...>``'s non-edge
+    shape (``parse_hitl_review_id`` returns ``None``). Unique per escalation so
+    a run can raise a second gate after an approved resume.
+    """
+    safe_node = str(node_id or "node")[:80]
+    return f"{_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX}{safe_node}_{uuid.uuid4().hex[:12]}"
+
+
+def is_guardrail_escalation_review_id(review_id: object) -> bool:
+    """True when *review_id* names an in-loop guardrail escalation gate."""
+    return isinstance(review_id, str) and review_id.startswith(_GUARDRAIL_ESCALATION_REVIEW_ID_PREFIX)
+
+
+def tool_args_sha256(args: Any) -> str:
+    """One-way SHA-256 fingerprint of tool args (evidence, never raw args).
+
+    Uses the same canonical serialisation as the sandbox bridge's
+    ``_args_sha256`` so the host-side fingerprint is comparable to the bridge's
+    marker evidence. Unserialisable args hash the empty string (best-effort).
+    """
+    try:
+        blob = json.dumps(args, sort_keys=True, separators=(",", ":"), default=str)
+    except (TypeError, ValueError):
+        blob = ""
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def escalation_summary(escalation: HostEscalation) -> str:
+    """A one-line summary-only escalation descriptor (never raw args)."""
+    parts = [f"tool={escalation.tool_name!r}", f"guardrail={escalation.guardrail!r}"]
+    if escalation.direction:
+        parts.append(f"direction={escalation.direction!r}")
+    if escalation.args_sha256:
+        parts.append(f"args_sha256={escalation.args_sha256}")
+    if escalation.reason:
+        parts.append(f"reason={escalation.reason}")
+    return "; ".join(parts)
+
+
+def escalation_review_description(escalation: HostEscalation) -> str:
+    """The human review description for a mid-loop escalation (FAR-1694 S3/S4)."""
+    reason = escalation.reason or "human approval required"
+    return f"In-loop guardrail escalation: the agent attempted tool {escalation.tool_name!r} and guardrail {escalation.guardrail!r} refused it pending human approval. Reason: {reason}. Args SHA-256: {escalation.args_sha256 or 'unavailable'}. {ESCALATION_HONESTY_BOUNDARY}"
 
 
 @dataclass(frozen=True)
@@ -227,17 +380,16 @@ class BridgeEscalation:
 
     Produced by :func:`parse_bridge_escalation_marker`. Summary-only by design:
     ``args_sha256`` is a one-way fingerprint for evidence, never the raw args
-    (which may carry credentials). The mid-loop suspension that acts on this
-    (interrupt -> ``awaiting_human``) ships in a later FAR-1694 slice; S2
-    defines the typed payload and the marker/exit-code protocol only.
+    (which may carry credentials). S3 (FAR-1694) suspends the node on the
+    HOST-recorded :class:`HostEscalation`; this marker payload is explanation
+    / evidence only.
 
     UNTRUSTED CHANNEL (FAR-1694 S2 security note): this payload is parsed from
     the agent command's stdout, which the wrapped agent controls — it can forge
     both the marker and the dedicated exit code. The parsed value is therefore
-    evidence only. S3 MUST NOT act on a stdout marker as a control decision;
-    it must authenticate the channel (a host-recorded escalation decision, or a
-    channel the child cannot write) before driving ``interrupt()`` /
-    ``awaiting_human``.
+    evidence only. S3 authenticates the channel via the host-recorded
+    escalation decision (:class:`HostEscalation` on the callback server) and
+    never drives ``interrupt()`` / ``awaiting_human`` from this marker alone.
     """
 
     tool_name: str
@@ -270,7 +422,9 @@ def parse_bridge_escalation_marker(text: str) -> BridgeEscalation | None:
 
     UNTRUSTED: *text* is the agent command's stdout, so the marker is
     agent-forgeable (see :class:`BridgeEscalation`). Parse it for evidence and
-    failure explanation only — never as an authenticated control signal.
+    failure explanation only — never as an authenticated control signal. The
+    suspension path authenticates the escalation from the host-recorded
+    :class:`HostEscalation`, never from this marker.
     """
     if not text:
         return None
@@ -470,6 +624,14 @@ async def _evaluate_event(
     return _EventEvaluation(tuple(fired), tuple(outcomes), tuple(results), mechanism_error)
 
 
+def _active_guardrails_for_action(
+    fired: Sequence[tuple[CheckDefinition, CheckResult]],
+    action: GuardrailAction,
+) -> list[CheckDefinition]:
+    """The fired, non-muted guardrails bound to *action*."""
+    return [check_def for check_def, _ in fired if not check_def.is_muted and _resolve_action(check_def) == action]
+
+
 def _all_errored(
     definitions: Sequence[CheckDefinition],
     descriptor: ActionDescriptor,
@@ -554,6 +716,8 @@ def _decide_outcome(
     latency_ms: int,
     config: LoopInterceptConfig,
     payload: dict[str, Any],
+    run_id: str | None = None,
+    exemptions: Sequence[EscalationExemption] = (),
 ) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]]:
     if evaluation.mechanism_error:
         return _bridge_failure_outcome(tool_name, direction, latency_ms, evaluation.mechanism_error)
@@ -563,6 +727,21 @@ def _decide_outcome(
     if blocking:
         outcome, records = _blocking_outcome(tool_name, direction, latency_ms, blocking[0], config)
         return outcome, [*muted_records, *records]
+    # D2: an after-direction call already ran — nothing to approve, so an
+    # escalate verdict is downgraded to a warn + normal audit record.
+    before_escalating, after_escalate_names = _select_loop_escalations(fired, direction)
+    exemption_records, escalation_outcome = _check_loop_escalations(
+        before_escalating,
+        direction=direction,
+        tool_name=tool_name,
+        args=args,
+        latency_ms=latency_ms,
+        run_id=run_id,
+        exemptions=exemptions,
+    )
+    if escalation_outcome is not None:
+        outcome, records = escalation_outcome
+        return outcome, [*muted_records, *exemption_records, *records]
     in_scope_defs = [check_def for check_def in definitions if _guardrail_in_scope(check_def, descriptor)]
     redaction_outcome = _redaction_outcome(
         _RedactionContext(tool_name, direction, args, payload, latency_ms, config),
@@ -570,11 +749,14 @@ def _decide_outcome(
     )
     if redaction_outcome is not None:
         outcome, records = redaction_outcome
-        return outcome, [*muted_records, *records]
-    warned = _warned_names(fired)
+        return outcome, [*muted_records, *exemption_records, *records]
+    warn_names = set(_warned_names(fired))
+    if after_escalate_names:
+        warn_names |= after_escalate_names
+    warned = sorted(warn_names)
     if warned:
         outcome, records = _warn_outcome(tool_name, direction, latency_ms, warned)
-        return outcome, [*muted_records, *records]
+        return outcome, [*muted_records, *exemption_records, *records]
     pass_outcome = LoopInterceptOutcome(
         tool_name=tool_name,
         direction=direction,
@@ -582,7 +764,7 @@ def _decide_outcome(
         blocked=False,
         latency_ms=latency_ms,
     )
-    return pass_outcome, muted_records
+    return pass_outcome, [*muted_records, *exemption_records]
 
 
 LOOP_OUTCOME_AUDIT_EVENT = "guardrail.loop_outcomes"
@@ -622,6 +804,8 @@ async def run_loop_interception(
     event: dict[str, Any],
     *,
     config: LoopInterceptConfig,
+    exemptions: Sequence[EscalationExemption] = (),
+    run_id: str | None = None,
 ) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]]:
     """Evaluate one tool-call/result event against the bound guardrails.
 
@@ -629,6 +813,11 @@ async def run_loop_interception(
     result_summary, runtime?}``. Returns ``(outcome, audit_records)``. The
     outcome's ``blocked`` flag tells the bridge client whether to refuse the
     call.
+
+    ``escalate`` guardrails REFUSE a ``before`` call and return an
+    ``escalate`` outcome unless matched by an approved ``exemptions`` entry
+    (keyed to ``run_id`` + guardrail + tool). An ``after``-direction escalate
+    is downgraded to ``warn`` (FAR-1694 D2).
 
     Guarantees:
       * The per-call latency budget is enforced with ``asyncio.wait_for``; a
@@ -683,6 +872,8 @@ async def run_loop_interception(
         latency_ms=latency_ms,
         config=config,
         payload=payload,
+        run_id=run_id,
+        exemptions=exemptions,
     )
     outcome_records = [*records, _outcome_audit_record(tool_name, direction, descriptor, evaluation, summary)]
     return (
@@ -693,6 +884,135 @@ async def run_loop_interception(
             guardrail_summary=summary,
         ),
         outcome_records,
+    )
+
+
+def _select_loop_escalations(
+    fired: Sequence[tuple[CheckDefinition, CheckResult]],
+    direction: str,
+) -> tuple[list[CheckDefinition], set[str]]:
+    """Split escalate guardrails into before-direction gates and after-direction names.
+
+    An ``after``-direction escalate is downgraded to a warn (D2) because the
+    call already ran; its guardrail names are returned separately for that.
+    """
+    escalating = _active_guardrails_for_action(fired, GuardrailAction.ESCALATE)
+    before = [check_def for check_def in escalating if direction == "before"]
+    after_names = {check_def.name for check_def in escalating if direction != "before"}
+    return before, after_names
+
+
+def _check_loop_escalations(
+    escalating: Sequence[CheckDefinition],
+    *,
+    direction: str,
+    tool_name: str,
+    args: dict[str, Any],
+    latency_ms: int,
+    run_id: str | None,
+    exemptions: Sequence[EscalationExemption],
+) -> tuple[list[LoopInterceptAuditRecord], tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]] | None]:
+    """Evaluate before-direction escalations against approved exemptions.
+
+    Returns ``(exemption_records, outcome)``; *outcome* is None when every
+    escalate guardrail is exempted (or there were none).
+    """
+    if not escalating:
+        return [], None
+    args_sha256 = tool_args_sha256(args)
+    unexempted, exemption_records = _filter_exempt_escalations(
+        escalating,
+        direction=direction,
+        tool_name=tool_name,
+        run_id=run_id,
+        args_sha256=args_sha256,
+        exemptions=exemptions,
+    )
+    if not unexempted:
+        return exemption_records, None
+    return exemption_records, _escalation_outcome(tool_name, direction, latency_ms, unexempted[0], args_sha256)
+
+
+def _match_exemption(
+    exemptions: Sequence[EscalationExemption],
+    *,
+    run_id: str | None,
+    guardrail: str,
+    tool_name: str,
+) -> EscalationExemption | None:
+    """The first approved exemption matching this run/guardrail/tool, or None."""
+    for exemption in exemptions:
+        if exemption.matches(run_id=run_id, guardrail=guardrail, tool_name=tool_name):
+            return exemption
+    return None
+
+
+def _filter_exempt_escalations(
+    escalating: Sequence[CheckDefinition],
+    *,
+    direction: str,
+    tool_name: str,
+    run_id: str | None,
+    args_sha256: str,
+    exemptions: Sequence[EscalationExemption],
+) -> tuple[list[CheckDefinition], list[LoopInterceptAuditRecord]]:
+    """Split escalate guardrails into unexempted ones + exemption audit records."""
+    remaining: list[CheckDefinition] = []
+    records: list[LoopInterceptAuditRecord] = []
+    for check_def in escalating:
+        exemption = _match_exemption(exemptions, run_id=run_id, guardrail=check_def.name, tool_name=tool_name)
+        if exemption is None:
+            remaining.append(check_def)
+            continue
+        records.append(
+            LoopInterceptAuditRecord(
+                "guardrail.loop_escalation_exempted",
+                {
+                    "actor": SYSTEM_ACTOR,
+                    "summary": (f'Loop escalation exempted for tool "{tool_name}" ({direction}) under guardrail "{check_def.name}" by approved review "{exemption.review_id}"'),
+                    "tool": tool_name,
+                    "direction": direction,
+                    "guardrail": check_def.name,
+                    "review_id": exemption.review_id,
+                    "args_sha256": args_sha256,
+                },
+            )
+        )
+    return remaining, records
+
+
+def _escalation_outcome(
+    tool_name: str,
+    direction: str,
+    latency_ms: int,
+    escalating: CheckDefinition,
+    args_sha256: str,
+) -> tuple[LoopInterceptOutcome, list[LoopInterceptAuditRecord]]:
+    """Build the escalate outcome for the first unexempted escalate guardrail."""
+    guardrail_name = escalating.name
+    return (
+        LoopInterceptOutcome(
+            tool_name=tool_name,
+            direction=direction,
+            action="escalate",
+            blocked=True,
+            guardrail_name=guardrail_name,
+            latency_ms=latency_ms,
+            reason="human approval required",
+        ),
+        [
+            LoopInterceptAuditRecord(
+                "guardrail.loop_escalated",
+                {
+                    "actor": SYSTEM_ACTOR,
+                    "summary": f'Loop escalation required for tool "{tool_name}" ({direction}) by guardrail "{guardrail_name}"',
+                    "tool": tool_name,
+                    "direction": direction,
+                    "guardrail": guardrail_name,
+                    "args_sha256": args_sha256,
+                },
+            )
+        ],
     )
 
 
@@ -1017,6 +1337,12 @@ class LoopInterceptCallbackServer:
     (in production this is the Modulo sandbox-agent process's loopback, exposed
     into the sandbox; in tests it binds 127.0.0.1 and the stub agent runs on
     the same host). See the ADR 044 amendment for the deployment model.
+
+    FAR-1694 S3: when an evaluation returns an ``escalate`` verdict, the
+    server records a trusted :class:`HostEscalation` (:meth:`recorded_escalation`).
+    That host-side record — never the sandbox stdout marker — is what the node
+    acts on to suspend. ``exemptions`` carries approved one-shot capability
+    exemptions for this execution (FAR-1694 S4); ``run_id`` keys them.
     """
 
     def __init__(
@@ -1028,6 +1354,8 @@ class LoopInterceptCallbackServer:
         audit_sink: Callable[[Sequence[LoopInterceptAuditRecord]], Awaitable[None]] | None = None,
         host: str = "127.0.0.1",
         port: int = 0,
+        exemptions: Sequence[EscalationExemption] = (),
+        run_id: str | None = None,
     ) -> None:
         self._engine = engine
         self._definitions = (*definitions,)
@@ -1035,6 +1363,9 @@ class LoopInterceptCallbackServer:
         self._audit_sink = audit_sink
         self._host = host
         self._port = port
+        self._exemptions = (*exemptions,)
+        self._run_id = run_id
+        self._escalations: list[HostEscalation] = []
         self.loop: asyncio.AbstractEventLoop | None = None
         self.max_wait_seconds = config.latency_budget_ms / 1000.0 + _CALLBACK_HANDLER_GRACE_SECONDS
         self._server: _BridgeHTTPServer | None = None
@@ -1046,6 +1377,15 @@ class LoopInterceptCallbackServer:
         if self._server is None:
             return None
         return int(self._server.server_address[1])
+
+    def recorded_escalation(self) -> HostEscalation | None:
+        """The latest host-recorded ``escalate`` decision, or None.
+
+        This is the authenticated suspension signal (FAR-1694 S3): it exists
+        only when THIS server evaluated a bound guardrail and returned an
+        ``escalate`` verdict. A forged stdout marker cannot create it.
+        """
+        return self._escalations[-1] if self._escalations else None
 
     async def start(self) -> int:
         """Bind + start serving; returns the bound port."""
@@ -1089,7 +1429,11 @@ class LoopInterceptCallbackServer:
             self._definitions,
             event,
             config=self._config,
+            exemptions=self._exemptions,
+            run_id=self._run_id,
         )
+        if outcome.action == "escalate":
+            self._record_escalation(outcome, event)
         if records and self._audit_sink is not None:
             self._spawn_audit(records)
         return {
@@ -1099,6 +1443,18 @@ class LoopInterceptCallbackServer:
             "guardrail": outcome.guardrail_name,
             "reason": outcome.reason,
         }
+
+    def _record_escalation(self, outcome: LoopInterceptOutcome, event: dict[str, Any]) -> None:
+        """Record a host-side escalation decision (authenticated signal)."""
+        self._escalations.append(
+            HostEscalation(
+                tool_name=outcome.tool_name,
+                direction=outcome.direction,
+                guardrail=outcome.guardrail_name,
+                reason=outcome.reason,
+                args_sha256=tool_args_sha256(event.get("args")),
+            )
+        )
 
     def _spawn_audit(self, records: Sequence[LoopInterceptAuditRecord]) -> None:
         loop = self.loop
@@ -1231,20 +1587,31 @@ __all__ = [
     "BRIDGE_ESCALATED_MARKER",
     "DEFAULT_LOOP_INTERCEPT_LATENCY_BUDGET_MS",
     "DEFAULT_LOOP_RUNTIME",
+    "ESCALATION_HONESTY_BOUNDARY",
+    "GUARDRAIL_ESCALATION_CONFIG_KEY",
+    "GUARDRAIL_ESCALATION_KIND",
     "LOOP_OUTCOME_AUDIT_EVENT",
     "MAX_LOOP_INTERCEPT_ARGS_BYTES",
     "BridgeEscalation",
+    "EscalationExemption",
     "GuardrailOutcomeRecord",
+    "HostEscalation",
+    "LoopEscalationRequiredError",
     "LoopInterceptAuditRecord",
     "LoopInterceptCallbackServer",
     "LoopInterceptConfig",
     "LoopInterceptConfigError",
     "LoopInterceptOutcome",
     "bridge_client_source",
+    "escalation_review_description",
+    "escalation_summary",
+    "is_guardrail_escalation_review_id",
     "load_loop_intercept_guardrails",
+    "make_escalation_review_id",
     "parse_bridge_escalation_marker",
     "parse_loop_intercept_config",
     "persist_loop_interception_audit",
     "run_loop_interception",
+    "tool_args_sha256",
     "validate_loop_intercept_config_errors",
 ]

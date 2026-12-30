@@ -55,6 +55,7 @@ from farna.connectors.credential_issuance import (
     agent_identities_from_snapshot,
     set_run_agent_identities,
 )
+from farna.core.check_engine.policy_gate_escalation import POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY
 from farna.core.environment_profile_pinning import set_run_environment_profile_pins
 from farna.core.graph_validator._types import ValidationResult
 from farna.core.model_backend_hub import ModelBackendHub
@@ -82,6 +83,7 @@ from farna.db.models.policy_gate import PolicyGate
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
+from .hitl import resolve_post_node_policy_gate_escalation
 from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
 
 
@@ -178,6 +180,7 @@ if TYPE_CHECKING:
         _session_factory: async_sessionmaker[AsyncSession]
         _claim_token: str | None
         _checkpointer_conn_string: str | None
+        _policy_gate_escalation_exemptions: list[dict[str, Any]]
         _node_timeouts: dict[str, int]
         _registry_gated_agents: set[str]
         _stall_requested: asyncio.Event | None
@@ -702,6 +705,20 @@ class RunExecuteMixin(_ExecutorHost):
         conn_string = self._checkpointer_conn_string
         assert conn_string is not None, "Checkpointer connection string must be set"
         try:
+            # FAR-1694 S5: a post-node policy-gate escalation fires outside a
+            # LangGraph node, so its decision is resolved here from the claim's
+            # stamped escalation context (never left to node re-execution).
+            # Rejection / a missing or malformed record fails closed before any
+            # graph work; approval grants a one-shot exemption + state update.
+            escalation_terminal, escalation_state_update = await resolve_post_node_policy_gate_escalation(
+                self._session_factory,
+                run_id=run_id,
+                org_id=org_id,
+                resume_data=resume_data,
+            )
+            if escalation_terminal is not None:
+                final_status, error_code, error_detail = escalation_terminal
+                return final_status, error_code, error_detail, None
             # The scope open MUST sit inside this try: a checkpointer-connection
             # failure (a transient Postgres blip in ``__aenter__``, an invalid
             # conn string) must be terminalized through the same failure path as
@@ -721,8 +738,22 @@ class RunExecuteMixin(_ExecutorHost):
                 # through from ``resume()`` (it is not optional).
                 await compiled.aupdate_state(
                     config,
-                    {"_hitl_decision": resume_data, "_claim_lease": self._claim_token},
+                    {
+                        "_hitl_decision": resume_data,
+                        "_claim_lease": self._claim_token,
+                        **escalation_state_update,
+                    },
                 )
+                # Read the exemptions back from the checkpoint rather than
+                # overwriting them with this resume's update: prior exemptions
+                # must survive ordinary resumes and sequential approvals now
+                # that the reducer concatenates the key.
+                snapshot = compiled.aget_state(config)
+                if isawaitable(snapshot):
+                    snapshot = await snapshot
+                values = getattr(snapshot, "values", None)
+                stored_exemptions = values.get(POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY) if isinstance(values, dict) else None
+                self._policy_gate_escalation_exemptions = list(stored_exemptions) if isinstance(stored_exemptions, list) else []
                 final_status, error_code, error_detail, node_token_usage = await self._stream_graph(
                     compiled,
                     None,

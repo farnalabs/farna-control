@@ -29,10 +29,21 @@ if TYPE_CHECKING:
 from farna.core.agent_bundle_grants import AgentBundleGrantError
 from farna.core.capability_scope import filter_run_context_scope
 from farna.core.egress_broker import EgressTokenMintDeniedError
+from farna.core.guardrails import GuardrailBlockedError
 from farna.core.guardrails.loop_intercept import (
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
+    EscalationExemption,
+    HostEscalation,
+    LoopEscalationRequiredError,
     LoopInterceptConfig,
+    escalation_review_description,
+    escalation_summary,
+    is_guardrail_escalation_review_id,
+    make_escalation_review_id,
 )
 from farna.core.parameter_validation import guard_resolved_parameters
+from farna.core.pipeline_engine import escalation_claims
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.decorator import cancellable_node
 from farna.core.pipeline_engine.error_codes import (
@@ -561,8 +572,6 @@ async def _handle_conformance_block(
     # path can verify the decision was made for THIS block (the HITL API
     # stamps the decision with the claim row's gate id — the guardrail gate
     # id the interrupt was created with).
-    # Mutations before ``interrupt()`` are persisted by the checkpointer
-    # (same pattern as ``_hitl_review`` / ``_manual_node``).
     state["_conformance_blocked_node"] = node_id
     state["_conformance_blocked_gate"] = str(result.review_id)
     interrupt(
@@ -618,6 +627,305 @@ async def _append_conformance_audit(
             "guardrail.conformance_audit_failed",
             extra={"org_id": str(org_id), "node_id": node_id},
         )
+
+
+# ---------------------------------------------------------------------------
+# FAR-1694 S3/S4 — mid-loop guardrail escalation (suspend + resume)
+# ---------------------------------------------------------------------------
+
+_GUARDRAIL_ESCALATION_APPROVED_ACTIONS = ("approved", "deliver_manual")
+_GUARDRAIL_ESCALATION_DECISION_KEY = "_hitl_decision"
+
+
+def _escalation_pending_entry(
+    node_id: str,
+    review_id: str,
+    escalation: HostEscalation,
+    run_id: Any,
+) -> dict[str, Any]:
+    """The summary-only escalation context carried in the interrupt payload."""
+    return {
+        "kind": GUARDRAIL_ESCALATION_KIND,
+        "review_id": review_id,
+        "run_id": str(run_id) if run_id is not None else "",
+        "node_id": node_id,
+        "tool": escalation.tool_name,
+        "direction": escalation.direction,
+        "guardrail": escalation.guardrail,
+        "reason": escalation.reason,
+        "args_sha256": escalation.args_sha256,
+    }
+
+
+def _escalation_from_pending(pending: dict[str, Any]) -> HostEscalation:
+    """Reconstruct the summary-only escalation from its persisted pending entry."""
+    return HostEscalation(
+        tool_name=str(pending.get("tool") or ""),
+        direction=str(pending.get("direction") or "before"),
+        guardrail=str(pending.get("guardrail") or ""),
+        reason=str(pending.get("reason") or ""),
+        args_sha256=str(pending.get("args_sha256") or ""),
+    )
+
+
+def _escalation_interrupt_payload(node_id: str, pending: dict[str, Any]) -> dict[str, Any]:
+    """Build the LangGraph interrupt payload for an in-loop escalation gate.
+
+    Uses the fields the executor's interrupt machinery already routes into the
+    HITL briefing: ``description`` and ``subject`` (reviewer-facing text,
+    summary-only) plus the full structured ``escalation`` pending summary,
+    which the executor stamps onto the claim's ``gate_config_json`` at fire
+    time.
+    """
+    escalation = _escalation_from_pending(pending)
+    return {
+        "review_id": str(pending.get("review_id") or ""),
+        "node_id": node_id,
+        "escalation": dict(pending),
+        "description": escalation_review_description(escalation),
+        "subject": escalation_summary(escalation),
+    }
+
+
+async def _persist_escalation_audit(
+    session_factory: Callable[..., Any] | None,
+    *,
+    org_id: Any,
+    run_id: Any,
+    node_id: str,
+    event_type: str,
+    payload: dict[str, Any],
+) -> None:
+    """Best-effort audit append through the shared loop-interception sink."""
+    from farna.core.guardrails.loop_intercept import LoopInterceptAuditRecord, persist_loop_interception_audit
+
+    await persist_loop_interception_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        records=[LoopInterceptAuditRecord(event_type, payload)],
+    )
+
+
+async def _suspend_for_escalation(
+    state: dict[str, Any],
+    node_id: str,
+    escalation: HostEscalation,
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: Any,
+    run_id: Any,
+) -> None:
+    """Audit the escalation and raise LangGraph interrupt().
+
+    ``state`` is intentionally not mutated: LangGraph discards in-place state
+    mutations made before ``interrupt()``. The pending context rides in the
+    interrupt payload's ``escalation`` member, which the executor stamps onto
+    the claim's ``gate_config_json`` at fire time.
+    """
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR
+
+    review_id = make_escalation_review_id(node_id)
+    pending = _escalation_pending_entry(node_id, review_id, escalation, run_id)
+    await _persist_escalation_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        event_type="guardrail.loop_escalation_suspended",
+        payload={
+            "actor": SYSTEM_ACTOR,
+            "summary": f'In-loop escalation suspended node "{node_id}" for human decision ({escalation_summary(escalation)})',
+            "review_id": review_id,
+            **escalation.to_payload(),
+        },
+    )
+    interrupt(_escalation_interrupt_payload(node_id, pending))
+
+
+def _escalation_context_missing_error(node_id: str, review_id: str) -> GuardrailBlockedError:
+    """The fail-closed error for missing/malformed durable escalation context."""
+    _log.error(
+        "guardrail.escalation_context_missing",
+        extra={"node_id": node_id, "review_id": review_id},
+    )
+    return GuardrailBlockedError(
+        "in_loop_escalation",
+        "escalation claim context is missing or malformed; failing closed",
+    )
+
+
+def _pending_escalation_fields_valid(pending: dict[str, Any]) -> bool:
+    """True when the pending escalation carries every required summary field."""
+    for key in ("tool", "direction", "guardrail", "reason", "args_sha256"):
+        if not isinstance(pending.get(key), str):
+            return False
+    return bool(pending.get("tool")) and bool(pending.get("guardrail"))
+
+
+def _pending_escalation_for_node(
+    gate_config: dict[str, Any] | None,
+    *,
+    review_id: str,
+    node_id: str,
+) -> dict[str, Any] | None:
+    """Validate the claim-stamped pending context for *review_id*.
+
+    Returns None when the pending context belongs to a different node (stale
+    decision on a downstream node); raises ``GuardrailBlockedError`` when the
+    context is missing or malformed.
+    """
+    pending = gate_config.get(GUARDRAIL_ESCALATION_CONFIG_KEY) if isinstance(gate_config, dict) else None
+    if not isinstance(pending, dict):
+        raise _escalation_context_missing_error(node_id, review_id)
+    pending_review = pending.get("review_id")
+    pending_node = pending.get("node_id")
+    if not isinstance(pending_review, str) or pending_review != review_id:
+        raise _escalation_context_missing_error(node_id, review_id)
+    if not isinstance(pending_node, str) or not pending_node:
+        raise _escalation_context_missing_error(node_id, review_id)
+    if pending_node != node_id:
+        _log.warning(
+            "guardrail.escalation_foreign_node_ignored",
+            extra={"node_id": node_id, "pending_node_id": pending_node},
+        )
+        return None
+    if not _pending_escalation_fields_valid(pending):
+        raise _escalation_context_missing_error(node_id, review_id)
+    return pending
+
+
+def _escalation_rejected_error(pending: dict[str, Any]) -> GuardrailBlockedError:
+    """The fail-closed error for a rejected in-loop escalation decision."""
+    guardrail = str(pending.get("guardrail") or "in_loop_guardrail")
+    tool = str(pending.get("tool") or "")
+    return GuardrailBlockedError(
+        guardrail,
+        f"in-loop escalation for tool {tool!r} by guardrail {guardrail!r} was rejected by the human reviewer; the run fails closed",
+    )
+
+
+async def _grant_escalation_exemption(
+    node_id: str,
+    pending: dict[str, Any],
+    review_id: str,
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: Any,
+    run_id: Any,
+) -> EscalationExemption:
+    """Audit the granted exemption and return it (never mutates caller state)."""
+    approved_run_id = str(run_id) if run_id is not None else str(pending.get("run_id") or "")
+    exemption = EscalationExemption(
+        review_id=review_id,
+        run_id=approved_run_id,
+        guardrail=str(pending.get("guardrail") or ""),
+        tool_name=str(pending.get("tool") or ""),
+        args_sha256=str(pending.get("args_sha256") or ""),
+    )
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR
+
+    await _persist_escalation_audit(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+        event_type="guardrail.loop_escalation_exemption_granted",
+        payload={
+            "actor": SYSTEM_ACTOR,
+            "summary": f'Approved in-loop escalation exemption granted for node "{node_id}" ({escalation_summary(_escalation_from_pending(pending))})',
+            **exemption.evidence(),
+        },
+    )
+    return exemption
+
+
+async def _resolve_escalation_resume(
+    state: dict[str, Any],
+    node_id: str,
+    *,
+    session_factory: Callable[..., Any] | None = None,
+    org_id: Any = None,
+    run_id: Any = None,
+) -> EscalationExemption | None:
+    """Resolve an in-loop guardrail escalation decision on resume.
+
+    The resume decision identifies the escalation review; the pending context
+    is read from the durable claim's ``gate_config_json`` (never graph-state
+    markers, which LangGraph discards before ``interrupt()``). Returns None
+    when the decision is absent or belongs to an ordinary gate (normal first
+    execution), or when the pending context belongs to a different node.
+    Approval returns the one-shot capability exemption; rejection fails closed
+    (``GuardrailBlockedError``); a missing or malformed claim context fails
+    closed; a foreign or unknown decision re-interrupts until a decision for
+    this escalation arrives.
+    """
+    decision = state.get(_GUARDRAIL_ESCALATION_DECISION_KEY)
+    if not isinstance(decision, dict):
+        return None
+    review_id = decision.get("review_id")
+    if not is_guardrail_escalation_review_id(review_id):
+        return None
+    review_key = cast("str", review_id)
+    effective_run_id = run_id if run_id is not None else state.get("_run_id")
+    effective_org_id = org_id if org_id is not None else state.get("_org_id")
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=effective_run_id,
+        org_id=effective_org_id,
+        review_id=review_key,
+    )
+    pending = _pending_escalation_for_node(gate_config, review_id=review_key, node_id=node_id)
+    if pending is None:
+        return None
+    payload = _escalation_interrupt_payload(node_id, pending)
+    current: dict[str, Any] = decision
+    while True:
+        action = current.get("action")
+        stamped_review_id = current.get("review_id")
+        if stamped_review_id != review_key:
+            _log.warning(
+                "guardrail.escalation_foreign_decision_ignored",
+                extra={"node_id": node_id, "decision_review_id": stamped_review_id},
+            )
+        elif action in _GUARDRAIL_ESCALATION_APPROVED_ACTIONS:
+            return await _grant_escalation_exemption(
+                node_id,
+                pending,
+                review_key,
+                session_factory=session_factory,
+                org_id=effective_org_id,
+                run_id=effective_run_id,
+            )
+        elif action == "rejected":
+            raise _escalation_rejected_error(pending)
+        else:
+            _log.warning(
+                "guardrail.escalation_unknown_decision_ignored",
+                extra={"node_id": node_id, "action": action},
+            )
+        replay = interrupt(payload)
+        if not isinstance(replay, dict):
+            raise GuardrailBlockedError("in_loop_escalation", "escalation resume value was not a decision; failing closed")
+        current = replay
+
+
+def _clear_consumed_escalation_decision(result: dict[str, Any], state: dict[str, Any]) -> dict[str, Any]:
+    """Clear a consumed guardrail escalation approval from a returned state update.
+
+    The decision is cleared only when it is an approved guardrail escalation
+    decision, so downstream nodes and loops cannot reuse the approval for a
+    second exemption. Ordinary gate decisions and rejections pass through.
+    """
+    decision = state.get(_GUARDRAIL_ESCALATION_DECISION_KEY)
+    if not isinstance(decision, dict):
+        return result
+    if not is_guardrail_escalation_review_id(decision.get("review_id")):
+        return result
+    if decision.get("action") not in _GUARDRAIL_ESCALATION_APPROVED_ACTIONS:
+        return result
+    return {**result, _GUARDRAIL_ESCALATION_DECISION_KEY: None}
 
 
 def _resolve_node_run_overrides(
@@ -1188,19 +1496,12 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # cap so no node can request an unbounded cap. The same cap drives the
     # stored artifact slices, the retention markers and the watchdog drain
     # window.
-    org_stdout_ceiling = await _read_org_stdout_retention_ceiling(config.session_factory)
-    _stdout_cap_unclamped = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes)
-    _stdout_cap = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes, org_ceiling=org_stdout_ceiling)
-    if org_stdout_ceiling is not None and _stdout_cap < _stdout_cap_unclamped:
-        _log.warning(
-            "sandbox_agent.stdout_cap_clamped_by_org_ceiling",
-            extra={
-                "node_id": node_id,
-                "cap_without_ceiling": _stdout_cap_unclamped,
-                "org_ceiling": org_stdout_ceiling,
-                "effective_cap": _stdout_cap,
-            },
-        )
+    _stdout_cap = await _resolve_effective_stdout_cap(
+        session_factory=config.session_factory,
+        node_id=node_id,
+        stdout_retention_mode=stdout_retention_mode,
+        stdout_max_bytes=stdout_max_bytes,
+    )
 
     from opentelemetry import trace as _otel_trace
 
@@ -1209,6 +1510,19 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     # that use them, so a dispatch that never reaches a phase does not import
     # them either. ``_otel_trace`` stays here — the failure handler below
     # records the sandbox.agent.output span event.
+
+    # FAR-1694 S4: resolve an in-loop escalation decision BEFORE any sandbox
+    # work, reading its pending context from the durable claim. Approval yields
+    # a one-shot capability exemption injected into this execution's
+    # loop-intercept server; rejection and missing/malformed claim context fail
+    # closed.
+    _escalation_exemption = await _resolve_escalation_resume(
+        state,
+        node_id,
+        session_factory=session_factory,
+        org_id=state.get("_org_id"),
+        run_id=state.get("_run_id"),
+    )
 
     # FAR-215: mid-run capability re-check at node start (block -> HITL).
     # The gate raises a LangGraph interrupt on block; control only reaches
@@ -1507,7 +1821,8 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
             claim_lease=claim_lease,
             sandbox_timeout=sandbox_timeout,
             provider=_resolved_provider,
-        )
+        ),
+        escalation_exemption=_escalation_exemption,
     )
 
     try:
@@ -1580,6 +1895,7 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
                 loop_intercept_config=loop_intercept_config,
                 drained_chunks=_drained_chunks,
                 _resolved_provider=_resolved_provider,
+                escalation_exemption=_escalation_exemption,
             ),
         )
         _interpreted = await _sandbox_interpret_result(
@@ -1653,6 +1969,23 @@ async def _sandbox_agent_impl(  # NOSONAR S3776 - sandbox root dispatch; delegat
     except AgentBundleGrantError:
         # FAR-3522: bundle/bootstrap failures are typed fail-closed errors;
         # propagate so the executor records their canonical run error code.
+        raise
+    except LoopEscalationRequiredError as _escalation_required:
+        # FAR-1694 S3: the callback server recorded an in-loop escalate
+        # verdict. Audit and raise LangGraph interrupt() with the pending
+        # context in the payload so the executor stamps it onto the claim in
+        # awaiting_human. The finally below still tears down the sandbox/bridge
+        # before the interrupt propagates.
+        await _suspend_for_escalation(
+            state,
+            node_id,
+            _escalation_required.escalation,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+        )
+        # Unreachable in production (interrupt raises); re-raise so a mocked
+        # interrupt can never silently fall through to a None node result.
         raise
     except Exception as _exc:
         # FAR-310: refresh this arm's locals from ``_state`` (see the
@@ -2183,6 +2516,30 @@ def _resolve_stdout_cap(
     return resolved
 
 
+async def _resolve_effective_stdout_cap(
+    *,
+    session_factory: Callable[..., Any] | None,
+    node_id: str,
+    stdout_retention_mode: str,
+    stdout_max_bytes: int | None,
+) -> int:
+    """Resolve the node's retention cap, logging when the org ceiling clamps it."""
+    org_stdout_ceiling = await _read_org_stdout_retention_ceiling(session_factory)
+    unclamped = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes)
+    effective = _resolve_stdout_cap(stdout_retention_mode, stdout_max_bytes, org_ceiling=org_stdout_ceiling)
+    if org_stdout_ceiling is not None and effective < unclamped:
+        _log.warning(
+            "sandbox_agent.stdout_cap_clamped_by_org_ceiling",
+            extra={
+                "node_id": node_id,
+                "cap_without_ceiling": unclamped,
+                "org_ceiling": org_stdout_ceiling,
+                "effective_cap": effective,
+            },
+        )
+    return effective
+
+
 async def _read_org_stdout_retention_ceiling(
     session_factory: Callable[..., Any] | None,
 ) -> int | None:
@@ -2516,7 +2873,8 @@ def make_sandbox_agent_fn(
                     }
                 ]
             }
-        return await _sandbox_agent_impl(state, config=config)
+        result = await _sandbox_agent_impl(state, config=config)
+        return _clear_consumed_escalation_decision(result, state)
 
     _sandbox_agent.__name__ = f"sandbox_agent_{node_id}"
     return _sandbox_agent

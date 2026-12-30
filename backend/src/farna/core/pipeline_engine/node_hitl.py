@@ -38,18 +38,37 @@ from typing import Any, cast, get_args
 from jmespath.exceptions import JMESPathError
 from langgraph.types import interrupt
 
-from farna.core.check_engine import CheckResult
+from farna.core.check_engine import CheckBlockedError, CheckResult
+from farna.core.check_engine.policy_gate_escalation import (
+    ESCALATION_ORIGIN_HUMAN_GATE,
+    ESCALATION_ORIGIN_POLICY_GATE,
+    ESCALATION_STAGE_GATE_NODE,
+    POLICY_GATE_ESCALATION_CONFIG_KEY,
+    POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
+    PolicyGateEscalation,
+    PolicyGateEscalationRequiredError,
+    build_policy_gate_escalation,
+    is_gate_node_policy_gate_escalation_review_id,
+    make_policy_gate_escalation_review_id,
+    policy_gate_escalation_exemption,
+    policy_gate_escalation_interrupt_payload,
+)
 from farna.core.node_output_split import (
     DEFAULT_NODE_TYPE,
     SPLITTABLE_NODE_TYPES,
     resolve_node_contract_output,
 )
+from farna.core.pipeline_engine import escalation_claims
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_result
 from farna.core.pipeline_engine.llm_judge import resolve_model_judge_callable
 from farna.core.pipeline_engine.node_runner_common import _log
+from farna.core.pipeline_engine.policy_gate_escalation import (
+    approved_escalations_from_state,
+    record_policy_gate_escalation_resolution,
+)
 from farna.core.provenance import PROVENANCE_ATTESTED, PROVENANCE_KEY
 from farna.core.run_context.autonomy import (
     AutonomyResolution,
@@ -739,9 +758,9 @@ async def _ground_one_human_gate_evidence(
         return
     if dto.failure_behaviour not in gate_actions_in_set:
         # Loud, but deliberately NOT a skip: the live row's CHECK admits
-        # ``escalate`` - FAR-1694/0305 - while the Outcome contract does not,
-        # so the resolver fail-closes the out-of-set action to ``block`` (M3)
-        # and the decision is still grounded (criterion 9).
+        # ``escalate`` - FAR-1694 - while the Outcome contract does not, so the
+        # resolver fail-closes the out-of-set action to ``block`` (M3) and the
+        # decision is still grounded (criterion 9).
         _log.warning(
             "hitl_review.human_gate_action_out_of_set",
             extra={
@@ -1016,6 +1035,8 @@ async def _run_gate_checks(
     review_id: str,
     session_factory: Any,
     org_id: Any,
+    *,
+    approved_escalations: Sequence[Any] = (),
 ) -> dict[str, CheckResult]:
     """Run the gate's node-scoped checks (check-before-interrupt) and persist results.
 
@@ -1055,6 +1076,7 @@ async def _run_gate_checks(
         node_id=review_id,
         resolve_model_judge=resolve_model_judge_callable,
         on_check_result=_on_gate_check_result,
+        approved_escalations=approved_escalations,
     )
 
 
@@ -1286,6 +1308,193 @@ def _resolve_hitl_subject(subject_path: str | None, state: dict[str, Any], revie
     return resolved_subject, resolved_subject_parent, resolved_subject_leaf_key
 
 
+def _rejected_human_mode_escalation_dto(
+    decision: Any,
+    check_definitions: Sequence[CheckDefDTO] | None,
+) -> CheckDefDTO | None:
+    """The human-governed ``escalate`` DTO when the human REJECTED this gate.
+
+    FAR-1694 S5 human-mode parity: a human-mode policy gate configured with
+    ``action="escalate"`` routes a rejection into a second human escalation
+    review instead of a terminal block — ``escalate`` is a routing transition,
+    not a terminal resolution. Returns None for any non-rejection decision or
+    when no human-governed escalate DTO is bound to the gate.
+    """
+    action = decision.get(_ACTION_KEY) if isinstance(decision, dict) else None
+    if action != _REJECTED or not check_definitions:
+        return None
+    for dto in check_definitions:
+        if getattr(dto, "policy_gate_evaluation_mode", None) == "human" and dto.failure_behaviour == "escalate" and dto.policy_gate_id is not None:
+            return dto
+    return None
+
+
+def _human_gate_escalation(
+    dto: CheckDefDTO,
+    *,
+    gate_review_id: str,
+    run_id: Any,
+    decision: Any,
+) -> PolicyGateEscalation:
+    """Build the escalation record for a rejected human-mode escalate gate."""
+    node_id = str(dto.node_id or gate_review_id)
+    raw_reason = decision.get(_REASON_KEY) if isinstance(decision, dict) else None
+    return PolicyGateEscalation(
+        review_id=make_policy_gate_escalation_review_id(node_id, ESCALATION_STAGE_GATE_NODE),
+        run_id=str(run_id) if run_id is not None else "",
+        node_id=node_id,
+        policy_gate_id=str(dto.policy_gate_id),
+        check_id=str(dto.id),
+        check_name=dto.name,
+        check_result_id=None,
+        stage=ESCALATION_STAGE_GATE_NODE,
+        origin=ESCALATION_ORIGIN_HUMAN_GATE,
+        reason=str(raw_reason or "human-mode policy gate rejected"),
+    )
+
+
+def _suspend_gate_node_escalation(
+    state: dict[str, Any],
+    escalation: PolicyGateEscalation,
+) -> None:
+    """Log the suspension and raise the LangGraph interrupt.
+
+    ``state`` is intentionally not mutated: LangGraph discards in-place state
+    mutations made before ``interrupt()``. The pending context is persisted on
+    the claim's ``gate_config_json`` at fire time (``_create_interrupt_gate_row``
+    stamps the interrupt payload's ``escalation`` dict) and read back from the
+    durable claim on resume. If ``interrupt()`` returns without raising (a
+    mocked runtime), fail closed rather than continuing past a required
+    escalation.
+    """
+    _log.info(
+        "policy_gate.escalation_suspended",
+        extra={
+            _REVIEW_ID_KEY: escalation.review_id,
+            "node_id": escalation.node_id,
+            "policy_gate_id": escalation.policy_gate_id,
+            "check_id": escalation.check_id,
+            "origin": escalation.origin,
+            "stage": escalation.stage,
+        },
+    )
+    interrupt(policy_gate_escalation_interrupt_payload(escalation))
+    raise CheckBlockedError(
+        escalation.check_name or "policy_gate_escalation",
+        "policy gate escalation interrupt returned without a human decision; failing closed",
+    )
+
+
+async def _load_gate_node_escalation(
+    *,
+    session_factory: Any,
+    run_id: Any,
+    org_id: Any,
+    review_key: str,
+    gate_review_id: str,
+) -> PolicyGateEscalation:
+    """Load and validate the pending gate-node escalation from the claim row.
+
+    A missing, malformed or mismatched claim context fails closed with
+    ``CheckBlockedError`` without re-interrupting.
+    """
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_id=review_key,
+    )
+    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
+    if escalation is None or escalation.review_id != review_key or escalation.stage != ESCALATION_STAGE_GATE_NODE:
+        _log.error(
+            "policy_gate.escalation_record_missing",
+            extra={_REVIEW_ID_KEY: review_key, "gate_review_id": gate_review_id},
+        )
+        raise CheckBlockedError("policy_gate_escalation", "policy gate escalation record is missing or malformed; failing closed")
+    return escalation
+
+
+async def _resolve_pending_gate_node_escalation(
+    state: dict[str, Any],
+    *,
+    gate_review_id: str,
+    session_factory: Any,
+    org_id: Any,
+) -> dict[str, Any] | None:
+    """Resolve a gate-node policy-gate escalation decision on resume.
+
+    Pending context is read from the claim's ``gate_config_json`` at fire time,
+    not from graph state (LangGraph discards in-place state mutations made
+    before ``interrupt()``). Returns None when the resume decision is not a
+    gate-node policy-gate escalation. Otherwise returns
+    ``{"origin", "escalation", "decision", "exemption"}`` after recording the
+    human's decision on Evidence + audit. Rejection fails closed with
+    ``CheckBlockedError``; an approved check escalation returns its one-shot
+    exemption evidence for the caller's state update. A missing, malformed or
+    mismatched claim context fails closed without re-interrupting. An unknown
+    or foreign decision re-interrupts; a non-dict interrupt replay fails closed.
+    """
+    decision = state.get(_STATE_HITL_DECISION_KEY)
+    if not isinstance(decision, dict):
+        return None
+    review_id = decision.get(_REVIEW_ID_KEY)
+    if not is_gate_node_policy_gate_escalation_review_id(review_id):
+        return None
+    review_key = cast("str", review_id)
+    run_id = state.get(_STATE_RUN_ID_KEY)
+    escalation = await _load_gate_node_escalation(
+        session_factory=session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_key=review_key,
+        gate_review_id=gate_review_id,
+    )
+    payload = policy_gate_escalation_interrupt_payload(escalation)
+    current: dict[str, Any] = decision
+    while True:
+        action = current.get(_ACTION_KEY)
+        stamped_gate = current.get(_REVIEW_ID_KEY)
+        if stamped_gate == escalation.review_id and action in _HUMAN_DECISION_ACTIONS:
+            break
+        _log.warning(
+            "policy_gate.escalation_decision_rejected_state",
+            extra={
+                _REVIEW_ID_KEY: escalation.review_id,
+                "decision_review_id": stamped_gate,
+                _ACTION_KEY: action,
+            },
+        )
+        replay = interrupt(payload)
+        if not isinstance(replay, dict):
+            raise CheckBlockedError(
+                escalation.check_name or "policy_gate_escalation",
+                "policy gate escalation resume value was not a decision; failing closed",
+            )
+        current = replay
+    approved = action != _REJECTED
+    await record_policy_gate_escalation_resolution(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        escalation=escalation,
+        approved=approved,
+    )
+    if not approved:
+        raise CheckBlockedError(
+            escalation.check_name or "policy_gate_escalation",
+            f"policy gate escalation rejected by the human reviewer: {escalation.check_name or escalation.check_id}",
+        )
+    exemption_evidence: dict[str, str] | None = None
+    if escalation.origin != ESCALATION_ORIGIN_HUMAN_GATE:
+        exemption_evidence = policy_gate_escalation_exemption(escalation).evidence()
+    return {
+        "origin": escalation.origin,
+        "escalation": escalation,
+        "decision": current,
+        "exemption": exemption_evidence,
+    }
+
+
 def make_hitl_review_fn(
     hitl_review_config: dict[str, Any],
     *,
@@ -1336,6 +1545,38 @@ def make_hitl_review_fn(
     subject_path: str | None = hitl_review_config.get(_SUBJECT_PATH_KEY)
 
     async def _hitl_review(state: dict[str, Any]) -> dict[str, Any]:
+        # --- Pending policy-gate escalation resolution FAR-1694 S5 — always first ---
+        escalation_result = await _resolve_pending_gate_node_escalation(
+            state,
+            gate_review_id=review_id,
+            session_factory=session_factory,
+            org_id=org_id,
+        )
+        if escalation_result is not None and escalation_result["origin"] == ESCALATION_ORIGIN_HUMAN_GATE:
+            # A rejected human-mode escalate gate was routed to a second human
+            # review; approval proceeds as an approved gate, rejection fails
+            # closed inside the resolver. Clear the consumed decision in the
+            # returned state update.
+            approval = _hitl_review_approve_reject_result(
+                review_id,
+                escalation_result["decision"],
+                False,
+                hitl_review_config.get("reject_disposition"),
+            )
+            return {**approval, _STATE_HITL_DECISION_KEY: None}
+        granted_evidence: dict[str, str] | None = escalation_result["exemption"] if escalation_result is not None else None
+
+        def _attach_exemptions(result: dict[str, Any]) -> dict[str, Any]:
+            if granted_evidence is None:
+                return result
+            return {
+                **result,
+                # Only the newly granted entry: the key is concatenated by the
+                # graph reducer, so this appends to any prior exemptions.
+                POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [granted_evidence],
+                _STATE_HITL_DECISION_KEY: None,
+            }
+
         # --- Resume check — always first so condition/checks aren't re-evaluated. ---
         resumed, resume_result = await _hitl_review_resume_result(
             state.get(_STATE_HITL_DECISION_KEY),
@@ -1358,7 +1599,21 @@ def make_hitl_review_fn(
                 run_id=state.get(_STATE_RUN_ID_KEY),
                 review_id=review_id,
             )
-            return resume_result  # type: ignore[return-value]
+            rejected_human_escalation = _rejected_human_mode_escalation_dto(
+                state.get(_STATE_HITL_DECISION_KEY),
+                check_definitions,
+            )
+            if rejected_human_escalation is not None:
+                _suspend_gate_node_escalation(
+                    state,
+                    _human_gate_escalation(
+                        rejected_human_escalation,
+                        gate_review_id=review_id,
+                        run_id=state.get(_STATE_RUN_ID_KEY),
+                        decision=state.get(_STATE_HITL_DECISION_KEY),
+                    ),
+                )
+            return _attach_exemptions(resume_result)  # type: ignore[arg-type]
 
         # --- Conditional gate (Section 8.17) — evaluate condition against state. ---
         # FAR-688: on the fire (truthy) path the MATCHED value rides in the
@@ -1368,22 +1623,37 @@ def make_hitl_review_fn(
         # member cannot change coalescing outcomes.
         condition_skip, condition_result = _hitl_review_condition_evaluate(review_id, condition_expr, state)
         if condition_skip is not None:
-            return condition_skip
+            return _attach_exemptions(condition_skip)
 
         # --- Check-before-interrupt (Section 8.17) — run node-scoped checks. ---
-        check_results_by_name = await _run_gate_checks(
-            state,
-            check_definitions,
-            node_type_map,
-            review_id,
-            session_factory,
-            org_id,
-        )
+        approved_escalations = approved_escalations_from_state(state)
+        if granted_evidence is not None:
+            approved_escalations.append(granted_evidence)
+        try:
+            check_results_by_name = await _run_gate_checks(
+                state,
+                check_definitions,
+                node_type_map,
+                review_id,
+                session_factory,
+                org_id,
+                approved_escalations=approved_escalations,
+            )
+        except PolicyGateEscalationRequiredError as exc:
+            _suspend_gate_node_escalation(
+                state,
+                build_policy_gate_escalation(
+                    exc,
+                    run_id=state.get(_STATE_RUN_ID_KEY),
+                    stage=ESCALATION_STAGE_GATE_NODE,
+                    origin=ESCALATION_ORIGIN_POLICY_GATE,
+                ),
+            )
 
         # --- Check-reference condition check (Section 8.17 v1). ---
         check_condition_skip = _hitl_review_check_condition_skip(review_id, check_condition_raw, check_results_by_name)
         if check_condition_skip is not None:
-            return check_condition_skip
+            return _attach_exemptions(check_condition_skip)
 
         # --- Autonomy skip/approve. ---
         gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
@@ -1425,7 +1695,7 @@ def make_hitl_review_fn(
                 human_only=human_only,
                 capped_at_earned=resolution.capped_at_earned,
             )
-            return autonomy_result
+            return _attach_exemptions(autonomy_result)
 
         # --- First invocation — store config and interrupt. ---
         # Gate fired (human path): record the effective autonomy + fired outcome.
@@ -1450,7 +1720,6 @@ def make_hitl_review_fn(
         # unresolvable value yields None).
         resolved_subject, resolved_subject_parent, resolved_subject_leaf_key = _resolve_hitl_subject(subject_path, state, review_id)
 
-        # State mutations before the interrupt are persisted by the checkpointer.
         decision = interrupt(
             {
                 _REVIEW_ID_KEY: review_id,
