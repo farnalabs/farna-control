@@ -2393,6 +2393,7 @@ export default {
       "failed_to_unarchive_pipeline": "Failed to unarchive pipeline: {error}",
       "failed_to_update_max_duration": "Failed to update max duration: {error}",
       "failed_to_save_graph": "Failed to save graph: {error}",
+      "failed_to_start_run": "Failed to start run: the server did not return a run.",
       "bind_agent_label": "Agent",
       "bind_agent_placeholder": "Select an agent to bind...",
       "bind_agent_help": "This node needs an agent before the pipeline can be saved or run.",
