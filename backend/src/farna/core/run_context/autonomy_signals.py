@@ -87,7 +87,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import sqlalchemy as sa
 
@@ -975,7 +975,6 @@ async def _apply_enforced_demotion(
         demoted_at=evaluated_at,
         cooldown_until=cooldown_until,
     )
-    report = replace(report, demotion_applied=True)
     await append_audit_event(
         session,
         org_id=org_id,
@@ -986,7 +985,13 @@ async def _apply_enforced_demotion(
         payload_json=payload,
         request_id=None,
     )
-    return report
+    # ``dataclasses.replace`` already returns the concrete dataclass to mypy,
+    # but SonarCloud only sees the stdlib's ``_DataclassInstance`` return type
+    # (S5886/S5890). Cast for the analyser and tell mypy it is deliberate.
+    return cast(  # type: ignore[redundant-cast]
+        PipelineSignalReport,
+        replace(report, demotion_applied=True),
+    )
 
 
 async def evaluate_pipeline_in_session(
