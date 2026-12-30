@@ -1329,6 +1329,30 @@ class TestUnattributedRecordHelpers:
         assert _status_code_from_record(none_record) == 0
 
 
+def test_unattributed_admission_prunes_old_entries_and_allows_known_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import time as time_mod
+
+    from farna.core import logging_config as logging_mod
+
+    now = time_mod.monotonic()
+    monkeypatch.setattr(logging_mod, "_unattributed_admission_times", [now - 120.0])
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {})
+    assert logging_mod._admit_unattributed_key("new-key")
+    assert len(logging_mod._unattributed_admission_times) == 1
+    monkeypatch.setattr(logging_mod, "_unattributed_last_persisted", {"known-key": now})
+    assert logging_mod._admit_unattributed_key("known-key")
+
+
+def test_discard_request_unattributed_empty_context() -> None:
+    from farna.core.logging_config import RequestContext, discard_request_unattributed
+
+    context = RequestContext(method="GET", path="/api/v1/auth/login")
+    assert discard_request_unattributed(context, "cancelled") == 0
+    assert context.flushed is True
+
+
 async def test_unattributed_failed_write_is_not_marked_suppressed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

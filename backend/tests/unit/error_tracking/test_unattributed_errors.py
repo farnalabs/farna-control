@@ -131,6 +131,19 @@ class TestPreAuthPersistence:
         assert stored.organisation_id == _ORG_ID
         assert stored.attribution == ATTRIBUTION_ORGANISATION
 
+    async def test_create_error_event_accepts_explicit_attribution(self, sqlite_db: _SqliteDb) -> None:
+        async with sqlite_db.factory() as session, session.begin():
+            event = await create_error_event(
+                session,
+                org_id=_ORG_ID,
+                fingerprint="fp-explicit",
+                level="error",
+                message="explicit",
+                source="backend",
+                attribution=ATTRIBUTION_ORGANISATION,
+            )
+        assert event.attribution == ATTRIBUTION_ORGANISATION
+
     async def test_unattributed_event_is_not_on_system_sentinel_org(self, sqlite_db: _SqliteDb) -> None:
         async with sqlite_db.factory() as session, session.begin():
             await record_unattributed_error(
@@ -304,6 +317,22 @@ class TestDedupe:
         assert unattributed_route_key("/api/v1/items/some-slug-name") == "/api/v1/items/{id}"
         assert unattributed_route_key("/api/v1/items/abcdef123456") == "/api/v1/items/{id}"
         assert unattributed_route_key("/api/v1/auth/login") == "/api/v1/auth/login"
+
+    def test_byte_caps_and_empty_route_helpers(self) -> None:
+        from farna.db.crud.error_tracking import _cap_context_json, _truncate_utf8
+
+        assert _truncate_utf8(None, 10) is None
+        assert len((_truncate_utf8("é" * 20, 10) or "").encode("utf-8")) <= 10
+        assert _cap_context_json(None, 10) is None
+        large = {"preview": "x" * 200}
+        capped = _cap_context_json(large, 40)
+        assert capped is not None
+        assert capped["truncated"] is True
+        circular: dict[str, Any] = {}
+        circular["self"] = circular
+        assert _cap_context_json(circular, 40) is not None
+        assert unattributed_route_key("") == "/"
+        assert unattributed_route_key("123") == "{id}"
 
     def test_dedupe_key_covers_route_status_and_error_class(self) -> None:
         base = unattributed_dedupe_key("/api/v1/auth/login", 500, "RuntimeError")
