@@ -54,6 +54,23 @@ def _bypass_platform_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@pytest.fixture(autouse=True)
+def _portable_upgrade_swap(monkeypatch: pytest.MonkeyPatch) -> None:
+    if sys.platform != "win32":
+        return
+
+    def _swap(link_path: Path, target_value: str) -> None:
+        temp_link = link_path.parent / f".{link_path.name}.new.{os.getpid()}"
+        if temp_link.is_symlink() or temp_link.exists():
+            temp_link.unlink()
+        temp_link.symlink_to(target_value)
+        if link_path.is_symlink() or link_path.exists():
+            link_path.unlink()
+        temp_link.replace(link_path)
+
+    monkeypatch.setattr(upgrade_module, "atomic_symlink_swap", _swap)
+
+
 def _raise_boot_error(message: str) -> Path:
     raise BootError(message)
 
@@ -515,7 +532,7 @@ def _install_degrade_mocks(monkeypatch: pytest.MonkeyPatch) -> None:
         def wait(self, timeout: float | None = None) -> int:
             return 7
 
-    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env: DyingProc())
+    monkeypatch.setattr(supervisor_mod, "_default_spawner", lambda argv, env, cwd=None: DyingProc())
 
     def fake_initdb(pgdata: Path, *, password: str, bin_dir: Path | None = None, **kwargs: object) -> Path:
         pgdata.mkdir(parents=True, exist_ok=True)
@@ -711,9 +728,38 @@ def test_fallback_boot_reexecs_the_previous_release_launcher(tmp_path: Path) -> 
     src_root = Path(__file__).resolve().parents[3] / "src"
     env = dict(os.environ)
     env["PYTHONPATH"] = str(src_root) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+    if sys.platform == "win32":
+        child_script = (
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "import farna.launcher.upgrade as upgrade\n"
+            "def _swap(link_path, target_value):\n"
+            "    temp = link_path.parent / f'.{link_path.name}.new.{os.getpid()}'\n"
+            "    if temp.is_symlink() or temp.exists():\n"
+            "        temp.unlink()\n"
+            "    temp.symlink_to(target_value)\n"
+            "    if link_path.is_symlink() or link_path.exists():\n"
+            "        link_path.unlink()\n"
+            "    temp.replace(link_path)\n"
+            "upgrade.atomic_symlink_swap = _swap\n"
+            "import farna.launcher.entry as entry\n"
+            "def _reexec(launcher, **kwargs):\n"
+            "    Path(sys.argv[2]).write_text('start\\n--data-dir\\n' + str(kwargs['data_dir']) + '\\n')\n"
+            "    raise SystemExit(0)\n"
+            "entry._reexec_previous_release = _reexec\n"
+            "raise SystemExit(entry.run_start(Path(sys.argv[1])))\n"
+        )
+        command = [sys.executable, "-c", child_script, str(data_dir), str(record)]
+    else:
+        command = [
+            sys.executable,
+            "-c",
+            "import sys; from pathlib import Path; from farna.launcher.entry import run_start; raise SystemExit(run_start(Path(sys.argv[1])))",
+            str(data_dir),
+        ]
 
     result = subprocess.run(  # noqa: S603 - resolved interpreter and test-owned paths
-        [sys.executable, "-c", "import sys; from pathlib import Path; from farna.launcher.entry import run_start; raise SystemExit(run_start(Path(sys.argv[1])))", str(data_dir)],
+        command,
         capture_output=True,
         text=True,
         env=env,
@@ -1110,6 +1156,9 @@ def test_saq_children_gated_on_migration_head(monkeypatch: pytest.MonkeyPatch, t
         def start(self, start_monitor: bool = True) -> None:
             pass
 
+        def start_monitor(self) -> None:
+            pass
+
         def shutdown(self) -> None:
             pass
 
@@ -1306,7 +1355,7 @@ def test_verify_bundled_binaries_names_the_missing_ones(tmp_path: Path) -> None:
 def test_verify_bundled_binaries_passes_when_all_present(tmp_path: Path) -> None:
     from farna.launcher.initdb import _binary
 
-    for name in ("initdb", "postgres", "pg_isready", "redis-server", "redis-cli"):
+    for name in entry_module.REQUIRED_BUNDLED_BINARIES:
         Path(_binary(tmp_path, name)).write_text("", encoding="utf-8")
     assert entry_module._verify_bundled_binaries(tmp_path) is None
 

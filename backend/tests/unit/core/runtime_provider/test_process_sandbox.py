@@ -571,6 +571,7 @@ class TestProbeAndRunEdgeCases:
             container_id="timeout-tree",
         )
         assert result.exit_code == -1
+        assert result.timed_out is True
         assert "timed out" in result.stderr
         pid_file = ws / "child.pid"
         assert pid_file.exists()
@@ -1953,6 +1954,7 @@ class TestRealMxcExecutor:
             container_id="real-timeout-kill",
         )
         assert result.exit_code == -1
+        assert result.timed_out is True
         assert "timed out" in result.stderr
         if sys.platform == "win32":
             probe = await asyncio.to_thread(

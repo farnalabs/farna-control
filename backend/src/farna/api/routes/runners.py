@@ -342,7 +342,7 @@ async def _list_all_profiles_for_status(
 @handle_db_errors(_CODE_RUNNERS_STATUS)
 async def get_runners_status(
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission("runners.status")],
+    principal: Annotated[TenantPrincipal, require_permission(_CODE_RUNNERS_STATUS)],
 ) -> RunnersStatusResponse:
     now = datetime.now(UTC)
     try:
@@ -573,7 +573,7 @@ async def apply_template(
 #: key (the dedicated runners namespace key already classified admin) rather
 #: than inventing a near-colliding permission name.
 _WORKSPACE_READ_PERMISSION = "environment_profile.test"
-_WORKSPACE_MANAGE_PERMISSION = "runners.status"
+_WORKSPACE_MANAGE_PERMISSION = _CODE_RUNNERS_STATUS
 
 
 class WorkspaceFolderResponse(BaseModel):
@@ -602,7 +602,7 @@ class WorkspaceFolderSummary(BaseModel):
 
 
 class RunnerWorkspaceCapabilityResponse(BaseModel):
-    """Runner readiness + workspace-selection capability for onboarding.
+    """Runner readiness + run-directory selection capability for onboarding.
 
     Non-sensitive only: carries path-free allowlist summaries (id, name and
     flags — never an absolute host path), so an operator with
@@ -668,7 +668,7 @@ async def list_runner_workspace_folders_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, require_permission_any_credential(_WORKSPACE_MANAGE_PERMISSION)],
 ) -> RunnerWorkspaceFoldersResponse:
-    """List the organisation's allowlisted host workspace folders + capability.
+    """List the organisation's allowlisted host run directories + capability.
 
     Admin-gated because the response returns resolved absolute host paths;
     operators read the path-free folder summaries and capability from the
@@ -681,7 +681,7 @@ async def list_runner_workspace_folders_route(
             folders = await list_runner_workspace_folders(session, principal.organisation_id)
     except WorkspacePathValidationError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Default workspace folder configuration is invalid: {exc}") from exc
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Default run directory configuration is invalid: {exc}") from exc
     except LookupError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
@@ -715,7 +715,7 @@ async def get_runner_workspace_capability(
         # echo a resolved host path (the raw validation message names it).
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Default workspace folder configuration is invalid ({exc.code}).",
+            detail=f"Default run directory configuration is invalid ({exc.code}).",
         ) from exc
     except LookupError as exc:
         _log.exception(_CODE_RUNNERS_WORKSPACES)
@@ -743,7 +743,7 @@ async def add_runner_workspace_folder_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
 ) -> WorkspaceFolderResponse:
-    """Add one canonical host folder to the runner workspace allowlist (admin)."""
+    """Add one canonical host folder to the runner run directory allowlist (admin)."""
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -798,7 +798,7 @@ async def remove_runner_workspace_folder_route(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, require_permission(_WORKSPACE_MANAGE_PERMISSION)],
 ) -> WorkspaceFolderResponse:
-    """Remove one folder from the runner workspace allowlist (admin).
+    """Remove one folder from the runner run directory allowlist (admin).
 
     Only the allowlist entry is removed; the host folder and its contents are
     never deleted.
@@ -811,7 +811,7 @@ async def remove_runner_workspace_folder_route(
     except LookupError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORGANISATION_NOT_FOUND) from exc
     if removed is None:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace folder not found in the allowlist.")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Run directory not found in the allowlist.")
     await append_audit_event_isolated(
         session,
         principal,

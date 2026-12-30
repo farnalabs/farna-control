@@ -16,9 +16,18 @@ not passed.
 
 **Q: How is the SCIM endpoint authenticated?**
 
-A: With one shared bearer token, `FARNA_CONTROL_SCIM_TOKEN`, sent as
-`Authorization: Bearer <token>`. There is no user JWT and no per-tenant
-identity. The token is boot-only: it is read from the process environment at
+A: With a bearer credential sent as `Authorization: Bearer <token>`: either the
+shared static token, `FARNA_CONTROL_SCIM_TOKEN`, or a one-hour access token
+from an OAuth 2.0 client credentials client
+(`docs/scim/oauth-client-credentials.md`; not yet verified against Okta or
+Entra). Client secrets are shown once and stored hashed, and rotating or
+revoking a client invalidates its tokens on their next request. Only an active
+system administrator who is an admin of the SCIM organisation can create or
+rotate a client, and it stops working if the person who minted its secret is
+deactivated, removed from the organisation or loses either role, until another
+such administrator rotates it. Whoever can set the server's environment controls the static
+token. There is no
+user JWT and no per-tenant identity. The static token is boot-only: it is read from the process environment at
 start, an admin runtime-config override is rejected, and rotation is an
 environment change plus a restart. A configured token must be at least 32
 characters and pass an entropy check (it cannot be a repeated character, a
@@ -49,7 +58,9 @@ taken from the request. The token cannot be used to read or modify a break-glass
 account, cannot change a user's role and cannot write the account-global
 `accounts.active` ban (see sections 4 to 7).
 
-There is one shared token per install and no per-tenant token. Enabling SCIM on
+There is one shared static token per install and no per-tenant token. An OAuth
+client secret reaches the same one organisation and can be revoked without a
+restart. Enabling SCIM on
 a shared or multi-tenant install is unsupported and unsafe. Mitigations for the
 single-organisation scope are: the explicit target organisation with no
 fallback, boot-only rotation, the dedicated rate limit and failed-auth lockout,
@@ -244,7 +255,7 @@ update; `_resolve_group_member_ids`; `_deactivate_scim_user`, `delete_user`);
 **Q: Is SCIM multi-tenant?**
 
 A: No. SCIM is self-hosted and single-organisation only. It serves one
-explicitly configured organisation through one shared bearer token. Multi-tenant
+explicitly configured organisation, whichever credential is used. Multi-tenant
 or shared SCIM is not supported and is not built. Per-tenant tokens, removal of
 every global account mutation, per-token rate limits and quotas, tenant-scoped
 audit provenance and a dual-token rotation window are documented prerequisites

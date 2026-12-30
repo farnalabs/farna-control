@@ -42,6 +42,7 @@ from farna.core.check_engine.typed_judge import (
     is_typed_judge_config,
     reject_legacy_judge_write,
 )
+from farna.core.guardrails import loop_selector_error
 
 if TYPE_CHECKING:
     from farna.db.models.check import Check
@@ -57,10 +58,10 @@ _log = logging.getLogger(__name__)
 def _reject_invalid_action(config_json: dict[str, Any]) -> None:
     """Reject a guardrail action outside the config vocabulary."""
     action = config_json.get("action")
-    if action is not None and action not in ("observe", "warn", "block", "redact"):
+    if action is not None and action not in ("observe", "warn", "block", "redact", "escalate"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=f"Guardrail action must be one of observe|warn|block|redact (got {action!r}).",
+            detail=f"Guardrail action must be one of observe|warn|block|redact|escalate (got {action!r}).",
         )
 
 
@@ -71,10 +72,28 @@ def _reject_invalid_interception_point(config_json: dict[str, Any]) -> None:
     input-passthrough/output-strict split would strand it.
     """
     interception_point = config_json.get("interception_point")
-    if interception_point is not None and interception_point not in ("input", "output"):
+    if interception_point is not None and interception_point not in ("input", "output", "loop"):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail=(f"Guardrail interception_point must be one of input|output (got {interception_point!r})."),
+            detail=(f"Guardrail interception_point must be one of input|output|loop (got {interception_point!r})."),
+        )
+
+
+def _reject_invalid_loop_selector(config_json: dict[str, Any]) -> None:
+    selector = config_json.get("selector")
+    if selector is None:
+        return
+    error = loop_selector_error(selector)
+    if error is not None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Guardrail {error}.",
+        )
+    point = config_json.get("interception_point")
+    if point != "loop":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Guardrail selector requires interception_point='loop'.",
         )
 
 
@@ -129,17 +148,19 @@ def validate_guardrail_request(
 ) -> None:
     """Graph-save validation for guardrail definitions (FAR-208 item 5).
 
-    Five checks.  The ``failure_behaviour`` parameter was retired from the
+    Six checks.  The ``failure_behaviour`` parameter was retired from the
     public surface in FAR-1103 chunk 5a.
 
-    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact")`` → reject.
+    1. ``config_json.action`` not in ``("observe", "warn", "block", "redact", "escalate")`` → reject.
     2. Top-level ``config_json.type`` not in ``("regex", "json_schema")`` → reject.
     3. Nested ``config_json.detection.type`` not in ``("regex", "json_schema")`` → reject.
     4. ``config_json.interception_point`` (FAR-209 Track B) not in
-       ``("input", "output")`` → reject (an unknown seam value must never
-       silently bind — the engine's input-passthrough/output-strict split
-       would strand it).
-    5. A ``destroy`` redaction rule with no configured deployment pepper
+       ``("input", "output", "loop")`` → reject (an unknown seam value must
+       never silently bind — the engine's input-passthrough/output-strict
+       split would strand it).
+    5. ``config_json.selector`` malformed, containing unknown keys, or paired
+       with a non-``loop`` interception point → reject.
+    6. A ``destroy`` redaction rule with no configured deployment pepper
        (FAR-209 Track B) → reject, mirroring the config-as-code propose path
        (``_validate_config_item``) so the graph-save authoring paths fail
        closed at authoring time too.
@@ -154,6 +175,7 @@ def validate_guardrail_request(
 
     _reject_invalid_action(config_json)
     _reject_invalid_interception_point(config_json)
+    _reject_invalid_loop_selector(config_json)
     _reject_invalid_detection_type(config_json)
     _reject_invalid_detection_envelope(config_json)
     _reject_destroy_without_pepper(config_json)
@@ -364,7 +386,7 @@ def _reject_unbound_output_point_guardrail(
     ``check_definitions_by_node``. A pipeline-level (``node_id IS NULL``) row:
 
     * is excluded from the ingestion-edge pass by
-      ``exclude_output_interception_definitions`` (the input pass must not
+      ``exclude_non_input_interception_definitions`` (the input pass must not
       see an output-point def), and
     * is never loaded by the output seam (it has no node to bind to),
 
@@ -374,8 +396,9 @@ def _reject_unbound_output_point_guardrail(
     moves it to the input seam.
 
     ``interception_point`` values other than the literal ``"output"``
-    (including unknown ones) are deliberately NOT rejected here — they stay on
-    the ingestion pass, whose strict validation fails closed on them.
+    (including unknown ones) are deliberately NOT rejected here — loop-scoped
+    rows are selected by the loop seam, and unknown values stay on the input
+    pass whose strict validation fails closed on them.
     """
     point = (config_json or {}).get("interception_point")
     if node_id is None and point == "output":

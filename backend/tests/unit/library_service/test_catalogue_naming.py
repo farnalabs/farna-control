@@ -3,7 +3,7 @@
 The shipped catalogue is the public set of built-in library entries. This
 module pins the three things the naming pass settled:
 
-* the real counts (fourteen collections among seventy-two built-in primitives,
+* the real counts (fifteen collections among seventy-five built-in primitives,
   and Simplest Workflow is a workflow, not a collection);
 * every collection states its own prerequisites in ``content_json`` so a card
   can show the cost of the entry before a user installs it;
@@ -21,8 +21,8 @@ from farna.core.library_service import _BUILTIN_PRIMITIVES
 from farna.core.library_service._seed_data import _BUILTIN_BY_ID, _BUILTIN_BY_SLUG
 
 _COLLECTION_TYPE = "library_collection"
-_EXPECTED_COLLECTIONS = 14
-_EXPECTED_PRIMITIVES = 72
+_EXPECTED_COLLECTIONS = 15
+_EXPECTED_PRIMITIVES = 75
 
 # Buyer-visible copy lives in these four places: the row name/description and
 # the copies the collection's content carries for the card/detail/API readers.

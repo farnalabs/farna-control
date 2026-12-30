@@ -132,7 +132,7 @@ Not recommended for this proof:
 - **Inside the workspace** would need a custom image that bundles a model server.
   The runner image ships git, common CLIs and the pinned OpenCode CLI, not a
   model runtime (`deploy/docker/runner-opencode.Dockerfile:53-111`), and the
-  default workspace is 1 vCPU / 1 GiB (`backend/src/farna/core/runtime_provider/docker.py:337`,
+  default run directory container is 1 vCPU / 1 GiB (`backend/src/farna/core/runtime_provider/docker.py:337`,
   `backend/src/farna/core/bundled_runner/runner_dispatch.py:611`), which is not
   sized to run inference.
 

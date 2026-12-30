@@ -1184,6 +1184,7 @@ class TestProfileTestEndpoint:
 
         assert resp.status_code == 200
         assert "provisioned" in resp.text
+        assert "Sandbox created via" in resp.text
         assert "command_complete" in resp.text
         assert "destroyed" in resp.text
         provider.create_workspace.assert_awaited_once()
@@ -1250,6 +1251,7 @@ class TestProfileTestEndpoint:
         # local_docker + outbound (maps to default) should succeed on docker tier
         fake = _fake_profile(network_policy="outbound")
         hub = self._stub_hub("local_docker")
+        provider = hub.get("local_docker")
         with (
             patch(f"{_ROUTES}.get_environment_profile") as mock_get,
             patch(f"{_ROUTES}.set_rls_org"),
@@ -1260,6 +1262,32 @@ class TestProfileTestEndpoint:
         assert resp.status_code == 200
         assert "command_complete" in resp.text
         assert "destroyed" in resp.text
+        spec = provider.create_workspace.await_args.args[0]  # type: ignore[union-attr]
+        assert spec.egress_broker_enabled is True
+        assert spec.egress_policy == "outbound"
+
+    def test_profile_test_streams_egress_broker_error_code(self, client: TestClient) -> None:
+        from farna.core.egress_mediation import EgressMediatorUnavailableError
+
+        fake = _fake_profile(network_policy="outbound")
+        hub = self._stub_hub("local_docker")
+        provider = hub.get("local_docker")
+        provider.create_workspace = AsyncMock(  # type: ignore[union-attr]
+            side_effect=EgressMediatorUnavailableError("mediator is down")
+        )
+        with (
+            patch(f"{_ROUTES}.get_environment_profile") as mock_get,
+            patch(f"{_ROUTES}.set_rls_org"),
+            patch(f"{_ROUTES}._get_hub", return_value=hub),
+        ):
+            mock_get.return_value = fake
+            resp = client.post(f"{self.URL}/{_PROFILE_ID}/test")
+        assert resp.status_code == 200
+        assert '"event": "failed"' in resp.text
+        assert "egress.mediator_unavailable" in resp.text
+        assert "mediator is down" in resp.text
+        assert '"event": "provisioned"' not in resp.text
+        provider.destroy_workspace.assert_not_awaited()  # type: ignore[union-attr]
 
     def test_profile_test_unknown_provider_type_refuses_not_fail_open(self, client: TestClient) -> None:
         """FAR-1085 regression: an unrecognised provider_type must refuse, not

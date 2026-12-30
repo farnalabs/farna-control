@@ -301,6 +301,11 @@ async def test_block_e2e_publishes_terminal_verdict_through_real_dispatch(
     assert run.error_code == "check.blocked"
 
     connector = MagicMock()
+    connector.credential_class = "static"
+    connector.with_agent_identity = MagicMock(return_value=connector)
+    connector.with_issued_credential = MagicMock(return_value=connector)
+    connector.issue_connector_credential = AsyncMock(return_value=None)
+    connector.revoke_connector_credential = AsyncMock(return_value=False)
     connector.write = AsyncMock(return_value={"state": "failure"})
     hub = MagicMock()
     hub.get = MagicMock(return_value=connector)

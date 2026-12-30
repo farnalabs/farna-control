@@ -128,6 +128,7 @@ describe('FirstRunWizardResultScreen - live and handoff states', () => {
   it('shows the unknown status in the handoff block when no run record is loaded', () => {
     const wrapper = mountScreen({ phase: 'handed_off', runId: null, runRecord: null })
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('Unknown')
+    expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').text()).toContain('Run status: Unknown')
     expect(wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').exists()).toBe(false)
   })
 
@@ -152,6 +153,7 @@ describe('FirstRunWizardResultScreen - live and handoff states', () => {
   it('renders the handed-off notice with the still-live run status and link', async () => {
     const wrapper = mountScreen({ phase: 'handed_off', runId: 'run-1', runRecord: { ...completedRun, status: 'running' } })
     expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').text()).toContain('Run status: running')
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('running')
     expect(wrapper.find('[data-testid="first-run-wizard-next-steps"]').exists()).toBe(true)
     await wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').trigger('click')
@@ -799,6 +801,7 @@ describe('FirstRunWizardResultScreen - FAR-3569 outcome-first result and next st
       runRecord: { ...completedRun, status: 'awaiting_human' },
     })
     expect(wrapper.find('[data-testid="first-run-wizard-awaiting-human"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-awaiting-human"]').text()).toContain('Run status: awaiting_human')
     expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-next-steps"]').exists()).toBe(false)
   })

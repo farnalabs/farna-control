@@ -1446,7 +1446,7 @@ class _AllFeatures:
 @pytest_asyncio.fixture
 async def integration_client(db_url: str, app_engine: AsyncEngine) -> AsyncClient:
     """ASGI ``AsyncClient`` wired with the app's dependency overrides."""
-    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
     from farna.api.main import app
     from farna.core.feature_flags import PlanContext
     from farna.settings import Settings, get_settings
@@ -1473,6 +1473,11 @@ async def integration_client(db_url: str, app_engine: AsyncEngine) -> AsyncClien
     app.dependency_overrides[_get_engine] = lambda: app_engine
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[get_plan_context] = _all_features_ctx
+    # Routes that also accept an ``mk_`` org API key resolve the plan through
+    # the any-credential variant (e.g. the entitlement-gated compliance
+    # release-evidence pack); the same all-features stub must apply there or a
+    # live sample would wrongly answer 402 against the unlicensed org.
+    app.dependency_overrides[get_plan_context_any_credential] = _all_features_ctx
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:

@@ -311,6 +311,28 @@ async def _slug_collisions(
     return collisions
 
 
+def _published_connector_requirements(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    grouped: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    requirements: list[dict[str, Any]] = []
+    for entry in _build_connector_checklist(bundle):
+        group_key = "requirement_group" if entry.get("requirement_group") else "alternative_group"
+        group = entry.get(group_key)
+        if isinstance(group, str) and group:
+            bucket = grouped.setdefault(group, (group_key, []))
+            bucket[1].append(entry)
+        else:
+            requirements.append(entry)
+    for group, (group_key, members) in grouped.items():
+        requirements.append(
+            {
+                "connector_type_id": " | ".join(str(member.get("connector_type_id") or "") for member in members),
+                "status": "pending",
+                group_key: group,
+            }
+        )
+    return requirements
+
+
 async def _build_preflight_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -466,7 +488,7 @@ async def _analyze_preflight_bundle(
         )
         for node_name in connector_gaps.untyped_node_names
     )
-    pending_connector_requirements = _build_connector_checklist(bundle)
+    pending_connector_requirements = _published_connector_requirements(bundle)
     slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
     issues.extend(
         await _agent_definition_issues(

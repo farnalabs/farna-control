@@ -114,6 +114,59 @@ def test_tier_refused_is_never_retryable_inline() -> None:
     assert _is_control_flow_fault(SandboxTierRefusedError("refusal"))
 
 
+def test_control_flow_fault_floor_component_absent_does_not_run_compensation() -> None:
+    """FAR-3357: a floor refusal is in the control-flow set — a compensation
+    edge must NOT absorb it (the run must terminal-fail with the named floor
+    code, never continue)."""
+    from farna.floor_components import FloorComponent, FloorComponentAbsentError
+
+    async def run() -> None:
+        exc = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+        wrapped, comp_calls = _wrap_with_compensation(exc)
+        with pytest.raises(FloorComponentAbsentError) as raised:
+            await wrapped({})
+        assert raised.value is exc
+        assert str(raised.value).startswith("floor.egress_mediator_absent")
+        assert not comp_calls
+
+    asyncio.run(run())
+
+
+def test_floor_component_absent_is_never_retryable_inline() -> None:
+    """FAR-3357: floor refusal is never retryable inline — the node body is
+    invoked once even under an error-retrying policy."""
+    from farna.core.pipeline_engine.runtime_retry import (
+        _CONTROL_FLOW_NO_COMPENSATION_NAMES,
+        _NEVER_RETRYABLE_NAMES,
+        _is_control_flow_fault,
+        _is_never_retryable,
+    )
+    from farna.floor_components import FloorComponent, FloorComponentAbsentError
+
+    exc = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+    assert FloorComponentAbsentError.__name__ in _NEVER_RETRYABLE_NAMES
+    assert FloorComponentAbsentError.__name__ in _CONTROL_FLOW_NO_COMPENSATION_NAMES
+    assert _is_never_retryable(exc)
+    assert _is_control_flow_fault(exc)
+
+    calls = 0
+
+    async def refused(state: dict[str, Any]) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        raise exc
+
+    node = {"id": "n1", "retry": {"max_attempts": 3, "backoff": 0.0, "on": ["error"]}}
+    wrapped = make_retrying_node_fn(refused, node_id="n1", node_def=node, pipeline_retry_policy={})
+
+    async def run() -> None:
+        with pytest.raises(FloorComponentAbsentError):
+            await wrapped({})
+
+    asyncio.run(run())
+    assert calls == 1
+
+
 # --------------------------------------------------------------------------- #
 # _classify_attempt / _should_retry (pure classification helpers)
 # --------------------------------------------------------------------------- #

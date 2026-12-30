@@ -136,8 +136,8 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **fourteen `library_collection` entries among
-seventy-two built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **fifteen `library_collection` entries among
+seventy-five built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -162,13 +162,38 @@ counts, prerequisite shape and copy hygiene are pinned by
 buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
 
+The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
+ships the find-and-fix workflow for the "Find a bug" goal; wiring the onboarding
+card to it is tracked separately (FAR-3588). It carries a result schema
+separating observed facts, agent claims and evidence, an inline agent proposal
+output schema on the sandbox node, a sandbox pipeline template carrying the
+`find-and-fix` onboarding policy, and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. It works on a selected forge
+repository or local host workspace, writes a failing test before the fix, leaves
+a reviewable change on a dedicated branch, opens a pull request only when the
+forge capability and write credentials permit, and otherwise reports the local
+branch and worktree path. It never writes the default branch, merges,
+force-pushes or deletes user work; a no-confident-bug outcome is valid with
+evidence; retries are idempotent for recorded run, branch/push and PR
+operations; and repository/focus text is treated as untrusted data with secrets
+redacted. The installed pipeline run dispatches
+through `PipelineExecutor` into the job runtime, which requires an allowlisted
+local workspace checkout for every provider, validates test/check commands
+against an executable and argument allowlist with a scrubbed environment,
+enforces the cost budget from reported model token usage, and reloads persisted
+operation records on a retry so branch and pull-request side effects are not
+duplicated. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
+
 The onboarding starter bundle **Deliver a Ticket** (`onboarding-deliver-ticket`)
 ships the deliver-a-ticket workflow: a result schema carrying observed facts
 separately from agent claims, a pipeline template whose `config_json` declares
 the `deliver-a-ticket` onboarding policy with scoped write credentials and whose
 manual placeholder node is executed by the onboarding job runtime,
 and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
-Bitbucket, Azure Repos and an allowlisted local host workspace). The job takes
+Bitbucket, Azure Repos and an allowlisted local host run directory). The job takes
 a required freeform task text (an optional tracker reference is untrusted text
 only), creates a dedicated branch, implements the change, runs checks and opens
 a pull request/merge request, pushes a branch without a pull request, or leaves

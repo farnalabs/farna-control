@@ -174,7 +174,7 @@ Post-node automated quality checks. Runs before any HITL gate check on the same 
 | `guardrail` | Deterministic data-safety check on the input payload (not routed through `CheckEngine`) |
 | `human_set` | Registered, versioned, human-authored assertion set (the trustworthy correctness path) |
 
-Each check has a pass threshold and failure behavior: `warn` (soft – run continues) or `block` (hard – run fails at this node). Check results feed into the Feedback System.
+Each check has a pass threshold and failure behavior: `warn` (soft – run continues), `escalate` (suspend the run for a human decision through the shared HITL escalation path), or `block` (hard – run fails at this node). Check results feed into the Feedback System.
 
 **Reviewer Independence Note (FAR-2031):** `model_judge` checks may share a model backend with the node under evaluation – the `ModelBackendHub` decrypts credentials once per run and the same backend ID can be referenced by both the node and its check. This is acceptable because `model_judge` is explicitly a soft-signal check (default `failure_behaviour: "warn"`), the evaluated content is wrapped with a guard instruction and delimiters to prevent prompt injection, and `human_set` checks provide the trustworthy correctness path. For correctness-critical gates, use `human_set` checks.
 
@@ -355,7 +355,7 @@ Immutable event recording for all state-changing actions. Written in alpha; view
 
 Maps Farna Control's controls and evidence to the frameworks buyers actually test - SOC 2 Trust Services Criteria (CC6, CC7, CC8 plus the evidence layer), ISO/IEC 42001 clauses touching change approval, oversight and traceability, and the EU AI Act obligations that apply to a system changing software under human oversight. The mapping content is versioned YAML shipped in the product (`backend/src/farna/compliance/mappings/`, `pack_version` + a deterministic content hash), not a website document, so it moves with the release it describes. Coverage is attributed per row and per framework (`satisfied` / `supported` / `customer-responsibility` / `gap`) and every row states the provenance of its evidence (`observed` / `derived` / `customer-supplied`); the loader rejects a pack that claims everything, presents a customer control as Farna Control's, or drops a required SOC 2 clause.
 
-`GET /api/v1/compliance/evidence-index` (permission `compliance.evidence_index.read`, admin) generates the per-instance evidence index: the audit chain, run snapshots, HITL decisions (including human-only approvals), check results, autonomy promotions and demotions, the release SBOM and the build identity - each keyed to the mapping rows it satisfies, each with its identifiers, location and provenance. A mapped artifact with no records is reported `absent` with a reason and named in `missing_artifact_types`; it is never omitted. The index records the pack version and content hash that produced it. See [`docs/security/compliance-control-mapping.md`](security/compliance-control-mapping.md).
+`GET /api/v1/compliance/evidence-index` (permission `compliance.evidence_index.read`, admin) generates the per-instance evidence index: the audit chain, run snapshots, HITL decisions (including human-only approvals), check results, autonomy promotions and demotions, the signed release evidence packs, the release SBOM and the build identity - each keyed to the mapping rows it satisfies, each with its identifiers, location and provenance. A mapped artifact with no records is reported `absent` with a reason and named in `missing_artifact_types`; it is never omitted. The index records the pack version and content hash that produced it. See [`docs/security/compliance-control-mapping.md`](security/compliance-control-mapping.md).
 
 ### Notification System (`farna/core/notifier/`)
 
@@ -385,9 +385,9 @@ The Bundled Runner is the self-hosted default Runner packaging: a first-party `g
 
 - **Dispatch adapter (`farna/core/bundled_runner/runner_dispatch.py`)** – the sandbox_agent dispatch branches on the node's effective profile's provider type (the per-node pin or the same-org-enforced pipeline snapshot default, consumed at dispatch). `runner_docker` routes through a per-dispatch `build_hub()`-resolved Docker provider with both `sandbox_mode` values supported; the E2B path is untouched and gains a LOUD dispatch-time timeout validation (GraphValidator parity at <=3300, no silent clamp). The D4 upgrade rule: pipeline-level refs to providers that were never dispatch-relevant (`local`, legacy-inert `local_docker`) raise a typed `SandboxDispatchUnboundError` at dispatch instead of silently activating old bindings.
 - **Streaming exec primitive** – the RuntimeProvider ABC gains `exec_command_stream` (async decoded chunks + a kill handle, `ExecProcess`) alongside the collect-then-return `exec_command`. Script-mode's live-log drain and stall/no-output detection work on Docker exactly as on E2B; an engine/proxy drop mid-stream surfaces as a stream ERROR – the dispatch classifies it retryable and a zero exit code is NEVER fabricated. A stall (no output within the stall window) or a total timeout fires the kill handle.
-- **Workspace hardening (at provision)** – non-root user (uid 1001 on first-party images), read-only rootfs + tmpfs `workdir`/`/tmp` (512m/128m; on a host-backed run the `workdir` tmpfs is the private per-run control directory, mode `0700`, and the selected host folder is bind-mounted at `/workspace`), dropped capabilities + `no-new-privileges`, 1.0 CPU / 1 GiB, a dedicated workspace bridge network (never the compose/backend network; per-profile `none` egress opt-in), and provider-neutral `workspace_metadata` mapped to container Labels: `modulo.run.id`, `modulo.org.id`, `modulo.node.id`, plus the machine deployment-identity label (`modulo.machine.id`, from `FARNA_CONTROL_RUNNER_MACHINE_ID` with a hostname fallback) and a creation-marker label.
-- **Compose overlay (`deploy/compose/runner.yml`)** – opt-in via the `runner` compose profile. It adds a digest-pinned **filtered socket proxy** (the linuxserver/socket-proxy class; per-category allowlist derived mechanically from the backend's real Docker API surface – containers list/create/start/stop/remove + inspect + exec-create, exec-start/inspect, images inspect/list/create, ping/version/info; no networks endpoints, the workspace network is compose-defined) as the DEFAULT Docker endpoint via `FARNA_CONTROL_DOCKER_HOST`, and guarantees the dedicated `modulo-runner-workspace` bridge network exists (compose never creates unreferenced networks under `--profile` – the holder service references it). Workspaces never join the compose network, so a provisioned workspace cannot reach the proxy endpoint; the proxy publishes no host ports. Full posture + residual exposure: [`docs/security/bundled-runner-trust-boundary.md`](security/bundled-runner-trust-boundary.md); setup: [`docs/security/bundled-runner-operator-guide.md`](security/bundled-runner-operator-guide.md).
-- **Native launcher and the workspace bridge (FAR-3050)** – a compose install gets `modulo-runner-workspace` from the overlay, but the desktop/native launcher owns its Docker engine directly, so nothing created it there and the first `sandbox_agent` run on a fresh install failed at container create with `network modulo-runner-workspace not found` (recorded as an opaque `harness.unknown` run failure). `farna/core/bundled_runner/workspace_network.py` closes that gap: the launcher boot inspects the engine and creates the bridge only when it is genuinely absent (typed `networks` API, idempotent, `present` is a no-op, a 409 create race re-inspects and counts as present), and a create the engine rejects is reported. It never fails the boot – a missing/stopped engine is `not_applicable`/`unreachable`, which is logged and reported by `farna-control doctor` (`runner-network`), where a REACHABLE engine with a missing bridge FAILS the check. An endpoint that refuses `/networks/*` (the filtered socket proxy) is reported as `unreachable`, never treated as "absent", so the ensure can never try to manage networks through a proxy that denies them.
+- **Workspace hardening (at provision)** – non-root user (uid 1001 on first-party images), read-only rootfs + tmpfs `workdir`/`/tmp` (512m/128m; on a host-backed run the `workdir` tmpfs is the private per-run control directory, mode `0700`, and the selected host folder is bind-mounted at `/workspace`), dropped capabilities + `no-new-privileges`, 1.0 CPU / 1 GiB, a dedicated job network (never the compose/backend network): the internal `farna-runner-mediated` network by default, or `modulo-runner-workspace` only with `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`; per-profile `none` egress opt-in; and provider-neutral `workspace_metadata` mapped to container Labels: `modulo.run.id`, `modulo.org.id`, `modulo.node.id`, plus the machine deployment-identity label (`modulo.machine.id`, from `FARNA_CONTROL_RUNNER_MACHINE_ID` with a hostname fallback) and a creation-marker label.
+- **Compose overlay (`deploy/compose/runner.yml`)** – opt-in via the `runner` compose profile. It adds a digest-pinned **filtered socket proxy** (the linuxserver/socket-proxy class; per-category allowlist derived mechanically from the backend's real Docker API surface – containers list/create/start/stop/remove + inspect + exec-create, exec-start/inspect, images inspect/list/create, ping/version/info; no networks endpoints, the workspace network is compose-defined) as the DEFAULT Docker endpoint via `FARNA_CONTROL_DOCKER_HOST`, runs the egress mediator on the same backend image with the same `FERNET_KEY`, and declares both the internal `farna-runner-mediated` network (the default mediated job network) and the `modulo-runner-workspace` bridge (the explicit unmediated opt-out), with explicit engine-side names and holder/mediator service references because compose does not create unreferenced networks. The app and workers use the Docker-specific `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000` (all-in-one: `http://farna-control:80`, through nginx because uvicorn's 8000 is loopback-only), while the mediator sets the global `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and reaches it on the private `farna-egress-control` network (attached to the mediator and the app broker, not the compose default network). E2B/Kubernetes sandboxes keep the provider-agnostic explicit/public URL. Mediated workspaces never join the compose network, so they cannot reach the proxy endpoint or backend directly; the proxy and mediator publish no host ports, and the mediator's private-origin exemption is limited to plain-HTTP `POST` requests under `/api/v1/egress/broker/<run_id>/proxy/` and the pinned `GET /api/v1/agent-versions/<uuid>/bundle` fetch. Full posture + residual exposure: [`docs/security/bundled-runner-trust-boundary.md`](security/bundled-runner-trust-boundary.md); setup: [`docs/security/bundled-runner-operator-guide.md`](security/bundled-runner-operator-guide.md).
+- **Native launcher and the runner networks (FAR-3050, FAR-3369)** – a compose install gets `modulo-runner-workspace` and the internal `farna-runner-mediated` network from the overlay, but the desktop/native launcher owns its Docker engine directly, so the launcher ensures both at boot: it inspects the engine and creates the bridge/internal network only when genuinely absent (typed `networks` API, idempotent, `present` is a no-op, a 409 create race re-inspects and counts as present only with the required shape), and a create the engine rejects is reported. For the mediated network the engine inspect must report `Internal: true`; a same-named non-internal network is reported `misconfigured`, never treated as success. It also registers a host-side `python -m farna.core.egress_mediator` child bound to the internal network's bridge gateway (the native path has no compose mediator service), sets the mediator URL and Docker broker origin for its API/workers/mediator, and `farna-control doctor` checks that mediator's `/health` while the launcher is running. It never fails the boot – a missing/stopped engine is `not_applicable`/`unreachable`, which is logged and reported by `farna-control doctor` (`runner-network`), where a REACHABLE engine with a missing or non-internal required network FAILS the check. An endpoint that refuses `/networks/*` (the filtered socket proxy) is reported as `unreachable`, never treated as "absent", so the ensure can never try to manage networks through a proxy that denies them.
 - **Orphan reconciler (`runner_reconciler.py`, system cron every 5 min)** – leak repair without WorkspaceLease: lists labelled workspace containers (machine-scoped by the deployment-identity label), cross-references active runs (fail-safe: ANY cross-reference error aborts the sweep destroying nothing and emits `runner.reconciler.sweep_aborted`), destroys orphans older than the 5-min grace period with a destroy-path false-positive re-check (`runner.reconciler.suspected_false_positive` is the D4 rollback signal), applies the 24h max-lifetime backstop regardless of run state (`runner.workspace.reclaimed_max_lifetime`), and runs in a LOG-ONLY soak mode until `RUNNER_RECONCILER_DESTROY_ENABLED=true`. Liveness rides the shared sweep-stats contract (`saq:cron:stats:runner_workspace_reconcile`), surfaced as the advisory `runner_workspace_reconcile` check on `/healthz/ready`.
 - **Seeded Environment Profiles "Bundled Runner (Docker)" and "Kubernetes Runner"** – provider-conditional seeding: `farna/db/seed.py` asks the shared registration gate `configured_runner_providers()` (the same predicates `build_hub` uses) and seeds a profile only for a provider that actually registered (including provider-module importability) — "Bundled Runner (Docker)" (`provider_type` `runner_docker`) when a Docker endpoint is configured, passes the FAR-1038 TLS gate and the Docker provider module imports, and "Kubernetes Runner" (`provider_type` `kubernetes`) when `FARNA_CONTROL_KUBERNETES_ENABLED` is enabling, the `kubernetes-asyncio` SDK imports and the Kubernetes provider module imports. E2B registers with no shipped profile (profile-less default route), seeds no profile (it needs none) and logs no skip warning; an install with no registered runner provider (a default fresh install with no configured engine) seeds no profile and logs a skip warning naming the remediation (the missing configuration, Docker TLS remediation, unimportable provider dependency, or missing Kubernetes SDK) — the gate includes each provider module's importability, so an enabled provider whose module fails to import is treated as unregistered. Seeding is idempotent per provider at org-creation (and the first tenant org's API-boot re-seed), so an existing live row of that provider is kept and never rewritten, and a template change surfaces as drift. Each seeded profile pins its provider type, the release-baked digest constant (`farna/db/bundled_runner_template.py`; the committed default is the all-zero placeholder, and `release-unified.yml` rewrites it in the CI checkout to the published `runner-opencode` manifest digest before the all-in-one/backend images are built, gated by `scripts/check_released_runner_image_ref.py`), the shared hardening/timeout preset and its provider's own shipped `config_json` (`template` identifier `bundled-runner-docker` for Docker, `kubernetes-runner` for Kubernetes — so existing seeded Docker rows do not drift on upgrade; the Docker config carries the dedicated workspace bridge network, the Kubernetes config omits it because Kubernetes pods run in the cluster namespace); `persistence_policy` is LOCKED to `ephemeral` for `runner_docker` (CRUD validator rejects `retained`/`cache`, dispatch re-checks) and the Kubernetes Runner template also ships `ephemeral`. Template drift is computed live against each provider's own shipped constants (`template_drift_status` / `template_drift_fields`) – only seeded rows participate: every `runner_docker` row and a `kubernetes` row carrying the seeded `Kubernetes Runner` name (`is_seeded_runner_profile`; an operator-created Kubernetes profile with another name reports not-seeded/no drift, an apply is inert, and housekeeping still lists it as an unused-profile cleanup candidate) – divergent rows surface "shipped template updated - apply" (D5 UI) instead of being silently re-applied; apply resolves the row's own provider template (`template_owned_fields_for_profile`, keyed by provider type and the seeded Kubernetes name) and refreshes that provider's template-owned fields, rewriting the reference only while the template still owns it (empty, the placeholder, or a first-party runner reference at any digest, and only when the shipped constant is a real release pin); an operator-set reference in another repository survives and is not reported as drift.
 - **Docker-marked acceptance suite** – `backend/tests/docker/` (marker `docker`, run explicitly with `pytest -m docker`; `FARNA_CONTROL_RUNNER_DIND_TESTS=1` opts into the dind engine-kill strip) verifies hardening, streaming live output, container/engine kill classifying retryable (never `ExecResult(0)`), destroy, reconciler orphan destroy + active-run spare, and the proxy allowlist matrix with the runtime completeness assertion (the exercise must trigger no proxy rejection). CI/compose wiring of this suite plus the GHCR publish job's remaining image scans (structure test, trivy/grype gates, cosign/SBOM) is the D4 v1/CI follow-up item; the runner digest is baked at release time and gated by `scripts/check_released_runner_image_ref.py`.
@@ -460,14 +460,47 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    machinery is reused for versioning beyond run-start freezes. The editor's
    save action creates a new snapshot tagged `version_kind='edit'` (the live-edit
    chain), leaving prior rows immutable so rollback is a pointer swap to a prior
-   snapshot. A snapshot also carries a `release_channel` (`none` | `stable` |
-   `canary`); a trigger bound to a `stable`/`canary` channel resolves to the
-   latest snapshot of that channel (`TriggerEngine.resolve_snapshot_id_for_trigger`),
-   while an unbound trigger pins the live graph (current behavior).
+   snapshot. A snapshot also carries a `channel` column (`none` | `stable` |
+   `canary`, CHECK-constrained in `db/models/pipeline_snapshot.py`), which the
+   explicit save-edit endpoint (`POST /api/v1/pipelines/{pipeline_id}/snapshots`,
+   `save_edit_snapshot_endpoint`) tags from an optional `channel` field, so the
+   channel is a tag only today. `TriggerEngine.resolve_snapshot_id_for_trigger`
+   is a release-channel resolver hook (a trigger bound to `stable`/`canary`
+   would resolve to the latest non-draft snapshot under that channel), but no
+   trigger fire path calls it and `release_channel` is not a recognised trigger
+   `config_json` key, so the write gate rejects it and a trigger cannot carry a
+   channel binding through the API. What triggers do today is pin a concrete
+   `snapshot_id` in `config_json` (the recognised `snapshot_id` key, read by the
+   cron, polling, ongoing and agent_signal fire paths). Unpinned, cron and
+   polling freeze the live graph at fire time, ongoing and agent_signal use the
+   pipeline's newest existing snapshot (ongoing auto-creates one from the live
+   graph only when none exists), and the other trigger fire paths freeze the
+   live graph at run start; no fire path consults `channel`.
    `diff_snapshots` surfaces port-signature deltas + a deterministic downstream
    impact oracle (`compute_port_change_impact`), and a save-time check
    (`check_port_change_breaking`) flags port changes that would drop/alter data
    read by a downstream edge.
+
+   **Run-frozen authored parameter values (FAR-1397).** At snapshot mint each
+   node's resolved parameter values are frozen twice on the immutable snapshot:
+   baked onto the frozen graph node as `_resolved_parameters` and recorded in
+   `pipeline_snapshots.parameter_bindings_json`. A check reads the authored
+   values the agent received through one reader
+   (`core/run_authored_values.py`) exposed as
+   `GET /api/v1/runs/{run_id}/authored-values` (viewer `run.status`, JWT or org
+   API key, same org/team scope clamp as run detail), the MCP tool
+   `get_run_authored_values` (`run.status`), and the snapshot detail read model
+   (masked `parameter_bindings_json`; historic snapshot graphs strip
+   `_resolved_parameters`). Every read returns explicit `run_snapshot`
+   provenance and reads ONLY from the run's snapshot (bindings primary, frozen
+   graph fallback for legacy snapshots), never from the live pipeline or live
+   parameter set; credential-shaped keys and values are masked. The composed
+   prompt is deliberately not stored (it embeds resolved values, run input,
+   prior outputs and potentially credentials) - the frozen authored values are
+   the instruction record and `prompt/reveal` reconstructs the prompt from the
+   frozen configuration. `prompt_pins_json` continues to record the
+   snapshot-minted template digest (and `bundle_digest` for versioned agents);
+   it is not re-verified on read.
 
 3. **Compile** – PipelineExecutor loads the snapshot, compiles the `StateGraph`, and caches it by `(pipeline_id, snapshot_id)`.
 
@@ -1820,9 +1853,9 @@ fails when a prevention claim attaches to the interface copy, the full
 product-map entry, the Vue component template, the API disclosure or the
 detection-only backend docstrings.
 
-### Workspace rules surface
+### Instance rules surface
 
-The Workspace rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
+The Instance rules page (`frontend/src/views/WorkspaceRulesView.vue`, route
 `/workspace-rules`) renders the read-only compiled rule artefact and links its
 repository source. `GET /api/v1/workspace-rules` returns the state from
 `organisations.workspace_rules_json` (migration `0400_workspace_rules`),
@@ -1888,6 +1921,65 @@ mechanism and fails the node closed. This guard is an in-container artefact
 control, not host-compromise protection. The legacy E2B route wiring,
 runner-image bundle bake and the packaging enforcement sidecar ship with
 follow-on FLOOR requirements.
+
+### Sandbox enforcement floor
+
+The out-of-process sandbox floor contract defines six properties for a governed
+run: immutable image, read-only policy, non-root execution, no ambient provider
+credentials, mediated egress and restricted mounts.
+`backend/src/farna/core/sandbox_floor.py` owns the closed six-property
+vocabulary, the per-run job container spec and the enforcement-sidecar spec. A
+floor-protected container spec is refused before any container starts when its
+image reference is not digest-pinned, its root filesystem or baked control-plane
+policy bundle is not read-only with the pinned digest, execution is allowed as
+root instead of uid/gid 1001:1001, an ambient provider credential is present,
+the network is not the single internal per-run network shared with its peer,
+a host mount exists beyond the single read-only policy bundle file, or tmpfs
+exists outside the fixed `/tmp` and `/home/user` workdirs (no Docker socket, no
+host root). The launcher starts the internal per-run network, the job
+container and the enforcement sidecar, and removes the exact containers and
+network it started. Live inspection maps Docker inspect snapshots plus
+in-container probe outputs (`/proc/1/environ`, `/proc/self/mountinfo`, `id -u`,
+root and policy write probes, and a direct external egress attempt against a
+reachable target listener, with a missing probe tool reported as a probe error
+rather than a blocked connection) to met or missing per property, and a missing
+property raises the named `sandbox.floor_violation` error naming that property.
+The live base-cell proof in
+`backend/tests/integration/test_sandbox_floor_base_cell.py` starts the job
+container and the enforcement sidecar on a live Docker engine and asserts each
+property in both: the read-only root is proven by the root mount `ro` flag in
+`/proc/self/mountinfo`, and a control container on a separate non-internal
+bridge reaches a host default-route TCP listener (an off-subnet host address,
+not the bridge gateway) through its default route that the internal-only floor
+containers (whose network configures no default route) are blocked from; a plain
+container started without the floor is the live
+negative control. What ships
+today is this contract module, its start-time refusal and the live base-cell
+proof. Per-run sandbox dispatch wiring is not built yet: no governed-run
+dispatch starts the job container and enforcement sidecar through
+`start_sandbox_floor`, validates the spec through `validate_sandbox_floor_spec`
+or inspects the started containers through `inspect_sandbox_floor`; that wiring
+lands with EXEC-04 (FAR-3403). Scope limit: the claim is limited to these six
+listed properties and is not a claim about host compromise or escape.
+
+Absence of a required policy-floor component fails closed (FLOOR-04). The
+neutral `backend/src/farna/floor_components.py` leaf defines the closed
+`FloorComponent` vocabulary (policy decision point, policy enforcement point,
+egress mediator), one named failure code per component
+(`floor.policy_decision_point_absent`, `floor.policy_enforcement_point_absent`,
+`floor.egress_mediator_absent`) and exactly one sentence per code. The shared
+run-mint gate in `create_run` refuses before any run row, snapshot decision or
+job exists, and the dispatch seams (`run_bundled_runner_node`,
+`_sandbox_agent_impl`, the policy gate and the sandbox env builder) check the
+same components before any provider or sandbox is created, so removal of a
+component refuses the run before any job starts or continues; there is no
+silent fallback to unguarded or unmediated execution. The codes are registered
+in the run error-code taxonomy and the mint refusal maps to HTTP 409 across the
+run-creation origins. Fault-injection proofs in
+`backend/tests/integration/test_floor_fail_closed.py`, unit proofs in
+`backend/tests/unit/core/test_floor_components.py` and the call-site guard in
+`backend/tests/architecture/test_floor_fail_closed_boundary.py` cover the
+checks.
 
 ## Rules projection port
 

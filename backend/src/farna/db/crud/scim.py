@@ -1013,6 +1013,18 @@ async def scim_list_groups(
 # ── Group membership mapping ─────────────────────────────────────────
 
 
+async def scim_touch_group(session: AsyncSession, team_id: uuid.UUID) -> None:
+    """Advance the group's ``updated_at`` after a membership change.
+
+    Members live in ``team_memberships``, so adding or removing one never
+    dirties the parent ``teams`` row and SQLAlchemy's ``onupdate`` does not
+    fire; the SCIM Group ``meta.lastModified`` would stay at its created/renamed
+    value. Write the timestamp explicitly when the membership set actually
+    changes.
+    """
+    await session.execute(sa_update(Team).where(Team.id == team_id).values(updated_at=datetime.now(UTC)))
+
+
 async def scim_add_group_member(
     session: AsyncSession,
     *,
@@ -1033,7 +1045,9 @@ async def scim_add_group_member(
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing
-    return await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    membership = await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    await scim_touch_group(session, team_id)
+    return membership
 
 
 async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -1041,6 +1055,7 @@ async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, us
     if membership is None:
         return False
     await remove_team_member(session, membership.id)
+    await scim_touch_group(session, team_id)
     return True
 
 

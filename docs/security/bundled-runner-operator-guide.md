@@ -37,6 +37,19 @@ The overlay is OFF by default (the `runner` compose profile). Enabling it:
 3. Declares + references the dedicated `modulo-runner-workspace` bridge
    network (compose does not create unreferenced networks under `--profile`,
    so the holder service must exist – phase-0 spike finding).
+4. Starts the `egress-mediator` service on the backend image with the wrapper
+   entrypoint (`python -m farna.core.egress_mediator_entrypoint`), deriving
+   only the purpose-separated general-egress token key and stripping the master
+   `FERNET_KEY` before execing the mediator.
+5. Declares the private `farna-egress-control` network and the internal
+   `farna-runner-mediated` network with explicit engine-side names. The mediator
+   joins only those two; `backend`, `saq-runner` and `saq-system` join both the
+   compose default network and `farna-egress-control` so they can probe the
+   mediator. The mediator never joins the compose default network.
+6. Sets `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000` on
+   `backend`, `saq-runner` and `saq-system` (all-in-one:
+   `http://farna-control:80`, through nginx) and
+   `FARNA_CONTROL_EGRESS_BROKER_URL` on the mediator to the same origin.
 
 **Docker endpoint env chain** (documented precedence everywhere the backend
 touches Docker): constructor arg → `FARNA_CONTROL_DOCKER_HOST` → `DOCKER_HOST` →
@@ -258,39 +271,102 @@ image reference in another repository survives and is not reported as drift.
 
 ## 5. What runs where (network shape)
 
-- Backend + SAQ + proxy: the compose default network.
-- Workspaces: the `modulo-runner-workspace` bridge ONLY – they cannot reach
-  the proxy or backend services (verified + docker-marked-asserted).
-- **Who creates that bridge.** It is not implicit, and the two install shapes
-  differ. The compose overlay declares and references it (§2). A
+- Backend + SAQ + proxy: the compose default network, plus `backend`,
+  `saq-runner` and `saq-system` on the private `farna-egress-control` network
+  so they can reach the mediator health endpoint.
+- Egress mediator: only the dedicated `farna-egress-control` network (shared
+  with the broker API) and the internal `farna-runner-mediated` network, never
+  the compose default network (so it cannot reach the Docker proxy or data
+  services).
+- Workspaces: with mediation required (the default), broker-enabled jobs join
+  ONLY the internal `farna-runner-mediated` network and can reach the outside
+  only through the egress mediator. A custom workspace network is refused
+  (`egress.workspace_network_unmediated`), and the container is inspected after
+  create and destroyed if it has another network or a gateway
+  (`egress.unmediated_path`). With `FARNA_CONTROL_EGRESS_MEDIATION=unmediated`
+  the previous `modulo-runner-workspace` bridge route applies. A workspace never
+  reaches the proxy or backend services directly (verified +
+  docker-marked-asserted).
+- **Who creates those networks.** It is not implicit, and the two install
+  shapes differ. The compose overlay declares and references both:
+  `farna-runner-mediated` (an internal bridge) and `modulo-runner-workspace`
+  (the explicit unmediated bridge), each with an explicit engine-side name. A
   desktop/native launcher install owns its Docker engine directly, so the
-  launcher ensures the bridge at boot (FAR-3050): it inspects the engine and
-  creates `modulo-runner-workspace` only when genuinely absent, and is a no-op
-  when it already exists. On a fresh native install before that fix the bridge
-  did not exist at all, and the first `sandbox_agent` run failed at container
-  create with `network modulo-runner-workspace not found` (recorded as an
-  opaque `harness.unknown` run failure); creating that bridge by hand fixed it.
-  The ensure never fails the
-  launcher boot, so `farna-control doctor`'s `runner-network` check is the
-  operator-facing verdict: a reachable engine with a missing bridge FAILS that
-  check, and a stopped/absent engine is reported as a warning naming why.
-- Egress default: permitted – by design (the tier's purpose is an agent
-  with network access). Per-profile opt-out: `network_policy: none` →
+  launcher ensures both at boot (FAR-3050, FAR-3369): it inspects the engine
+  and creates each only when genuinely absent, and is a no-op when it already
+  exists. The mediated network must be internal; a same-named non-internal
+  network is reported `misconfigured` and is never accepted. The ensure never
+  fails the launcher boot, so `farna-control doctor`'s `runner-network` check
+  is the operator-facing verdict: a reachable engine with a missing workspace
+  bridge, or a missing/non-internal mediated network, FAILS that check; a
+  stopped/absent engine is reported as a warning naming why.
+- **Mediated egress default.** The default
+  `FARNA_CONTROL_EGRESS_MEDIATION=required` routes broker-enabled Docker jobs
+  through the egress mediator: the job joins only the internal
+  `farna-runner-mediated` network, receives `HTTP_PROXY`/`HTTPS_PROXY` carrying
+  a per-run general-egress token, and the mediator applies the sealed policy
+  (`selected` allowlist or `outbound`, with private and metadata addresses
+  refused). A broker-enabled job fails closed with `egress.mediator_unavailable`
+  when the mediator is missing or unhealthy; a custom profile
+  `workspace_network` is refused with `egress.workspace_network_unmediated`.
+  A node with `loop_intercept` enabled is refused at dispatch
+  (`sandbox.tier_refused`) on a mediated Docker job because its host callback
+  bridge is unreachable through the mediator; disable `loop_intercept` or use
+  an unmediated tier.
+- **Running the mediator.** On a single-host compose stack the runner overlay
+  starts `egress-mediator` on the same release image, derives the
+  purpose-separated general-egress token key from `FERNET_KEY` in its entrypoint
+  wrapper (stripping `FERNET_KEY` before exec and never passing the model-egress
+  token key), and creates the internal
+  `farna-runner-mediated` network plus the private `farna-egress-control`
+  network. The wrapper execs `python -m farna.core.egress_mediator`. The app
+  and workers set the Docker-specific
+  `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER=http://backend:8000` (repo checkout)
+  or `http://farna-control:80` (all-in-one, through nginx; uvicorn's 8000 is
+  loopback-only in that image); the mediator sets the global
+  `FARNA_CONTROL_EGRESS_BROKER_URL` to the same origin and is attached to the
+  private app-broker control network and the internal job network only (never
+  the compose default network). The proxy and mediator publish
+  no host ports. The native launcher starts the host-side mediator itself only
+  when the internal network's bridge gateway is bindable on the host; Docker
+  Desktop and remote engines report a VM-side gateway, so the launcher refuses
+  and `farna-control doctor` fails the runner-network check until the mediator
+  runs on that engine. The launcher sets the mediator URL and Docker broker
+  origin for its API/workers/mediator children. Docker's embedded resolver can
+  still forward external name lookups from the internal bridge to the host
+  resolver; DNS lookup traffic is a known unmediated channel, not an approved
+  payload path. Outside those shapes (for example a remote Docker engine) your
+  deployment must run
+  `python -m farna.core.egress_mediator_entrypoint` (listens on `:3128`, override the
+  listen address with `FARNA_CONTROL_EGRESS_MEDIATOR_LISTEN_HOST`); it derives
+  its token-signing key from `FERNET_KEY` and strips the master key before
+  execing the mediator, on an engine that can reach
+  the jobs and the broker origin, with the internal job network and a resolver
+  entry for `egress-mediator` (or an explicit `FARNA_CONTROL_EGRESS_MEDIATOR_URL`).
+  Make it reachable by the backend at `FARNA_CONTROL_EGRESS_MEDIATOR_PROBE_URL`
+  and by jobs at `FARNA_CONTROL_EGRESS_MEDIATOR_URL`. The mediator resolves the
+  broker origin the job calls: `FARNA_CONTROL_EGRESS_BROKER_URL` first, then
+  `FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`, otherwise the shared
+  `FARNA_CONTROL_PUBLIC_URL` fallback with a Docker loopback URL rewritten to
+  `host.docker.internal:<port>`. Make sure the mediator can reach that exact
+  plain-HTTP job-facing origin. It is the only private destination the mediator
+  exempts, and only for `POST` requests under
+  `/api/v1/egress/broker/<run_id>/proxy/` and the pinned
+  `GET /api/v1/agent-versions/<uuid>/bundle` fetch; `CONNECT` to the broker
+  origin and all other paths are refused. Its health endpoint is `/health`. To opt out
+  deliberately, set `FARNA_CONTROL_EGRESS_MEDIATION=unmediated` (not a
+  bounded-egress configuration).
+- Per-profile opt-out on any tier: `network_policy: none` →
   `--network=none` (loopback only).
-- **Accepted gap: no bounded egress in this tier.** There is no egress
-  allowlist in the Docker tier (T1, and T2b). This is a DECISION, not an
-  omission: bounded egress belongs to your cluster's controls, not a
-  vendor-built gateway. For self-hosted compute, the supported bounded
-  answer is the Kubernetes tier (T3 – the provider ships on main,
-  FAR-1051): run Farna Control's runner on your cluster and bound the workspace
-  with your own NetworkPolicy. Its kind conformance gate is green
+- For bounded egress on Kubernetes, the Kubernetes tier (T3) uses your own
+  NetworkPolicy, RBAC and admission policy. Its kind conformance gate is green
   (FAR-1053) but does not exercise workload identity or NetworkPolicy
   enforcement, and the scheduled managed-cluster leg has not run yet
-  (`docs/deployment/k8s-conformance-parity.md`). The
-  managed-sandbox tier (T2a / E2B) is a separate case – it supports egress
-  allowlists today via node-level `egress_policy: selected` +
-  `egress_allowlist` (an enforced, fail-closed allowlist inside the
-  sandbox).
+  (`docs/deployment/k8s-conformance-parity.md`). The managed-sandbox tier
+  (T2a / E2B) accepts node-level `egress_policy: selected` + `egress_allowlist`
+  and applies the in-sandbox fail-closed allowlist script
+  (`build_egress_selected_script`) inside the E2B sandbox; Kubernetes and local
+  runners refuse `selected`.
 - Host-published ports (DB/Redis in the default compose) are reachable from
   egress-permitted workspaces – see the trust-boundary doc for the
   hardening criterion and operator mitigations.
@@ -303,17 +379,18 @@ compute lives; T4 swaps in the customer's agent image.
 
 | Tier | Shape | Status |
 | -- | -- | -- |
-| **T1** Bundled Runner (self-hosted Docker) – this guide | simplest, self-contained; **deliberately permissive networking** – bounded egress is the customer's cluster's job, not a bespoke module of ours | shipped + hardened |
+| **T1** Bundled Runner (self-hosted Docker) – this guide | simplest, self-contained; mediated egress through the deployment-run egress mediator by default, with explicit unmediated opt-out and the customer's cluster controls still available | shipped + hardened |
 | **T2a** Managed sandbox (E2B, and the adapter pattern for Daytona et al.) | zero-setup external compute | E2B shipped |
 | **T2b** Bundled Runner on rented compute (Hetzner/Ubicloud/any Docker host) | *not a new tier* – T1 on rented metal, works via `FARNA_CONTROL_DOCKER_HOST`; needs validation + docs, not an adapter | doc/validation |
 | **T3** Farna Control runner on Kubernetes | **most recommended shape** – inherits the customer's RBAC (role-based access control), admission policy, NetworkPolicy and workload identity; bounded by *their* controls | shipped (FAR-1051); kind conformance gate green (FAR-1053) – workload identity / NetworkPolicy enforcement not exercised by the gate, managed leg pending |
 | **T4** Bring-your-own agent image | Farna Control provisions the workspace, runs **the customer's** agent image; same machinery, different payload + result contract | to build, after T3 |
 | **Dispatch** | govern an agent you already run – external CI triggers and customer-hosted agent endpoints | separate spike; connectors story, not a runner tier |
 
-T1 is deliberately the permissive end of the spectrum. For bounded egress
-on self-hosted compute, choose T3 (the provider ships on main, FAR-1051)
-and enforce with your own NetworkPolicy; the managed-sandbox tier
-(T2a / E2B) already supports node-level egress allowlists today.
+T1's bounded path is the mediated egress mediator (default required). For
+bounded egress enforced by your own cluster controls choose T3 (the provider
+ships on main, FAR-1051); on the managed-sandbox tier (T2a / E2B) node-level
+`egress_policy: selected` is enforced in-sandbox by the fail-closed allowlist
+script.
 
 ## 6. Reconciler (leak repair)
 
@@ -344,20 +421,23 @@ A system cron sweeps labelled workspace containers every 5 min:
    `GET http://docker-socket-proxy:2375/_ping` -> `OK`;
    `GET http://docker-socket-proxy:2375/networks` -> `403` (allowlist proof).
 2. Run a `sandbox_agent` node on the seeded profile (llm mode with a stub
-   model backend or script mode). Watch: workspace container appears on
-   `modulo-runner-workspace` with the hardening config (read-only rootfs,
-   dropped caps, uid 1001), live output streams mid-exec, output.json
-   collected, container destroyed at teardown.
+   model backend or script mode). Watch: workspace container appears on the
+   internal mediated network (`farna-runner-mediated` by default) with the
+   hardening config (read-only rootfs, dropped caps, uid 1001), live output
+   streams mid-exec, output.json collected, container destroyed at teardown.
 3. Kill the engine (or `docker kill` the workspace) mid-exec: the node fails
    RETRYABLE – never as a completed run with a fabricated zero exit.
 4. Docker-marked acceptance suite (requires a live engine):
    `uv run pytest tests/docker -m docker -W "error::pytest.PytestUnraisableExceptionWarning" --disable-warnings` from `backend/`
    (`FARNA_CONTROL_RUNNER_DIND_TESTS=1` adds the dind engine-kill strip, ~560 MB).
 5. Native installs: `farna-control doctor` includes a `runner-network` check
-   reporting whether `modulo-runner-workspace` exists on the engine it is
-   configured against. A reachable engine with the bridge missing FAILS the
-   check (the state in which every run dies at container create); a stopped or
-   absent engine is a warning naming the reason.
+   reporting whether `modulo-runner-workspace` exists AND whether
+   `farna-runner-mediated` exists and reports `Internal: true` on the engine it
+   is configured against. A reachable engine with the bridge missing or the
+   mediated network missing/non-internal FAILS the check; a stopped or absent
+   engine is a warning naming the reason. A misconfigured
+   `FARNA_CONTROL_EGRESS_MEDIATION` / `FARNA_CONTROL_EGRESS_MEDIATED_NETWORK`
+   value also fails the check rather than passing silently.
 
 ### Air-gapped verification checklist
 
@@ -589,13 +669,13 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
 
 ### What it enforces and what it does not
 
-- **Filesystem:** only the workspace directory (read-write), a private per-run
+- **Filesystem:** only the run directory (read-write), a private per-run
   control directory on host-backed runs (read-write, mode `0700`, outside the
   selected host folder), a temp directory (read-write), and any explicitly
   configured read-only tool paths are granted. A write outside those grants is
-  denied by the OS. On an ephemeral workspace the control files live in the
-  workspace as before; on a host-backed run the selected host folder is the
-  code workspace (`/workspace` logical root and command cwd) and contains none
+  denied by the OS. On an ephemeral run directory the control files live in the
+  run directory as before; on a host-backed run the selected host folder is the
+  code run directory (`/workspace` logical root and command cwd) and contains none
   of the control artefacts (prompt, input, output.json, agent.log, schemas,
   bridge/config or bootstrap files), which stay in the private control
   directory and are removed at teardown — the host folder is never deleted or
@@ -626,15 +706,15 @@ local OS sandbox exists for a Docker-less evaluation or workstation install.
   scrubbed launcher environment.
 - **Commands:** node_runner asks the provider how to wrap the command and where
   its log goes. The provider maps logical paths into the right grant: on an
-  ephemeral workspace `/home/user/...` maps to the workspace; on a host-backed
-  workspace `/home/user/...` (and the log file) maps to the private control
+  ephemeral run directory `/home/user/...` maps to the run directory; on a host-backed
+  run directory `/home/user/...` (and the log file) maps to the private control
   directory and `/workspace/...` (plus relative paths / cwd) maps to the
   selected host folder. Agent-visible paths follow the same mapping on
   host-backed local runs: schema paths injected into the prompt, the runner
   manifest `prompt_path`, environment values and the command text (including
   the loop-intercept bridge and runner-bundle command files) carry the mapped
   host paths, and an `output.json` written at that mapped control path or
-  relative to the workspace cwd lands in the private control directory and is
+  relative to the run directory cwd lands in the private control directory and is
   read back from there. On a Docker host-backed run a cwd-relative
   `output.json` newly written under `/workspace` is likewise moved into
   `/home/user/output.json` after a command execution, leaving a pre-existing

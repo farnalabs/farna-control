@@ -46,6 +46,7 @@ from farna.db.models.agent import Agent
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import TERMINAL_STATUSES, Run
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 
@@ -210,7 +211,7 @@ async def create_manual_run(
             account_id=principal.account_id,
             connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         )
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from exc
     except WorkItemRefsCapExceededError as exc:
         raise work_item_refs_cap_http(exc) from exc
@@ -328,7 +329,7 @@ async def create_rerun_run(
             # trigger-initiated, so the org pause gate treats it as exempt.
             connector_binding_resolver=resolve_configured_tracker_source_host_adapters,
         )
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from exc
     except WorkItemRefsCapExceededError as exc:
         raise work_item_refs_cap_http(exc) from exc

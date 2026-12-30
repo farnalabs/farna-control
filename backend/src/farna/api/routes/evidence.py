@@ -28,6 +28,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from typing import cast as typing_cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -54,7 +55,12 @@ from farna.core.evidence_redaction import (
 )
 from farna.db.models.evidence import Evidence
 from farna.db.models.evidence_redaction_rule import EvidenceRedactionRule
-from farna.db.models.policy_gate_decision import RESOLVED_ACTION_VALUES, PolicyGateDecision
+from farna.db.models.policy_gate_decision import (
+    RESOLVED_ACTION_VALUES,
+    TERMINAL_RESOLVED_ACTION_VALUES,
+    PolicyGateDecision,
+    is_routing_resolved_action,
+)
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
@@ -81,11 +87,17 @@ _MSG_EVIDENCE_NOT_FOUND = "Evidence row not found"
 #: ``created_at`` then ``id`` (stable), so the cap truncates a deterministic tail.
 _EVIDENCE_LIST_LIMIT = 500
 
-#: Explicit severity ordering used when a run has decisions with several actions.
+#: Explicit ordering for the action facet / filter counts. ``escalate`` IS
+#: counted here (it names a real decision-record row), but it is a routing
+#: transition — NOT a terminal resolution — so it never feeds the terminal
+#: severity fold below FAR-1694 S5.
 _RISK_ACTIONS: tuple[str, ...] = tuple(action for action in ("block", "escalate", "warn", "continue") if action in RESOLVED_ACTION_VALUES)
 #: Canonical model vocabulary validates the action facet and row actions.
 _VALID_ACTIONS = frozenset(RESOLVED_ACTION_VALUES)
-_ACTION_SEVERITY = {action: rank for rank, action in enumerate(_RISK_ACTIONS)}
+#: Terminal resolutions only — a routing transition must never be read as the
+#: run/node's terminal gate outcome.
+_TERMINAL_ACTIONS: tuple[str, ...] = tuple(action for action in ("block", "warn", "continue") if action in TERMINAL_RESOLVED_ACTION_VALUES)
+_ACTION_SEVERITY = {action: rank for rank, action in enumerate(_TERMINAL_ACTIONS)}
 
 
 # ── Request / response models ────────────────────────────────────────────
@@ -821,13 +833,15 @@ def _aggregate_decision_actions(
     run_actions: dict[uuid.UUID, str] = {}
     node_actions: dict[tuple[uuid.UUID, str], str] = {}
     for decision_run_id, decision_node_id, resolved_action in decisions:
-        if decision_run_id is None or resolved_action not in _VALID_ACTIONS:
+        # A routing transition (``escalate``) is not a terminal resolution and
+        # must never be folded into the run/node outcome FAR-1694 S5.
+        if decision_run_id is None or resolved_action not in _VALID_ACTIONS or is_routing_resolved_action(resolved_action):
             continue
         if decision_node_id is None:
-            run_actions[decision_run_id] = _most_severe(run_actions.get(decision_run_id), resolved_action)
+            run_actions[decision_run_id] = typing_cast(str, _most_severe(run_actions.get(decision_run_id), resolved_action))
         else:
             node_key = (decision_run_id, str(decision_node_id))
-            node_actions[node_key] = _most_severe(node_actions.get(node_key), resolved_action)
+            node_actions[node_key] = typing_cast(str, _most_severe(node_actions.get(node_key), resolved_action))
     return run_actions, node_actions
 
 
@@ -891,8 +905,15 @@ async def _load_risk_assessment_row_actions(
     return _resolve_row_actions(rows, run_actions, node_actions), False
 
 
-def _most_severe(current: str | None, candidate: str) -> str:
-    """Return the more severe of two gate actions (block > escalate > warn > continue)."""
-    if current is None:
+def _most_severe(current: str | None, candidate: str) -> str | None:
+    """Return the more severe of two TERMINAL gate actions (block > warn > continue).
+
+    A routing transition (``escalate``) is not a terminal resolution, so it is
+    ignored as a candidate (returns *current* unchanged) — the fold reflects
+    only terminal outcomes FAR-1694 S5.
+    """
+    if candidate not in _ACTION_SEVERITY:
+        return current
+    if current is None or current not in _ACTION_SEVERITY:
         return candidate
     return current if _ACTION_SEVERITY[current] <= _ACTION_SEVERITY[candidate] else candidate
