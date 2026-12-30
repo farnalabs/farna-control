@@ -180,6 +180,127 @@
       "title": "fix(FAR-3758): surface swallowed openapi-fetch error responses in frontend call sites"
     }
   ],
+  "failed_at": "2026-12-30T22:46:27Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163613556068,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613556095,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860022,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860041,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860098,
+      "name": "Validation: backend unit (shard 4/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860100,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860114,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860341,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163613860377,
+      "name": "Validation: backend unit (shard 6/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163616474636,
+      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163624457656,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163613556068,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613556095,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860022,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860041,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860098,
+        "name": "Validation: backend unit (shard 4/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860100,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860114,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860341,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163613860377,
+        "name": "Validation: backend unit (shard 6/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163616474636,
+        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163624457656,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52852546360
+  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -338,10 +459,11 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T22:25:09Z",
+  "updated_at": "2026-12-30T22:46:27Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
 }
