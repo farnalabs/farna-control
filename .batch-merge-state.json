@@ -1,5 +1,5 @@
 {
-  "attempt": 12,
+  "attempt": 13,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "6fa0acb6a7d846d2481f87a9e61ac9fc3aa457f7",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "1c94413b-6ab4-4eee-9106-d17c5f3c7cd5",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T17:33:13Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T17:07:06Z",
+  "dispatched_at": "2026-12-30T17:37:11Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -98,37 +97,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T17:32:35Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163432271862,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163445821033,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 12,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163432271862,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163445821033,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52798780845
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -335,7 +303,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -347,7 +315,8 @@
     52775865418,
     52781625075,
     52786970481,
-    52792957412
+    52792957412,
+    52798780845
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -668,27 +637,8 @@
     }
   ],
   "repair_commit": "6fa0acb6a7d846d2481f87a9e61ac9fc3aa457f7",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "file:backend/tests/unit/db/test_migration_0402_agent_version_purge_triggers.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/unit/db/test_migration_0402_agent_version_purge_triggers.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/unit/db/test_migration_0402_agent_version_purge_triggers.py"
-    ],
-    "run_id": 52798780845
-  },
-  "run_id": 52798780845,
-  "updated_at": "2026-12-30T17:37:07Z",
-  "validation_conclusion": "failure",
+  "run_id": 52804153383,
+  "updated_at": "2026-12-30T17:37:42Z",
   "validation_pr_number": 4992,
   "version": 1
 }
