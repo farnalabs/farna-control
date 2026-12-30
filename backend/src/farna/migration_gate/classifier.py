@@ -151,9 +151,7 @@ def _sql_text(value: Any) -> str | None:
 
 def _first_keyword(sql: str) -> str:
     """First significant SQL keyword, with comments removed."""
-    without_block = re.sub(r"/\*.*?\*/", " ", sql, flags=re.DOTALL)
-    without_line = re.sub(r"--[^\n]*", " ", without_block)
-    match = re.match(r"\s*([A-Za-z_]+)", without_line)
+    match = re.match(r"\s*([A-Za-z_]+)", _strip_sql_comments(sql))
     return match.group(1).upper() if match else ""
 
 
@@ -261,12 +259,12 @@ def _skip_line_comment(sql: str, i: int, buffer: list[str]) -> int:
 
 
 def _skip_block_comment(sql: str, i: int, buffer: list[str]) -> int:
-    end = sql.find("*/", i + 2)
+    end = _skip_nested_block_comment(sql, i)
     if end == -1:
         buffer.append(sql[i:])
         return len(sql)
-    buffer.append(sql[i : end + 2])
-    return end + 2
+    buffer.append(sql[i:end])
+    return end
 
 
 def _unquoted_step(sql: str, i: int, buffer: list[str]) -> tuple[int, str | None, bool]:
@@ -1035,7 +1033,8 @@ def classify_raw_sql(
     violations: list[Violation] = []
     for raw in statements:
         for statement in _split_sql_statements(raw):
-            violation = _classify_raw_statement(statement.strip(), created_tables, populated, source, revision)
+            cleaned = _strip_sql_comments(statement).strip()
+            violation = _classify_raw_statement(cleaned, created_tables, populated, source, revision)
             if violation is not None:
                 violations.append(violation)
     return violations

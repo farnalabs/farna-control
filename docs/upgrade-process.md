@@ -606,9 +606,9 @@ op.execute(_CREATE_IF_MISSING_SQL)
 A raw `CREATE [UNIQUE] INDEX` is classified like `op.create_index`: `CONCURRENTLY`
 and an index on a table created in the same migration are accepted; a
 non-concurrent index on any other table is a `create_index` violation and a
-`blocking-index` upgrade stop. Simple double-quoted identifiers,
-schema-qualified names, `IF NOT EXISTS`, multi-line statements and SQL comments
-are recognised. A justified plain build
+`blocking-index` upgrade stop. Double-quoted identifiers, schema-qualified
+names, `IF NOT EXISTS`, multi-line statements and SQL comments are recognised. A
+justified plain build
 is accepted by declaring the migration revision with a rationale of at least 10
 characters in `backend/src/farna/migration_gate/acceptances.py`; an unlisted
 revision is rejected, and the declaration does not waive contraction checks. The

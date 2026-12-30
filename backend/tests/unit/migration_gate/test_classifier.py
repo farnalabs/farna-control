@@ -216,6 +216,25 @@ def test_data_only_with_non_dml_statement_is_rejected(tmp_path: Path) -> None:
     assert "not DML" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    ("sql", "expected_keyword"),
+    [
+        ("/* a /* b */ UPDATE */ CREATE INDEX ix_runs ON runs (id)", "CREATE"),
+        ("/* a /* b */ UPDATE */ ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)", "ALTER"),
+    ],
+    ids=["hides-create-index", "hides-add-primary-key"],
+)
+def test_data_only_nested_comment_cannot_hide_ddl(tmp_path: Path, sql: str, expected_keyword: str) -> None:
+    path = _write(
+        tmp_path,
+        "nested_data_only.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: data-only\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert f"starts with {expected_keyword!r}" in violations[0].detail
+
+
 # ---------------------------------------------------------------------------
 # Raw SQL DDL classification (runtime-managed DDL, e.g. the checkpointer)
 # ---------------------------------------------------------------------------
@@ -230,6 +249,14 @@ def test_raw_sql_create_table_then_index_and_add_column_is_additive() -> None:
     ]
     violations = gate.classify_raw_sql(statements)
     assert not violations
+
+
+def test_raw_sql_nested_comment_before_create_table_is_additive() -> None:
+    statements = [
+        "/* a /* b */ c */ CREATE TABLE fresh (id int); CREATE INDEX ix ON fresh (id)",
+        "/* a /* b */ ; c */ CREATE TABLE other (id int)",
+    ]
+    assert not gate.classify_raw_sql(statements)
 
 
 def test_raw_sql_non_concurrent_index_on_existing_table_is_rejected() -> None:
@@ -425,6 +452,7 @@ def test_execute_index_with_unresolvable_target_is_rejected(tmp_path: Path) -> N
         "CREATE /* a /* b */ c */ INDEX ix_runs ON runs (id)",
         "/* a /* b */ c */ CREATE INDEX ix_runs ON runs (id)",
         "GRANT SELECT ON t TO app; /* a /* b */ c */ CREATE INDEX ix_runs ON runs (id)",
+        "/* a /* b */ ; c */ CREATE INDEX ix_runs ON runs (id)",
     ],
     ids=[
         "leading-line",
@@ -435,6 +463,7 @@ def test_execute_index_with_unresolvable_target_is_rejected(tmp_path: Path) -> N
         "nested-between-create-index",
         "nested-leading-block",
         "nested-batch-leading",
+        "nested-semicolon",
     ],
 )
 def test_execute_sql_comments_cannot_hide_a_blocking_index(tmp_path: Path, sql: str) -> None:
