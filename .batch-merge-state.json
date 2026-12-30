@@ -29,6 +29,25 @@
       "pr_number": 4901
     }
   ],
+  "conflict_retries": {
+    "1798585471-74911175::4950": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "batch_id": "1798585471-74911175",
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "2Z7pccflLrApF\",\"sessionID\":\"ses_d3bc1d973ffeqcdV8ILZGKBjnI\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798588905650,\"sessionID\":\"ses_d3bc1d973ffeqcdV8ILZGKBjnI\",\"part\":{\"id\":\"prt_2c440b4d80014VYJXIeBvJomgv\",\"messageID\":\"msg_2c4409c86001w2Z7pccflLrApF\",\"sessionID\":\"ses_d3bc1d973ffeqcdV8ILZGKBjnI\",\"type\":\"text\",\"text\":\"Resolved both conflicts by regenerating the behaviour-binding baseline and report from the merged product map, after renumbering the incoming PR's colliding `runs-35` behaviour to `runs-36` in `docs/product-map/build/runs.md` so both behaviours remain with unique ids.\\n\\nChecks run: `git diff --check`, baseline JSON parse, runs.md frontmatter YAML parse, duplicate-id scan (0 duplicates). No Python files touched; no conflict markers remain.\",\"time\":{\"start\":1798588904664,\"end\":1798588905590}}}\n{\"type\":\"step_finish\",\"timestamp\":1798588905650,\"sessionID\":\"ses_d3bc1d973ffeqcdV8ILZGKBjnI\",\"part\":{\"id\":\"prt_2c440b87a001w09aLELPMma4ci\",\"reason\":\"stop\",\"messageID\":\"msg_2c4409c86001w2Z7pccflLrApF\",\"sessionID\":\"ses_d3bc1d973ffeqcdV8ILZGKBjnI\",\"type\":\"step-finish\",\"tokens\":{\"total\":59822,\"input\":338,\"output\":103,\"reasoning\":245,\"cache\":{\"write\":0,\"read\":59136}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-30T00:01:45Z",
+      "last_reason": "conflict_forbidden_paths",
+      "pr_number": 4950,
+      "timed_out": false,
+      "timeout_seconds": 1200.0
+    }
+  },
   "continuation_run_id": "ca6435d4-f033-4ce3-b9a4-d442f6744fee",
   "created_at": "2026-12-29T23:04:32Z",
   "dispatched_at": null,
@@ -491,6 +510,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-29T23:55:28Z",
+  "updated_at": "2026-12-30T00:01:45Z",
   "version": 1
 }
