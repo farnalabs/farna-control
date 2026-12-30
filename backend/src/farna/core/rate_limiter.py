@@ -23,8 +23,7 @@ WINDOW_SECONDS = 60
 
 _log = logging.getLogger(__name__)
 
-#: Client backoff (seconds) suggested when the auth rate limiter's Redis is
-#: unreachable and the gate fails CLOSED.
+#: Seconds value sent in the Retry-After header when the auth rate-limit store is unavailable.
 AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER: Final = 15
 
 AUTH_RATELIMIT_UNAVAILABLE_ERRORS: Final[tuple[type[Exception], ...]] = (
@@ -46,7 +45,6 @@ def _log_auth_ratelimit_unavailable(operation: str, ip: str, *, level: int = log
 
 
 def auth_ratelimit_unavailable(detail_prefix: str, ip: str) -> tuple[str, str]:
-    """Log the gate outage and return its 503 detail and Retry-After value."""
     _log_auth_ratelimit_unavailable("check_login", ip)
     return f"{detail_prefix}: {_AUTH_RATELIMIT_UNAVAILABLE_TAIL}", str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)
 

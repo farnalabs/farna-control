@@ -97,12 +97,13 @@ application and any workers before using either mode, and verify the target
 database URL before confirming the restore.
 
 Restore replaces PostgreSQL data only; Redis is not included in the backup.
-Operator login requires a reachable Redis queue store, so the login rate-limit
-gate (`AuthRateLimitMiddleware` in
+When auth rate limiting is enabled and a Redis URL is configured, login uses
+the Redis-backed auth rate-limit store. If that store is unreachable, the login
+rate-limit gate (`AuthRateLimitMiddleware` in
 `backend/src/farna/api/middleware/rate_limiter.py`) fails closed with HTTP 503
-and problem type `urn:problem:modulo:service_unavailable` while Redis is
-unreachable. That 503 means the Redis store is missing, not that the restored
-PostgreSQL data is corrupt.
+and problem type `urn:problem:modulo:service_unavailable`. That 503 means the
+Redis rate-limit store is unreachable, not that the restored PostgreSQL data is
+corrupt.
 
 ## Retention Policy
 
