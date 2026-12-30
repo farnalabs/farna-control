@@ -222,6 +222,11 @@ ignore_imports =
     # core.runtime_config.mint_budget (same narrow cross-boundary category as the
     # classify.py / audit_logger / composite_engine exceptions above).
     farna.db.crud.run -> farna.core.runtime_config.mint_budget
+    # Budget-reservation admission (db.crud.daily_run_count.reserve_run_budget)
+    # serialises with terminal spend recording through the per-org cost-state
+    # advisory lock helper in core.runner_capacity; the DB layer only invokes
+    # the lock helper, all cost-state locking semantics stay in core.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
     # FAR-583: the run_node_outputs store write raises DualWriteError
     # fail-closed out of the DB layer; the failure orchestration (terminalize
     # + the aggregated error event) lives entirely in core and may NOT be

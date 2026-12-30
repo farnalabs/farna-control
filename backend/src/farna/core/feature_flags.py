@@ -327,7 +327,12 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier — evidence-driven autonomy gating (FAR-1175, default OFF) ──
     FeatureFlag(
         name="autonomy_gating",
-        description=("Evidence-driven autonomy gating — a pipeline's HITL gates resolve against its runtime earned autonomy level (demotion bites in-flight runs at the next gate; promotion applies only to new runs)"),
+        description=(
+            "Evidence-driven autonomy gating — a pipeline's HITL gates resolve against its runtime "
+            "earned autonomy level, a tripped evidence rule automatically lowers the earned level one "
+            "step (enforced; demotion bites in-flight runs at the next gate), and promotion applies "
+            "only to new runs (proposals remain shadow-only until S4)"
+        ),
         org_admin_settable=True,
     ),
     # ── Community tier — human-linked MCP authority for human_only HITL gates

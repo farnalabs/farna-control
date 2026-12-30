@@ -9,6 +9,7 @@ and the subscribable webhook subset in ``api/routes.admin_notifications.py``
   - Runs / cost:      run_failed, run_stalled, budget_exceeded,
                       circuit_breaker_tripped, provider_failure (FAR-2006)
   - Pipeline health:  pipeline_decay, pipeline_decay_recovered (FAR-2116)
+  - Autonomy:         autonomy_demoted (ADR 062 S3)
   - Triggers:         trigger_deactivated, trigger_streak_alert,
                       org_triggers_auto_paused
   - Checks:            check_regression, check_blocked
@@ -61,6 +62,7 @@ from farna.db.models.notification_endpoint import NotificationEndpoint
 
 __all__ = [
     "EVENT_AUDIT_CHAIN_LAPSE",
+    "EVENT_AUTONOMY_DEMOTED",
     "EVENT_BUDGET_EXCEEDED",
     "EVENT_CAPACITY_BACKPRESSURE",
     "EVENT_CAPACITY_RECOVERED",
@@ -326,6 +328,12 @@ EVENT_CAPACITY_REDIS_PRESSURE = "capacity_redis_pressure"
 EVENT_PIPELINE_DECAY = "pipeline_decay"
 EVENT_PIPELINE_DECAY_RECOVERED = "pipeline_decay_recovered"
 EVENT_AUDIT_CHAIN_LAPSE = "audit_chain_lapse"
+# ADR 062 S3 — an evidence rule tripped and the pipeline's earned
+# autonomy level was automatically lowered one step (enforced behind the
+# ``autonomy_gating`` flag). Dispatched to the pipeline's owner team with an
+# org-wide fallback; the payload carries previous/new level, the triggering
+# signals, the policy hash and the evidence fingerprint.
+EVENT_AUTONOMY_DEMOTED = "autonomy_demoted"
 
 
 @dataclass

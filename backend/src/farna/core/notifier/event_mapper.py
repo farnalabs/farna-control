@@ -39,6 +39,9 @@ the webhook-subscribable subset is ``AVAILABLE_EVENTS`` in
   - audit_chain_lapse → level: error, scope: admin — FAR-1465 continuity lapse;
                         the org audit chain broke or went silent while runs are
                         active
+  - autonomy_demoted  → level: warning, scope: org (ADR 062 S3;
+                        an evidence rule tripped and the pipeline's earned
+                        autonomy was automatically lowered one step)
 """
 
 from __future__ import annotations
@@ -52,6 +55,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.notifier import (
     EVENT_AUDIT_CHAIN_LAPSE,
+    EVENT_AUTONOMY_DEMOTED,
     EVENT_BUDGET_EXCEEDED,
     EVENT_CAPACITY_BACKPRESSURE,
     EVENT_CAPACITY_RECOVERED,
@@ -381,6 +385,17 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 24,
     },
+    # ADR 062 S3 — automatic demotion. ORG scope (the pipeline's
+    # owner acts on it; the payload carries the accountable reliability owner),
+    # warning level, 168h TTL so an unreviewed demotion outlives a weekend.
+    EVENT_AUTONOMY_DEMOTED: {
+        "level": "warning",
+        "scope": "org",
+        "category": "pipeline.autonomy_demoted",
+        "dismiss_strategy": "org_admin",
+        "dismissible_at_scope": True,
+        "ttl_hours": 168,
+    },
 }
 
 _TITLE_TEMPLATES: dict[str, str] = {
@@ -414,6 +429,7 @@ _TITLE_TEMPLATES: dict[str, str] = {
     EVENT_PIPELINE_DECAY: "Pipeline degraded — {pipeline_name}",
     EVENT_PIPELINE_DECAY_RECOVERED: "Pipeline recovered — {pipeline_name}",
     EVENT_AUDIT_CHAIN_LAPSE: "Audit chain continuity lapse detected — {status}",
+    EVENT_AUTONOMY_DEMOTED: "Autonomy lowered — {pipeline_name}",
 }
 
 _BODY_TEMPLATES: dict[str, str] = {
@@ -464,6 +480,12 @@ _BODY_TEMPLATES: dict[str, str] = {
         "expected max gap: {gap_threshold_minutes} minutes. Gap window: {gap_started_at} to "
         "{gap_ended_at}. Review the Audit Log page."
     ),
+    # ADR 062 S3 — every placeholder is always present in the
+    # evaluator's notification payload, so the render never falls back to
+    # "[unknown]".
+    EVENT_AUTONOMY_DEMOTED: (
+        'Pipeline "{pipeline_name}" autonomy was automatically lowered from {previous_level} to {new_level} after the evidence policy tripped ({triggering_signals_label}; policy {policy_hash_short}). In-flight runs now require human review at their next HITL gate — no run was aborted.'
+    ),
 }
 
 _ACTION_URL_TEMPLATES: dict[str, str | None] = {
@@ -504,6 +526,8 @@ _ACTION_URL_TEMPLATES: dict[str, str | None] = {
     EVENT_PIPELINE_DECAY: "/analytics?pipeline_id={pipeline_id}",
     EVENT_PIPELINE_DECAY_RECOVERED: "/analytics?pipeline_id={pipeline_id}",
     EVENT_AUDIT_CHAIN_LAPSE: "/admin/audit",
+    # ADR 062 S3 — the progressive-autonomy panel lives on the pipeline editor.
+    EVENT_AUTONOMY_DEMOTED: "/pipelines/{pipeline_id}/editor",
 }
 
 # FAR-1410 — payload-driven wording overrides, selected from the payload's

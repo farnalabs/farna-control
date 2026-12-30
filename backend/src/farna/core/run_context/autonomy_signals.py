@@ -1,7 +1,28 @@
-"""Evidence-driven autonomy signal evaluator — shadow mode (ADR 062 S2).
+"""Evidence-driven autonomy signal evaluator (ADR 062 S2 + S3).
 
 Computes the four autonomy-gating signals per pipeline over a rolling window
-and, in **shadow mode only**, appends an evidence snapshot to the audit chain:
+and, under the ``autonomy_gating`` flag, enforces automatic demotion (S3):
+
+* **Demotion is enforced** (ADR 062 §1, §3): a tripped demotion rule lowers the
+  pipeline's ``earned_autonomy_level`` by exactly one step (floor
+  ``manual_approval``) and appends a ``pipeline.autonomy_demoted`` audit event
+  carrying the full evidence snapshot. The write stamps
+  ``earned_autonomy_updated_at``; the audit payload records ``demoted_at`` and
+  ``cooldown_days`` so S4 can read the cooldown timer. Because the HITL gate
+  reads the live earned level (S1), the demotion bites in-flight runs at their
+  next gate — it never aborts a run.
+* **Promotion stays shadow-only** until S4: a promotion decision appends
+  ``pipeline.autonomy_promotion_shadowed`` and changes no state.
+* **Idempotency**: the same evidence must not double-demote. Each automatic
+  demotion records an evidence fingerprint (signals + values + counts +
+  policy hash, excluding the moving window timestamps and the current/proposed
+  level), and an evaluation whose fingerprint matches the latest automatic
+  demotion event emits nothing and writes no state. Genuine newer evidence
+  changes the fingerprint and can demote again.
+* **Flag OFF** leaves behaviour unchanged: the entry point skips evaluation
+  entirely (no state change, no events, no notifications).
+
+The four signals (no raw pass rate — ADR 062 §4):
 
 * ``persistent_guardrail_violations`` — guardrail violations that survive the
   full retry/self-correction budget (the FAR-217 corrected-pass view's
@@ -20,10 +41,11 @@ Goodhart). Every rule carries a minimum sample size and does nothing below it;
 when no rule has enough evidence the report's ``decision`` is explicitly
 ``insufficient_evidence``.
 
-Shadow mode (ADR 062 §6): behind the default-OFF ``autonomy_gating`` flag the
-evaluator emits ``pipeline.autonomy_demotion_shadowed`` /
-``pipeline.autonomy_promotion_shadowed`` with the evidence snapshot (signal
-values, window, sample size, policy hash) and changes NO autonomy state.
+Flag gating (ADR 062 §6): behind the default-OFF ``autonomy_gating`` flag the
+enforced path emits ``pipeline.autonomy_demoted`` (demotion) or the shadow
+proposal ``pipeline.autonomy_promotion_shadowed``. With the flag off no
+evaluation runs at all. The pure shadow decision/event builders remain for the
+reported ``PipelineSignalReport`` and the S2 shadow tests (mode ``shadow``).
 
 The policy schema (windows, thresholds, sample minimums, cooldown, hysteresis
 count) lives in the PR-gated guardrail config-as-code set
@@ -41,10 +63,12 @@ Wiring
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -86,7 +110,8 @@ from farna.db.models.run import Run
 
 _log = logging.getLogger(__name__)
 
-# Shadow-mode audit event types (ADR 062 §6-§7).
+# Audit event types (ADR 062 §6-§7).
+AUTONOMY_DEMOTED = "pipeline.autonomy_demoted"
 AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"
 AUTONOMY_PROMOTION_SHADOWED = "pipeline.autonomy_promotion_shadowed"
 
@@ -108,6 +133,12 @@ DECISION_NO_ACTION = "no_action"
 DECISION_INSUFFICIENT = "insufficient_evidence"
 
 MODE_SHADOW = "shadow"
+MODE_ENFORCED = "enforced"
+
+# Bounded notification dispatch in the post-commit tail (matches the alert
+# sweeps' bound). A failed/slow notification is logged and never rolls back
+# the demotion.
+_NOTIFY_TIMEOUT_SECONDS = 10.0
 
 _BYPASS_OUTCOMES = (GATE_OUTCOME_SKIPPED, GATE_OUTCOME_AUTO_APPROVED)
 _RESOURCE_FEEDBACK = "feedback"
@@ -197,11 +228,24 @@ class PipelineSignalReport:
     current_level: str
     proposed_level: str | None
     ceiling: str
+    mode: str = MODE_SHADOW
+    demotion_applied: bool = False
+    pipeline_name: str | None = None
+    owner_team_id: uuid.UUID | None = None
+    reliability_owner_id: uuid.UUID | None = None
 
     @property
     def event_type(self) -> str | None:
-        """The shadow audit event for this decision, or None when no event."""
+        """The audit event for this decision, or None when no event.
+
+        In shadow mode a demotion decision emits the shadow event. In enforced
+        mode a demotion emits ``pipeline.autonomy_demoted`` only when it was
+        actually applied (an idempotent/fence skip or the floor emits nothing);
+        promotion remains the shadow proposal event.
+        """
         if self.decision == DECISION_DEMOTION:
+            if self.mode == MODE_ENFORCED:
+                return AUTONOMY_DEMOTED if self.demotion_applied else None
             return AUTONOMY_DEMOTION_SHADOWED
         if self.decision == DECISION_PROMOTION:
             return AUTONOMY_PROMOTION_SHADOWED
@@ -219,7 +263,7 @@ class PipelineSignalReport:
         """The evidence snapshot recorded on a shadow event."""
         return {
             "pipeline_id": str(self.pipeline_id),
-            "mode": MODE_SHADOW,
+            "mode": self.mode,
             "decision": self.decision,
             "triggering_signals": list(self.triggering_signals),
             "signals": {name: signal.to_dict() for name, signal in self.signals.items()},
@@ -657,13 +701,105 @@ def _proposed_level(decision: str, current: AutonomyLevel, ceiling: AutonomyLeve
     return None
 
 
+def _evidence_fingerprint(report: PipelineSignalReport) -> str:
+    """Stable fingerprint of the EVIDENCE that tripped a decision.
+
+    Excludes the moving window timestamps (``window.start`` / ``window.end``
+    move with every evaluation) and excludes the current/proposed level (which
+    changes after a demotion, and must NOT let the same evidence demote again).
+    Includes the policy hash, decision, triggering signals and every signal's
+    value, sample size and counts/details, so a genuinely newer evidence event
+    produces a different fingerprint.
+    """
+    canonical = {
+        "pipeline_id": str(report.pipeline_id),
+        "policy_hash": report.policy_hash,
+        "decision": report.decision,
+        "triggering_signals": list(report.triggering_signals),
+        "sample_size": report.primary_sample_size(),
+        "signals": {name: signal.to_dict() for name, signal in sorted(report.signals.items())},
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+async def _latest_demotion_fingerprint(
+    session: Any,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    dialect: str,
+) -> str | None:
+    """The evidence fingerprint of the latest AUTOMATIC demotion, if any."""
+    stmt = (
+        sa.select(AuditEvent.payload_json)
+        .where(
+            AuditEvent.organisation_id == org_id,
+            AuditEvent.event_type == AUTONOMY_DEMOTED,
+            AuditEvent.resource_type == _RESOURCE_PIPELINE,
+            AuditEvent.resource_id == pipeline_id,
+            json_text_field(AuditEvent.payload_json, "evidence_fingerprint", dialect).is_not(None),
+        )
+        .order_by(AuditEvent.created_at.desc())
+        .limit(1)
+    )
+    payload = (await session.execute(stmt)).scalar_one_or_none()
+    if isinstance(payload, dict):
+        fingerprint = payload.get("evidence_fingerprint")
+        return fingerprint if isinstance(fingerprint, str) else None
+    return None
+
+
 def _event_payload(report: PipelineSignalReport, event_type: str) -> dict[str, Any]:
+    """Payload for a shadow event (demotion-shadow or promotion-shadow)."""
     from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
 
     snapshot = report.evidence_snapshot()
     direction = "demotion" if event_type == AUTONOMY_DEMOTION_SHADOWED else "promotion"
+    if event_type == AUTONOMY_PROMOTION_SHADOWED:
+        # Promotion remains a shadow proposal even when gating is enforced.
+        snapshot["mode"] = MODE_SHADOW
     snapshot["actor"] = SYSTEM_ACTOR
     snapshot["summary"] = f"Autonomy {direction} shadowed for pipeline {short_id(report.pipeline_id) or 'unknown'} ({', '.join(report.triggering_signals) or 'no trigger'}; policy {report.policy_hash[:12]})"
+    return snapshot
+
+
+def _demotion_payload(
+    report: PipelineSignalReport,
+    *,
+    fingerprint: str,
+    demoted_at: datetime,
+    cooldown_until: datetime,
+) -> dict[str, Any]:
+    """Full evidence + decision payload for an enforced automatic demotion.
+
+    Carries the complete evidence snapshot (signals/values/counts/window/sample
+    size/policy hash), previous/new level, triggering signals, decision
+    metadata, and the S4 cooldown fields (``demoted_at``, ``cooldown_days``,
+    ``cooldown_until``).
+    """
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+
+    snapshot = report.evidence_snapshot()
+    snapshot["mode"] = MODE_ENFORCED
+    snapshot["previous_level"] = report.current_level
+    snapshot["new_level"] = report.proposed_level
+    snapshot["direction"] = "demote"
+    snapshot["demoted_at"] = demoted_at.isoformat()
+    snapshot["cooldown_until"] = cooldown_until.isoformat()
+    snapshot["evidence_fingerprint"] = fingerprint
+    snapshot["decision_metadata"] = {
+        "mode": MODE_ENFORCED,
+        "triggering_signals": list(report.triggering_signals),
+        "policy_hash": report.policy_hash,
+        "evaluated_at": report.window_end.isoformat(),
+        "demoted_at": demoted_at.isoformat(),
+        "cooldown_days": report.policy.cooldown_days,
+        "cooldown_until": cooldown_until.isoformat(),
+        "evidence_fingerprint": fingerprint,
+    }
+    snapshot["actor"] = SYSTEM_ACTOR
+    snapshot["summary"] = f"Autonomy demoted for pipeline {short_id(report.pipeline_id) or 'unknown'} ({report.current_level} -> {report.proposed_level}; {', '.join(report.triggering_signals) or 'no trigger'}; policy {report.policy_hash[:12]})"
     return snapshot
 
 
@@ -673,11 +809,20 @@ async def evaluate_pipeline_in_session(
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     now: datetime | None = None,
+    gating_enabled: bool = False,
 ) -> PipelineSignalReport | None:
-    """Evaluate one pipeline inside *session* and append the shadow event."""
+    """Evaluate one pipeline inside *session* and apply/record the decision.
+
+    ``gating_enabled=False`` (the default, used by direct S2 evaluator tests)
+    keeps shadow behaviour: demotion and promotion decisions append their
+    shadow events and change no state. ``gating_enabled=True`` (the flag-gated
+    entry point) enforces a demotion decision: lower ``earned_autonomy_level``
+    one step and append ``pipeline.autonomy_demoted`` (idempotently for
+    unchanged evidence); promotion stays a shadow proposal.
+    """
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
-    from farna.db.crud.pipeline import get_pipeline
+    from farna.db.crud.pipeline import get_pipeline, set_earned_autonomy_level
 
     evaluated_at = _aware_utc(now)
     pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
@@ -712,7 +857,48 @@ async def evaluate_pipeline_in_session(
         current_level=current_enum.value,
         proposed_level=_proposed_level(decision, current_enum, ceiling_enum),
         ceiling=ceiling_enum.value,
+        mode=MODE_ENFORCED if gating_enabled else MODE_SHADOW,
+        pipeline_name=getattr(pipeline, "name", None),
+        owner_team_id=getattr(pipeline, "owner_team_id", None),
+        reliability_owner_id=getattr(pipeline, "reliability_owner_id", None),
     )
+
+    if gating_enabled and decision == DECISION_DEMOTION:
+        proposed = report.proposed_level
+        if proposed is None or proposed == report.current_level:
+            # Already at the manual_approval floor: nothing to lower.
+            return report
+        fingerprint = _evidence_fingerprint(report)
+        if await _latest_demotion_fingerprint(session, org_id=org_id, pipeline_id=pipeline_id, dialect=dialect) == fingerprint:
+            # Same evidence already caused a demotion — never double-demote.
+            return report
+        updated = await set_earned_autonomy_level(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            level=proposed,
+        )
+        if updated is None:
+            return None
+        report = replace(report, demotion_applied=True)
+        cooldown_until = evaluated_at + timedelta(days=policy.cooldown_days)
+        await append_audit_event(
+            session,
+            org_id=org_id,
+            event_type=AUTONOMY_DEMOTED,
+            actor_user_id=None,
+            resource_type=_RESOURCE_PIPELINE,
+            resource_id=pipeline_id,
+            payload_json=_demotion_payload(
+                report,
+                fingerprint=fingerprint,
+                demoted_at=evaluated_at,
+                cooldown_until=cooldown_until,
+            ),
+            request_id=None,
+        )
+        return report
+
     event_type = report.event_type
     if event_type is not None:
         await append_audit_event(
@@ -736,8 +922,8 @@ async def _shadow_evaluation_enabled(session: Any, org_id: uuid.UUID) -> bool:
     registry (``get_registry()``) so the durable per-install kill switch
     (``feature_flag_catalog.is_active``), system test overrides, hard-disable
     and org-overridable layers all compose exactly as every other flag reader
-    does. An operator instance-kill therefore suppresses shadow evaluation even
-    when an organisation override enables the flag.
+    does. An operator instance-kill therefore suppresses autonomy evaluation and
+    demotion even when an organisation override enables the flag.
     """
     from farna.core.feature_flags import feature_overrides_from_settings, get_registry
     from farna.db.models.organisation import Organisation
@@ -750,17 +936,108 @@ async def _shadow_evaluation_enabled(session: Any, org_id: uuid.UUID) -> bool:
     return bool(resolution.active)
 
 
+def _demotion_notification_payload(report: PipelineSignalReport) -> dict[str, Any]:
+    """Payload for the ``autonomy_demoted`` owner notification.
+
+    Every template placeholder is always present so the mapper never renders
+    ``[unknown]``. ``reliability_owner_id`` (the accountability-owner field) is carried for routing:
+    the Notifier's webhook endpoints are team/org scoped and its in-app
+    notifications are org-scoped, so ``owner_team_id`` remains the team-scoping
+    key (the reliability owner is always an eligible member of an owner team
+    when one is set, and the payload names the accountable owner explicitly).
+    """
+    triggering = list(report.triggering_signals)
+    return {
+        "pipeline_id": str(report.pipeline_id),
+        "pipeline_name": report.pipeline_name or str(report.pipeline_id),
+        "previous_level": report.current_level,
+        "new_level": report.proposed_level,
+        "triggering_signals": triggering,
+        "triggering_signals_label": ", ".join(triggering) or "evidence policy",
+        "policy_hash": report.policy_hash,
+        "policy_hash_short": report.policy_hash[:12],
+        "sample_size": report.primary_sample_size(),
+        "window_days": report.policy.rolling_window_days,
+        "cooldown_days": report.policy.cooldown_days,
+        "demoted_at": report.window_end.isoformat(),
+        "evidence_fingerprint": _evidence_fingerprint(report),
+        "owner_team_id": str(report.owner_team_id) if report.owner_team_id is not None else None,
+        "reliability_owner_id": str(report.reliability_owner_id) if report.reliability_owner_id is not None else None,
+    }
+
+
+async def _notify_autonomy_demoted(
+    report: PipelineSignalReport,
+    *,
+    org_id: uuid.UUID,
+    notifier: Any = None,
+) -> bool:
+    """Dispatch the owner notification for an enforced demotion (post-commit).
+
+    Bounded and failure-isolated: a slow/failed notification is logged and
+    never rolls back the already-committed demotion. ``team_id=owner_team_id``
+    routes to the owner team's endpoints first with org-wide fallback; a
+    pipeline without an owner team notifies org-wide (``team_id=None``).
+    """
+    try:
+        if notifier is None:
+            from farna.core.alert_dispatch import build_notifier
+            from farna.settings import get_settings
+
+            notifier = build_notifier(get_settings())
+        from farna.core.notifier import EVENT_AUTONOMY_DEMOTED
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "autonomy_signals.notification_init_failed",
+            extra={"org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+    try:
+        await asyncio.wait_for(
+            notifier.dispatch_event(
+                org_id,
+                EVENT_AUTONOMY_DEMOTED,
+                _demotion_notification_payload(report),
+                team_id=report.owner_team_id,
+            ),
+            timeout=_NOTIFY_TIMEOUT_SECONDS,
+        )
+        return True
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        _log.warning(
+            "autonomy_signals.notification_timeout",
+            extra={"event_type": EVENT_AUTONOMY_DEMOTED, "org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+    except Exception:
+        _log.exception(
+            "autonomy_signals.notification_failed",
+            extra={"event_type": EVENT_AUTONOMY_DEMOTED, "org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+
+
 async def run_autonomy_shadow_evaluation(
     session_factory: Callable[[], Any] | None,
     *,
     org_id: uuid.UUID | None,
     pipeline_id: uuid.UUID | None,
     now: datetime | None = None,
+    notifier: Any = None,
 ) -> PipelineSignalReport | None:
-    """Shadow-mode entry point for one pipeline (gated on ``autonomy_gating``).
+    """Flag-gated entry point for one pipeline (ADR 062 S3).
 
-    Fail-open: returns None on a missing dependency, flag-off, missing pipeline
-    or any failure (logged). NEVER changes autonomy state.
+    With ``autonomy_gating`` active the evaluation ENFORCES automatic demotion
+    (one step down, ``pipeline.autonomy_demoted``, owner notification) while a
+    promotion decision stays a shadow proposal. With the flag OFF nothing is
+    evaluated: no state change, no event, no notification. The DB write + audit
+    commit inside one transaction; the notification is dispatched AFTER commit,
+    bounded and failure-isolated. Fail-open: returns None on a missing
+    dependency, flag-off, missing pipeline or any evaluation failure (logged).
     """
     if session_factory is None or org_id is None or pipeline_id is None:
         return None
@@ -771,15 +1048,24 @@ async def run_autonomy_shadow_evaluation(
             await apply_background_grant(session, org_id)
             if not await _shadow_evaluation_enabled(session, org_id):
                 return None
-            return await evaluate_pipeline_in_session(session, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            report = await evaluate_pipeline_in_session(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                now=now,
+                gating_enabled=True,
+            )
     except asyncio.CancelledError:
         raise
     except Exception:
         _log.exception(
-            "autonomy_signals.shadow_evaluation_failed",
+            "autonomy_signals.evaluation_failed",
             extra={"org_id": str(org_id), "pipeline_id": str(pipeline_id)},
         )
         return None
+    if report is not None and report.demotion_applied:
+        await _notify_autonomy_demoted(report, org_id=org_id, notifier=notifier)
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -810,13 +1096,19 @@ async def sweep_autonomy_shadow_evaluations(
     *,
     evaluator: ShadowEvaluator = run_autonomy_shadow_evaluation,
     now: datetime | None = None,
+    notifier: Any = None,
 ) -> dict[str, int]:
-    """Periodic shadow evaluation across every active org's pipelines.
+    """Periodic evaluation across every active org's pipelines.
 
-    One pipeline's failure never aborts the sweep (per-pipeline isolation).
+    Under ``autonomy_gating`` a tripped demotion is enforced and counted as
+    ``demoted``; a demotion skipped as unchanged evidence (or at the floor)
+    counts as ``demotion_skipped``. One pipeline's failure never aborts the
+    sweep (per-pipeline isolation).
     """
     stats = {
         "pipelines": 0,
+        "demoted": 0,
+        "demotion_skipped": 0,
         "demotion_shadowed": 0,
         "promotion_shadowed": 0,
         "insufficient_evidence": 0,
@@ -829,7 +1121,10 @@ async def sweep_autonomy_shadow_evaluations(
     stats["pipelines"] = len(targets)
     for pipeline_id, org_id in targets:
         try:
-            report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            if notifier is None:
+                report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            else:
+                report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -843,7 +1138,12 @@ async def sweep_autonomy_shadow_evaluations(
             stats["skipped"] += 1
             continue
         if report.decision == DECISION_DEMOTION:
-            stats["demotion_shadowed"] += 1
+            if getattr(report, "demotion_applied", False):
+                stats["demoted"] += 1
+            elif getattr(report, "mode", MODE_SHADOW) == MODE_ENFORCED:
+                stats["demotion_skipped"] += 1
+            else:
+                stats["demotion_shadowed"] += 1
         elif report.decision == DECISION_PROMOTION:
             stats["promotion_shadowed"] += 1
         elif report.decision == DECISION_INSUFFICIENT:
@@ -854,6 +1154,7 @@ async def sweep_autonomy_shadow_evaluations(
 
 
 __all__ = [
+    "AUTONOMY_DEMOTED",
     "AUTONOMY_DEMOTION_SHADOWED",
     "AUTONOMY_PROMOTION_SHADOWED",
     "DECISION_DEMOTION",
@@ -861,6 +1162,7 @@ __all__ = [
     "DECISION_NO_ACTION",
     "DECISION_PROMOTION",
     "DEMOTION_SIGNALS",
+    "MODE_ENFORCED",
     "MODE_SHADOW",
     "SIGNAL_ESCAPES",
     "SIGNAL_EVASION_DRIFT",

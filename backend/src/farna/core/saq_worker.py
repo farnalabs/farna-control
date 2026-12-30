@@ -1506,14 +1506,16 @@ async def legacy_agent_return_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
 
 
 async def autonomy_shadow_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
-    """System cron — periodic shadow evaluation of earned-autonomy signals (ADR 062 S2).
+    """System cron — periodic evaluation of earned-autonomy signals (ADR 062 S2/S3).
 
-    ADR 062 S2: computes the four autonomy-gating signals per pipeline (each
-    gated on the default-off ``autonomy_gating`` flag inside the evaluator) and
-    appends the shadow evidence events; it changes NO autonomy state. Runs the
-    cross-org sweep on the system session factory; one pipeline's failure never
-    aborts the tick. ``unique=True`` on the cron keeps multi-replica HA from
-    double-sweeping a slot.
+    Computes the four autonomy-gating signals per pipeline (each gated on the
+    default-off ``autonomy_gating`` flag inside the evaluator). With the flag on
+    a tripped demotion rule ENFORCES a one-step demotion (idempotent for
+    unchanged evidence, ``pipeline.autonomy_demoted`` audit event, owner
+    notification); promotion remains a shadow proposal. With the flag off
+    nothing is evaluated. Runs the cross-org sweep on the system session
+    factory; one pipeline's failure never aborts the tick. ``unique=True`` on
+    the cron keeps multi-replica HA from double-sweeping a slot.
     """
     from farna.core.run_context.autonomy_signals import sweep_autonomy_shadow_evaluations
 
@@ -3617,12 +3619,14 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
             retries=1,
             ttl=900,
         ),
-        # autonomy_shadow_sweep: hourly (ADR 062 S2) — per-pipeline
-        # shadow evaluation of the four autonomy-gating signals (rolling-window
-        # evidence; shadow-only, no state change). One pipeline's failure never
-        # aborts the tick, and the evaluator is gated on the default-off
-        # autonomy_gating flag per org. unique=True so overlapping multi-machine
-        # ticks cannot double-append a shadow event for the same slot.
+        # autonomy_shadow_sweep: hourly (ADR 062 S2/S3) — per-pipeline
+        # evaluation of the four autonomy-gating signals (rolling-window
+        # evidence; enforced automatic demotion behind the default-off
+        # autonomy_gating flag, idempotent for unchanged evidence; promotion
+        # stays shadow-only). One pipeline's failure never aborts the tick,
+        # and the evaluator is gated on the default-off autonomy_gating flag
+        # per org. unique=True so overlapping multi-machine ticks cannot
+        # double-apply a demotion for the same slot.
         CronJob(
             autonomy_shadow_sweep,
             cron=_CRON_HOURLY,
