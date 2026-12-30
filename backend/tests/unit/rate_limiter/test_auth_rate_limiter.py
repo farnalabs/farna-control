@@ -39,7 +39,6 @@ from farna.settings import Settings
 
 
 def _problem_type(problem_type: ProblemType) -> str:
-    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
     return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
 
 
