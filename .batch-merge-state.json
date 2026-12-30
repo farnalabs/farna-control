@@ -1,7 +1,7 @@
 {
   "attempt": 14,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "88f616c1113df9c6baa5767601ea940851c3b8eb",
+  "batch_head_sha": "863dcbf5e5f303486a4716095660880561b114cb",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -10,13 +10,13 @@
   "continuation_run_id": "d5c23fac-836f-4797-8347-3c81f45c489a",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
-    "at": "2026-12-30T19:14:12Z",
+    "at": "2026-12-30T19:21:57Z",
     "attempt": 14,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 1/6)')",
+    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
     "run_id": 52817373033,
     "status": "fallback",
     "transforms": []
@@ -405,9 +405,18 @@
       "group_total": 3,
       "partial": false,
       "sha": "88f616c1113df9c6baa5767601ea940851c3b8eb"
+    },
+    {
+      "attempt": 14,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "file:backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py",
+      "group_total": 3,
+      "partial": false,
+      "sha": "863dcbf5e5f303486a4716095660880561b114cb"
     }
   ],
-  "repair_commit": "88f616c1113df9c6baa5767601ea940851c3b8eb",
+  "repair_commit": "863dcbf5e5f303486a4716095660880561b114cb",
   "repair_progress": {
     "groups": [
       {
@@ -442,64 +451,13 @@
       }
     ],
     "groups_done": [
-      "file:backend/tests/unit/api/test_error_handling.py"
+      "file:backend/tests/unit/api/test_error_handling.py",
+      "file:backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py"
     ],
     "run_id": 52817373033
   },
-  "repair_retries": {
-    "52817373033::file:backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "pe\":\"text\",\"timestamp\":1798658401133,\"sessionID\":\"ses_d379b9f25ffex6sP6Bu0ErDzlx\",\"part\":{\"id\":\"prt_2c86520e4001hK7D1iQSx9TGpw\",\"messageID\":\"msg_2c8651634001DfRfF67Ud1oIxo\",\"sessionID\":\"ses_d379b9f25ffex6sP6Bu0ErDzlx\",\"type\":\"text\",\"text\":\"Fixed the group's failure: the hermetic SQLite schema in `backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py` did not include the new `workspaces` table seeded by PR #4963's default-org path. Added `workspaces` to `_needed_tables()`.\\n\\nConfirmation run: `backend/.venv/bin/python -m pytest tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py -q` \u2014 6 passed. Quick gates: `git diff --check`, `py_compile`, `ruff check`, `ruff format --check` all passed. Changes left in working tree; no commits made.\",\"time\":{\"start\":1798658400484,\"end\":1798658401063}}}\n{\"type\":\"step_finish\",\"timestamp\":1798658401133,\"sessionID\":\"ses_d379b9f25ffex6sP6Bu0ErDzlx\",\"part\":{\"id\":\"prt_2c865232b001tAhlLzuOzpWnxe\",\"reason\":\"stop\",\"messageID\":\"msg_2c8651634001DfRfF67Ud1oIxo\",\"sessionID\":\"ses_d379b9f25ffex6sP6Bu0ErDzlx\",\"type\":\"step-finish\",\"tokens\":{\"total\":52129,\"input\":525,\"output\":147,\"reasoning\":1,\"cache\":{\"write\":0,\"read\":51456}},\"cost\":0}}\n",
-        "quick_gate_failure": "- python_syntax: File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('"
-      },
-      "forbidden_paths": [],
-      "group_key": "file:backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py",
-      "last_failure_at": "2026-12-30T19:20:01Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 52817373033,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 52817373033,
-  "updated_at": "2026-12-30T19:20:04Z",
+  "updated_at": "2026-12-30T19:26:26Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
