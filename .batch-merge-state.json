@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "fb09024a6be1466d22987e44e073297c5d186106",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "89533d08-420c-44d2-bac7-d4cdcc269c21",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T11:35:11Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T11:14:32Z",
+  "dispatched_at": "2026-12-30T12:00:19Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -98,127 +97,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T11:34:28Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163226262715,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262724,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262768,
-      "name": "Validation: integration shard 3/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262819,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262834,
-      "name": "Validation: container images build (Node frontend stage)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262872,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262879,
-      "name": "Validation: bdd (full suite)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226262888,
-      "name": "Validation: frontend e2e slices"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163226263039,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163229121912,
-      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163235170359,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163226262715,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262724,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262768,
-        "name": "Validation: integration shard 3/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262819,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262834,
-        "name": "Validation: container images build (Node frontend stage)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262872,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262879,
-        "name": "Validation: bdd (full suite)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226262888,
-        "name": "Validation: frontend e2e slices"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163226263039,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163229121912,
-        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163235170359,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52738325332
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -425,9 +303,10 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52737165373
+    52737165373,
+    52738325332
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -541,106 +420,8 @@
     }
   ],
   "repair_commit": "fb09024a6be1466d22987e44e073297c5d186106",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-        ],
-        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: bdd (full suite)"
-        ],
-        "key": "job:Validation: bdd (full suite)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: container images build (Node frontend stage)"
-        ],
-        "key": "job:Validation: container images build (Node frontend stage)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "job:Validation: frontend checks and build",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend e2e slices"
-        ],
-        "key": "job:Validation: frontend e2e slices",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "job:Validation: integration shard 3/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: bdd (full suite)",
-      "job:Validation: container images build (Node frontend stage)",
-      "job:Validation: frontend checks and build",
-      "job:Validation: frontend e2e slices",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 3/4"
-    ],
-    "run_id": 52738325332
-  },
-  "run_id": 52738325332,
-  "updated_at": "2026-12-30T12:00:15Z",
-  "validation_conclusion": "failure",
+  "run_id": 52745482537,
+  "updated_at": "2026-12-30T12:00:50Z",
   "validation_pr_number": 4992,
   "version": 1
 }
