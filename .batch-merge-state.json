@@ -7,25 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798612896-1b131374::4979": {
-      "agent_returncode": 0,
-      "attempts": 2,
-      "batch_id": "1798612896-1b131374",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "{\"id\":\"prt_2c672fca6001ZvlOsc4TAD6sjS\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798625762282,\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"part\":{\"id\":\"prt_2c67318eb001dBTLpQVKEh48Ko\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"text\",\"text\":\"Resolved all 25 conflicted paths in `/tmp/batch-merge-conflict-a3b1g1mv/repo` with no conflict markers remaining. No git state changed.\\n\\nQuick gates run on all changed Python/JSON/YAML files:\\n- `git diff --check` \u2014 exit 0\\n- `python3 -m py_compile` \u2014 exit 0\\n- `uvx ruff@0.15.18 check` \u2014 exit 0\\n- `uvx ruff@0.15.18 format --check` \u2014 exit 0\\n- JSON/YAML parse \u2014 exit 0\",\"time\":{\"start\":1798625761515,\"end\":1798625762124}}}\n{\"type\":\"step_finish\",\"timestamp\":1798625762282,\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"part\":{\"id\":\"prt_2c6731b51001YzXyBsjrymOxfO\",\"reason\":\"stop\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"step-finish\",\"tokens\":{\"total\":184137,\"input\":842,\"output\":127,\"reasoning\":1152,\"cache\":{\"write\":0,\"read\":182016}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-30T10:16:02Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4979,
-      "timed_out": false,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "d839a785-ed4b-4d2d-b05e-7cc6b9d6ec3f",
   "created_at": "2026-12-30T06:41:36Z",
   "dispatched_at": null,
@@ -89,6 +70,20 @@
       "number": 4971,
       "reason": "PR head changed before compose",
       "title": "fix(FAR-3743): show run creation errors in the pipeline editor run dialog"
+    },
+    {
+      "agent_returncode": 124,
+      "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+      "agent_stdout": ".md').read_text()\\n# extract bullet text before marker for behaviour id\\nm=re.search(r'(- \\\\[x\\\\] .*?)<!-- behaviour: scim-provisioning-03', text, re.S)\\nbullet=m.group(1)\\nnorm=' '.join(bullet.split())\\n# baseline stores fingerprint of behaviour text (maybe excludes '- [x]'?) print hash candidates\\nbase=json.loads(pathlib.Path('backend/tests/architecture/behaviour_bindings_baseline.json').read_text())\\nprint('baseline',base['id_fingerprints']['scim-provisioning-03'])\\nfor cand in [norm, ' '.join(norm.split('- [x] ',1)[1].split()) if '- [x] ' in norm else norm]:\\n    print(hashlib.sha256(cand.encode()).hexdigest()[:16])\\nPY\",\"time\":{\"start\":1798627069456,\"end\":1798627069532}},\"id\":\"prt_2c687094b001V0NXc7qLfmX2DY\",\"sessionID\":\"ses_d39888c69ffe1gN71WVj6W8bZZ\",\"messageID\":\"msg_2c686d761001V5S5HQjZIBPRlw\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798627069568,\"sessionID\":\"ses_d39888c69ffe1gN71WVj6W8bZZ\",\"part\":{\"id\":\"prt_2c6870e5f001siG2pNXTGUO91i\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c686d761001V5S5HQjZIBPRlw\",\"sessionID\":\"ses_d39888c69ffe1gN71WVj6W8bZZ\",\"type\":\"step-finish\",\"tokens\":{\"total\":223366,\"input\":1189,\"output\":367,\"reasoning\":370,\"cache\":{\"write\":0,\"read\":221440}},\"cost\":0}}\n",
+      "agent_timed_out": true,
+      "conflict_failure_reason": "conflict_agent_timeout",
+      "conflict_retry_attempts": 3,
+      "conflict_retry_limit": 3,
+      "drop_notice_status": "posted",
+      "head_sha": "a9433d912a78841d33f6c55d07977ae9afe0ab0d",
+      "number": 4979,
+      "reason": "merge conflict unresolved",
+      "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
   "included": [
@@ -249,21 +244,6 @@
   },
   "pending_prs": [
     {
-      "head_ref": "fix/far-3661-scim-contract-gaps",
-      "head_sha": "a9433d912a78841d33f6c55d07977ae9afe0ab0d",
-      "labels": [
-        "agent-generated",
-        "changelog: fix",
-        "area: backend",
-        "area: frontend",
-        "area: ci",
-        "area: docs",
-        "duplicate-delivery"
-      ],
-      "number": 4979,
-      "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
-    },
-    {
       "head_ref": "fix/branch-fixer-c2fc0834-afea-4cf9-acef-d3107a53710c",
       "head_sha": "7011e62a199eec994eaaa93cc5ea130f6be230d1",
       "labels": [
@@ -316,6 +296,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T10:17:26Z",
+  "updated_at": "2026-12-30T10:37:56Z",
   "version": 1
 }
