@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "a20a4607f3edff2c309e91abe3a0f2164b742a25",
+  "batch_head_sha": "ff098c0dbb87ef42cc00f244b4dc0db6dead0271",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -441,13 +441,7 @@
       ],
       "number": 4959,
       "title": "fix(FAR-3682): rename workspace copy to instance rules and run directory"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3369-mediated-egress",
       "head_sha": "d327747cfe87cc14fb6f0254ad9a3a9f3ed70b6b",
@@ -461,7 +455,13 @@
       ],
       "number": 4960,
       "title": "feat(FAR-3369): mediate Docker job egress through broker and record model-call metadata"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3562-starter-find-fix-bug",
       "head_sha": "6e2fd754c9df89c091eb32899826d241170e365a",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T00:53:21Z",
+  "updated_at": "2026-12-30T01:00:22Z",
   "version": 1
 }
