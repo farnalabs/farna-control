@@ -77,7 +77,7 @@ class JevProbeResult:
 
 def _missing_extra_detail() -> str:
     """Actionable message naming the optional extra and its exact SDK pin."""
-    return f"The optional 'jev' extra is not installed; install it with farna-control[jev] (or modulo[jev]), which provides typesafe-sdk=={JEV_SDK_VERSION}."
+    return f"The optional 'jev' extra is not installed; install it with farna-control[jev], which provides typesafe-sdk=={JEV_SDK_VERSION}."
 
 
 def _load_sdk() -> Any:
