@@ -272,6 +272,37 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
+  "failed_at": "2026-12-30T01:23:20Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162944799032,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162945748024,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162944799032,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162945748024,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52653672021
+  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -635,7 +666,7 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52652779606
   ],
@@ -671,7 +702,8 @@
   ],
   "repair_commit": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9",
   "run_id": 52653672021,
-  "updated_at": "2026-12-30T01:21:06Z",
+  "updated_at": "2026-12-30T01:23:20Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
 }
