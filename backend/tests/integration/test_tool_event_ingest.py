@@ -519,3 +519,13 @@ async def test_tool_event_rows_and_streams_are_org_scoped_under_rls(
         foreign_streams = (await session.execute(text("SELECT count(*) FROM run_tool_event_streams WHERE run_id = :rid"), {"rid": str(run_id)})).scalar_one()
     assert foreign_events == 0
     assert foreign_streams == 0
+
+
+async def test_invalid_run_id_path_is_rejected_before_auth(tool_event_client: AsyncClient) -> None:
+    response = await tool_event_client.post("/api/v1/runs/not-a-uuid/tool-events", json=_event())
+    assert response.status_code == 422
+
+
+async def test_unknown_run_without_credential_returns_401_without_recording(tool_event_client: AsyncClient) -> None:
+    response = await tool_event_client.post(_TOOL_EVENT_PATH.format(run_id=uuid.uuid4()), json=_event())
+    assert response.status_code == 401

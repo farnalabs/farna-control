@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from typing import Any
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -13,8 +15,10 @@ from farna.api.models.tool_event import ToolEventIngestResponse, ToolEventReques
 from farna.core.guardrails import tool_event_ingest
 from farna.core.guardrails.tool_event_ingest import (
     TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT,
+    _mark_unavailable,
     build_witnessed_via,
     dispatch_stream_unavailable_alert,
+    ingest_tool_event,
 )
 from farna.core.notifier import EVENT_TOOL_EVENT_STREAM_UNAVAILABLE
 from farna.core.notifier.event_mapper import (
@@ -221,3 +225,44 @@ async def test_dispatch_stream_unavailable_alert_propagates_cancellation() -> No
 def test_tool_event_audit_event_name_is_distinct_from_notifier_event() -> None:
     assert TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT == "guardrail.tool_event_stream_unavailable"
     assert TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT != EVENT_TOOL_EVENT_STREAM_UNAVAILABLE
+
+
+class _EmptyScalar:
+    def scalar_one_or_none(self) -> None:
+        return None
+
+
+class _RunLookupSession:
+    async def execute(self, statement: object) -> _EmptyScalar:
+        return _EmptyScalar()
+
+
+async def test_ingest_tool_event_reports_run_not_found() -> None:
+    descriptor = ToolEventRequest.model_validate(_payload()).to_descriptor()
+    outcome = await ingest_tool_event(
+        cast(Any, _RunLookupSession()),
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        descriptor=descriptor,
+        call_id="call-1",
+        seq=1,
+        plugin_hash="abc123",
+    )
+    assert outcome.status == "rejected"
+    assert outcome.http_status == 404
+    assert outcome.reason == "run_not_found"
+    assert outcome.rejected_count == 0
+    assert outcome.provenance == "reported"
+
+
+async def test_mark_unavailable_is_idempotent_for_an_already_unavailable_stream() -> None:
+    stream = SimpleNamespace(unavailable=True)
+    result = await _mark_unavailable(
+        cast(Any, None),
+        cast(Any, stream),
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        reason="rejection_threshold",
+        now=datetime.now(UTC),
+    )
+    assert result is False

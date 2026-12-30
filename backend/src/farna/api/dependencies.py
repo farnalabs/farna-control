@@ -560,7 +560,7 @@ def require_run_scoped_tool_event_credential() -> Any:
     ) -> RunScopedToolEventCredential:
         run_id = _tool_event_run_id(request)
         if run_id is None:
-            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="Invalid run_id")
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid run_id")
         principal: TenantPrincipal | None = None
         try:
             if credentials is None:
