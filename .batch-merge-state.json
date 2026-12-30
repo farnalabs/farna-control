@@ -97,7 +97,7 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "f30d810510a1e2c8d0178ddb8b7063b9c8795ed3",
       "number": 4978,
       "reason": "stale head refresh rejected moved PR (PR is not approved)",
@@ -105,7 +105,7 @@
       "title": "chore(deps): update javascript dependencies"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "3939f35659727aeaa2b99efb118655df117cd264",
       "number": 4926,
       "reason": "PR head conflicts with batch",
@@ -113,7 +113,7 @@
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "81a8588fb81c3b7b5072e5e754e6d0d3ec79a60a",
       "number": 4968,
       "reason": "PR head conflicts with batch",
@@ -121,7 +121,7 @@
       "title": "fix(FAR-3747): rename leftover execution-space and Instance rules copy"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "ff749ca714f409ab73ffd07f2ef9945d1bb20ac2",
       "number": 4970,
       "reason": "PR head conflicts with batch",
@@ -129,7 +129,7 @@
       "title": "fix(FAR-3661): close SCIM acceptance contract gaps"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "f00effac0bcc8f6b36d52979d08d2ceb65e3b2ce",
       "number": 4973,
       "reason": "PR head conflicts with batch",
@@ -137,7 +137,7 @@
       "title": "feat(FAR-2042): judge backend registry and Jev decision-model backing"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "a81b90bd85aa5916b1e912ea0ead536257f3a979",
       "number": 4974,
       "reason": "PR head conflicts with batch",
@@ -145,7 +145,7 @@
       "title": "fix(FAR-3694): bind HITL approval revision to the run's governance snapshot content"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "a3f8ff4b8584207a90309edd012bbcdb5ccf2f0d",
       "number": 4977,
       "reason": "PR head conflicts with batch",
@@ -153,7 +153,7 @@
       "title": "fix(FAR-3658): advance SCIM group meta.lastModified on membership change"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "1cc5852d3573913bfdd5d7d6fd9707005f619237",
       "number": 4982,
       "reason": "PR head conflicts with batch",
@@ -161,7 +161,7 @@
       "title": "fix(FAR-3748): fail closed with 503 when the auth rate-limit store is unavailable"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "d561d84e76bbb418739ab6a1be19fdc009be51d0",
       "number": 4983,
       "reason": "PR head conflicts with batch",
@@ -169,7 +169,7 @@
       "title": "feat(FAR-3739): pipeline run priority in the capacity queue"
     },
     {
-      "drop_notice_status": "pending",
+      "drop_notice_status": "posted",
       "head_sha": "36c84998c074eac245a3b19ae53ab8f057d47bb0",
       "number": 4984,
       "reason": "PR head conflicts with batch",
@@ -354,7 +354,7 @@
     52804153383
   ],
   "run_id": 52817373033,
-  "updated_at": "2026-12-30T18:52:54Z",
+  "updated_at": "2026-12-30T18:53:07Z",
   "validation_pr_number": 4992,
   "version": 1
 }
