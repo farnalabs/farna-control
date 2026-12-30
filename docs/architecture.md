@@ -1962,6 +1962,25 @@ or inspects the started containers through `inspect_sandbox_floor`; that wiring
 lands with EXEC-04 (FAR-3403). Scope limit: the claim is limited to these six
 listed properties and is not a claim about host compromise or escape.
 
+Absence of a required policy-floor component fails closed (FLOOR-04). The
+neutral `backend/src/farna/floor_components.py` leaf defines the closed
+`FloorComponent` vocabulary (policy decision point, policy enforcement point,
+egress mediator), one named failure code per component
+(`floor.policy_decision_point_absent`, `floor.policy_enforcement_point_absent`,
+`floor.egress_mediator_absent`) and exactly one sentence per code. The shared
+run-mint gate in `create_run` refuses before any run row, snapshot decision or
+job exists, and the dispatch seams (`run_bundled_runner_node`,
+`_sandbox_agent_impl`, the policy gate and the sandbox env builder) check the
+same components before any provider or sandbox is created, so removal of a
+component refuses the run before any job starts or continues; there is no
+silent fallback to unguarded or unmediated execution. The codes are registered
+in the run error-code taxonomy and the mint refusal maps to HTTP 409 across the
+run-creation origins. Fault-injection proofs in
+`backend/tests/integration/test_floor_fail_closed.py`, unit proofs in
+`backend/tests/unit/core/test_floor_components.py` and the call-site guard in
+`backend/tests/architecture/test_floor_fail_closed_boundary.py` cover the
+checks.
+
 ## Rules projection port
 
 The rules-projection port (`backend/src/farna/ports/rules_projection.py`) is a

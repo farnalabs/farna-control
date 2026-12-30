@@ -954,8 +954,11 @@ class RunExecuteMixin(_ExecutorHost):
         # config fault. Persist its canonical code and skip the retry policy
         # rather than letting a generic catch publish the class name.
         from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
+        from farna.floor_components import FloorComponentAbsentError
 
-        if isinstance(exc, EnvironmentProfilePinMismatchError):
+        if isinstance(exc, (EnvironmentProfilePinMismatchError, FloorComponentAbsentError)):
+            # FAR-3512/FLOOR-04: deterministic config or deployment refusals —
+            # persist the canonical code and never retry.
             error_code = exc.error_code
             retry_policy_eligible = False
         elif (bootstrap_code := _agent_bundle_error_code(exc)) is not None:

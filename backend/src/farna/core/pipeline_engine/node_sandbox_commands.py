@@ -70,6 +70,7 @@ from farna.core.pipeline_engine.node_inflight import (
 from farna.core.pipeline_engine.node_runner_common import _log
 from farna.core.pipeline_engine.sandbox_mode import sandbox_jinja_environment
 from farna.core.provenance import PROVENANCE_KEY, PROVENANCE_REPORTED
+from farna.floor_components import FloorComponent, require_floor_component
 from farna.util.sandbox_render import TemplateRenderError, render_template
 
 _MAX_OTEL_LOG_ATTR = 32768
@@ -1051,6 +1052,7 @@ def _build_sandbox_envs(
     minted per-run token, and the container receives only the broker token and
     audience. Any provider credential found in the environment fails closed.
     """
+    require_floor_component(FloorComponent.EGRESS_MEDIATOR)
     sandbox_envs: dict[str, str] = {
         "FARNA_CONTROL_RUN_ID": run_id,
         "FARNA_CONTROL_PIPELINE_ID": pipeline_id,
