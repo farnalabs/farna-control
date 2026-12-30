@@ -1493,7 +1493,7 @@ async def _create_full_import_engine() -> AsyncEngine:
     from farna.db.models import Base
 
     engine = await create_test_engine()
-    extra_tables = ("pipeline_edges", "library_primitives", "teams", "connector_instances")
+    extra_tables = ("pipeline_edges", "library_primitives", "teams", "connector_instances", "workspaces")
     async with engine.begin() as conn:
         await conn.run_sync(
             lambda sync_conn: Base.metadata.create_all(
