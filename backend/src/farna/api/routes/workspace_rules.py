@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
@@ -40,7 +40,7 @@ router = APIRouter(prefix="/api/v1", tags=["workspace-rules"])
 WORKSPACE_RULES_READ_PERMISSION = "workspace_rules.read"
 _MSG_DETECTION_ONLY_CONTRACT = "Detection-only output contract violated"
 _DetectionOnlyLabel = Literal["detection-only"]
-_DETECTION_ONLY_LABEL: _DetectionOnlyLabel = cast(_DetectionOnlyLabel, DETECTION_ONLY_LABEL)
+_DETECTION_ONLY_LABEL: _DetectionOnlyLabel = DETECTION_ONLY_LABEL
 
 
 class WorkspaceRuleSourceFile(BaseModel):
