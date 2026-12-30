@@ -360,6 +360,16 @@ async def test_cross_org_credential_cannot_touch_this_runs_stream(
     assert await _stream_row(db_engine, run_here) is None
     audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_here)]
     assert not audit
+    notifications = [
+        row
+        for row in await _fetchall(
+            db_engine,
+            "SELECT category, title FROM notifications WHERE organisation_id = :oid AND category = 'guardrails.tool_event_stream_unavailable'",
+            {"oid": str(test_org)},
+        )
+        if str(run_here) in row.title
+    ]
+    assert not notifications
 
 
 async def test_post_after_run_is_terminal_is_rejected(
