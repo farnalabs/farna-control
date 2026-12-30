@@ -1447,6 +1447,59 @@ async def test_conditional_branch_skip_with_failing_barrier_blocks_join() -> Non
     assert "downstream" not in runs
 
 
+async def test_conditional_branch_skip_with_loop_does_not_deadlock_join() -> None:
+    """A skipped branch containing a self-loop leaves its loop-back relay inactive
+    so the join and downstream still run."""
+    graph = {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "plain", "role": None},
+            {"id": "loopy", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "plain",
+                "type": "conditional",
+                "condition_expression": "route == 'plain'",
+                "default_target": "plain",
+            },
+            {
+                "source": "cond",
+                "target": "loopy",
+                "type": "conditional",
+                "condition_expression": "route == 'loopy'",
+                "default_target": "plain",
+            },
+            {
+                "source": "loopy",
+                "target": "loopy",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "join",
+            },
+            {"source": "plain", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        graph,
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN, "plain": "ok", "loopy": "ok", "join": "ok"},
+        state_fields={"cond": {"route": "plain"}},
+    )
+    await _run_compiled(compiled, thread_id="conditional-skip-loop-join")
+    assert "plain" in runs
+    assert "loopy" not in runs
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
 # ---------------------------------------------------------------------------
 # Loop graphs with barriers: no join-waiter deadlock and loop re-dispatch
 # ---------------------------------------------------------------------------
@@ -2008,12 +2061,12 @@ def test_completed_sequence_normalises_supported_shapes() -> None:
     assert not _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"})
 
 
-def test_window_route_status_memoises_and_reports_a_cycle_as_pending() -> None:
+def test_window_route_status_treats_a_cycle_as_inactive_without_memoising() -> None:
     memo: dict[str, str] = {}
     topology = _join_topology(status_parents={"a": ("b",), "b": ("a",)})
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
-    assert memo["a"] == _ROUTE_PENDING
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
+    assert "a" not in memo
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
 
 
 def test_window_route_status_propagates_an_inactive_owner_to_its_relay() -> None:
