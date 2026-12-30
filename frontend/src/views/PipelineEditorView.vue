@@ -551,6 +551,38 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
+            <!-- FAR-3739: per-pipeline capacity-queue priority. Integer 0..9,
+                 lower runs sooner; 5 = Normal. The band name is derived from
+                 the number and the number is the only stored value. -->
+            <div class="flex items-center gap-1" v-tooltip.bottom="$t('views.PipelineEditorView.queue_priority_help')">
+              <label
+                for="pipeline-queue-priority"
+                class="whitespace-nowrap text-[10px] text-muted-foreground"
+                :title="$t('views.PipelineEditorView.queue_priority_help')"
+              >{{ $t('views.PipelineEditorView.queue_priority_label') }}:</label>
+              <!-- Raw for the same reject-and-revert reason as the queue timeout
+                   input above (PipelineEditorViewQueuePriority proves the revert). -->
+              <input id="pipeline-queue-priority"
+                v-model="queuePriorityInput"
+                type="number"
+                min="0"
+                max="9"
+                step="1"
+                inputmode="numeric"
+                :aria-describedby="'pipeline-queue-priority-help'"
+                class="w-16 rounded-md border border-input bg-background px-1.5 py-1 text-xs"
+                :disabled="!canUpdatePipeline"
+                @change="updateQueuePriority"
+                data-testid="pipeline-editor-queue-priority"
+              />
+              <span id="pipeline-queue-priority-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_priority_help') }}</span>
+              <output
+                v-if="queuePriorityBandName"
+                class="text-[10px] text-muted-foreground"
+                :aria-label="$t('views.PipelineEditorView.queue_priority_band_aria', { band: queuePriorityBandName })"
+                data-testid="pipeline-editor-queue-priority-band"
+              >{{ queuePriorityBandName }}</output>
+            </div>
             <div class="relative">
               <Button
                 type="button"
@@ -2840,6 +2872,10 @@ const {
   queueTimeoutInput,
   updateQueueTimeout,
   syncQueueTimeoutFromPipeline,
+  queuePriorityInput,
+  queuePriorityBandName,
+  updateQueuePriority,
+  syncQueuePriorityFromPipeline,
   ownerTeamInput,
   ownerTeamSelectOptions,
   ownerTeamError,
@@ -3716,6 +3752,7 @@ async function loadPipeline() {
     maxAutonomyInput.value = data?.max_autonomy_level ?? null
     syncHitlReviewWindowFromPipeline()
     syncQueueTimeoutFromPipeline()
+    syncQueuePriorityFromPipeline()
     syncOwnerTeamFromPipeline()
     syncRetryPolicyFromPipeline()
   } catch (e) {

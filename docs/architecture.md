@@ -108,6 +108,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Per-org sandbox: `sandbox_concurrency_limit` for `sandbox_agent` nodes
 - Per-org run: `run_concurrency_limit` counted over active run statuses
 - A capacity-deferred run stays `pending` with `pipeline_capacity` or `org_capacity_limited` marker and is re-dispatched when a slot frees
+- Queued capacity rows are admitted in `(queue_priority, created_at, id)` order (0..9, lower runs sooner; default 5) and priority never bypasses the per-pipeline or org cap
 - Reconciliation sweeps (cron) terminalize stale `running` runs and clear leaked slots
 
 **Retry Policy (FAR-402 P5)**
@@ -499,7 +500,21 @@ worker pool stays bounded by parked runs). A capacity-deferred run stays
 `pipeline_capacity` / `org_capacity_limited`) and is re-dispatched when a slot
 frees; `pipeline.max_concurrent_runs` must be >= 1 (create/update reject 0 and
 negatives; 0 would silently wedge admission forever; pausing admission is the
-org triggers pause). Several independent mechanisms keep those gates healthy:
+org triggers pause). Capacity-queued runs are ordered by a static priority:
+`pipelines.queue_priority` and the run's snapshotted `runs.queue_priority`
+(integer 0..9, default 5, lower runs sooner; migration
+`0412_pipeline_run_queue_priority`). `create_run` copies the pipeline's value
+and a child run inherits its parent run's snapshotted value; later pipeline
+edits never change queued runs. The reconciler's budgeted candidate page and
+Redis keyset cursor order by `(queue_priority, created_at, id)` ascending, and
+`dispatch_run` parks a new run on the capacity queue (`pipeline_capacity`) when
+a better-key capacity-marked pending run exists whose pipeline is not at its
+own cap (`resume_run` is exempt). Priority never bypasses the per-pipeline or
+org caps. The shared `expire_timed_out_queue_runs` helper runs inside the
+reconciler's per-org transaction before candidate selection (and in
+`stale_run_recovery_sweep` before stranded re-dispatch), so no tick can
+dispatch a capacity-queued run past its `queue_timeout_seconds`. Several
+independent mechanisms keep those gates healthy:
 
 - **Slot reconciliation sweep:** a system cron (every 5 min) terminalizes
   `running` runs whose heartbeat is stale past `SLOT_RECONCILE_STALE_SECONDS`

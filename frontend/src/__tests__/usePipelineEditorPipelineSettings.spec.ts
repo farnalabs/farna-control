@@ -536,6 +536,86 @@ describe('usePipelineEditorPipelineSettings', () => {
     })
   })
 
+  describe('queue priority', () => {
+    it('syncs the stored priority into the input and renders its band name', () => {
+      const { settings } = setup({
+        pipeline: { ...defaultPipeline(), queue_priority: 7 },
+      })
+      settings.syncQueuePriorityFromPipeline()
+      expect(settings.queuePriorityInput.value).toBe(7)
+      expect(settings.queuePriorityBandName.value).toBe('common.queue_priority.band_low')
+    })
+
+    it('syncs an empty input and renders no band when there is no stored priority', () => {
+      const { settings } = setup({ pipeline: null })
+      settings.syncQueuePriorityFromPipeline()
+      expect(settings.queuePriorityInput.value).toBe('')
+      expect(settings.queuePriorityBandName.value).toBe('')
+    })
+
+    it('renders no band for an empty or invalid input value', () => {
+      const { settings } = setup()
+      settings.queuePriorityInput.value = ''
+      expect(settings.queuePriorityBandName.value).toBe('')
+      settings.queuePriorityInput.value = '12'
+      expect(settings.queuePriorityBandName.value).toBe('')
+    })
+
+    it('sends a valid integer priority and stores it on the pipeline', async () => {
+      const { settings, pipeline, saveGraphError } = setup()
+      saveGraphError.value = 'stale'
+      settings.queuePriorityInput.value = '2'
+      await settings.updateQueuePriority()
+      expect(lastPatchCall().init.body).toEqual({ queue_priority: 2 })
+      expect(pipeline.value?.queue_priority).toBe(2)
+      expect(settings.queuePriorityInput.value).toBe(2)
+      expect(saveGraphError.value).toBeNull()
+    })
+
+    it('rejects out-of-range and non-integer values and restores the stored one', async () => {
+      const { settings, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), queue_priority: 5 },
+      })
+      for (const bad of ['-1', '10', '1.5', 'abc', '']) {
+        settings.queuePriorityInput.value = bad
+        await settings.updateQueuePriority()
+        expect(saveGraphError.value).toContain('views.PipelineEditorView.queue_priority_out_of_range')
+        expect(settings.queuePriorityInput.value).toBe(5)
+      }
+      expect(patchMock).not.toHaveBeenCalled()
+    })
+
+    it('reports a failed update and restores the stored value', async () => {
+      const { settings, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), queue_priority: 5 },
+      })
+      patchMock.mockRejectedValueOnce(new Error('queue down'))
+      settings.queuePriorityInput.value = '1'
+      await settings.updateQueuePriority()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.queue_priority_update_failed')
+      expect(settings.queuePriorityInput.value).toBe(5)
+    })
+
+    it('does nothing without the update permission', async () => {
+      const { settings } = setup({ canUpdate: false })
+      settings.queuePriorityInput.value = '1'
+      await settings.updateQueuePriority()
+      expect(patchMock).not.toHaveBeenCalled()
+    })
+
+    it('tolerates a missing pipeline on success and a nullish input', async () => {
+      const { settings, saveGraphError } = setup({ pipeline: null })
+      Reflect.set(settings.queuePriorityInput, 'value', undefined)
+      await settings.updateQueuePriority()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.queue_priority_out_of_range')
+
+      settings.queuePriorityInput.value = '4'
+      await settings.updateQueuePriority()
+      expect(patchMock).toHaveBeenCalledTimes(1)
+      expect(lastPatchCall().init.body).toEqual({ queue_priority: 4 })
+    })
+  })
+
   describe('owner team', () => {
     it('loads the plan then the teams when the identity entitlement is granted', async () => {
       const { settings } = setup()
