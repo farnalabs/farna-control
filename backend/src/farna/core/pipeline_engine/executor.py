@@ -130,6 +130,7 @@ from farna.core.pipeline_engine.evidence import (
     run_evidence_probe,  # noqa: F401
 )
 from farna.core.pipeline_engine.graph_cache import (  # noqa: F401
+    block_check_owned_node_ids,
     build_graph_from_json,
     check_barrier_owned_node_ids,
     get_or_compile,
@@ -434,6 +435,7 @@ __all__ = [
     "_teardown_hub",
     "_terminal_failure",
     "_try_agent_failure_elevation",
+    "block_check_owned_node_ids",
     "check_barrier_owned_node_ids",
     "compute_retry_aware_topology_hash",
     "org_sandbox_capacity_free",

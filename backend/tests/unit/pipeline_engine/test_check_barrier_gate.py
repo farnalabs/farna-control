@@ -742,7 +742,6 @@ async def _stream_graph_status(
     executor = PipelineExecutor(MagicMock())
     broker = MagicMock()
     node_ids = {str(node["id"]) for node in graph["nodes"]}
-    owned = check_barrier_owned_node_ids(graph, check_defs)
     status, code, _detail, _usage = await executor._stream_graph(
         compiled,
         _initial_state(autonomy),
@@ -753,7 +752,6 @@ async def _stream_graph_status(
         completed_node_outputs={},
         check_definitions_by_node=check_defs,
         node_type_map=dict.fromkeys(node_ids, "agent"),
-        block_check_owned_nodes=owned,
     )
     return status, code
 
@@ -823,8 +821,8 @@ async def test_post_node_seam_skips_barrier_owned_block_but_runs_warn() -> None:
         evaluations.append(str(check_def.name))
         return real(self, target, check_def, **kwargs)
 
-    # No barrier is compiled in this synthetic stream: block_check_owned_nodes
-    # models the compiler's ownership decision for the post-node seam only.
+    # No barrier is compiled in this synthetic stream: barrier ownership is
+    # derived from the node ids and check definitions for the post-node seam.
     executor = PipelineExecutor(MagicMock())
     broker = MagicMock()
     event = {
@@ -850,7 +848,6 @@ async def test_post_node_seam_skips_barrier_owned_block_but_runs_warn() -> None:
             completed_node_outputs={},
             check_definitions_by_node={"source": [block, warn]},
             node_type_map={"source": "agent"},
-            block_check_owned_nodes=frozenset({"source"}),
         )
 
     assert status == "complete"
@@ -920,7 +917,6 @@ async def test_existing_hitl_gate_does_not_get_post_node_block_second_evaluation
             completed_node_outputs={},
             check_definitions_by_node={"source": [check]},
             node_type_map={"source": "agent", "next": "agent"},
-            block_check_owned_nodes=check_barrier_owned_node_ids(graph, {"source": [check]}),
         )
 
     assert status == "complete"
@@ -2110,11 +2106,11 @@ def test_join_activation_ready_treats_unowned_completed_loop_relay_as_static() -
     assert ready is True
 
 
-async def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
+def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
     topology = _join_topology()
     wait_id = "__join_wait_target"
     wait_fn = _make_join_wait_fn(wait_id, "target", ("pred",), (), (), (), topology)
-    result = await wait_fn(
+    result = wait_fn(
         {
             _COMPLETED_NODES_KEY: ["target"],
             f"__join_wait_dispatched_{wait_id}": 2,

@@ -25,7 +25,7 @@ import json
 import threading
 import uuid
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Annotated, Any, cast
 
 import jmespath
@@ -302,12 +302,21 @@ def _make_check_barrier_id(source: str) -> str:
     return f"check_barrier_{source}"
 
 
+def _blocking_check_node_ids(
+    present_node_ids: set[str],
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
+) -> list[str]:
+    if not check_definitions_by_node:
+        return []
+    return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in present_node_ids and any(is_blocking_check_dto(dto) for dto in defs)]
+
+
 def _block_check_node_ids(
     nodes: list[dict[str, Any]],
     check_definitions_by_node: dict[str, list[CheckDefDTO]],
 ) -> list[str]:
     graph_node_ids = {str(n["id"]) for n in nodes if n.get("id") is not None}
-    return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in graph_node_ids and any(is_blocking_check_dto(dto) for dto in defs)]
+    return _blocking_check_node_ids(graph_node_ids, check_definitions_by_node)
 
 
 def plan_check_barriers(
@@ -331,6 +340,21 @@ def plan_check_barriers(
     return {node_id: _make_check_barrier_id(node_id) for node_id in _block_check_node_ids(nodes, check_definitions_by_node)}
 
 
+def block_check_owned_node_ids(
+    node_ids: Iterable[str],
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
+) -> frozenset[str]:
+    """Node ids present in *node_ids* that carry an automatic block check.
+
+    Every automatic node-scoped block check is barrier-owned: the compiler
+    inserts a barrier for every such node (node-level ownership covers all
+    forwarding routes, HITL gates included), so the post-node path never
+    evaluates it a second time.
+    """
+    present = {str(node_id) for node_id in node_ids}
+    return frozenset(_blocking_check_node_ids(present, check_definitions_by_node))
+
+
 def check_barrier_owned_node_ids(
     graph_json: dict[str, Any],
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
@@ -346,11 +370,8 @@ def check_barrier_owned_node_ids(
     if not isinstance(graph_json, dict) or not check_definitions_by_node:
         return frozenset()
     nodes = graph_json.get("nodes", [])
-    # Every automatic node-scoped block check is barrier-owned: the compiler
-    # inserts a barrier for every such node (node-level ownership covers all
-    # forwarding routes, HITL gates included). The post-node path never
-    # evaluates it a second time.
-    return frozenset(_block_check_node_ids(nodes, check_definitions_by_node))
+    node_ids = {str(node["id"]) for node in nodes if node.get("id") is not None}
+    return block_check_owned_node_ids(node_ids, check_definitions_by_node)
 
 
 # ---------------------------------------------------------------------------
@@ -681,7 +702,7 @@ def _make_join_wait_fn(
     dispatched_key = f"__join_wait_dispatched_{wait_id}"
     signal_key = f"__join_wait_signal_{wait_id}"
 
-    async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
+    def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
         sequence = _completed_sequence(state)
         target_completions = sequence.count(target)
         raw_dispatched = state.get(dispatched_key)
@@ -738,7 +759,7 @@ def _join_graph_adjacencies(
     trace: _CompileTrace,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, list[str]], dict[str, list[str]]]:
     raw_parents: dict[str, list[str]] = {}
-    for source, target in list(graph.edges):
+    for source, target in graph.edges:
         if END in (source, target):
             continue
         raw_parents.setdefault(target, []).append(source)
