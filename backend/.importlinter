@@ -119,6 +119,15 @@ forbidden_modules =
     farna.core
     farna.api
 ignore_imports =
+    # Narrow cross-boundary seams that do not move business logic into the DB
+    # layer: run admission invokes the per-org cost-state advisory lock helper
+    # (runner_capacity), and logging_config reads the API's engine/session
+    # factory helpers (already an exempt core->API edge in the core contract).
+    # Whitelisting the two edges keeps the transitive DB->API path through
+    # runner_capacity -> cron_helpers -> logging_config from counting as a DB
+    # layer dependency on the API.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
+    farna.core.logging_config -> farna.api.dependencies
     # FAR-523 trigger-delivery bootstrap: the shared trigger/org resolver in
     # db.crud.trigger raises the engine's TriggerNotFoundError (same
     # exception-mapping category as the pipeline_snapshot -> core.exceptions
