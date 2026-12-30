@@ -37,11 +37,15 @@ def _format_exception(exc: BaseException | None) -> str | None:
 
 
 def _bind_request_org(request: Request) -> Token[str | None] | None:
-    """Bind ``request.state.organisation_id`` into ``org_id_var``; return the reset token or None."""
+    """Bind ``request.state.organisation_id`` into ``org_id_var`` and return its reset token."""
     org_id = getattr(request.state, "organisation_id", None)
     if org_id is None:
         return None
     return org_id_var.set(str(org_id))
+
+
+def _sync_request_correlation(request: Request, request_context: RequestContext) -> None:
+    request_context.correlation_id = getattr(request.state, "correlation_id", None) or correlation_id_var.get() or getattr(request.state, "request_id", None)
 
 
 class CatchAllMiddleware(BaseHTTPMiddleware):
@@ -52,8 +56,11 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
             try:
                 response = await call_next(request)
             except HTTPException:
+                _sync_request_correlation(request, request_context)
+                await flush_request_unattributed(request_context)
                 raise
             except Exception as exc:
+                _sync_request_correlation(request, request_context)
                 global _unhandled_exception_count
                 with _unhandled_count_lock:
                     _unhandled_exception_count += 1
@@ -83,6 +90,7 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
                 finally:
                     if org_token is not None:
                         org_id_var.reset(org_token)
+            _sync_request_correlation(request, request_context)
             request_context.status_code = getattr(response, "status_code", None)
             await flush_request_unattributed(request_context)
             return response
@@ -95,7 +103,7 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
     try:
         org_id = getattr(request.state, "organisation_id", None)
         user_id = getattr(request.state, "user_id", None)
-        correlation_id = correlation_id_var.get()
+        correlation_id = getattr(request.state, "correlation_id", None) or correlation_id_var.get() or getattr(request.state, "request_id", None)
         raw_route = str(request.url.path)
         request_id = getattr(request.state, "request_id", None)
         environment = os.environ.get("FARNA_CONTROL_ENV", "development")

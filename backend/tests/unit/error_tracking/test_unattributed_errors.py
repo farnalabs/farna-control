@@ -9,12 +9,13 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from farna.api.middleware.catch_all import _ingest_unhandled_error
+from farna.api.routes.errors import require_unattributed_system_database
 from farna.api.routes.errors import router as errors_router
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.core.error_tracking import metrics as metrics_mod
@@ -370,9 +371,18 @@ def _make_route_app(
     with_principal: bool = True,
     organisation_id: uuid.UUID | None = _ORG_ID,
     org_role: str | None = "admin",
+    system_db_fallback: bool = False,
 ) -> FastAPI:
     app = FastAPI()
     app.include_router(errors_router)
+    if system_db_fallback:
+
+        def _fallback() -> None:
+            raise HTTPException(status_code=503, detail="system database unavailable")
+
+        app.dependency_overrides[require_unattributed_system_database] = _fallback
+    else:
+        app.dependency_overrides[require_unattributed_system_database] = lambda: None
     if with_principal:
 
         async def _override_user():
@@ -512,6 +522,14 @@ class TestUnattributedRoutes:
         assert item["correlation_id"] == "corr-1"
         assert item["method"] == "POST"
         assert item["occurrence_count"] == 3
+
+    def test_system_admin_reads_refuse_when_system_database_is_fallback(self) -> None:
+        with TestClient(_make_route_app(is_system_admin=True, system_db_fallback=True)) as client:
+            list_resp = client.get("/api/v1/errors/unattributed")
+            detail_resp = client.get("/api/v1/errors/unattributed/00000000-0000-0000-0000-000000000010")
+
+        assert list_resp.status_code == 503
+        assert detail_resp.status_code == 503
 
     def test_system_admin_detail_reads_and_missing_is_404(self) -> None:
         agg = _make_aggregate()

@@ -13,7 +13,7 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -94,4 +94,10 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
         assert system_found is not None
         assert system_found[0].id == aggregate.id
     finally:
-        await system_engine.dispose()
+        try:
+            if aggregate.event_id is not None:
+                async with system_factory() as cleanup_session, cleanup_session.begin():
+                    await cleanup_session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == aggregate.id))
+                    await cleanup_session.execute(delete(ErrorEvent).where(ErrorEvent.id == aggregate.event_id))
+        finally:
+            await system_engine.dispose()

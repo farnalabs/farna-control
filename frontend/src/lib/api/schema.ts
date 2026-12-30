@@ -12341,7 +12341,7 @@ export interface paths {
         };
         /**
          * List Instance Error Groups
-         * @description List the instance-scope (unattributed) error groups — system admin only.
+         * @description List instance-scope error groups visible to a system admin.
          */
         get: operations["list_instance_error_groups_api_v1_errors_instance_get"];
         put?: never;
@@ -12401,7 +12401,7 @@ export interface paths {
         };
         /**
          * List Unattributed Error Events
-         * @description List unattributed (pre-auth) error records — system admin only.
+         * @description List unattributed error records visible to a system admin.
          */
         get: operations["list_unattributed_error_events_api_v1_errors_unattributed_get"];
         put?: never;
@@ -12421,7 +12421,7 @@ export interface paths {
         };
         /**
          * Get Unattributed Error Detail
-         * @description Read one unattributed (pre-auth) error record — system admin only.
+         * @description Read one unattributed error record visible to a system admin.
          */
         get: operations["get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get"];
         put?: never;

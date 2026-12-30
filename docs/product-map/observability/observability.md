@@ -253,7 +253,7 @@ the `error_forwarders` feature flag.
       `db/models/error_event.py`, `db/crud/error_tracking.py`,
       `core/logging_config.py`, `api/middleware/catch_all.py`,
       `api/routes/errors.py`, `unit/error_tracking/test_unattributed_errors.py`)
-      <!-- behaviour: observability-15 | tests: backend/tests/unit/error_tracking/test_unattributed_errors.py -->
+      <!-- behaviour: observability-15 | tests: backend/tests/unit/api/test_org_context_wiring.py::test_unauthenticated_request_inherits_nothing_and_is_retained_as_unattributed, backend/tests/unit/api/routes/test_health_error_org_context.py::test_divergence_guard_failure_is_retained_as_unattributed, backend/tests/integration/crud/test_error_tracking.py::test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_system -->
 
 ## Known Gaps
 

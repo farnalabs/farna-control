@@ -34,6 +34,7 @@ class RequestContext:
     status_code: int | None = None
     pending_records: list[logging.LogRecord] = field(default_factory=list)
     flushed: bool = False
+    correlation_id: str | None = None
 
 
 request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
@@ -290,6 +291,8 @@ class ErrorTrackingLogHandler(logging.Handler):
                 _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
                 record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
                 return
+            record.__dict__["_farna_unattributed"] = True
+            record.__dict__["_farna_correlation_id"] = correlation_id_var.get()
             request_ctx.pending_records.append(record)
             return
         if self._pending_tasks >= limit:
@@ -334,7 +337,10 @@ class ErrorTrackingLogHandler(logging.Handler):
             from farna.version import get_version
 
             settings = get_settings()
-            org_id = org_id_var.get()
+            forced_unattributed = bool(getattr(record, "_farna_unattributed", False))
+            org_id = None if forced_unattributed else org_id_var.get()
+            request_ctx = request_context_var.get()
+            correlation_id = getattr(record, "_farna_correlation_id", None) or correlation_id_var.get() or (request_ctx.correlation_id if request_ctx is not None else None)
 
             message = record.getMessage()
             level = "error"
@@ -361,7 +367,7 @@ class ErrorTrackingLogHandler(logging.Handler):
                     "module": record.module,
                     "function": record.funcName,
                     "line": record.lineno,
-                    "correlation_id": correlation_id_var.get(),
+                    "correlation_id": correlation_id,
                 },
                 "environment": os.environ.get("FARNA_CONTROL_ENV", "development"),
                 "version": get_version(),

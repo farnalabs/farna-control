@@ -28,6 +28,7 @@ from farna.api.dependencies import (
     require_feature,
     require_permission,
     require_system_permission,
+    system_engine_is_fallback,
 )
 from farna.api.models.error import (
     ErrorEventInput,
@@ -73,6 +74,15 @@ _CODE_ERRORS_MANAGE = "errors.manage"
 _CODE_ERRORS_RESOLVE_INSTANCE = "errors.resolve_instance"
 _CODE_ERRORS_INGEST_ERRORS = "errors.ingest_errors"
 _CODE_ERRORS_INGEST_ERRORS_PUBLIC = "errors.ingest_errors_public"
+
+
+def require_unattributed_system_database() -> None:
+    if system_engine_is_fallback():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="System database role is not configured; unattributed error reads unavailable.",
+        )
+
 
 _CODE_ERRORS_LIST_ERROR_GROUPS = "errors.list_error_groups"
 _CODE_ERRORS_GET_ERROR_GROUP_DETAIL = "errors.get_error_group_detail"
@@ -980,7 +990,7 @@ async def list_instance_error_groups(
     offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_db_session),
 ) -> dict[str, Any]:
-    """List the instance-scope (unattributed) error groups — system admin only."""
+    """List instance-scope error groups visible to a system admin."""
     return await _list_error_groups_body(
         session,
         SYSTEM_ORG_ID,
@@ -1034,6 +1044,7 @@ async def list_instance_error_events(
     "/unattributed",
     response_model=UnattributedErrorListResponse,
     dependencies=[
+        Depends(require_unattributed_system_database),
         require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
         require_feature("error_tracking"),
     ],
@@ -1046,7 +1057,7 @@ async def list_unattributed_error_events(
     offset: int = Query(0, ge=0, le=MAX_PAGE),
     session: AsyncSession = Depends(get_system_db_session),
 ) -> dict[str, Any]:
-    """List unattributed (pre-auth) error records — system admin only."""
+    """List unattributed error records visible to a system admin."""
     async with session.begin():
         rows = await list_unattributed_errors(
             session,
@@ -1064,6 +1075,7 @@ async def list_unattributed_error_events(
     "/unattributed/{aggregate_id}",
     response_model=UnattributedErrorEvent,
     dependencies=[
+        Depends(require_unattributed_system_database),
         require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
         require_feature("error_tracking"),
     ],
@@ -1073,7 +1085,7 @@ async def get_unattributed_error_detail(
     aggregate_id: uuid.UUID,
     session: AsyncSession = Depends(get_system_db_session),
 ) -> dict[str, Any]:
-    """Read one unattributed (pre-auth) error record — system admin only."""
+    """Read one unattributed error record visible to a system admin."""
     async with session.begin():
         row = await get_unattributed_error(session, aggregate_id=aggregate_id)
     if row is None:
