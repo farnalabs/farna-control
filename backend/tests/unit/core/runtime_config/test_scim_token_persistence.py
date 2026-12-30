@@ -501,6 +501,26 @@ async def test_refresh_is_ttl_cached_and_adopts_a_rotation_after_the_window(
         await engine.dispose()
 
 
+async def test_refresh_registers_the_reset_listener_once_on_first_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Importing the module has no side effect; the first refresh registers the reset listener once."""
+    registered: list[Callable[[], None]] = []
+    monkeypatch.setattr(durable_module, "register_store_reset_listener", registered.append)
+    monkeypatch.setattr(durable_module, "_listener_registered", False)
+    provider_calls: list[int] = []
+
+    async def _provider() -> AsyncGenerator[_NoOverrideSession, None]:
+        provider_calls.append(1)
+        yield _NoOverrideSession()
+
+    await refresh_persisted_overrides(_provider, _settings())
+    await refresh_persisted_overrides(_provider, _settings())
+
+    assert registered == [durable_module.reset_durable_override_refresh_cache]
+    assert provider_calls == [1]
+
+
 async def test_concurrent_refresh_callers_share_one_store_read() -> None:
     """Single-flight: concurrent misses run one durable-store read, not one each."""
     attempts: list[int] = []
