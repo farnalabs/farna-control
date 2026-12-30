@@ -272,6 +272,57 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
+  "failed_at": "2026-12-30T03:10:26Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 162987676359,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162987676477,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162987676486,
+      "name": "Validation: integration shard 3/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 162994164484,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 5,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 162987676359,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162987676477,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162987676486,
+        "name": "Validation: integration shard 3/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 162994164484,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52666340268
+  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -635,7 +686,7 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52652779606,
     52653672021,
@@ -755,7 +806,8 @@
   ],
   "repair_commit": "f69e2fbd9935f93ff18815f92f591cccabd187a9",
   "run_id": 52666340268,
-  "updated_at": "2026-12-30T02:53:13Z",
+  "updated_at": "2026-12-30T03:10:26Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
 }
