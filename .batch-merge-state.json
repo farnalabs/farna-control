@@ -1,5 +1,5 @@
 {
-  "attempt": 7,
+  "attempt": 8,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
   "batch_head_sha": "076927bb6c1de10271b3b9bd23364d656d611494",
   "batch_id": "1798585471-74911175",
@@ -29,7 +29,6 @@
       "pr_number": 4901
     }
   ],
-  "continuation_run_id": "04a87f7d-9808-442b-96af-e17b9d54fd76",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
     "at": "2026-12-30T04:37:56Z",
@@ -43,7 +42,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T03:58:54Z",
+  "dispatched_at": "2026-12-30T04:43:55Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -136,37 +135,6 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
-  "failed_at": "2026-12-30T04:26:36Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163016888428,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163027707135,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 7,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163016888428,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163027707135,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52675234519
-  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -530,14 +498,15 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52652779606,
     52653672021,
     52654726968,
     52665030653,
     52666340268,
-    52670571208
+    52670571208,
+    52675234519
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -705,25 +674,8 @@
     }
   ],
   "repair_commit": "076927bb6c1de10271b3b9bd23364d656d611494",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 6/6)"
-    ],
-    "run_id": 52675234519
-  },
-  "run_id": 52675234519,
-  "updated_at": "2026-12-30T04:43:52Z",
-  "validation_conclusion": "failure",
+  "run_id": 52681180982,
+  "updated_at": "2026-12-30T04:44:26Z",
   "validation_pr_number": 4980,
   "version": 1
 }
