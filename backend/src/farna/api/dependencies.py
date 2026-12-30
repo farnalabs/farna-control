@@ -486,8 +486,20 @@ def _auth_rejection_reason(exc: HTTPException, credentials: HTTPAuthorizationCre
     return "permission_denied"
 
 
-def _is_run_scoped_runner_credential(principal: TenantPrincipal) -> bool:
-    return principal.via_api_key and principal.api_key_role == "runner" and principal.org_role == "runner" and principal.api_key_run_id is not None
+def _api_key_request_identity(request: Request) -> tuple[uuid.UUID | None, str | None]:
+    """The run linkage and minted role of the resolved ``mk_`` key, from the request."""
+    state = getattr(request, "state", None)
+    run_id = getattr(state, "api_key_run_id", None)
+    role = getattr(state, "api_key_role", None)
+    return (
+        run_id if isinstance(run_id, uuid.UUID) else None,
+        role if isinstance(role, str) else None,
+    )
+
+
+def _is_run_scoped_runner_credential(principal: TenantPrincipal, request: Request) -> bool:
+    api_key_run_id, api_key_role = _api_key_request_identity(request)
+    return principal.via_api_key and api_key_role == "runner" and principal.org_role == "runner" and api_key_run_id is not None
 
 
 async def _record_tool_event_auth_rejection(
@@ -568,7 +580,8 @@ def require_run_scoped_tool_event_credential() -> Any:
             )
             raise
         await _assert_tenant_permission(session, principal, permission, required, request=request)
-        if not _is_run_scoped_runner_credential(principal):
+        api_key_run_id, _ = _api_key_request_identity(request)
+        if not _is_run_scoped_runner_credential(principal, request):
             await _record_tool_event_auth_rejection(
                 session=session,
                 engine=engine,
@@ -577,7 +590,7 @@ def require_run_scoped_tool_event_credential() -> Any:
                 principal_org_id=principal.organisation_id,
             )
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Run-scoped runner credential required")
-        if principal.api_key_run_id != run_id:
+        if api_key_run_id != run_id:
             await _record_tool_event_auth_rejection(
                 session=session,
                 engine=engine,

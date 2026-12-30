@@ -28,16 +28,21 @@ def _principal(**overrides: Any) -> TenantPrincipal:
         "account_id": uuid.uuid4(),
         "org_role": "runner",
         "via_api_key": True,
-        "api_key_id": uuid.uuid4(),
-        "api_key_run_id": uuid.uuid4(),
-        "api_key_role": "runner",
     }
     values.update(overrides)
     return TenantPrincipal(**values)
 
 
-def _request(path_params: dict[str, Any]) -> Any:
-    return SimpleNamespace(path_params=path_params)
+def _request(
+    path_params: dict[str, Any],
+    *,
+    api_key_run_id: uuid.UUID | None = None,
+    api_key_role: str | None = None,
+) -> Any:
+    return SimpleNamespace(
+        path_params=path_params,
+        state=SimpleNamespace(api_key_run_id=api_key_run_id, api_key_role=api_key_role),
+    )
 
 
 def test_tool_event_run_id_parses_uuid_and_rejects_garbage() -> None:
@@ -48,11 +53,12 @@ def test_tool_event_run_id_parses_uuid_and_rejects_garbage() -> None:
 
 
 def test_is_run_scoped_runner_credential_requires_runner_and_run_link() -> None:
-    assert _is_run_scoped_runner_credential(_principal()) is True
-    assert _is_run_scoped_runner_credential(_principal(via_api_key=False)) is False
-    assert _is_run_scoped_runner_credential(_principal(api_key_role="operator")) is False
-    assert _is_run_scoped_runner_credential(_principal(org_role="operator")) is False
-    assert _is_run_scoped_runner_credential(_principal(api_key_run_id=None)) is False
+    run_id = uuid.uuid4()
+    assert _is_run_scoped_runner_credential(_principal(), _request({}, api_key_run_id=run_id, api_key_role="runner")) is True
+    assert _is_run_scoped_runner_credential(_principal(via_api_key=False), _request({}, api_key_run_id=run_id, api_key_role="runner")) is False
+    assert _is_run_scoped_runner_credential(_principal(), _request({}, api_key_run_id=run_id, api_key_role="operator")) is False
+    assert _is_run_scoped_runner_credential(_principal(org_role="operator"), _request({}, api_key_run_id=run_id, api_key_role="runner")) is False
+    assert _is_run_scoped_runner_credential(_principal(), _request({}, api_key_run_id=None, api_key_role="runner")) is False
 
 
 def test_auth_rejection_reason_classifies_missing_invalid_and_denied() -> None:
@@ -312,7 +318,7 @@ async def test_dependency_invalid_credential_records_reason(monkeypatch: pytest.
 
 async def test_dependency_permission_denied_writes_no_run_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
-    principal = _principal(org_role="viewer", api_key_role="viewer")
+    principal = _principal(org_role="viewer")
 
     async def _current(*args: object, **kwargs: object) -> TenantPrincipal:
         return principal
@@ -339,7 +345,7 @@ async def test_dependency_permission_denied_writes_no_run_rejection(monkeypatch:
 
 async def test_dependency_rejects_non_run_scoped_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
-    principal = _principal(org_role="admin", via_api_key=False, api_key_run_id=None, api_key_role=None)
+    principal = _principal(org_role="admin", via_api_key=False)
 
     async def _current(*args: object, **kwargs: object) -> TenantPrincipal:
         return principal
@@ -367,6 +373,7 @@ async def test_dependency_rejects_non_run_scoped_credential(monkeypatch: pytest.
 async def test_dependency_rejects_credential_for_another_run(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
     principal = _principal()
+    target_run = uuid.uuid4()
 
     async def _current(*args: object, **kwargs: object) -> TenantPrincipal:
         return principal
@@ -377,13 +384,11 @@ async def test_dependency_rejects_credential_for_another_run(monkeypatch: pytest
     monkeypatch.setattr("farna.api.dependencies._record_tool_event_auth_rejection", recorded)
     monkeypatch.setattr("farna.api.dependencies.get_current_tenant_user_or_api_key", _current)
     monkeypatch.setattr("farna.api.dependencies._assert_tenant_permission", _allow)
-    target_run = principal.api_key_run_id
-    assert target_run is not None
     other_run = uuid.uuid4()
     creds = cast(HTTPAuthorizationCredentials, SimpleNamespace(scheme="Bearer", credentials="tok"))
     with pytest.raises(HTTPException) as exc_info:
         await _check()(
-            _request({"run_id": str(other_run)}),
+            _request({"run_id": str(other_run)}, api_key_run_id=target_run, api_key_role="runner"),
             credentials=creds,
             settings=SimpleNamespace(),
             session=cast(Any, _FakeSession()),
@@ -397,7 +402,7 @@ async def test_dependency_rejects_credential_for_another_run(monkeypatch: pytest
 async def test_dependency_accepts_bound_run_scoped_runner_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
     principal = _principal()
-    assert principal.api_key_run_id is not None
+    target_run = uuid.uuid4()
 
     async def _current(*args: object, **kwargs: object) -> TenantPrincipal:
         return principal
@@ -410,13 +415,13 @@ async def test_dependency_accepts_bound_run_scoped_runner_credential(monkeypatch
     monkeypatch.setattr("farna.api.dependencies._assert_tenant_permission", _allow)
     creds = cast(HTTPAuthorizationCredentials, SimpleNamespace(scheme="Bearer", credentials="tok"))
     credential = await _check()(
-        _request({"run_id": str(principal.api_key_run_id)}),
+        _request({"run_id": str(target_run)}, api_key_run_id=target_run, api_key_role="runner"),
         credentials=creds,
         settings=SimpleNamespace(),
         session=cast(Any, _FakeSession()),
         engine=cast(Any, object()),
     )
     assert credential.organisation_id == principal.organisation_id
-    assert credential.run_id == principal.api_key_run_id
+    assert credential.run_id == target_run
     assert credential.principal is principal
     assert not recorded.calls

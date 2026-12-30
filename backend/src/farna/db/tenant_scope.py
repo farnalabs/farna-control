@@ -334,6 +334,8 @@ _ENTRIES: tuple[TableScope, ...] = (
     # ── org_global: the runs family (org-scoped until ADR 070 Phase 1B) ─────
     TableScope("runs", TenantScope.ORG_GLOBAL, justification="The runs family is org-scoped until ADR 070 §4 flips it to the team predicate in Phase 1B; the current scope is pinned by tests/integration/test_rls_policy_gate.py."),
     TableScope("run_attempts", TenantScope.ORG_GLOBAL, justification="Run attempt rows follow the run's scope; the runs family is org-scoped until Phase 1B and the child carries no team column."),
+    TableScope("run_tool_events", TenantScope.ORG_GLOBAL, justification="Accepted runtime tool-event rows follow the run's scope and are read team-blind by the run inspection and evidence surfaces, which stay org-scoped until ADR 070 Phase 1B."),
+    TableScope("run_tool_event_streams", TenantScope.ORG_GLOBAL, justification="Per-run tool-event stream state follows the run's scope and is read team-blind by the ingest path and run surfaces, which stay org-scoped until ADR 070 Phase 1B."),
     TableScope("run_node_outputs", TenantScope.ORG_GLOBAL, justification="Node outputs of a run; read team-blind by the executor and by the run surfaces, which are org-scoped until ADR 070 Phase 1B."),
     TableScope("run_node_outputs_quarantine", TenantScope.ORG_GLOBAL, justification="Ops-only quarantine of oversized or unparseable node outputs, copied aside for remediation; RLS is enabled (0368) with the plain org predicate, and every reader and the retention purge run under an org context."),
     TableScope("run_number_counters", TenantScope.ORG_GLOBAL, justification="Per-organisation run-number allocator (ADR 070 §6): a team predicate would break the org-wide monotonic counter that every run insert consumes."),

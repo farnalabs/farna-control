@@ -102,13 +102,6 @@ class AuthenticatedPrincipal:
     #: when a user-scoped key's live human owner was verified, else ``None``.
     #: Never set from a client field.
     principal_kind: str | None = None
-    #: FAR-2086: server-resolved ``OrgApiKey`` identity fields for a ``mk_``
-    #: credential (None for JWTs): the key row id, the run linkage
-    #: (``OrgApiKey.run_id``, set only on a run-scoped key), and the key's
-    #: minted role.
-    api_key_id: uuid.UUID | None = None
-    api_key_run_id: uuid.UUID | None = None
-    api_key_role: str | None = None
 
     @property
     def user_id(self) -> uuid.UUID:

@@ -470,9 +470,16 @@ def _bind_api_key_principal(
     key_scope = getattr(key, "scope", None)
     key_scope = key_scope if isinstance(key_scope, str) else None
     human_linked_owner = key_scope == KEY_SCOPE_USER and owner_kind == KIND_HUMAN
-    raw_key_id = getattr(key, "id", None)
-    raw_key_run_id = getattr(key, "run_id", None)
-    raw_key_role = getattr(key, "role", None)
+    # FAR-2086: publish the key's run linkage and minted role on the request so
+    # the run-scoped tool-event dependency can enforce that only a run-scoped
+    # runner credential submits events. Request-scoped (never on the shared
+    # frozen principal) so the key row's internals stay out of the auth
+    # identity contract; None for JWT principals.
+    if request is not None:
+        api_key_run_id = getattr(key, "run_id", None)
+        api_key_role = getattr(key, "role", None)
+        request.state.api_key_run_id = api_key_run_id if isinstance(api_key_run_id, uuid.UUID) else None
+        request.state.api_key_role = api_key_role if isinstance(api_key_role, str) else None
     return bind_principal_context(
         request,
         TenantPrincipal(
@@ -503,9 +510,6 @@ def _bind_api_key_principal(
             # human principal kind, so the audit stamp records the human rather
             # than omitting the kind for every programmatic credential.
             principal_kind=KIND_HUMAN if human_linked_owner else None,
-            api_key_id=raw_key_id if isinstance(raw_key_id, uuid.UUID) else None,
-            api_key_run_id=raw_key_run_id if isinstance(raw_key_run_id, uuid.UUID) else None,
-            api_key_role=raw_key_role if isinstance(raw_key_role, str) else None,
         ),
     )
 

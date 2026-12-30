@@ -2,7 +2,7 @@
 
 An accepted row is always ``reported`` provenance: the runtime plugin runs in
 the agent's address space, so the event is attributable to a run credential but
-is never Modulo-observed or Modulo-attested evidence, and never an input to
+is never Farna Control-observed or Farna Control-attested evidence, and never an input to
 enforcement or seam coverage.
 
 ``RunToolEventStream`` persists the per-run ordering/rejection state across
