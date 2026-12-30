@@ -48,6 +48,8 @@ router = APIRouter(prefix="/api/v1/admin/directory-check", tags=["admin-director
 
 _CLIENT_ID_RE: Final[re.Pattern[str]] = re.compile(r"[A-Za-z0-9_-]{1,255}")
 _GROUP_ID_PATTERN: Final[str] = r"^[A-Za-z0-9-]{1,100}$"
+PERMISSION_READ: Final[str] = "directory_check.read"
+PERMISSION_MANAGE: Final[str] = "directory_check.manage"
 
 
 class DirectoryConnectionRequest(BaseModel):
@@ -178,7 +180,7 @@ def _new_credential(req: DirectoryConnectionRequest) -> str | None:
 @router.get("/connection", dependencies=[require_feature_any_credential("scim")])
 @handle_db_errors("admin.directory_check.get_connection")
 async def get_directory_connection(
-    current_user: Annotated[TenantPrincipal, require_permission_any_credential("directory_check.read")],
+    current_user: Annotated[TenantPrincipal, require_permission_any_credential(PERMISSION_READ)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryConnectionResponse:
     async with session.begin():
@@ -205,7 +207,7 @@ async def get_directory_connection(
 async def save_directory_connection(
     req: DirectoryConnectionRequest,
     request: Request,
-    current_user: Annotated[TenantPrincipal, require_permission("directory_check.manage")],
+    current_user: Annotated[TenantPrincipal, require_permission(PERMISSION_MANAGE)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryConnectionResponse:
     org_id = current_user.organisation_id
@@ -257,7 +259,7 @@ async def save_directory_connection(
 @handle_db_errors("admin.directory_check.delete_connection")
 async def delete_directory_connection(
     request: Request,
-    current_user: Annotated[TenantPrincipal, require_permission("directory_check.manage")],
+    current_user: Annotated[TenantPrincipal, require_permission(PERMISSION_MANAGE)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> None:
     async with session.begin():
@@ -272,7 +274,7 @@ async def delete_directory_connection(
 @router.get("/group-links", dependencies=[require_feature_any_credential("scim")])
 @handle_db_errors("admin.directory_check.list_group_links")
 async def list_directory_group_links(
-    current_user: Annotated[TenantPrincipal, require_permission_any_credential("directory_check.read")],
+    current_user: Annotated[TenantPrincipal, require_permission_any_credential(PERMISSION_READ)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryGroupLinksResponse:
     async with session.begin():
@@ -300,7 +302,7 @@ async def list_directory_group_links(
 async def save_directory_group_links(
     req: DirectoryGroupLinksRequest,
     request: Request,
-    current_user: Annotated[TenantPrincipal, require_permission("directory_check.manage")],
+    current_user: Annotated[TenantPrincipal, require_permission(PERMISSION_MANAGE)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryGroupLinksResponse:
     """Replace every team-to-group link with the ones given."""
@@ -320,7 +322,7 @@ async def save_directory_group_links(
 @router.get("/runs/latest", dependencies=[require_feature_any_credential("scim")])
 @handle_db_errors("admin.directory_check.latest_run")
 async def get_latest_directory_check(
-    current_user: Annotated[TenantPrincipal, require_permission_any_credential("directory_check.read")],
+    current_user: Annotated[TenantPrincipal, require_permission_any_credential(PERMISSION_READ)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryCheckLatestResponse:
     org_id = current_user.organisation_id
@@ -351,7 +353,7 @@ async def get_latest_directory_check(
 @handle_db_errors("admin.directory_check.start_run")
 async def start_directory_check(
     request: Request,
-    current_user: Annotated[TenantPrincipal, require_permission("directory_check.manage")],
+    current_user: Annotated[TenantPrincipal, require_permission(PERMISSION_MANAGE)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> DirectoryCheckRunResponse:
     """Queue a check. It only reports; poll the latest run for the result."""
