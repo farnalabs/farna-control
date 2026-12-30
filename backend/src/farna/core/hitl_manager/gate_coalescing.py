@@ -77,8 +77,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -150,6 +151,19 @@ async def _serialise_coalesce_scan(session: AsyncSession, lock_key: str) -> None
     if await get_dialect_name(session) != "postgresql":
         return
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": lock_key})
+
+
+def _first_matching_claim(
+    candidate_rows: Sequence[Any],
+    *,
+    dialect_postgres: bool,
+    entity_key: str,
+) -> HitlClaim | None:
+    for row in candidate_rows:
+        if not dialect_postgres and read_coalesce_key(row[1]) != entity_key:
+            continue
+        return cast(HitlClaim, row[0])
+    return None
 
 
 async def evaluate_gate_coalescing(
@@ -249,12 +263,7 @@ async def evaluate_gate_coalescing(
         # scan never loads candidates' full input_payload JSONB.
         stmt = stmt.where(func.jsonb_extract_path_text(Run.input_payload, COALESCE_KEY_FIELD) == entity_key)
     candidate_rows = (await session.execute(stmt)).all()
-    old_claim: HitlClaim | None = None
-    for row in candidate_rows:
-        if not dialect_postgres and read_coalesce_key(row[1]) != entity_key:
-            continue
-        old_claim = row[0]
-        break
+    old_claim = _first_matching_claim(candidate_rows, dialect_postgres=dialect_postgres, entity_key=entity_key)
     if old_claim is None:
         return "raise"
 

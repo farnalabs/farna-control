@@ -34,7 +34,7 @@ pytestmark = [
 _GRAPH_BASE = {"nodes": [{"id": "n1", "agent_prompt": "base"}], "edges": []}
 _GRAPH_CHANGED = {"nodes": [{"id": "n1", "agent_prompt": "changed"}], "edges": []}
 _REVIEW_ID = "gate_review_1"
-_COALESCE_KEY = "github:farnalabs/modulo:pr:42"
+_COALESCE_KEY = "github:farnalabs/farna-control:pr:42"
 
 
 async def _seed_snapshot_row(
