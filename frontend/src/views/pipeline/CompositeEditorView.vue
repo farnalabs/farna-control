@@ -425,6 +425,11 @@ function convertBackendEdge(e: CompositeBackendEdge, i: number): FlowEdge {
   }
 }
 
+function unwrapCompositeResult<T>(response: { data?: T | null; error?: unknown }): T | null {
+  if (response.error) throw new Error(formatApiError(response.error))
+  return response.data ?? null
+}
+
 const { loading, error: pageError, load: retry } = useDataFetch(
   async () => {
     const [templateResp, editorResp] = await Promise.all([
@@ -435,13 +440,8 @@ const { loading, error: pageError, load: retry } = useDataFetch(
         params: { path: { template_id: compositeId } },
       }).catch(() => ({ data: null, error: undefined })),
     ])
-    if (templateResp?.error) throw new Error(formatApiError(templateResp.error))
-    if (editorResp?.error) throw new Error(formatApiError(editorResp.error))
-    const templateData = templateResp?.data ?? null
-    const editorData = editorResp?.data ?? null
-
-    const template = templateData
-    const editor = editorData
+    const template = unwrapCompositeResult(templateResp)
+    const editor = unwrapCompositeResult(editorResp)
 
     compositeName.value = template?.name ?? ''
     ports.value = ((template?.parameter_ports_json ?? []) as CompositePortWire[]).map((p) => ({
