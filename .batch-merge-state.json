@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "d7515d9a3509834410ed7f5316c9345f47680ca7",
+  "batch_head_sha": "3459c014b06c02a7e497ca52ab31f02701aa75d2",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -484,9 +484,18 @@
       "group_total": 10,
       "partial": false,
       "sha": "d7515d9a3509834410ed7f5316c9345f47680ca7"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: container images build (Node frontend stage)",
+      "group_total": 10,
+      "partial": false,
+      "sha": "3459c014b06c02a7e497ca52ab31f02701aa75d2"
     }
   ],
-  "repair_commit": "d7515d9a3509834410ed7f5316c9345f47680ca7",
+  "repair_commit": "3459c014b06c02a7e497ca52ab31f02701aa75d2",
   "repair_progress": {
     "groups": [
       {
@@ -574,12 +583,13 @@
       "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
       "job:Validation: backend non-unit suites",
       "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: bdd (full suite)"
+      "job:Validation: bdd (full suite)",
+      "job:Validation: container images build (Node frontend stage)"
     ],
     "run_id": 52738325332
   },
   "run_id": 52738325332,
-  "updated_at": "2026-12-30T11:46:47Z",
+  "updated_at": "2026-12-30T11:48:41Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
