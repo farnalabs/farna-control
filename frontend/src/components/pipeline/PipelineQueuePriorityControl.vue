@@ -98,11 +98,17 @@ async function updateQueuePriority() {
     return
   }
   try {
-    await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+    const { error } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: props.pipelineId } },
       body: { queue_priority: parsed },
       signal,
     }))
+    if (error) {
+      queuePriorityError.value = t('views.PipelineEditorView.queue_priority_update_failed', { error: formatApiError(error) })
+      queuePriorityInput.value = storedQueuePriority.value
+      inputRenderKey.value += 1
+      return
+    }
     storedQueuePriority.value = parsed
     queuePriorityInput.value = parsed
     queuePriorityError.value = null
