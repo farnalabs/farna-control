@@ -202,6 +202,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
     },
     {
+        "path": "/api/v1/onboarding/reference-stack",
+        "method": "get",
+        "operation_id": "get_reference_stack_preflight_api_v1_onboarding_reference_stack_get",
+    },
+    {
         # FAR-3284 made dismissal a per-account record. The write sample's
         # fresh org takes the dismissal and returns ``dismissed: true``.
         "path": "/api/v1/onboarding/dismiss",
@@ -664,6 +669,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
+    {
+        "path": "/api/v1/onboarding/reference-stack/run",
+        "method": "post",
+        "operation_id": "run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post",
     },
     {
         # FAR-3497 added ``pipeline_count`` to the model backend read responses.
@@ -2322,6 +2332,229 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "actionable_steps": ["model_backend", "pipeline", "first_run"],
         "dismissed": False,
         "should_show": True,
+    },
+    "/api/v1/onboarding/reference-stack": {
+        "stack_tuple": "python-uv-pytest",
+        "stack_status": "not_yet_supported",
+        "packaging_shape": "Linux amd64, Docker Engine, Compose v2, one host, one runner",
+        "ready_to_run": False,
+        "steps": [
+            {
+                "key": "connections",
+                "label": "Connections",
+                "state": "needs_setup",
+                "summary": "No ticket tracker or source host is connected yet.",
+                "remedy": "Open Connections and add a ticket tracker and a source host connection, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "connections.tracker_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active ticket tracker connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.source_host_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active source host connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.connections_state",
+                    },
+                ],
+            },
+            {
+                "key": "model_routing",
+                "label": "Model routing",
+                "state": "needs_setup",
+                "summary": "No model backend is configured yet.",
+                "remedy": "Open Model routing and add a model backend, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "model_routing.active_backend_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "model_routing.active_backend_names",
+                        "provenance_class": "unavailable",
+                        "reason": "No active model backend is configured in this organisation.",
+                    },
+                    {
+                        "field": "model_routing.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.model_routing_state",
+                    },
+                ],
+            },
+            {
+                "key": "workspace_rules",
+                "label": "Workspace rules",
+                "state": "needs_setup",
+                "summary": "No compiled rule artefact is recorded for this organisation.",
+                "remedy": "Open Workspace rules and compile the repository rule source into a read-only artefact, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "workspace_rules.repository_source_files",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "workspace_rules.compiled_artefact_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "No compiled rule artefact is recorded for this organisation.",
+                    },
+                    {
+                        "field": "workspace_rules.drift_state",
+                        "provenance_class": "derived",
+                        "value": "not_evaluated",
+                        "method": "rules_projection.detect_drift",
+                    },
+                ],
+            },
+            {
+                "key": "execution_environment",
+                "label": "Execution environment",
+                "state": "needs_setup",
+                "summary": "No runner environment profile is recorded in this organisation.",
+                "remedy": "Open Runners and create a runner environment profile, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "execution_environment.profile",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.runner",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.readiness_state",
+                        "provenance_class": "derived",
+                        "value": "not_ready",
+                        "method": "first_run.resolve_runner_readiness",
+                    },
+                ],
+            },
+            {
+                "key": "components",
+                "label": "Components",
+                "state": "needs_setup",
+                "summary": "Components are pending and the Python with uv and pytest stack tuple is recorded as not yet supported.",
+                "remedy": "Review the pending components on the Components page.",
+                "provenance": [
+                    {
+                        "field": "components.present_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "components.stack_tuple_status",
+                        "provenance_class": "reported",
+                        "value": "not_yet_supported",
+                        "author": "version-manifest",
+                    },
+                    {
+                        "field": "components.farna_router_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "The bundled router component is not yet pinned by digest in the pinned version manifest.",
+                    },
+                    {
+                        "field": "components.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.components_state",
+                    },
+                ],
+            },
+        ],
+    },
+    "/api/v1/onboarding/reference-stack/run": {
+        "outcome": "opened_pull_request",
+        "ticket_ref": "FAR-3397",
+        "repository": "farnalabs/farna-control",
+        "stack_tuple": "python-uv-pytest",
+        "snapshot_identity": {
+            "run_id": "00000000-0000-0000-0000-0000000000a1",
+            "minted_at": "2026-01-02T03:04:05Z",
+            "snapshot_digest": "sha256:" + "a" * 64,
+        },
+        "policy_decisions": [
+            {
+                "decision_id": "00000000-0000-0000-0000-0000000000b1",
+                "action": "open_pull_request",
+                "outcome": "allowed",
+                "reason": "All ticket-to-PR policy checks passed.",
+                "policy_bundle_id": "beta-reference-stack",
+                "policy_bundle_version": "1.0.0",
+                "policy_bundle_digest": "sha256:" + "b" * 64,
+            },
+        ],
+        "per_field_provenance": [
+            {
+                "field": "run_id",
+                "provenance_class": "observed",
+                "value": "00000000-0000-0000-0000-0000000000a1",
+            },
+            {
+                "field": "ticket_ref",
+                "provenance_class": "observed",
+                "value": "FAR-3397",
+            },
+            {
+                "field": "repository",
+                "provenance_class": "observed",
+                "value": "farnalabs/farna-control",
+            },
+            {
+                "field": "stack_tuple",
+                "provenance_class": "reported",
+                "value": "python-uv-pytest",
+                "author": "version-manifest",
+            },
+            {
+                "field": "pull_request_url",
+                "provenance_class": "observed",
+                "value": "https://github.com/farnalabs/farna-control/pull/1",
+            },
+            {
+                "field": "branch_name",
+                "provenance_class": "derived",
+                "value": "first-run/far-3397",
+                "method": "ticket_to_pr.branch_name",
+            },
+            {
+                "field": "outcome",
+                "provenance_class": "derived",
+                "value": "opened_pull_request",
+                "method": "ticket_to_pr.dedupe_lookup",
+            },
+            {
+                "field": "snapshot_identity.snapshot_digest",
+                "provenance_class": "derived",
+                "value": "sha256:" + "a" * 64,
+                "method": "snapshot.canonical_digest",
+            },
+            {
+                "field": "policy_decisions",
+                "provenance_class": "observed",
+                "value": "open_pull_request:allowed",
+            },
+            {
+                "field": "ticket_title",
+                "provenance_class": "reported",
+                "value": "First-run wizard over the Beta reference stack",
+                "author": "linear",
+            },
+            {
+                "field": "model_served_identity",
+                "provenance_class": "unavailable",
+                "reason": "This governed ticket-to-PR run makes no model call, so no served model identity is observed.",
+            },
+        ],
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},

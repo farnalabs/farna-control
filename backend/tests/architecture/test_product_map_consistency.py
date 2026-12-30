@@ -447,6 +447,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
         "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/ReferenceStackWizard.vue",
         "frontend/src/components/onboarding/OnboardingModelStep.vue",
         "frontend/src/components/onboarding/OnboardingSourceStep.vue",
         "frontend/src/components/onboarding/SourceForgeConnection.vue",
