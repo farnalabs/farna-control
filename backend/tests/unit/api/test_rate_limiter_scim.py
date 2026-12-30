@@ -10,7 +10,7 @@ the failed-auth lockout.
 import asyncio
 import hashlib
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI, HTTPException
@@ -20,6 +20,7 @@ from starlette.requests import Request
 from farna.api.middleware import rate_limiter as rate_limiter_module
 from farna.api.middleware.rate_limiter import (
     ScimRateLimitMiddleware,
+    ScimTokenOverrideMiddleware,
     _is_scim_path,
     _NoopRateLimiter,
     _request_client_ip,
@@ -258,6 +259,50 @@ class TestScimPathAndBuckets:
         assert not tracker.failures
         assert not tracker.successes
 
+    def test_unavailable_override_fails_closed_when_the_limiter_is_disabled(self) -> None:
+        """A failed durable refresh is a 503 even when the request ceiling is off."""
+        settings = _settings(scim_rate_limit_enabled=False)
+        app = FastAPI()
+
+        @app.get("/scim/v2/Users")
+        async def _users() -> dict[str, bool]:
+            return {"ok": True}
+
+        app.add_middleware(ScimRateLimitMiddleware, settings=settings, registry=_NoopRateLimiter())
+        app.add_middleware(ScimTokenOverrideMiddleware, settings=settings)
+        with patch(
+            "farna.api.middleware.rate_limiter._refresh_scim_token_override",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ):
+            resp = TestClient(app).get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+        assert_scim_error(resp, 503)
+
+    def test_token_override_middleware_propagates_cancellation(self) -> None:
+        app = FastAPI()
+        middleware = ScimTokenOverrideMiddleware(app, settings=_settings())
+        request = Request(
+            {
+                "type": "http",
+                "method": "GET",
+                "path": "/scim/v2/Users",
+                "root_path": "",
+                "scheme": "http",
+                "server": ("testserver", 80),
+                "query_string": b"",
+                "headers": [(b"authorization", f"Bearer {_TOKEN_A}".encode())],
+            }
+        )
+        call_next = AsyncMock()
+        with (
+            patch(
+                "farna.api.middleware.rate_limiter._refresh_scim_token_override",
+                new=AsyncMock(side_effect=asyncio.CancelledError),
+            ),
+            pytest.raises(asyncio.CancelledError),
+        ):
+            asyncio.run(middleware.dispatch(request, call_next))
+        call_next.assert_not_awaited()
+
 
 class TestScimRegistryInterfaces:
     def test_boolean_registry_allow_path(self) -> None:
@@ -334,6 +379,21 @@ class TestScimFailedAuthLockout:
             resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
         assert resp.status_code == 200
         assert tracker.successes == ["ip:testclient", f"tok:{_digest(_TOKEN_A)}"]
+
+    def test_401_with_the_valid_token_records_no_failure(self) -> None:
+        """A 401 on the valid-token path is not a failed-auth credential guess."""
+        tracker = _FakeFailureTracker()
+        app = _make_app(
+            settings=_settings(scim_token=_TOKEN_A),
+            failure_tracker=tracker,
+            scim_status=401,
+        )
+        with TestClient(app) as client:
+            resp = client.get("/scim/v2/Users", headers=_auth(_TOKEN_A))
+        assert resp.status_code == 401
+        assert not tracker.failures
+        assert tracker.global_failures == 0
+        assert not tracker.successes
 
     def test_request_without_a_bearer_tracks_the_ip_only(self) -> None:
         tracker = _FakeFailureTracker()

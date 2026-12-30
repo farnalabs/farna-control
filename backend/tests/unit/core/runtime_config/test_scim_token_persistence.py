@@ -11,6 +11,8 @@ fails closed when a persisted value cannot be decrypted.
 from __future__ import annotations
 
 import asyncio
+import subprocess
+import sys
 import uuid
 from collections.abc import AsyncGenerator, Callable, Iterator
 from pathlib import Path
@@ -224,6 +226,19 @@ async def test_unusable_fernet_key_fails_persist_closed(tmp_path: Path) -> None:
                 await persist_override(session, _settings(fernet_key="a" * 32), _KEY, _NEW_TOKEN)
     finally:
         await engine.dispose()
+
+
+def test_importing_durable_does_not_register_a_reset_listener_at_import_time() -> None:
+    """FAR-3661: the module import must not execute a store-reset registration."""
+    script = "import farna.core.runtime_config.store as store\nbefore = list(store._store_reset_listeners)\nimport farna.core.runtime_config.durable\nassert list(store._store_reset_listeners) == before\n"
+    result = subprocess.run(  # noqa: S603 — fixed interpreter and inline source, not user input
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 async def test_durable_persistence_rejects_non_durable_keys() -> None:
@@ -499,6 +514,24 @@ async def test_refresh_is_ttl_cached_and_adopts_a_rotation_after_the_window(
             assert provider_calls == ["session", "session"]
     finally:
         await engine.dispose()
+
+
+async def test_refresh_propagates_cancellation_and_does_not_cache_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A cancelled refresh is never cached as a completed attempt."""
+    calls: list[int] = []
+
+    async def _cancel(*_args: object, **_kwargs: object) -> None:
+        raise asyncio.CancelledError
+
+    async def _ok(*_args: object, **_kwargs: object) -> None:
+        calls.append(1)
+
+    monkeypatch.setattr(durable_module, "hydrate_persisted_overrides", _cancel)
+    with pytest.raises(asyncio.CancelledError):
+        await refresh_persisted_overrides(_empty_provider, _settings())
+    monkeypatch.setattr(durable_module, "hydrate_persisted_overrides", _ok)
+    await refresh_persisted_overrides(_empty_provider, _settings())
+    assert calls == [1]
 
 
 async def test_concurrent_refresh_callers_share_one_store_read() -> None:

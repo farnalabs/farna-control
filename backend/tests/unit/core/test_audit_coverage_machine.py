@@ -132,6 +132,7 @@ class TestAuditedSuccessEventInline:
         handler_raises: bool,
         inline: bool = True,
         fail_closed: bool = True,
+        no_change: bool = False,
         captured_markers: list[object] | None = None,
     ) -> tuple[TestClient, AsyncMock]:
         app = FastAPI()
@@ -176,7 +177,7 @@ class TestAuditedSuccessEventInline:
             bind_audit_reason(request, "break_glass_protected")
             if handler_raises:
                 raise HTTPException(status_code=404, detail="not found")
-            request.state.audit_no_change = False
+            request.state.audit_no_change = no_change
             return {"ok": "true"}
 
         return TestClient(app), session
@@ -208,6 +209,13 @@ class TestAuditedSuccessEventInline:
                 raise AttributeError("state unavailable")
 
         _mark_request_audited(_StateBlocker())  # type: ignore[arg-type]
+
+    def test_success_no_change_skips_the_success_event(self) -> None:
+        client, _session = self._client(handler_raises=False, inline=False, no_change=True)
+        with patch("farna.core.audit_coverage.append_audit_event", new=AsyncMock()) as append:
+            resp = client.post("/widgets")
+        assert resp.status_code == 200
+        append.assert_not_called()
 
     def test_success_machine_append_failure_does_not_mark_the_request_audited(self) -> None:
         """FAR-3661: a logged append failure is not an audit event."""

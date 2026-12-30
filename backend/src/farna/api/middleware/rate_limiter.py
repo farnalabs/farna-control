@@ -1004,7 +1004,16 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             return self._authentication_configuration_unavailable()
 
         response: Response = await call_next(request)
+        await self._record_response_outcome(response, failure_keys, valid_token)
+        return response
 
+    async def _record_response_outcome(
+        self,
+        response: Response,
+        failure_keys: list[str],
+        valid_token: bool,
+    ) -> None:
+        """Update the failure/success tracker from the downstream response."""
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)
@@ -1012,7 +1021,6 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
-        return response
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
         """Return a 429 when a failed-auth lockout is active, else ``None``.
