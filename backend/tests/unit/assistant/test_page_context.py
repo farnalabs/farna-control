@@ -699,3 +699,39 @@ def test_db_read_failure_is_isolated_by_savepoint_and_outer_transaction_stays_us
         await engine.dispose()
 
     asyncio.run(scenario())
+
+
+def test_value_for_prompt_handles_zero_limit_and_truncates_with_ellipsis() -> None:
+    assert not page_context_module._value_for_prompt("non-empty", 0)
+    assert page_context_module._value_for_prompt("abcdef", 4) == "abc\u2026"
+
+
+def test_header_truncates_oversized_structure() -> None:
+    params = {f"param-{index:02d}": "x" * MAX_PARAM_VALUE_LENGTH for index in range(10)}
+    context = _context(route="settings", params=params, entities=[], visible=[], typed=[], dirty=[])
+    section = _section(context)
+    assert section is not None
+    assert "[structure truncated]" in section
+
+
+def test_bound_prompt_truncates_long_text() -> None:
+    bounded = page_context_module._bound_prompt("x" * (MAX_PROMPT_CHARS + 10))
+    assert len(bounded) <= MAX_PROMPT_CHARS
+    assert bounded.endswith("\n[page-context truncated]")
+
+
+def test_fit_zero_value_deltas_keeps_fitting_lines_and_reports_omissions() -> None:
+    fitted = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["- one"])
+    assert fitted[-1] == "- one"
+    truncated = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["x" * 5000])
+    assert truncated[-1] == "[Omitted 1 dirty delta entries for prompt budget]"
+
+
+def test_many_long_dirty_fields_drop_zero_value_delta_lines_for_budget() -> None:
+    entity = f"pipeline:{_PIPELINE_ID}"
+    dirty = [{"entity": entity, "field": f"dirty-{index:02d}-" + "f" * 100, "value": "x" * 200} for index in range(30)]
+    context = _context(entities=[entity], visible=[], typed=[], dirty=dirty)
+    section = _section(context)
+    assert section is not None
+    assert len(section) <= MAX_PROMPT_CHARS
+    assert "dirty delta entries for prompt budget" in section

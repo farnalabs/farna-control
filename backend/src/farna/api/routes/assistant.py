@@ -596,8 +596,6 @@ async def _load_stream_context_sources(ctx: _StreamContext) -> dict[str, str]:
     service = AssistantContextSourceService(ctx.db_session)
     try:
         effective = await service.get_effective_config(ctx.principal.organisation_id, ctx.principal.account_id)
-    except asyncio.CancelledError:
-        raise
     except Exception:
         logger.exception("Failed to load context source config for org %s", ctx.principal.organisation_id)
         return {}

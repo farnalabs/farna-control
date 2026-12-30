@@ -255,7 +255,6 @@ class _DeltaState:
     organisation_id: uuid.UUID
     referenced: frozenset[str]
     cache: dict[str, tuple[Any | None, str | None]] = field(default_factory=dict)
-    omitted_sensitive: int = 0
 
 
 def _as_text(value: Any) -> str:
@@ -334,10 +333,7 @@ def _unavailable(entry: PageContextDirtyEntry, reason: str) -> FieldDelta:
     return FieldDelta(entry.entity, entry.field, "unavailable", entry.value, None, reason)
 
 
-async def _delta_for_entry(state: _DeltaState, entry: PageContextDirtyEntry) -> FieldDelta | None:
-    if _is_sensitive_name(entry.entity) or _is_sensitive(entry.field, entry.value):
-        state.omitted_sensitive += 1
-        return None
+async def _delta_for_entry(state: _DeltaState, entry: PageContextDirtyEntry) -> FieldDelta:
     if entry.entity not in state.referenced:
         return _unavailable(entry, "entity_not_referenced")
     kind, _sep, entity_id = entry.entity.partition(":")
@@ -361,19 +357,17 @@ async def _compute_deltas(
     referenced_entities: list[str],
     session: AsyncSession,
     organisation_id: uuid.UUID,
-) -> tuple[list[FieldDelta], int, int]:
+) -> tuple[list[FieldDelta], int]:
     state = _DeltaState(session, organisation_id, frozenset(referenced_entities))
     deltas: list[FieldDelta] = []
     unchanged = 0
     for entry in entries:
         delta = await _delta_for_entry(state, entry)
-        if delta is None:
-            continue
         if delta.state == "unchanged":
             unchanged += 1
             continue
         deltas.append(delta)
-    return deltas, unchanged, state.omitted_sensitive
+    return deltas, unchanged
 
 
 def _quoted(value: str) -> str:
@@ -444,14 +438,13 @@ def _delta_block_parts(
     values shrink before entries are dropped, and any drop is explicit.
     """
     delta_heading = "Dirty / changed delta (compared with backend-persisted state):" if deltas else ""
-    for value_limit in (MAX_VALUE_LENGTH, 160, 48, 12, 0):
+    for value_limit in (MAX_VALUE_LENGTH, 160, 48, 12):
         delta_lines = [_delta_line(delta, value_limit) for delta in deltas]
         parts = [part for part in [preamble, header, delta_heading, *delta_lines, *notes] if part]
         if len("\n".join(parts)) <= MAX_PROMPT_CHARS:
             return parts, False
-        if value_limit == 0:
-            return _fit_zero_value_deltas(preamble, header, delta_heading, notes, delta_lines), bool(deltas)
-    return _fit_zero_value_deltas(preamble, header, delta_heading, notes, []), bool(deltas)
+    delta_lines = [_delta_line(delta, 0) for delta in deltas]
+    return _fit_zero_value_deltas(preamble, header, delta_heading, notes, delta_lines), bool(deltas)
 
 
 def _fit_zero_value_deltas(
@@ -557,8 +550,8 @@ async def build_page_context_section(
     visible, omitted_visible = _filter_value_entries(page_context.visible)
     typed, omitted_typed = _filter_value_entries(page_context.typed)
     filtered_dirty, omitted_prefilter = _filter_dirty_entries(page_context.dirty)
-    deltas, unchanged, omitted_dirty = await _compute_deltas(filtered_dirty, structure.entities, session, organisation_id)
-    omitted_total = structure.omitted + omitted_visible + omitted_typed + omitted_prefilter + omitted_dirty
+    deltas, unchanged = await _compute_deltas(filtered_dirty, structure.entities, session, organisation_id)
+    omitted_total = structure.omitted + omitted_visible + omitted_typed + omitted_prefilter
     return _render_section(
         structure,
         visible,
