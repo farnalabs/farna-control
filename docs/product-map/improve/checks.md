@@ -86,18 +86,15 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       content-length cap, and an embedded-judge-injection + ReDoS guard on
       regex patterns
       <!-- behaviour: evals-02 | tests: none -->
-- [x] Each check carries an internal-only `failure_behaviour` (`warn` |
-      `escalate` | `block`); a blocked check raises `CheckBlockedError` which
-      terminalizes the run as `check_failed`, an escalating check raises a
-      typed escalation that suspends the run to `awaiting_human` through the
-      shared HITL path (FAR-1694), and check-generated guardrail blocks
-      surface in the run detail UI
+- [x] Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
+      a blocked check raises `CheckBlockedError` which terminalizes the run as
+      `check_failed`, and check-generated guardrail blocks surface in the run
+      detail UI
       <!-- behaviour: evals-03 | tests: none -->
 - [x] Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
       the check loop persists one decision-record row per policy-gate evaluation,
       built by `build_decision_row` (`core/check_engine/policy_gate.py`) with the
-      six payload columns `resolved_action` (`continue`|`warn`|`escalate`|`block`,
-      where `escalate` is a routing transition, never a terminal resolution) /
+      six payload columns `resolved_action` (`continue`|`warn`|`block`) /
       `error_detail` / `node_id` / `check_result_id` / `run_id` /
       `policy_gate_version`; writes go fail-open through
       `check_persist_order.py` (transient vs referential failure classified,
@@ -149,7 +146,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       (`backend/src/farna/api/routes/checks.py`,
       `backend/src/farna/auth/permissions.py`)
       <!-- behaviour: evals-07 | tests: none -->
-- [x] Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, the enforced action rank is `warn < escalate < block` (FAR-1694), `gate.enforcement.raise` authorizes raising to a higher rank (including creating a gate at `escalate` or `block`), and `gate.enforcement.weaken` is admin-only for lowering the rank (`block -> escalate`, `block -> warn`, `escalate -> warn`) with a mandatory non-blank reason. The transition is checked under the existing per-check advisory lock and audited with previous/new action, actor, and reason; the shared REST/MCP check writers fail closed before creating or updating a PolicyGate without its gate permission.
+- [x] Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly authorizes warn→block, and `gate.enforcement.weaken` is admin-only for block→warn with a mandatory non-blank reason. The transition is checked under the existing per-check advisory lock and audited with previous/new action, actor, and reason; the shared REST/MCP check writers fail closed before creating or updating a PolicyGate without its gate permission.
       <!-- behaviour: evals-08 | tests: none -->
 - [x] Policy-gate binding (`POST`/`PUT /api/v1/checks/{check_id}/policy-gate`)
       runs the FAR-957 advisory author-warning checks for the check's

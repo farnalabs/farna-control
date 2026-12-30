@@ -71,17 +71,13 @@ compensation, and single-node self-correction. Built on the check engine
       check types are usable, and the engine raises on a `model_judge` /
       `custom_function` guardrail misrouting
       <!-- behaviour: guardrails-01 | tests: none -->
-- [x] Five actions with distinct semantics: `observe` computes + validates +
+- [x] Four actions with distinct semantics: `observe` computes + validates +
       discards + logs a would-block result (shadow mode); `warn` logs the
-      violation and the run continues; `escalate` refuses a `before` tool call
-      in the hosted `sandbox_agent` loop and suspends the node for a human
-      decision (`awaiting_human`, FAR-1694), while at a synchronous seam with
-      no suspension primitive (ingestion / output capture) a direct `escalate`
-      action fails closed like `block`; `block` transitions the run to the
+      violation and the run continues; `block` transitions the run to the
       TERMINAL `check_failed` state; `redact` masks-only field-scoped redaction
       at the ingestion edge – `failure_behaviour='retry'` was never expressible
       on a guardrail row (block semantics are guardrail-owned, not check-definition-owned)
-      <!-- behaviour: guardrails-02 | tests: backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_direct_escalate_action_fails_closed_at_sync_seam -->
+      <!-- behaviour: guardrails-02 | tests: none -->
 - [x] The interception pass runs at run-creation BEFORE `input_payload` is
       persisted, in two phases: evaluate ALL bound guardrails against an
       immutable pre-act copy of the payload, then apply redaction masks in
@@ -261,7 +257,7 @@ compensation, and single-node self-correction. Built on the check engine
       snapshot and restored by the drift-check hash so a pinned policy is not
       reported as drift
       <!-- behaviour: guardrails-18 | tests: backend/tests/unit/test_guardrail_config_autonomy_policy.py::test_autonomy_policy_is_part_of_the_pinned_snapshot_round_trip -->
-- [x] In-loop guardrail escalation (FAR-1694 S3/S4): in the hosted
+In-loop guardrail escalation (FAR-1694 S3/S4): in the hosted
       `sandbox_agent` loop-intercept bridge a `before`-direction `escalate`
       verdict refuses the tool call, emits the typed
       `FARNA_CONTROL_BRIDGE_ESCALATED:` marker with dedicated exit code 4 and
@@ -285,8 +281,7 @@ compensation, and single-node self-correction. Built on the check engine
       alongside observe/warn/block/redact with its disclosure text
       (`backend/src/farna/core/guardrails/loop_intercept.py`,
       `backend/src/farna/core/pipeline_engine/sandbox_agent/entrypoint.py`)
-      <!-- behaviour: guardrails-20 | tests: backend/tests/unit/core/guardrails/test_loop_interception_escalation.py::test_before_escalate_refuses_and_audits_summary_only, backend/tests/unit/core/guardrails/test_loop_interception_escalation.py::test_after_escalate_is_downgraded_to_warn, backend/tests/unit/core/guardrails/test_loop_interception_escalation.py::test_muted_escalate_guardrail_records_evidence_only, backend/tests/unit/core/guardrails/test_loop_interception_escalation.py::test_matching_exemption_suppresses_escalation_with_audit, backend/tests/unit/core/guardrails/test_loop_interception_escalation.py::test_block_wins_before_escalate, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_host_recorded_escalation_suspends_node, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_approved_escalation_resumes_with_exemption, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_rejected_escalation_fails_closed_without_sandbox, backend/tests/unit/core/pipeline_engine/test_loop_escalation_suspension.py::test_derive_command_error_forged_marker_is_explanation_only, frontend/src/__tests__/SettingsGuardrailsView.spec.ts::offers escalate in the guardrail action selector with its locale label, frontend/src/__tests__/SettingsGuardrailsView.spec.ts::selecting escalate renders the escalation disclosure and submits action escalate -->
-- [x] Policy-gate `escalate` (FAR-1694 S5): a policy gate accepts `escalate`;
+Policy-gate `escalate` (FAR-1694 S5): a policy gate accepts `escalate`;
       a failing escalate check suspends the run to `awaiting_human` through the
       same HITL escalation path, at the gate node
       (a check evaluated by the HITL gate node interrupts with a stamped
@@ -309,7 +304,6 @@ compensation, and single-node self-correction. Built on the check engine
       `policy_gate.action` and `farna-control apply` accept the widened
       action, and the baseline schema's CHECK constraints already carry it
       without a new migration
-      <!-- behaviour: guardrails-21 | tests: backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_defined_escalate_outcome_raises_typed_escalation, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_undefined_escalate_outcome_fails_closed, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_approved_exemption_skips_the_escalate_check_before_compute, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_approved_records_evidence_and_audit, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_rejected_records_rejected_audit, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_action_ranks_raise_weaken_and_unknown, backend/tests/unit/core/check_engine/test_policy_gate_escalation.py::test_vocabulary_partitions_terminal_and_routing, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_failed_escalate_check_suspends_gate_node, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_resume_records_exemption_and_fires_the_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_resume_fails_closed, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_human_mode_escalate_suspends_escalation_gate, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_chain_end_suspends_post_node_escalation, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_approved_returns_exemption_state_update, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py::test_rejected_terminalises_and_records, frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts::sends action escalate in the policy-gate payload when raising a warn gate, frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts::shows a required weaken-reason field for block to escalate and escalate to warn, frontend/src/__tests__/CheckListPolicyGateBadge.spec.ts::renders each policy-gate action with its own label and class -->
 
 ## Known Gaps
 
