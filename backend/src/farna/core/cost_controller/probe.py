@@ -450,7 +450,7 @@ async def run_probe(session_factory: Callable[[], Any]) -> dict[str, Any]:
     for org_id in org_ids:
         # FAR-1501: bind THIS org for the whole per-org tick so
         # ``cost_probe.org_failed`` is attributed by ErrorTrackingLogHandler
-        # instead of dropped as no_org_context. ``_bound_org`` resets in
+        # (org-less records are retained as unattributed). ``_bound_org`` resets in
         # finally, so the org enumeration (org-less) and the next org's tick
         # never inherit the binding.
         async with _bound_org(org_id):

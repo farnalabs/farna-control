@@ -9,14 +9,16 @@ asyncpg.exceptions.FeatureNotSupportedError — silently breaking error ingestio
 in production.
 """
 
+import os
 import uuid
 
 import pytest
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from farna.db.crud.error_tracking import get_unattributed_error, record_unattributed_error, upsert_error_group
-from farna.db.models.error_event import ErrorEvent
+from farna.db.models.error_event import ErrorEvent, UnattributedErrorAggregate
 
 pytestmark = pytest.mark.integration
 
@@ -80,4 +82,16 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
     async with app_factory() as app_session, app_session.begin():
         await set_rls_org(app_session, test_org)
         tenant_visible = await app_session.scalar(select(func.count(ErrorEvent.id)).where(ErrorEvent.attribution == "unattributed"))
+        tenant_aggregates = await app_session.scalar(select(func.count(UnattributedErrorAggregate.id)))
     assert tenant_visible == 0
+    assert tenant_aggregates == 0
+
+    system_engine = create_async_engine(os.environ["FARNA_CONTROL_SYSTEM_DATABASE_URL"], poolclass=NullPool)
+    try:
+        system_factory = async_sessionmaker(system_engine, expire_on_commit=False)
+        async with system_factory() as system_session, system_session.begin():
+            system_found = await get_unattributed_error(system_session, aggregate_id=aggregate.id)
+        assert system_found is not None
+        assert system_found[0].id == aggregate.id
+    finally:
+        await system_engine.dispose()

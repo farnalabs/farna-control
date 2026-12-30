@@ -66,7 +66,7 @@ class UnattributedErrorAggregate(TimestampMixin, Base):
     __tablename__ = "unattributed_error_aggregates"
 
     __table_args__ = (
-        UniqueConstraint("dedupe_key", "window_start", name="uq_unattributed_error_aggregates_key_window"),
+        UniqueConstraint("dedupe_key", name="uq_unattributed_error_aggregates_dedupe_key"),
         Index("ix_unattributed_error_aggregates_last_seen", "last_seen"),
     )
 

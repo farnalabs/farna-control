@@ -16,11 +16,13 @@ EXPLICIT, queryable fact rather than a dropped record or a borrowed sentinel:
   (``attribution = 'unattributed' AND organisation_id IS NULL``) supports the
   system-admin unattributed read;
 * ``unattributed_error_aggregates`` holds the bounded dedupe counters (one row
-  per ``(dedupe_key, window_start)``) with ``occurrence_count`` and
-  ``first_seen`` / ``last_seen`` so internet noise cannot fill the table. It is
+  per normalised ``dedupe_key``) with ``occurrence_count`` and ``first_seen`` /
+  ``last_seen`` so internet noise cannot fill the table. It is
   instance-global (no ``organisation_id``, no tenant RLS policy) and is only
   written/read with the system (BYPASSRLS) role; RLS is ENABLED with no policy
-  so the tenant app role is denied every row (fail closed).
+  so the tenant app role is denied every row (fail closed). One aggregate row
+  is kept per normalised dedupe key and a hard cap bounds the table; the error
+  event is created once per distinct key.
 
 Metadata safety
 ----------------
@@ -164,7 +166,7 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
             sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.text("CURRENT_TIMESTAMP"), nullable=False),
             sa.PrimaryKeyConstraint("id", name="unattributed_error_aggregates_pkey"),
-            sa.UniqueConstraint("dedupe_key", "window_start", name="uq_unattributed_error_aggregates_key_window"),
+            sa.UniqueConstraint("dedupe_key", name="uq_unattributed_error_aggregates_dedupe_key"),
             sa.ForeignKeyConstraint(["event_id"], ["error_events.id"], ondelete="SET NULL", name="unattributed_error_aggregates_event_id_fkey"),
         )
         op.create_index("ix_unattributed_error_aggregates_event_id", _AGGREGATE_TABLE, ["event_id"])

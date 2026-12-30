@@ -21,10 +21,12 @@ Four monitor backends are shipped with the app. At least one is always active.
 The built-in tracker records authenticated failures against the caller's
 organisation and records pre-auth or otherwise organisation-less failures as
 unattributed events (`organisation_id` NULL, `attribution='unattributed'`,
-never a borrowed organisation). Repeated failures with the same route, HTTP
-status and error class collapse into 60-second dedupe windows with occurrence
-counts and first/last-seen timestamps, and the aggregate table has a hard
-1000-row cap: once full, new distinct key/window pairs are discarded and the
+never a borrowed organisation). Repeated failures share one aggregate record
+keyed by normalised route (UUID and long hex path segments collapse to
+``{id}``), HTTP status and error class; the occurrence count rises within a
+60-second window and resets with new first/last-seen timestamps when the window
+rolls. One error event row is created per distinct key, and the aggregate table
+has a hard 1000-row cap: once full, new distinct keys are discarded and the
 discarded counter increments, so internet-facing pre-auth routes cannot grow
 the table without bound. Unattributed records are excluded from
 organisation error lists and exposed only to system administrators through

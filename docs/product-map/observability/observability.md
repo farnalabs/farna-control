@@ -233,10 +233,12 @@ the `error_forwarders` feature flag.
 - [x] Pre-auth and unhandled no-organisation errors are retained as explicitly
       unattributed records (never a borrowed or sentinel organisation id):
       `error_events.organisation_id` is NULL with `attribution='unattributed'`,
-      deduped per route + status code + error class in 60-second windows through
-      `unattributed_error_aggregates` (occurrence count plus first/last seen,
-      one row per key per window, partial index on the read predicate, hard
-      1000-row cap; excess new key/window pairs are discarded and counted), while
+      deduped by normalised route (UUID and long hex path segments collapse to
+      `{id}`) + status code + error class through `unattributed_error_aggregates`
+      (one aggregate plus one event per distinct key; occurrence count rises
+      within a 60-second window and resets first/last-seen and count when the
+      window rolls; partial index on the read predicate, hard 1000-row cap;
+      excess new keys are discarded and counted), while
       authenticated errors keep `attribution='organisation'`. A pre-auth 500 or
       unhandled exception persists through the system session and is never
       mixed into tenant error lists; `GET /api/v1/errors/unattributed` and

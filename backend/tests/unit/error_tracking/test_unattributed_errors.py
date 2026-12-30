@@ -39,6 +39,7 @@ from farna.db.crud.error_tracking import (
     list_unattributed_errors,
     record_unattributed_error,
     unattributed_dedupe_key,
+    unattributed_route_key,
     unattributed_window_start,
 )
 from farna.db.models.error_event import (
@@ -259,7 +260,7 @@ class TestDedupe:
         assert different_class.id != first.id
         assert different_status.id != first.id
 
-    async def test_next_window_starts_a_new_record(self, sqlite_db: _SqliteDb) -> None:
+    async def test_next_window_resets_count_on_the_same_record(self, sqlite_db: _SqliteDb) -> None:
         now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
         later = now + timedelta(seconds=UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS)
         async with sqlite_db.factory() as session, session.begin():
@@ -281,19 +282,32 @@ class TestDedupe:
                 now=later,
             )
 
-        assert second.id != first.id
+        assert second is not None
+        assert second.id == first.id
         assert second.occurrence_count == 1
+        assert second.first_seen == later
+        assert second.last_seen == later
         assert unattributed_window_start(now) != unattributed_window_start(later)
+        async with sqlite_db.factory() as session, session.begin():
+            assert await session.scalar(select(func.count(ErrorEvent.id))) == 1
 
-    def test_ceiling_is_db_enforced_by_unique_key_and_window(self) -> None:
-        """The storage ceiling: one aggregate row per key per window (DB-enforced)."""
+    def test_ceiling_is_db_enforced_by_unique_dedupe_key(self) -> None:
         unique = next(
-            (c for c in UnattributedErrorAggregate.__table__.constraints if c.name == "uq_unattributed_error_aggregates_key_window"),
+            (c for c in UnattributedErrorAggregate.__table__.constraints if c.name == "uq_unattributed_error_aggregates_dedupe_key"),
             None,
         )
         assert unique is not None
-        assert [column.name for column in unique.columns] == ["dedupe_key", "window_start"]
+        assert [column.name for column in unique.columns] == ["dedupe_key"]
         assert UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS == 60
+
+    def test_route_key_normalises_uuid_and_long_hex_segments(self) -> None:
+        uuid_route = "/api/v1/webhooks/11111111-2222-3333-4444-555555555555/deliver"
+        other_uuid_route = "/api/v1/webhooks/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/deliver"
+        hex_route = "/api/v1/invites/0123456789abcdef0123456789abcdef"
+        other_hex_route = "/api/v1/invites/fedcba9876543210fedcba9876543210"
+        assert unattributed_route_key(uuid_route) == unattributed_route_key(other_uuid_route)
+        assert unattributed_route_key(hex_route) == unattributed_route_key(other_hex_route)
+        assert unattributed_route_key(uuid_route) == "/api/v1/webhooks/{id}/deliver"
 
     def test_dedupe_key_covers_route_status_and_error_class(self) -> None:
         base = unattributed_dedupe_key("/api/v1/auth/login", 500, "RuntimeError")
@@ -667,9 +681,22 @@ class TestBoundedCapacity:
         async with sqlite_db.factory() as session, session.begin():
             aggregate_count = await session.scalar(select(func.count(UnattributedErrorAggregate.id)))
             event_count = await session.scalar(select(func.count(ErrorEvent.id)))
+            first_row = await session.get(UnattributedErrorAggregate, first.id)
         assert aggregate_count == 2
         assert event_count == 2
+        assert first_row is not None
         assert MAX_UNATTRIBUTED_ERROR_AGGREGATES > 0
+
+    async def test_cap_zero_rejects_new_rows_without_creating_events(self, sqlite_db: _SqliteDb, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.db.crud import error_tracking as crud_mod
+
+        monkeypatch.setattr(crud_mod, "MAX_UNATTRIBUTED_ERROR_AGGREGATES", 0)
+        async with sqlite_db.factory() as session, session.begin():
+            result = await record_unattributed_error(session, route="/a", status_code=500, error_class="RuntimeError", message="a")
+        assert result is None
+        async with sqlite_db.factory() as session, session.begin():
+            assert await session.scalar(select(func.count(UnattributedErrorAggregate.id))) == 0
+            assert await session.scalar(select(func.count(ErrorEvent.id))) == 0
 
     def test_dialect_insert_selects_postgres_path(self) -> None:
         from farna.db.crud.error_tracking import _dialect_insert
@@ -678,6 +705,22 @@ class TestBoundedCapacity:
         session.bind = SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
         statement = _dialect_insert(session, UnattributedErrorAggregate)
         assert statement.table.name == "unattributed_error_aggregates"
+
+    async def test_conflict_without_existing_row_fails_closed(self) -> None:
+        session = MagicMock()
+        session.bind = SimpleNamespace(dialect=SimpleNamespace(name="sqlite"))
+        claim_result = MagicMock()
+        claim_result.scalar_one_or_none.return_value = None
+        session.execute = AsyncMock(return_value=claim_result)
+        session.scalar = AsyncMock(return_value=None)
+        with pytest.raises(RuntimeError, match="aggregate row missing after upsert"):
+            await record_unattributed_error(
+                session,
+                route="/a",
+                status_code=500,
+                error_class="RuntimeError",
+                message="a",
+            )
 
     async def test_postgres_writes_take_advisory_transaction_lock(self) -> None:
         from farna.db.crud import error_tracking as crud_mod

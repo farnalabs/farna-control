@@ -122,7 +122,7 @@ async def dispatch_overdue_notifications(
         # FAR-1501: bind THIS org for the whole per-org tick so every ERROR
         # inside it — the notification dispatch failure, any session failure
         # in the selection txn — is attributed by ErrorTrackingLogHandler
-        # instead of dropped as no_org_context. ``_bound_org`` resets in
+        # (org-less records are retained as unattributed). ``_bound_org`` resets in
         # finally, so the pre-loop phases (org collection) and the next org's
         # tick never inherit the binding; a ``return`` out of
         # ``_process_org_overdue`` exits this ``async with`` normally.

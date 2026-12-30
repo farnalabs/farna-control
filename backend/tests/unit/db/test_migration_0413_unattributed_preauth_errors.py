@@ -72,9 +72,9 @@ def test_error_event_model_matches_the_additive_schema() -> None:
 
 def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
     table = UnattributedErrorAggregate.__table__
-    unique = next((c for c in table.constraints if c.name == "uq_unattributed_error_aggregates_key_window"), None)
+    unique = next((c for c in table.constraints if c.name == "uq_unattributed_error_aggregates_dedupe_key"), None)
     assert unique is not None
-    assert [column.name for column in unique.columns] == ["dedupe_key", "window_start"]
+    assert [column.name for column in unique.columns] == ["dedupe_key"]
     assert table.c.event_id.nullable is True
     assert table.c.occurrence_count.nullable is False
     assert table.c.first_seen.nullable is False

@@ -1,11 +1,13 @@
 """CRUD for error tracking (error_events + error_groups).
 
-All functions enforce org scoping via organisation_id filter.
+Organisation-scoped functions filter by organisation_id; the unattributed
+helpers operate on NULL-organisation records through the system role.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
 import uuid
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +34,8 @@ from farna.db.models.trigger_event import TriggerEvent
 UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS = 60
 MAX_UNATTRIBUTED_ERROR_AGGREGATES = 1000
 _UNATTRIBUTED_WRITE_LOCK_KEY = 7413752001
+_UUID_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+_LONG_HEX_SEGMENT_RE = re.compile(r"\b[0-9a-fA-F]{16,}\b")
 
 
 def unattributed_window_start(now: datetime) -> datetime:
@@ -40,8 +44,13 @@ def unattributed_window_start(now: datetime) -> datetime:
     return datetime.fromtimestamp(bucket, tz=UTC)
 
 
+def unattributed_route_key(route: str) -> str:
+    normalised = _UUID_SEGMENT_RE.sub("{id}", route)
+    return _LONG_HEX_SEGMENT_RE.sub("{id}", normalised)
+
+
 def unattributed_dedupe_key(route: str, status_code: int, error_class: str) -> str:
-    raw = f"{route}|{status_code}|{error_class}"
+    raw = f"{unattributed_route_key(route)}|{status_code}|{error_class}"
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
@@ -137,7 +146,7 @@ async def record_unattributed_error(
             created_at=observed_at,
             updated_at=observed_at,
         )
-        .on_conflict_do_nothing(index_elements=["dedupe_key", "window_start"])
+        .on_conflict_do_nothing(index_elements=["dedupe_key"])
         .returning(UnattributedErrorAggregate.id)
     )
     claimed_id = (await session.execute(claim_stmt)).scalar_one_or_none()
@@ -168,28 +177,26 @@ async def record_unattributed_error(
         )
         await session.execute(update(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id).values(event_id=event.id, updated_at=observed_at))
         query = select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id)
-    else:
-        await session.execute(
-            update(UnattributedErrorAggregate)
-            .where(
-                UnattributedErrorAggregate.dedupe_key == dedupe_key,
-                UnattributedErrorAggregate.window_start == window_start,
-            )
-            .values(
-                occurrence_count=UnattributedErrorAggregate.occurrence_count + 1,
-                last_seen=observed_at,
-                updated_at=observed_at,
-            )
-        )
-        query = select(UnattributedErrorAggregate).where(
-            UnattributedErrorAggregate.dedupe_key == dedupe_key,
-            UnattributedErrorAggregate.window_start == window_start,
-        )
+        aggregate = await session.scalar(query.execution_options(populate_existing=True))
+        if aggregate is None:
+            raise RuntimeError("unattributed error aggregate row missing after upsert")
+        return aggregate
 
-    aggregate = await session.scalar(query.execution_options(populate_existing=True))
-    if aggregate is None:
+    existing = await session.scalar(select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.dedupe_key == dedupe_key).execution_options(populate_existing=True))
+    if existing is None:
         raise RuntimeError("unattributed error aggregate row missing after upsert")
-    return aggregate
+    existing_window_start = existing.window_start.replace(tzinfo=UTC)
+    if existing_window_start == window_start:
+        existing.occurrence_count += 1
+        existing.last_seen = observed_at
+        existing.updated_at = observed_at
+    else:
+        existing.window_start = window_start
+        existing.occurrence_count = 1
+        existing.first_seen = observed_at
+        existing.last_seen = observed_at
+        existing.updated_at = observed_at
+    return existing
 
 
 def _unattributed_events_query() -> Any:

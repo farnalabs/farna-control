@@ -98,6 +98,60 @@ class TestDispatch:
         assert observed[0].status_code == 201
         assert request_context_var.get() is None
 
+    async def test_route_logged_error_flushes_with_actual_response_status(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        import logging
+
+        from farna.api import dependencies as deps_mod
+        from farna.core import logging_config as logging_config_mod
+        from farna.core.logging_config import ErrorTrackingLogHandler, org_id_var
+        from farna.db.crud import error_tracking as crud_mod
+
+        begin_cm = mock.AsyncMock()
+        begin_cm.__aenter__ = mock.AsyncMock(return_value=None)
+        begin_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        session = mock.Mock()
+        session.begin.return_value = begin_cm
+        factory_cm = mock.AsyncMock()
+        factory_cm.__aenter__ = mock.AsyncMock(return_value=session)
+        factory_cm.__aexit__ = mock.AsyncMock(return_value=False)
+        factory = mock.Mock(return_value=factory_cm)
+        recorded: list[dict[str, Any]] = []
+
+        async def fake_record(_session: Any, **kwargs: Any) -> object:
+            recorded.append(kwargs)
+            return object()
+
+        outcomes: list[str] = []
+        monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", mock.Mock(return_value=factory))
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", fake_record)
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", outcomes.append)
+        handler = ErrorTrackingLogHandler()
+        root = logging.getLogger()
+        root.addHandler(handler)
+        middleware = CatchAllMiddleware(app=object())
+
+        async def route(request: object) -> JSONResponse:
+            logging.getLogger("test.catch_all.route").error("route boom\x00")
+            return JSONResponse({"ok": True}, status_code=201)
+
+        org_token = org_id_var.set(None)
+        try:
+            response = await middleware.dispatch(_request(method="POST", path="/api/v1/auth/login"), route)
+        finally:
+            org_id_var.reset(org_token)
+            root.removeHandler(handler)
+
+        assert response.status_code == 201
+        assert len(recorded) == 1
+        assert recorded[0]["route"] == "/api/v1/auth/login"
+        assert recorded[0]["method"] == "POST"
+        assert recorded[0]["status_code"] == 201
+        assert "\x00" not in recorded[0]["message"]
+        assert outcomes == ["persisted"]
+
     async def test_http_exception_is_re_raised_untouched(self, caplog: pytest.LogCaptureFixture) -> None:
         middleware = CatchAllMiddleware(app=object())
 

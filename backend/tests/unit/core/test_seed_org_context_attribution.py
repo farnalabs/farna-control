@@ -3,7 +3,7 @@
 ``ErrorTrackingLogHandler`` persists an ERROR record only when ``org_id_var``
 is bound at log time; FAR-1501 fixed that across the cron/sweep family, but the
 BOOT seeders reached from ``api.main`` sit outside it, so their per-org ERRORs
-were announced-dropped as ``no_org_context``. These tests drive the REAL entry
+were dropped as ``no_org_context``. These tests drive the REAL entry
 points (real ``_bound_org`` bind, real ``ErrorTrackingLogHandler``) and never
 set ``org_id_var`` themselves — the org on each forwarded record comes solely
 from the production bind.
@@ -158,9 +158,9 @@ async def test_cost_components_seed_failures_are_attributed_to_their_own_orgs(
     raises for every org and ``cost_components.seed_org_failed`` fires once per
     org inside the real bound tick. This test never touches ``org_id_var``: the
     two distinct orgs on the forwarded records prove both attribution AND that
-    the second tick did not inherit the first org's context. Before FAR-1539
-    both records are retained as unattributed, so the assertions on
-    ``sink.orgs_for`` fail.
+    the second tick did not inherit the first org's context. Earlier behaviour
+    dropped no-org records; both are now retained as unattributed, so the
+    assertions on ``sink.orgs_for`` verify both records are forwarded.
     """
     assert org_id_var.get() is None
     async with factory() as session, session.begin():

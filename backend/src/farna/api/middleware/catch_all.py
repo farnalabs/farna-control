@@ -12,7 +12,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import Response
 
 from farna.api.models.problem import ProblemDetail, ProblemType
-from farna.core.logging_config import RequestContext, correlation_id_var, org_id_var, request_context_var
+from farna.core.logging_config import RequestContext, correlation_id_var, flush_request_unattributed, org_id_var, request_context_var
 from farna.version import get_version
 
 logger = logging.getLogger(__name__)
@@ -37,19 +37,7 @@ def _format_exception(exc: BaseException | None) -> str | None:
 
 
 def _bind_request_org(request: Request) -> Token[str | None] | None:
-    """Bind the request's organisation into ``org_id_var`` for this error path (FAR-1417).
-
-    This middleware sits OUTSIDE the route's task context (BaseHTTPMiddleware
-    runs the downstream app in its own task), so the value the auth dependency
-    bound in the route's context is invisible here — an ERROR logged from this
-    ``except`` would otherwise be dropped for want of an organisation, which is
-    exactly the diagnostic this middleware exists to emit. ``request.state`` is
-    ASGI-scope-backed and therefore shared with every layer, so re-bind from it
-    before logging.
-
-    Returns the ``org_id_var`` token for the caller's ``finally`` reset, or
-    ``None`` when no organisation was ever resolved.
-    """
+    """Bind ``request.state.organisation_id`` into ``org_id_var``; return the reset token or None."""
     org_id = getattr(request.state, "organisation_id", None)
     if org_id is None:
         return None
@@ -89,11 +77,14 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
                         await _ingest_unhandled_error(request, exc)
                     except Exception:
                         logger.exception("middleware.error_ingest_dispatch_failed", extra={"error_tracking_skip": True})
+                    request_context.status_code = 500
+                    await flush_request_unattributed(request_context)
                     return _make_500_response(rid)
                 finally:
                     if org_token is not None:
                         org_id_var.reset(org_token)
             request_context.status_code = getattr(response, "status_code", None)
+            await flush_request_unattributed(request_context)
             return response
         finally:
             request_context_var.reset(request_context_token)
@@ -105,36 +96,43 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
         org_id = getattr(request.state, "organisation_id", None)
         user_id = getattr(request.state, "user_id", None)
         correlation_id = correlation_id_var.get()
-        route = str(request.url.path)
+        raw_route = str(request.url.path)
         request_id = getattr(request.state, "request_id", None)
         environment = os.environ.get("FARNA_CONTROL_ENV", "development")
         version = get_version()
 
         if org_id is None:
             from farna.api.dependencies import get_or_create_system_session_factory
+            from farna.core.error_tracking import _sanitize_context_json
             from farna.core.pipeline_engine.error_codes import sanitize_error_text
             from farna.db.crud.error_tracking import record_unattributed_error
 
             system_factory = get_or_create_system_session_factory()
-            error_class = type(exc).__name__ if exc is not None else "UnhandledException"
+            route = sanitize_error_text(raw_route, limit=512)
+            method = sanitize_error_text(request.method, limit=64)
+            error_class = sanitize_error_text(type(exc).__name__ if exc is not None else "UnhandledException", limit=255)
             raw_stacktrace = _format_exception(exc)
             stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
+            context_json = _sanitize_context_json(
+                {
+                    "method": method,
+                    "path": route,
+                    "correlation_id": correlation_id,
+                    "request_id": request_id,
+                    "user_id": str(user_id) if user_id else None,
+                },
+                sanitize_error_text,
+            )
             async with system_factory() as session, session.begin():
                 aggregate = await record_unattributed_error(
                     session,
                     route=route,
                     status_code=500,
                     error_class=error_class,
-                    message=sanitize_error_text(f"Unhandled exception: {request.method} {route}"),
-                    method=request.method,
+                    message=sanitize_error_text(f"Unhandled exception: {method} {route}"),
+                    method=method,
                     stacktrace=stacktrace,
-                    context_json={
-                        "method": request.method,
-                        "path": route,
-                        "correlation_id": correlation_id,
-                        "request_id": request_id,
-                        "user_id": str(user_id) if user_id else None,
-                    },
+                    context_json=context_json,
                     level="error",
                     source="backend",
                     environment=environment,
@@ -147,6 +145,7 @@ async def _ingest_unhandled_error(request: Request, exc: BaseException | None = 
             _record_unattributed_outcome("persisted")
             return
 
+        route = raw_route
         from farna.api.dependencies import (
             get_or_create_engine,
             get_or_create_session_factory,

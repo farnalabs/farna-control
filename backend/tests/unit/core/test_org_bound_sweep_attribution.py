@@ -1,8 +1,9 @@
 """FAR-1501 (iteration 2) — per-org ERROR attribution for the remaining bound sweeps.
 
-``ErrorTrackingLogHandler`` persists an ERROR record only when ``org_id_var``
-is bound at log time; system crons bind ``None`` at the job level, so every
-per-org loop inside them must bind its own org for the duration of the tick.
+``ErrorTrackingLogHandler`` attributes an ERROR record to its organisation
+when ``org_id_var`` is bound at log time and retains it unattributed otherwise;
+system crons bind ``None`` at the job level, so every per-org loop inside them
+must bind its own org for the duration of the tick.
 These tests drive the REAL entry points (real ``_bound_org`` loop binds, real
 ``ErrorTrackingLogHandler``) and never set ``org_id_var`` themselves — the org
 on each forwarded record comes solely from the production bind:

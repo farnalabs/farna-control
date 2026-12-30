@@ -656,6 +656,49 @@ class TestErrorTrackingLogHandlerEmit:
             org_id_var.reset(token)
         assert recorded == ["discarded"]
 
+    def test_pending_request_records_full_discards_and_logs(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        recorded: list[str] = []
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", recorded.append)
+        handler = ErrorTrackingLogHandler()
+        ctx = logging_config_mod.RequestContext(method="POST", path="/api/v1/auth/login")
+        ctx.pending_records = [_record(level=logging.ERROR) for _ in range(handler._backlog_limit)]
+        org_token = org_id_var.set(None)
+        ctx_token = logging_config_mod.request_context_var.set(ctx)
+        try:
+            with caplog.at_level(logging.WARNING, logger="farna.core.logging_config"):
+                handler.emit(_record(level=logging.ERROR))
+        finally:
+            logging_config_mod.request_context_var.reset(ctx_token)
+            org_id_var.reset(org_token)
+        assert recorded == ["discarded"]
+        assert len(ctx.pending_records) == handler._backlog_limit
+        assert any("backlog_full" in record.getMessage() for record in caplog.records)
+
+    async def test_flush_logs_when_async_emit_raises(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        ctx = logging_config_mod.RequestContext(method="GET", path="/x", status_code=200)
+        ctx.pending_records.append(_record(level=logging.ERROR))
+
+        async def boom(self: object, record: logging.LogRecord) -> None:
+            raise RuntimeError("flush boom")
+
+        monkeypatch.setattr(logging_config_mod.ErrorTrackingLogHandler, "_async_emit", boom)
+        with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+            await logging_config_mod.flush_request_unattributed(ctx)
+        assert any("request_flush_failed" in record.getMessage() for record in caplog.records)
+        assert not ctx.pending_records
+
     def test_rate_limited_within_window(self) -> None:
         handler = ErrorTrackingLogHandler()
         ErrorTrackingLogHandler._last_write_time["org-1"] = time.time()

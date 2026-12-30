@@ -16,7 +16,7 @@ import time as _time
 import traceback as tb_module
 import uuid
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, ClassVar
 
 from pythonjsonlogger.json import JsonFormatter
@@ -31,6 +31,7 @@ class RequestContext:
     method: str
     path: str
     status_code: int | None = None
+    pending_records: list[logging.LogRecord] = field(default_factory=list)
 
 
 request_context_var: ContextVar[RequestContext | None] = ContextVar("request_context", default=None)
@@ -161,7 +162,7 @@ def _log_async_emit_error(future: asyncio.Task[None]) -> None:
     """Log any unhandled exception from ErrorTrackingLogHandler's async emit."""
     exc = future.exception()
     if exc is not None:
-        _log.error("ErrorTrackingLogHandler.async_emit_failed", exc_info=exc)
+        _log.error("ErrorTrackingLogHandler.async_emit_failed", exc_info=exc, extra={"error_tracking_skip": True})
 
 
 class ErrorTrackingLogHandler(logging.Handler):
@@ -186,8 +187,16 @@ class ErrorTrackingLogHandler(logging.Handler):
 
         org_id = org_id_var.get()
         limit = getattr(self, "_backlog_limit", 20)
+        request_ctx = request_context_var.get()
+        if org_id is None and request_ctx is not None:
+            if len(request_ctx.pending_records) >= limit:
+                _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
+                _record_unattributed_outcome("discarded")
+                return
+            request_ctx.pending_records.append(record)
+            return
         if self._pending_tasks >= limit:
-            _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record")
+            _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
             if org_id is None:
                 _record_unattributed_outcome("discarded")
             return
@@ -213,7 +222,6 @@ class ErrorTrackingLogHandler(logging.Handler):
         self._pending_tasks -= 1
 
     async def _async_emit(self, record: logging.LogRecord) -> None:
-        """Async emit — creates a DB session and calls ErrorIngestionService."""
         try:
             from farna.api.dependencies import (
                 get_or_create_engine,
@@ -265,7 +273,7 @@ class ErrorTrackingLogHandler(logging.Handler):
             try:
                 org_uuid = uuid.UUID(org_id)
             except ValueError:
-                _log.warning("Ignoring log event with invalid organisation ID")
+                _log.warning("Ignoring log event with invalid organisation ID", extra={"error_tracking_skip": True})
                 return
 
             engine = get_or_create_engine(settings)
@@ -278,7 +286,7 @@ class ErrorTrackingLogHandler(logging.Handler):
                         await set_rls_org(session, org_uuid)
                         await service.ingest(session, org_uuid, event_data)
                 except ProgrammingError:
-                    _log.exception("Database unavailable while forwarding a log event")
+                    _log.exception("Database unavailable while forwarding a log event", extra={"error_tracking_skip": True})
 
                     raise
 
@@ -296,6 +304,7 @@ class ErrorTrackingLogHandler(logging.Handler):
 
     async def _persist_unattributed(self, record: logging.LogRecord, event_data: dict[str, Any]) -> None:
         from farna.api.dependencies import get_or_create_system_session_factory
+        from farna.core.error_tracking import _sanitize_context_json
         from farna.core.pipeline_engine.error_codes import sanitize_error_text
         from farna.db.crud.error_tracking import record_unattributed_error
 
@@ -319,10 +328,14 @@ class ErrorTrackingLogHandler(logging.Handler):
             status_code = request_ctx.status_code
         if status_code == 0 and record.exc_info:
             status_code = 500
-        error_class = _error_class_from_record(record)
+        error_class = sanitize_error_text(_error_class_from_record(record), limit=255)
+        route = sanitize_error_text(route, limit=512)
+        if method is not None:
+            method = sanitize_error_text(method, limit=64)
         message = sanitize_error_text(event_data["message"])
         raw_stacktrace = event_data.get("stacktrace")
         stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)
+        context_json = _sanitize_context_json(event_data.get("context_json"), sanitize_error_text)
 
         factory = get_or_create_system_session_factory()
         aggregate = None
@@ -335,7 +348,7 @@ class ErrorTrackingLogHandler(logging.Handler):
                 message=message,
                 method=method,
                 stacktrace=stacktrace,
-                context_json=event_data.get("context_json"),
+                context_json=context_json,
                 level=event_data["level"],
                 source="backend",
                 environment=event_data.get("environment"),
@@ -349,6 +362,19 @@ class ErrorTrackingLogHandler(logging.Handler):
             )
             return
         _record_unattributed_outcome("persisted")
+
+
+async def flush_request_unattributed(request_context: RequestContext) -> None:
+    pending = list(request_context.pending_records)
+    request_context.pending_records.clear()
+    if not pending:
+        return
+    handler = ErrorTrackingLogHandler()
+    for record in pending:
+        try:
+            await handler._async_emit(record)
+        except Exception:
+            _log.exception("ErrorTrackingLogHandler.request_flush_failed", extra={"error_tracking_skip": True})
 
 
 _PYTEST_HANDLER_MODULE_PREFIX = "_pytest."
