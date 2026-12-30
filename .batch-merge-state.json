@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
   "batch_head_sha": "223fbf11d84e88cc4c89850319191cbc0f82edb0",
   "batch_id": "1798585471-74911175",
@@ -29,7 +29,6 @@
       "pr_number": 4901
     }
   ],
-  "continuation_run_id": "018f5398-cea1-4d3a-bb97-2d73052ef069",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
     "at": "2026-12-30T02:38:03Z",
@@ -43,7 +42,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T01:28:01Z",
+  "dispatched_at": "2026-12-30T02:42:44Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -136,97 +135,6 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
-  "failed_at": "2026-12-30T01:45:00Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 162949416891,
-      "name": "Validation: tier1b testcontainers (light)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949416900,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949416980,
-      "name": "Validation: integration shard 4/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949417088,
-      "name": "Validation: bdd (full suite)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949417183,
-      "name": "Validation: frontend e2e slices"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949417321,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162949417479,
-      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 162955704424,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 162949416891,
-        "name": "Validation: tier1b testcontainers (light)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949416900,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949416980,
-        "name": "Validation: integration shard 4/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949417088,
-        "name": "Validation: bdd (full suite)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949417183,
-        "name": "Validation: frontend e2e slices"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949417321,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162949417479,
-        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 162955704424,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52654726968
-  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -590,10 +498,11 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52652779606,
-    52653672021
+    52653672021,
+    52654726968
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -698,79 +607,8 @@
     }
   ],
   "repair_commit": "223fbf11d84e88cc4c89850319191cbc0f82edb0",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-        ],
-        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 6/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: bdd (full suite)"
-        ],
-        "key": "job:Validation: bdd (full suite)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend e2e slices"
-        ],
-        "key": "job:Validation: frontend e2e slices",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 4/4"
-        ],
-        "key": "job:Validation: integration shard 4/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "job:Validation: tier1b testcontainers (light)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 6/6)",
-      "job:Validation: bdd (full suite)",
-      "job:Validation: frontend e2e slices",
-      "job:Validation: integration shard 4/4",
-      "job:Validation: tier1b testcontainers (light)"
-    ],
-    "run_id": 52654726968
-  },
-  "run_id": 52654726968,
-  "updated_at": "2026-12-30T02:42:40Z",
-  "validation_conclusion": "failure",
+  "run_id": 52665030653,
+  "updated_at": "2026-12-30T02:43:15Z",
   "validation_pr_number": 4980,
   "version": 1
 }
