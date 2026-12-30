@@ -11,11 +11,14 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.connectors.base import ConnectorResult
 from farna.core.pipeline_engine import check_persist_order, diff_policy_wiring
@@ -866,15 +869,51 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails(
     assert "diff_policy.run_context_missing" not in messages
 
 
+async def test_default_resolver_real_db_manual_run_keeps_owner_and_reported_fallback(
+    seeded_manual_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    factory, run_id, org_id = seeded_manual_run_db
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=factory,
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.observed is None
+    assert context.resolved.evaluated_provenance == "reported"
+    assert context.resolved.evaluated.files == ("src/a.py",)
+    assert not connector.queries
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+    assert "diff_policy.run_context_read_failed" not in messages
+
+
 # ---------------------------------------------------------------------------
 # Check-loop wiring: evaluation + Evidence persistence
 # ---------------------------------------------------------------------------
 
 
-def _diff_policy_def(*, name: str = "diff-policy-check", node_id: str | None = None) -> CheckDefDTO:
+def _diff_policy_def(
+    *,
+    name: str = "diff-policy-check",
+    node_id: str | None = None,
+    org_id: uuid.UUID | None = None,
+) -> CheckDefDTO:
     return CheckDefDTO(
         id=uuid.uuid4(),
-        org_id=uuid.uuid4(),
+        org_id=org_id or uuid.uuid4(),
         name=name,
         check_type="diff_policy",
         config={"forbidden": ["infra/**"]},
@@ -900,6 +939,61 @@ def _recording_session() -> MagicMock:
 
 def _evidence_map(rows: list[Any]) -> dict[str, Any]:
     return {row.key: row.value for row in rows}
+
+
+def _sqlite_diff_policy_tables() -> list[Any]:
+    from farna.db.models.base import Base
+    from farna.db.models.check_result import CheckResult as CheckResultModel
+    from farna.db.models.evidence import Evidence
+    from farna.db.models.run import Run
+    from farna.db.models.trigger import Trigger
+    from farna.db.models.trigger_event import TriggerEvent
+    from farna.db.models.webhook import WebhookPayload
+
+    wanted = {
+        Run.__table__,
+        Trigger.__table__,
+        TriggerEvent.__table__,
+        WebhookPayload.__table__,
+        Evidence.__table__,
+        CheckResultModel.__table__,
+    }
+    return [table for table in Base.metadata.sorted_tables if table in wanted]
+
+
+@pytest.fixture
+async def seeded_manual_run_db() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID]]:
+    from farna.db.models.base import Base
+    from farna.db.models.run import Run
+
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=_sqlite_diff_policy_tables()))
+        await connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    async with maker() as session, session.begin():
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="manual",
+                status="running",
+                run_number=1,
+                owner_team_id=OWNER,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                input_payload=_github_payload(),
+            )
+        )
+        await session.flush()
+    try:
+        yield maker, run_id, org_id
+    finally:
+        await engine.dispose()
 
 
 async def test_check_loop_evaluates_observed_over_reported_and_records_evidence(monkeypatch: Any) -> None:
@@ -1105,6 +1199,53 @@ async def test_check_loop_default_resolver_manual_run_persists_reported_evidence
     assert values[f"changed_set_policy_passed_check_{check_def.id}"] is True
     assert all(row.owner_team_id == OWNER for row in evidence_rows)
     assert any(getattr(row, "check_id", None) == check_def.id for row in session.added_rows)
+    assert not connector.queries
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+    assert "check_persist_order.changed_set_evidence_skipped" not in messages
+
+
+async def test_check_loop_real_db_manual_run_persists_reported_evidence_with_owner(
+    seeded_manual_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from farna.db.models.evidence import Evidence
+    from farna.db.rls import set_rls_execution_context, set_rls_org
+
+    factory, run_id, org_id = seeded_manual_run_db
+    caplog.set_level(logging.WARNING)
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    check_def = _diff_policy_def(org_id=org_id)
+    try:
+        results = await run_checks_persist_before_decide(
+            check_defs=[check_def],
+            resolve_check_target=lambda _def: {"changed_files": ["src/a.py"]},
+            resolve_model_judge=lambda _def: None,
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=factory,
+            node_id=check_def.node_id,
+        )
+    finally:
+        set_connector_hub(None)
+
+    result = results["diff-policy-check"]
+    assert result.passed is True
+    assert "provenance=reported" in result.detail
+    async with factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        await set_rls_execution_context(session)
+        evidence_rows = list((await session.execute(select(Evidence).where(Evidence.subject_id == str(run_id)))).scalars().all())
+    values = _evidence_map(evidence_rows)
+    assert len(evidence_rows) == 10
+    assert values[f"changed_set_observed_check_{check_def.id}"] is None
+    assert values[f"changed_set_reported_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+    assert values[f"changed_set_policy_passed_check_{check_def.id}"] is True
+    assert all(row.owner_team_id == OWNER for row in evidence_rows)
     assert not connector.queries
     messages = [record.getMessage() for record in caplog.records]
     assert "diff_policy.run_context_missing" not in messages
