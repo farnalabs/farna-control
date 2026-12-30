@@ -38,6 +38,19 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
     wrapper.unmount()
   })
 
+  it('shows the marker without a classes line when no degraded classes are recorded', async () => {
+    const wrapper = await mountWith(
+      baseRun({ status: 'complete', capture_degraded: true, degraded_capture_classes: [] }),
+      { outputs_json: null },
+    )
+
+    const marker = wrapper.find('[data-testid="run-detail-capture-degraded"]')
+    expect(marker.exists()).toBe(true)
+    expect(marker.text()).toContain('not complete')
+    expect(wrapper.find('[data-testid="run-detail-capture-degraded-classes"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('renders no capture-degraded marker for a clean run', async () => {
     const wrapper = await mountWith(baseRun({ status: 'complete', capture_degraded: false }), { outputs_json: null })
 
