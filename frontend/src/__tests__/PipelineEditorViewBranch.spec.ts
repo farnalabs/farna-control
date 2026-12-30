@@ -257,7 +257,6 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     wrapper.unmount()
   })
 
-  // -- triggerRun: falsy run response keeps the dialog open and reports the failure --
   it('triggerRun with a null run response skips navigation and reports the missing run', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
