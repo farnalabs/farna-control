@@ -2498,12 +2498,13 @@ describe('RunDetailView', () => {
       .find((candidate) => candidate.find('[data-testid="run-detail-heartbeat"]').exists())
     expect(dl).toBeTruthy()
     const list = dl!
-    expect(list.findAll('dt').length).toBe(5)
-    expect(list.findAll('dd').length).toBe(5)
+    expect(list.findAll('dt').length).toBe(6)
+    expect(list.findAll('dd').length).toBe(6)
     // The two contract testids stay on their label+value row, inside the list.
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Triggered by')
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Duncan (GitHub)')
     expect(list.find('[data-testid="run-detail-heartbeat"]').text()).toContain('Last heartbeat')
+    expect(list.find('[data-testid="run-detail-queue-priority"]').text()).toContain('Normal')
     // Every label shares ONE column definition — that shared width is what
     // makes "Started" and "Triggered by" line up; the pre-FAR-1839 inline
     // wrapping list had no label column at all.
@@ -2511,7 +2512,7 @@ describe('RunDetailView', () => {
     expect(new Set(labelClasses).size).toBe(1)
     expect(labelClasses[0]).toContain('w-28')
     // Each label/value pair sits in its own row (labels never flow inline).
-    expect(list.findAll('div').length).toBe(5)
+    expect(list.findAll('div').length).toBe(6)
     expect(list.findAll('div').every((row) => row.classes().includes('flex'))).toBe(true)
     wrapper.unmount()
   })
@@ -3123,7 +3124,7 @@ describe('RunDetailView rendering extras', () => {
       { outputs_json: null },
     )
     const badge = wrapper.find('[data-testid="run-detail-queue-priority"]')
-    expect(badge.text()).toBe('Priority: High')
+    expect(badge.text()).toBe('High')
     expect(badge.attributes('title')).toContain('Queue priority 2 of 9 (High)')
     expect(badge.attributes('aria-label')).toContain('Queue priority 2 of 9 (High)')
     wrapper.unmount()
