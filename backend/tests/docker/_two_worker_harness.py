@@ -127,6 +127,7 @@ def settings_env(*, db_url: str, redis_url: str) -> dict[str, str]:
         # production cadence.
         "SAQ_REENQUEUE_WINDOW": "5",
         "FARNA_CONTROL_LOG_LEVEL": "INFO",
+        "FARNA_CONTROL_EGRESS_MEDIATION": "unmediated",
     }
 
 
