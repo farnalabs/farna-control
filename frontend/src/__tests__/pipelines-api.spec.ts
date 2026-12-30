@@ -58,7 +58,7 @@ describe('createBlankPipeline', () => {
     await createBlankPipeline('Untitled pipeline', { folderId: 'f1' })
 
     expect(mockGet).toHaveBeenCalledWith('/api/v1/workspaces', {
-      params: { query: { page_size: 100 } },
+      params: { query: { page: 1, page_size: 100 } },
     })
     expect(mockPost).toHaveBeenCalledTimes(1)
     expect(mockPost).toHaveBeenCalledWith('/api/v1/pipelines', {

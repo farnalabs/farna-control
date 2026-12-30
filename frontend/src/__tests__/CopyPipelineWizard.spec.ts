@@ -222,7 +222,7 @@ describe('CopyPipelineWizard', () => {
     await nextTick()
 
     expect(mockGetWorkspaces).toHaveBeenCalledWith('/api/v1/workspaces', {
-      params: { query: { page_size: 100 } },
+      params: { query: { page: 1, page_size: 100 } },
     })
     expect(mockPost).toHaveBeenCalled()
     expect(mockPost.mock.calls[0][0]).toContain('/clone')
