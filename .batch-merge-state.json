@@ -178,6 +178,47 @@
       "title": "feat(FAR-3441): attach typed bounded page context to assistant messages"
     }
   ],
+  "failed_at": "2026-12-30T19:50:02Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163516416890,
+      "name": "Validation: backend unit (shard 5/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163519500527,
+      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163527404523,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 15,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163516416890,
+        "name": "Validation: backend unit (shard 5/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163519500527,
+        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163527404523,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52823531224
+  },
   "head_refresh": {
     "adopted_prs": [
       4963
@@ -338,7 +379,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -387,7 +428,8 @@
   ],
   "repair_commit": "51841d37e9ff0374af814cf1f100dc3f9dffefc0",
   "run_id": 52823531224,
-  "updated_at": "2026-12-30T19:28:39Z",
+  "updated_at": "2026-12-30T19:50:02Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
 }
