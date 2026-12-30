@@ -4571,6 +4571,9 @@ elements:
       - testid: directory-check-run-error
         type: element
         dynamic_testid: false
+      - testid: directory-check-run-error-retry
+        type: button
+        dynamic_testid: false
       - testid: directory-check-run-status
         type: element
         dynamic_testid: false
@@ -4582,6 +4585,9 @@ elements:
         dynamic_testid: false
       - testid: directory-check-run-slow
         type: element
+        dynamic_testid: false
+      - testid: directory-check-run-retry
+        type: button
         dynamic_testid: false
       - testid: directory-check-run-truncated
         type: element

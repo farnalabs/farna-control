@@ -724,6 +724,13 @@ describe('DirectoryCheckPanel', () => {
     await wrapper.find('[data-testid="directory-check-run-start"]').trigger('click')
     await flushPromises()
     expect(wrapper.find('[data-testid="directory-check-run-error"]').text()).toContain('Network down')
+
+    mockPost.mockResolvedValueOnce({ data: succeededRun() })
+    await wrapper.find('[data-testid="directory-check-run-error-retry"]').trigger('click')
+    await flushPromises()
+    expect(mockPost).toHaveBeenCalledTimes(4)
+    expect(wrapper.find('[data-testid="directory-check-run-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="directory-check-run-status"]').text()).toBe('Succeeded')
   })
 
   it('stops polling after the attempt limit and says the check is still running', async () => {
@@ -795,8 +802,9 @@ describe('DirectoryCheckPanel', () => {
     mockGet.mockImplementation((path: string) =>
       Promise.resolve(path === LATEST_URL ? { data: { run: succeededRun() } } : defaultResponse(path)),
     )
-    await wrapper.find('[data-testid="directory-check-run-retry"]').trigger('click')
+    await wrapper.find('[data-testid="directory-check-run-error-retry"]').trigger('click')
     await flushPromises()
+    expect(mockPost).toHaveBeenCalledTimes(1)
     expect(wrapper.find('[data-testid="directory-check-run-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="directory-check-run-status"]').text()).toBe('Succeeded')
   })

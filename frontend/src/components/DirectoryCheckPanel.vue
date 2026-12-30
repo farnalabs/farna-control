@@ -335,7 +335,12 @@
         </div>
 
         <div v-if="runError" class="mt-3" data-testid="directory-check-run-error">
-          <ErrorAlert :message="runError" :on-retry="retryPoll" retry-test-id="directory-check-run-retry" compact />
+          <ErrorAlert
+            :message="runError"
+            :on-retry="runErrorFromPoll ? retryPoll : startRun"
+            retry-test-id="directory-check-run-error-retry"
+            compact
+          />
         </div>
 
         <div v-if="run" class="mt-4 space-y-2">
@@ -515,6 +520,7 @@ const connectionFlash = ref('')
 const linksError = ref('')
 const linksFlash = ref('')
 const runError = ref('')
+const runErrorFromPoll = ref(false)
 const pollTimedOut = ref(false)
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null
@@ -774,6 +780,7 @@ async function pollLatest() {
   try {
     const res = await api.GET('/api/v1/admin/directory-check/runs/latest')
     if (res.error) {
+      runErrorFromPoll.value = true
       runError.value = formatApiError(res.error)
       return
     }
@@ -787,12 +794,14 @@ async function pollLatest() {
       schedulePoll()
     }
   } catch (err) {
+    runErrorFromPoll.value = true
     runError.value = formatApiError(err)
   }
 }
 
 async function retryPoll() {
   runError.value = ''
+  runErrorFromPoll.value = false
   pollTimedOut.value = false
   pollAttempts = 0
   stopPolling()
@@ -801,6 +810,7 @@ async function retryPoll() {
 
 async function startRun() {
   runError.value = ''
+  runErrorFromPoll.value = false
   pollTimedOut.value = false
   stopPolling()
   pollAttempts = 0
@@ -808,16 +818,19 @@ async function startRun() {
   try {
     const res = await api.POST('/api/v1/admin/directory-check/runs')
     if (res.error) {
+      runErrorFromPoll.value = false
       runError.value = formatApiError(res.error)
       return
     }
     if (!res.data) {
+      runErrorFromPoll.value = false
       runError.value = t('components.DirectoryCheckPanel.run_start_failed')
       return
     }
     run.value = res.data
     if (res.data.status === 'running') schedulePoll()
   } catch (err) {
+    runErrorFromPoll.value = false
     runError.value = formatApiError(err)
   } finally {
     startingRun.value = false
