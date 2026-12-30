@@ -2012,6 +2012,42 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
+    # are gated on the org-scoped typed_judge flag (default off) and need
+    # seeded registry rows, so their wire shapes are pinned deterministically
+    # against the JudgeBackend* response models. The DELETE lifecycle is the
+    # live shaped case (SHAPED_SAMPLED_ROUTES) because a 204 carries no body.
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "get",
+        "operation_id": "list_judge_backends_endpoint_api_v1_judge_backends_get",
+    },
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "post",
+        "operation_id": "create_judge_backend_endpoint_api_v1_judge_backends_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_judge_backend_endpoint_api_v1_judge_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "patch",
+        "operation_id": "update_judge_backend_endpoint_api_v1_judge_backends__backend_id__patch",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/probe",
+        "method": "post",
+        "operation_id": "probe_judge_backend_endpoint_api_v1_judge_backends__backend_id__probe_post",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/activate",
+        "method": "post",
+        "operation_id": "activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post",
+    },
 )
 
 
@@ -2128,6 +2164,21 @@ _SCIM_CLIENT_SAMPLE: dict[str, Any] = {
 }
 
 _SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
+
+_JUDGE_BACKEND_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000f1",
+    "name": "contract-judge-backend",
+    "kind": "model_backend",
+    "vendor": None,
+    "model_class": None,
+    "model_backend_id": "00000000-0000-0000-0000-0000000000a1",
+    "credential_secret_key": None,
+    "base_url": None,
+    "cost_per_call_usd": None,
+    "status": "inactive",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+}
 
 SAMPLE_PAYLOADS: dict[str, Any] = {
     "get /api/v1/pipelines": {
@@ -5370,6 +5421,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    # FAR-2042 judge-backend registry payloads. GET and POST share
+    # ``/api/v1/judge-backends`` with different response shapes, so each
+    # declares a qualified ``"<method> <path>"`` key; the bare path key carries
+    # the list shape for the path-keyed contract checks.
+    "/api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "get /api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "post /api/v1/judge-backends": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}/probe": {"ok": True, "detail": "linked model backend 'stub' is active"},
+    "/api/v1/judge-backends/{backend_id}/activate": _JUDGE_BACKEND_RESPONSE_SAMPLE,
 }
 
 
@@ -7778,6 +7839,19 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "workspace",
     },
+    {
+        # FAR-2042 added the judge-backend registry DELETE (a provenance-
+        # preserving disable). It answers 204 with no body, so it is a shaped
+        # ``empty`` case; the live case enables the org-scoped typed_judge
+        # override for the fresh write_org and seeds the row through the same
+        # real API first.
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "request_path": "/api/v1/judge-backends/{backend_id}",
+        "method": "delete",
+        "operation_id": "delete_judge_backend_endpoint_api_v1_judge_backends__backend_id__delete",
+        "response_shape": "empty",
+        "seed": "judge_backend",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -8476,6 +8550,26 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") == "release_evidence_pack":
         record_id = await _seed_release_evidence_pack(db_engine, org_id)
         url = url.replace("{release_id}", str(record_id))
+    elif sample.get("seed") == "judge_backend":
+        # The registry routes are gated on the org-scoped ``typed_judge`` flag
+        # (default off), so enable it on this test's fresh org only. The row is
+        # seeded inactive (the create default), so no probe or network runs.
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text("UPDATE organisations SET settings_json = CAST(:settings AS jsonb) WHERE id = :id"),
+                {"id": str(org_id), "settings": json.dumps({"feature_overrides": {"typed_judge": True}})},
+            )
+        seeded = await integration_client.post(
+            "/api/v1/judge-backends",
+            json={
+                "name": f"contract-judge-backend-{uuid.uuid4().hex[:8]}",
+                "kind": "model_backend",
+                "model_backend_id": str(_write_org_backend_id(org_id)),
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/judge-backends -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{backend_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

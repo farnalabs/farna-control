@@ -63,6 +63,10 @@ from farna.core.check_engine.typed_judge.config import (
     typed_config_questions,
 )
 from farna.core.check_engine.typed_judge.transport import JudgeBackendHandle, judge_questions
+from farna.core.check_engine.typed_judge_backends import (
+    build_decision_model_judge_callable,
+    decision_model_backing,
+)
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 
 _log = logging.getLogger(__name__)
@@ -447,6 +451,10 @@ async def _ajudge_typed(
             identity=_typed_identity(backend_id),
             per_question_seconds=per_question,
             per_definition_seconds=per_definition,
+            # This transport is ALWAYS a model backend, so its verdict is
+            # model self-reported regardless of what the stored config's
+            # backing declares. Stored config never decides provenance; the
+            # hosted decision-model adapter stamps its own calibrated kind.
             confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
         )
     except JudgeExecutionError:
@@ -576,7 +584,11 @@ def resolve_model_judge_callable(check_def: CheckDefDTO) -> ModelJudgeCallable |
     """Resolve the model judge callable for an check definition, if configured."""
     if check_def.check_type != CheckType.MODEL_JUDGE:
         return None
-    backend_id = _judge_backend_id(dict(check_def.config or {}))
+    config = dict(check_def.config or {})
+    dm_backing = decision_model_backing(config)
+    if dm_backing is not None:
+        return build_decision_model_judge_callable(dm_backing, org_id=check_def.org_id)
+    backend_id = _judge_backend_id(config)
     if not backend_id:
         return None
     from farna.core.pipeline_engine.decorator import get_model_backend_hub

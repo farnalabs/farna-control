@@ -117,6 +117,7 @@ from farna.api.routes.guardrail_config import router as guardrail_config_router
 from farna.api.routes.health import router as health_router
 from farna.api.routes.hitl import router as hitl_router
 from farna.api.routes.in_app_notifications import router as in_app_notifications_router
+from farna.api.routes.judge_backends import router as judge_backends_router
 from farna.api.routes.library import router as library_router
 from farna.api.routes.lifecycle_maps import router as lifecycle_maps_router
 from farna.api.routes.manifest import router as manifest_router
@@ -1699,6 +1700,7 @@ app.include_router(hitl_router)
 app.include_router(schemas_router)
 app.include_router(schema_folders_router)
 app.include_router(model_backends_router)
+app.include_router(judge_backends_router)
 app.include_router(node_categories_router)
 app.include_router(composite_templates_router)
 app.include_router(connectors_router)

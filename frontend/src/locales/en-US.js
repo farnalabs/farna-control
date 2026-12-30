@@ -3293,6 +3293,9 @@ export default {
         "decisionVendorPlaceholder": "e.g. Jev",
         "decisionModelClass": "Model class (optional)",
         "decisionModelClassPlaceholder": "e.g. system_one",
+        "hostedEgressOptIn": "Send evaluated content to this hosted decision-model judge",
+        "hostedEgressOptInAria": "Opt in to sending evaluated content off the deployment to the hosted decision-model judge",
+        "hostedEgressDisclosure": "This judge is hosted and sends evaluated content off the deployment to the vendor. Ticking the opt-in is required before saving.",
         "decisionModelFallback": "decision model",
         "systemOneModel": "System One model",
         "confidenceVendorClaimed": "vendor-claimed calibration",
@@ -3389,6 +3392,7 @@ export default {
           "timeoutsInvalid": "Timeouts must be positive numbers of seconds.",
           "definitionTimeoutTooShort": "The per-definition timeout must be at least the per-question timeout.",
           "backingVendorRequired": "A decision-model backing needs a vendor.",
+          "hostedEgressRequired": "This judge is hosted and sends evaluated content off the deployment. Explicit opt-in is required before saving.",
           "backingIdInvalid": "The selected model backend id is not a valid UUID."
         },
         "serverErrors": {

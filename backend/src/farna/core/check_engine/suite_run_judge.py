@@ -112,10 +112,16 @@ def build_suite_run_model_judge_callable(hub: ModelBackendHub) -> ModelJudgeCall
     The :class:`~farna.core.check_engine.ModelJudgeCallable` protocol is
     synchronous and receives ``(output, check_def)`` per call, and the suite
     runner hands the SAME callable to every definition in the suite. This
-    dispatcher therefore reads ``check_def.config["model_backend_id"]`` per call
-    so each judge definition uses its OWN configured backend, and caches the
-    built judge per backend id so a suite with N cases x M definitions does not
-    rebuild the sync->async bridge on every call.
+    dispatcher therefore resolves each definition's own backing per call: a
+    typed ``decision_model`` backing has its hosted-egress opt-in validated
+    for the CURRENT definition's backing BEFORE the callable cache is consulted
+    (so a non-opted-in definition can never reuse another definition's cached
+    callable, and an opted-in definition still runs after a refused one), then
+    gets the decision-model callable (cached per org/vendor/model_class and the
+    strict opt-in flag), and a model-backend definition resolves its
+    ``model_backend_id`` through the hub (cached per backend id) so a suite with
+    N cases x M definitions does not rebuild the sync->async bridge on every
+    call.
 
     A MISSING or malformed ``model_backend_id``, and an id the hub does not
     know (a VALID UUID for a deleted, deactivated, or another org's backend),
@@ -125,12 +131,41 @@ def build_suite_run_model_judge_callable(hub: ModelBackendHub) -> ModelJudgeCall
     ``passed=False, score=0.0`` verdict — and the remaining definitions and
     cases still run. ADR 066 D6/D13.
     """
+    from farna.core.check_engine.typed_judge_backends import (
+        build_decision_model_judge_callable,
+        decision_model_backing,
+        require_hosted_egress_opt_in,
+    )
     from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
 
     cache: dict[str, ModelJudgeCallable] = {}
+    decision_cache: dict[tuple[str, str, str, bool], ModelJudgeCallable] = {}
+
+    def _decision_model_judge(
+        output: dict[str, Any],
+        check_def: CheckDefinition,
+        backing: dict[str, Any],
+    ) -> dict[str, Any]:
+        # Validate the CURRENT definition's backing before consulting the
+        # cache: a cached callable is built from ANOTHER definition's backing
+        # and must never let a non-opted-in definition execute (or refuse an
+        # opted-in one that follows it).
+        require_hosted_egress_opt_in(backing)
+        vendor = str(backing.get("vendor") or "").strip().lower()
+        model_class = str(backing.get("model_class") or "").strip().lower()
+        allow_hosted_egress = backing.get("allow_hosted_egress") is True
+        key = (str(check_def.org_id), vendor, model_class, allow_hosted_egress)
+        judge = decision_cache.get(key)
+        if judge is None:
+            judge = build_decision_model_judge_callable(backing, org_id=check_def.org_id)
+            decision_cache[key] = judge
+        return judge(output, check_def)
 
     def _judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         config = check_def.config or {}
+        dm_backing = decision_model_backing(config)
+        if dm_backing is not None:
+            return _decision_model_judge(output, check_def, dm_backing)
         # ``backing.model_backend_id`` is the ONLY source for a typed config —
         # identical to the pipeline path. A top-level key must never select a
         # different backend here than it does there.

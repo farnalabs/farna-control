@@ -1,4 +1,6 @@
-from typing import ClassVar
+import asyncio
+import uuid
+from typing import Any, ClassVar
 
 import pytest
 
@@ -308,6 +310,7 @@ class TestOrgAdminSettableClassification:
         "analytics_page",
         "system_maps",
         "farna_agents",
+        "typed_judge",
     }
 
     #: Sensitive or instance-scoped flags that must stay system-admin-only.
@@ -349,3 +352,108 @@ class TestOrgAdminSettableClassification:
 
     def test_unknown_flag_defaults_to_system_admin_only(self) -> None:
         assert FeatureFlag(name="new_flag", description="unclassified").org_admin_settable is False
+
+
+class _OrganisationSession:
+    def __init__(self, settings_json: Any) -> None:
+        self.settings_json = settings_json
+        self.statements: list[str] = []
+
+    async def execute(self, statement: Any) -> Any:
+        self.statements.append(str(statement))
+        return type("_Result", (), {"scalar_one_or_none": staticmethod(lambda: self.settings_json)})()
+
+
+class _RecordingRegistry:
+    def __init__(self, result: bool = True) -> None:
+        self.result = result
+        self.calls: list[tuple[str, Any]] = []
+
+    async def resolve_flag(self, flag_name: str, org_id: Any = None, **_kwargs: Any) -> bool:
+        self.calls.append((flag_name, org_id))
+        return self.result
+
+
+class _RaisingRegistry:
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
+
+    async def resolve_flag(self, *_args: Any, **_kwargs: Any) -> bool:
+        raise self.exc
+
+
+class TestTypedJudgeFlag:
+    """ADR 066 D20: typed_judge ships off per organisation, org-settable."""
+
+    def test_flag_is_registered_community_default_off_and_org_settable(self) -> None:
+        from farna.core import feature_flags as ff
+
+        registry = FeatureFlagRegistry(current_tier="community")
+        flag = registry.get_flag("typed_judge")
+        assert flag is not None
+        assert flag.tier == "community"
+        assert flag.org_admin_settable is True
+        assert flag.description
+        assert flag.currently_active is False
+        assert "typed_judge" in ff.DEFAULT_OFF_FLAGS
+        assert "typed_judge" in ff.OPTIONAL_FEATURE_FLAGS
+        assert ff.FEATURE_DISPLAY_NAMES["typed_judge"] == "Typed questions"
+        assert ff.TYPED_JUDGE_FLAG == "typed_judge"
+
+    async def test_resolver_defaults_off_and_honours_system_override(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        registry = FeatureFlagRegistry(current_tier="community")
+        monkeypatch.setattr(ff, "get_registry", lambda: registry)
+        assert await ff.resolve_typed_judge(org_id=None) is False
+        registry.set_override("typed_judge", True)
+        try:
+            assert await ff.resolve_typed_judge(org_id=None) is True
+        finally:
+            registry.clear_override("typed_judge")
+
+    async def test_resolver_passes_org_id_to_registry(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        registry = _RecordingRegistry(result=True)
+        monkeypatch.setattr(ff, "get_registry", lambda: registry)
+        org_id = uuid.uuid4()
+        assert await ff.resolve_typed_judge(org_id=org_id) is True
+        assert registry.calls == [("typed_judge", org_id)]
+
+    async def test_resolver_reads_org_override_from_supplied_session(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        registry = FeatureFlagRegistry(current_tier="community")
+        monkeypatch.setattr(ff, "get_registry", lambda: registry)
+        org_id = uuid.uuid4()
+        session_on = _OrganisationSession({"feature_overrides": {"typed_judge": True}})
+        assert await ff.resolve_typed_judge(org_id=org_id, session=session_on) is True
+        assert session_on.statements
+        session_off = _OrganisationSession({"feature_overrides": {"typed_judge": False}})
+        assert await ff.resolve_typed_judge(org_id=org_id, session=session_off) is False
+
+    async def test_resolver_fails_closed_when_resolution_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff, "get_registry", lambda: _RaisingRegistry(RuntimeError("db down")))
+        assert await ff.resolve_typed_judge(org_id=uuid.uuid4()) is False
+
+    async def test_resolver_fails_closed_when_session_read_errors(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        registry = FeatureFlagRegistry(current_tier="community")
+        monkeypatch.setattr(ff, "get_registry", lambda: registry)
+
+        class _FailingSession:
+            async def execute(self, _statement: Any) -> Any:
+                raise RuntimeError("session failed")
+
+        assert await ff.resolve_typed_judge(org_id=uuid.uuid4(), session=_FailingSession()) is False
+
+    async def test_resolver_reraises_cancelled_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff, "get_registry", lambda: _RaisingRegistry(asyncio.CancelledError()))
+        with pytest.raises(asyncio.CancelledError):
+            await ff.resolve_typed_judge(org_id=uuid.uuid4())
