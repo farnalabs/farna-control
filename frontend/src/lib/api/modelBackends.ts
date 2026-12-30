@@ -9,9 +9,15 @@ export const MODEL_BACKEND_PAGE_SIZE = 100
 /** Guard against an endpoint that never stops returning full pages. */
 export const MAX_MODEL_BACKEND_PAGES = 50
 
-interface ModelBackendPageLike {
-  items?: ModelBackendListItem[]
-  total?: number
+export interface FetchAllModelBackendsOptions {
+  /** Abort signal forwarded to every page request. */
+  signal?: AbortSignal
+  /**
+   * Throw unless every page response reports `response.ok`. Callers that must
+   * distinguish a settled success from an auth teardown (which resolves with
+   * neither data nor response) opt in.
+   */
+  requireOkResponse?: boolean
 }
 
 /**
@@ -25,17 +31,22 @@ interface ModelBackendPageLike {
  * A failed page read throws (loud failure, never a silent partial list), and
  * exceeding `MAX_MODEL_BACKEND_PAGES` throws rather than looping forever.
  */
-export async function fetchAllModelBackends(): Promise<ModelBackendListItem[]> {
+export async function fetchAllModelBackends(
+  options: FetchAllModelBackendsOptions = {},
+): Promise<ModelBackendListItem[]> {
   const collected: ModelBackendListItem[] = []
   for (let page = 1; page <= MAX_MODEL_BACKEND_PAGES; page += 1) {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
+    const { data, error, response } = await api.GET('/api/v1/model-backends', {
       params: { query: { page, page_size: MODEL_BACKEND_PAGE_SIZE } },
+      signal: options.signal,
     })
     if (error) throw error
-    const response = data as ModelBackendPageLike | null | undefined
-    const items = Array.isArray(response?.items) ? response.items : []
+    if (options.requireOkResponse && !response?.ok) {
+      throw new Error('Failed to list model backends: non-OK response')
+    }
+    const items = Array.isArray(data?.items) ? data.items : []
     collected.push(...items)
-    const total = response?.total
+    const total = data?.total
     if (items.length < MODEL_BACKEND_PAGE_SIZE || (typeof total === 'number' && collected.length >= total)) {
       return collected
     }

@@ -147,6 +147,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api, type components } from '@/lib/api/client'
+import { fetchAllModelBackends } from '@/lib/api/modelBackends'
 import ModelBackendFormFields from '../model-backends/ModelBackendFormFields.vue'
 import AppSelect from '../shared/AppSelect.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
@@ -322,14 +323,9 @@ async function loadBackends(): Promise<void> {
   loadingBackends.value = true
   listError.value = null
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', { params: { query: { page_size: 100 } } })
+    const items = await fetchAllModelBackends()
     if (requestToken !== healthRequestToken) return
-    if (error || !data) {
-      listError.value = t('components.onboarding.OnboardingModelStep.list_error')
-      emit('update:ready', false)
-      return
-    }
-    backends.value = data.items ?? []
+    backends.value = items
     loadingBackends.value = false
     const preferred = eligibleBackends.value[0] ?? null
     if (preferred) {

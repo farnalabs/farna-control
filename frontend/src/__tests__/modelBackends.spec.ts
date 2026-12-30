@@ -113,6 +113,56 @@ describe('fetchAllModelBackends', () => {
     expect(getMock).toHaveBeenCalledTimes(1)
   })
 
+  it('propagates a mid-walk page read error and stops walking', async () => {
+    const failure = { status: 500, detail: 'page two unavailable' }
+    getMock.mockImplementation(async (_url: string, options: GetOptions) => {
+      const requested = options.params?.query?.page
+      if (requested === 1) {
+        return { data: { items: pageItems(MODEL_BACKEND_PAGE_SIZE), total: 150 }, error: undefined }
+      }
+      return { data: undefined, error: failure }
+    })
+
+    await expect(fetchAllModelBackends()).rejects.toEqual(failure)
+    expect(getMock).toHaveBeenCalledTimes(2)
+  })
+
+  it('forwards the abort signal to every page request', async () => {
+    const controller = new AbortController()
+    getMock.mockResolvedValue({ data: { items: pageItems(1) }, error: undefined })
+
+    await fetchAllModelBackends({ signal: controller.signal })
+
+    const options = getMock.mock.calls[0][1] as { signal?: AbortSignal }
+    expect(options.signal).toBe(controller.signal)
+  })
+
+  it('rejects a response that is not ok when requireOkResponse is set', async () => {
+    getMock.mockResolvedValue({
+      data: { items: pageItems(1) },
+      error: undefined,
+      response: { ok: false, status: 401 },
+    })
+
+    await expect(fetchAllModelBackends({ requireOkResponse: true })).rejects.toThrow('non-OK response')
+  })
+
+  it('rejects a missing response envelope when requireOkResponse is set', async () => {
+    getMock.mockResolvedValue({ data: { items: pageItems(1) }, error: undefined, response: undefined })
+
+    await expect(fetchAllModelBackends({ requireOkResponse: true })).rejects.toThrow('non-OK response')
+  })
+
+  it('accepts an ok response when requireOkResponse is set', async () => {
+    getMock.mockResolvedValue({
+      data: { items: pageItems(1) },
+      error: undefined,
+      response: { ok: true, status: 200 },
+    })
+
+    await expect(fetchAllModelBackends({ requireOkResponse: true })).resolves.toHaveLength(1)
+  })
+
   it('throws loudly when the page guard is exceeded', async () => {
     getMock.mockResolvedValue({
       data: { items: pageItems(MODEL_BACKEND_PAGE_SIZE), total: 1_000_000 },

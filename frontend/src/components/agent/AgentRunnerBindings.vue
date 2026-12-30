@@ -5,6 +5,7 @@ import Button from 'primevue/button'
 import Select from '../shared/AppSelect.vue'
 import Input from '../ui/Input.vue'
 import { api } from '../../lib/api/client'
+import { fetchAllModelBackends } from '../../lib/api/modelBackends'
 
 const props = defineProps<{
   agentId?: string | null
@@ -61,13 +62,13 @@ async function loadBindings(agentId: string) {
   error.value = ''
   listUnavailable.value = false
   try {
-    const [mbRes, bindingsRes] = await Promise.all([
-      api.GET('/api/v1/model-backends'),
+    const [mbItems, bindingsRes] = await Promise.all([
+      fetchAllModelBackends().catch(() => []),
       api.GET('/api/v1/agents/{agent_id}/bindings', {
         params: { path: { agent_id: agentId } },
       }),
     ])
-    modelBackends.value = (((mbRes.data as { items?: Array<{ id: string; name: string; provider: string }> } | undefined)?.items ?? []) as Array<{ id: string; name: string; provider: string }>).filter((b) => b.provider)
+    modelBackends.value = mbItems.filter((b) => b.provider)
     // A refused read must not be reported as "no bindings".
     listUnavailable.value = Boolean(bindingsRes.error)
     bindings.value = (bindingsRes.data as { items: BindingRow[] } | undefined)?.items ?? []

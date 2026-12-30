@@ -2488,6 +2488,7 @@ import {
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -3209,12 +3210,10 @@ async function loadCatalog() {
         return { loaded: true, items: r.data?.items ?? [] }
       })).catch(() => ({ loaded: false, items: [] })),
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
-        .then((r) => {
-          if (!r.error && r.response?.ok) {
-            modelBackendsLoaded.value = true
-          }
-          return r.data?.items ?? []
+      withTimeout((signal) => fetchAllModelBackends({ signal, requireOkResponse: true })
+        .then((items) => {
+          modelBackendsLoaded.value = true
+          return items
         })
         .catch(() => [])),
       withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),

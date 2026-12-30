@@ -1210,12 +1210,21 @@ const schemaOptions = computed(() => [
 ])
 
 async function loadPickers() {
-  try {
-    const [backends, schResp] = await Promise.all([fetchAllModelBackends(), api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } })])
-    modelBackends.value = backends as ModelBackendItem[]
-    if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
-  } catch (e: unknown) {
-    console.warn('Failed to load picker data', e)
+  const [backendsResult, schemasResult] = await Promise.allSettled([
+    fetchAllModelBackends(),
+    api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
+  ])
+  if (backendsResult.status === 'fulfilled') {
+    modelBackends.value = backendsResult.value as ModelBackendItem[]
+  } else {
+    console.warn('Failed to load model backends for pickers', backendsResult.reason)
+  }
+  if (schemasResult.status === 'fulfilled') {
+    if (schemasResult.value.data) {
+      allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
+    }
+  } else {
+    console.warn('Failed to load schemas for pickers', schemasResult.reason)
   }
 }
 void loadPickers()
