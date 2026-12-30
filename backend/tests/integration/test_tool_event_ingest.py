@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -15,13 +16,17 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.auth.api_key import create_api_key, mint_run_api_key
+from farna.auth.jwt import create_access_token
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
 from farna.core.guardrails.tool_event_ingest import (
     TOOL_EVENT_REJECTED_AUDIT_EVENT,
     TOOL_EVENT_REJECTION_THRESHOLD,
+    TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS,
     TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT,
     UNAVAILABLE_REASON_ABSENCE_WINDOW,
     UNAVAILABLE_REASON_REJECTION_THRESHOLD,
+    record_auth_rejection,
+    sweep_tool_event_stream_absence,
 )
 from farna.db.crud.run import create_run
 from farna.db.rls import set_rls_org
@@ -239,7 +244,7 @@ async def test_accepted_event_is_reported_and_never_raises_coverage_to_enforced(
     assert all(statement.state is not SeamCoverageState.ENFORCED for statement in after)
 
 
-async def test_forged_post_without_credential_is_rejected_401_and_cannot_alter_coverage(
+async def test_forged_post_without_credential_is_rejected_401_and_writes_nothing_to_the_target_run(
     tool_event_client: AsyncClient,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
@@ -252,12 +257,19 @@ async def test_forged_post_without_credential_is_rejected_401_and_cannot_alter_c
 
     assert response.status_code == 401
     assert not await _event_rows(db_engine, run_id)
-    stream = await _stream_row(db_engine, run_id)
-    assert stream.rejected_count == 1
-    assert stream.accepted_count == 0
+    assert await _stream_row(db_engine, run_id) is None
     audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
-    assert len(audit) == 1
-    assert audit[0].payload_json["reason"] == "missing_credential"
+    assert not audit
+    notifications = [
+        row
+        for row in await _fetchall(
+            db_engine,
+            "SELECT category, title FROM notifications WHERE organisation_id = :oid AND category = 'guardrails.tool_event_stream_unavailable'",
+            {"oid": str(test_org)},
+        )
+        if str(run_id) in row.title
+    ]
+    assert not notifications
     after = await _coverage_states(db_engine, run_id)
     assert [statement.model_dump(mode="json") for statement in after] == before
 
@@ -450,9 +462,10 @@ async def test_sustained_rejection_marks_stream_unavailable_and_notifies_without
     assert run_row.status == "pending"
 
 
-async def test_absence_window_marks_stream_unavailable(
+async def test_absence_sweep_marks_silent_stream_unavailable_and_notifies(
     tool_event_client: AsyncClient,
     db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
@@ -462,20 +475,24 @@ async def test_absence_window_marks_stream_unavailable(
 
     first = await tool_event_client.post(path, json=_event(call_id="call-1", seq=1), headers=_headers(token))
     assert first.status_code == 200
-    stale_at = datetime.now(UTC) - timedelta(hours=2)
+    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id = :rid"),
             {"ts": stale_at, "rid": str(run_id)},
         )
 
-    second = await tool_event_client.post(path, json=_event(call_id="call-2", seq=2), headers=_headers(token))
-    assert second.status_code == 200
-    assert second.json()["status"] == "accepted"
-    assert second.json()["stream_unavailable"] is True
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    result = await sweep_tool_event_stream_absence(factory, engine=app_engine)
+
+    assert result["scanned"] >= 1
+    assert result["marked"] >= 1
     stream = await _stream_row(db_engine, run_id)
     assert stream.unavailable is True
     assert stream.unavailable_reason == UNAVAILABLE_REASON_ABSENCE_WINDOW
+    audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
+    assert len(audit) == 1
+    assert audit[0].payload_json["reason"] == UNAVAILABLE_REASON_ABSENCE_WINDOW
     notifications = [
         row
         for row in await _fetchall(
@@ -486,6 +503,162 @@ async def test_absence_window_marks_stream_unavailable(
         if str(run_id) in row.title
     ]
     assert len(notifications) == 1
+
+
+async def test_absence_sweep_marks_stale_non_terminal_and_skips_terminal(
+    tool_event_client: AsyncClient,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    active_run = await _create_run(db_engine, test_org, test_user)
+    terminal_run = await _create_run(db_engine, test_org, test_user)
+    active_token = await _mint_run_key(db_engine, test_org, active_run, test_user)
+    terminal_token = await _mint_run_key(db_engine, test_org, terminal_run, test_user)
+    for run_id, token in ((active_run, active_token), (terminal_run, terminal_token)):
+        response = await tool_event_client.post(
+            _TOOL_EVENT_PATH.format(run_id=run_id),
+            json=_event(call_id="call-1", seq=1),
+            headers=_headers(token),
+        )
+        assert response.status_code == 200
+    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id IN (:r1, :r2)"),
+            {"ts": stale_at, "r1": str(active_run), "r2": str(terminal_run)},
+        )
+    await _set_run_status(db_engine, terminal_run, "complete")
+
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    await sweep_tool_event_stream_absence(factory, engine=app_engine)
+
+    active_stream = await _stream_row(db_engine, active_run)
+    assert active_stream.unavailable is True
+    terminal_stream = await _stream_row(db_engine, terminal_run)
+    assert terminal_stream.unavailable is False
+
+
+async def test_healthy_stream_after_quiet_spell_stays_available_on_resume(
+    tool_event_client: AsyncClient,
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _create_run(db_engine, test_org, test_user)
+    token = await _mint_run_key(db_engine, test_org, run_id, test_user)
+    path = _TOOL_EVENT_PATH.format(run_id=run_id)
+    first = await tool_event_client.post(path, json=_event(call_id="call-1", seq=1), headers=_headers(token))
+    assert first.status_code == 200
+    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE run_tool_event_streams SET last_accepted_at = :ts WHERE run_id = :rid"),
+            {"ts": stale_at, "rid": str(run_id)},
+        )
+
+    resumed = await tool_event_client.post(path, json=_event(call_id="call-2", seq=2), headers=_headers(token))
+    assert resumed.status_code == 200
+    assert resumed.json()["status"] == "accepted"
+    assert resumed.json()["stream_unavailable"] is False
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    await sweep_tool_event_stream_absence(factory, engine=app_engine)
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.unavailable is False
+
+
+async def test_absence_sweep_marks_zero_event_old_stream_unavailable(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _create_run(db_engine, test_org, test_user)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    async with factory() as session, session.begin():
+        await set_rls_org(session, test_org)
+        outcome = await record_auth_rejection(session, org_id=test_org, run_id=run_id, reason="missing_credential")
+    assert outcome is not None
+    stale_at = datetime.now(UTC) - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS + 60)
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("UPDATE run_tool_event_streams SET created_at = :ts WHERE run_id = :rid"),
+            {"ts": stale_at, "rid": str(run_id)},
+        )
+
+    await sweep_tool_event_stream_absence(factory, engine=app_engine)
+
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.unavailable is True
+    assert stream.unavailable_reason == UNAVAILABLE_REASON_ABSENCE_WINDOW
+
+
+async def test_concurrent_first_stream_rejections_do_not_race(
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _create_run(db_engine, test_org, test_user)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+
+    async def _reject() -> Any:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, test_org)
+            return await record_auth_rejection(session, org_id=test_org, run_id=run_id, reason="missing_credential")
+
+    results = await asyncio.gather(_reject(), _reject())
+
+    assert sorted(result.rejected_count for result in results) == [1, 2]
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.rejected_count == 2
+
+
+async def test_user_jwt_and_viewer_jwt_are_rejected_403(
+    tool_event_client: AsyncClient,
+    db_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _create_run(db_engine, test_org, test_user)
+    user_token = create_access_token(
+        subject=f"user-{test_user.hex[:8]}",
+        secret_key="a" * 32,
+        organisation_id=str(test_org),
+        account_id=str(test_user),
+        org_role="admin",
+        client_kind="browser",
+    )
+    viewer_id = uuid.uuid4()
+    viewer_token = create_access_token(
+        subject=f"viewer-{viewer_id.hex[:8]}",
+        secret_key="a" * 32,
+        organisation_id=str(test_org),
+        account_id=str(viewer_id),
+        org_role="viewer",
+        client_kind="browser",
+    )
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text("INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES (:id, :email, :name, 'local', true, 'hash')"),
+            {"id": str(viewer_id), "email": f"viewer-{viewer_id.hex[:8]}@test.local", "name": "Viewer"},
+        )
+        await conn.execute(
+            text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'viewer')"),
+            {"mid": str(uuid.uuid4()), "aid": str(viewer_id), "oid": str(test_org)},
+        )
+
+    user_response = await tool_event_client.post(_TOOL_EVENT_PATH.format(run_id=run_id), json=_event(), headers=_headers(user_token))
+    assert user_response.status_code == 403
+    viewer_response = await tool_event_client.post(_TOOL_EVENT_PATH.format(run_id=run_id), json=_event(), headers=_headers(viewer_token))
+    assert viewer_response.status_code == 403
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.rejected_count == 2
+    audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
+    reasons = [row.payload_json["reason"] for row in audit]
+    assert "not_run_scoped_runner_credential" in reasons
+    assert "permission_denied" in reasons
 
 
 async def test_tool_event_rows_and_streams_are_org_scoped_under_rls(

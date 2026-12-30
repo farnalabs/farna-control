@@ -1,7 +1,9 @@
 """Authenticated runtime tool-event ingest.
 
 Every accepted event is ``reported`` provenance (``PROVENANCE_REPORTED``) and
-stamped ``witnessed_via: <runtime>@<version>/plugin@<hash>``. It is never
+stamped ``witnessed_via: <runtime-label>/plugin@<hash>`` (the plugin reports its
+runtime label as ``runtime@version``; the request validates the joint length
+against the 255-character column). It is never
 ``observed``, never ``attested``, and is never an input to guardrail
 enforcement or seam coverage: no mechanism can prove the event came from our
 plugin, because the hook executes inside the runtime's process, in the agent's
@@ -14,20 +16,28 @@ replay resistance, which the per-run runner credential already provides.
 
 Failed authentication and rejected events fail closed on the EVENT, never on
 the run: the event is dropped, audited, and counted, and sustained rejection
-(or a configured absence window) marks the per-run stream ``unavailable`` as a
-reported fact with a notifier alert. The node is never failed.
+marks the per-run stream ``unavailable`` as a reported fact with a notifier
+alert. A periodic absence sweep marks non-terminal runs whose stream has no
+accepted event within the configured absence window as unavailable (audit and
+notifier once); an in-event elapsed-time check is deliberately absent so a
+healthy stream that resumes after a quiet spell is not false-positived. The
+node is never failed. An unavailable stream remains unavailable permanently;
+its notifier alert is best-effort after commit, so a failed alert is surfaced
+in the sweep's ``notify_failed`` count and the audit record remains.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.core.audit_logger import append_audit_event
@@ -42,6 +52,8 @@ _log = logging.getLogger(__name__)
 TOOL_EVENT_REJECTION_THRESHOLD: int = 5
 TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS: int = 1800
 TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS: float = 5.0
+TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE: int = 200
+TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS: float = 30.0
 
 TOOL_EVENT_REJECTED_AUDIT_EVENT: str = "guardrail.tool_event_rejected"
 TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT: str = "guardrail.tool_event_stream_unavailable"
@@ -80,7 +92,7 @@ class ToolEventOutcome:
 
 
 def build_witnessed_via(runtime: str, plugin_hash: str) -> str:
-    """Build the reported channel stamp ``<runtime>@<version>/plugin@<hash>``."""
+    """Build the reported channel stamp from the plugin's ``runtime@version`` label and hash."""
     return f"{runtime}/plugin@{plugin_hash}"
 
 
@@ -89,16 +101,11 @@ async def _get_locked_stream(session: AsyncSession, *, org_id: uuid.UUID, run_id
     stream = (await session.execute(statement)).scalar_one_or_none()
     if stream is not None:
         return stream
-    stream = RunToolEventStream(
-        organisation_id=org_id,
-        run_id=run_id,
-        last_seq=0,
-        accepted_count=0,
-        rejected_count=0,
-        unavailable=False,
-    )
-    session.add(stream)
-    await session.flush()
+    await session.execute(pg_insert(RunToolEventStream).values(organisation_id=org_id, run_id=run_id, last_seq=0, accepted_count=0, rejected_count=0, unavailable=False).on_conflict_do_nothing(index_elements=["run_id"]))
+    stream = (await session.execute(statement)).scalar_one_or_none()
+    if stream is None:
+        _log.error("guardrail.tool_event_stream_create_failed", extra={"run_id": str(run_id)})
+        raise RuntimeError("tool_event_stream_create_failed")
     return stream
 
 
@@ -126,6 +133,7 @@ async def _mark_unavailable(
             "run_id": str(run_id),
             "reason": reason,
             "rejected_count": stream.rejected_count,
+            "accepted_count": stream.accepted_count,
             "provenance": PROVENANCE_REPORTED,
             "stream_state": "unavailable",
             "unavailable_at": _aware(stream.unavailable_at).isoformat(),
@@ -203,29 +211,6 @@ async def _apply_rejection(
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo is not None else value.replace(tzinfo=UTC)
-
-
-async def _evaluate_absence(
-    session: AsyncSession,
-    stream: RunToolEventStream,
-    *,
-    org_id: uuid.UUID,
-    run_id: uuid.UUID,
-    now: datetime,
-) -> bool:
-    if stream.unavailable or stream.accepted_count == 0 or stream.last_accepted_at is None:
-        return False
-    elapsed = now - _aware(stream.last_accepted_at)
-    if elapsed <= timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS):
-        return False
-    return await _mark_unavailable(
-        session,
-        stream,
-        org_id=org_id,
-        run_id=run_id,
-        reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
-        now=now,
-    )
 
 
 def _rejected_outcome(
@@ -356,7 +341,6 @@ async def ingest_tool_event(
             stream_unavailable=stream.unavailable,
             rejection=rejection,
         )
-    absence_transitioned = await _evaluate_absence(session, stream, org_id=org_id, run_id=run_id, now=current)
     event = RunToolEvent(
         organisation_id=org_id,
         run_id=run_id,
@@ -388,8 +372,8 @@ async def ingest_tool_event(
         http_status=200,
         reason=None,
         rejected_count=stream.rejected_count,
-        unavailable_transitioned=absence_transitioned,
-        unavailable_reason=stream.unavailable_reason if absence_transitioned else None,
+        unavailable_transitioned=False,
+        unavailable_reason=None,
     )
 
 
@@ -416,6 +400,97 @@ async def record_auth_rejection(
         call_id=None,
         now=current,
     )
+
+
+async def sweep_tool_event_stream_absence(
+    factory: Any,
+    *,
+    now: datetime | None = None,
+    batch_size: int = TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE,
+    budget_seconds: float = TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS,
+    notifier: Any = None,
+    engine: AsyncEngine | None = None,
+) -> dict[str, int]:
+    """Mark stale non-terminal tool-event streams unavailable as a reported fact."""
+    from farna.core.cron_helpers import _bound_org
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+
+    current = now if now is not None else datetime.now(UTC)
+    cutoff = current - timedelta(seconds=TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS)
+    deadline = time.monotonic() + budget_seconds
+    scanned = 0
+    marked = 0
+    notified = 0
+    notify_failed = 0
+    errors = 0
+    try:
+        async with factory() as session, session.begin():
+            org_ids = list((await session.execute(select(Organisation.id))).scalars())
+        for org_id in org_ids:
+            if time.monotonic() > deadline:
+                break
+            transitioned: list[tuple[uuid.UUID, int]] = []
+            try:
+                async with _bound_org(org_id), factory() as session, session.begin():
+                    await set_rls_org(session, org_id)
+                    stale_expression = or_(
+                        and_(RunToolEventStream.last_accepted_at.is_not(None), RunToolEventStream.last_accepted_at <= cutoff),
+                        and_(RunToolEventStream.last_accepted_at.is_(None), RunToolEventStream.created_at <= cutoff),
+                    )
+                    streams = list(
+                        (
+                            await session.execute(
+                                select(RunToolEventStream)
+                                .join(Run, Run.id == RunToolEventStream.run_id)
+                                .where(
+                                    RunToolEventStream.organisation_id == org_id,
+                                    RunToolEventStream.unavailable.is_(False),
+                                    Run.status.not_in(sorted(TERMINAL_STATUSES)),
+                                    stale_expression,
+                                )
+                                .order_by(RunToolEventStream.created_at, RunToolEventStream.run_id)
+                                .limit(batch_size)
+                                .with_for_update(skip_locked=True)
+                            )
+                        ).scalars()
+                    )
+                    scanned += len(streams)
+                    for stream in streams:
+                        if await _mark_unavailable(
+                            session,
+                            stream,
+                            org_id=org_id,
+                            run_id=stream.run_id,
+                            reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
+                            now=current,
+                        ):
+                            transitioned.append((stream.run_id, stream.rejected_count))
+                            marked += 1
+                for run_id, rejected_count in transitioned:
+                    alerted = await dispatch_stream_unavailable_alert(
+                        engine=engine,
+                        org_id=org_id,
+                        run_id=run_id,
+                        reason=UNAVAILABLE_REASON_ABSENCE_WINDOW,
+                        rejected_count=rejected_count,
+                        notifier=notifier,
+                    )
+                    if alerted:
+                        notified += 1
+                    else:
+                        notify_failed += 1
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                errors += 1
+                _log.warning("guardrail.tool_event_stream_absence_sweep_org_failed", extra={"org_id": str(org_id)}, exc_info=True)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        errors += 1
+        _log.warning("guardrail.tool_event_stream_absence_sweep_failed", exc_info=True)
+    return {"scanned": scanned, "marked": marked, "notified": notified, "notify_failed": notify_failed, "errors": errors}
 
 
 def _build_notifier(engine: AsyncEngine | None) -> Any:
@@ -466,6 +541,8 @@ __all__ = [
     "REJECTION_REASON_OUT_OF_ORDER",
     "REJECTION_REASON_RUN_NOT_FOUND",
     "REJECTION_REASON_RUN_TERMINAL",
+    "TOOL_EVENT_ABSENCE_SWEEP_BATCH_SIZE",
+    "TOOL_EVENT_ABSENCE_SWEEP_BUDGET_SECONDS",
     "TOOL_EVENT_NOTIFY_TIMEOUT_SECONDS",
     "TOOL_EVENT_REJECTED_AUDIT_EVENT",
     "TOOL_EVENT_REJECTION_THRESHOLD",
@@ -479,4 +556,5 @@ __all__ = [
     "dispatch_stream_unavailable_alert",
     "ingest_tool_event",
     "record_auth_rejection",
+    "sweep_tool_event_stream_absence",
 ]

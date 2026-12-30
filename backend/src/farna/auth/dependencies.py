@@ -236,12 +236,15 @@ async def get_current_tenant_user_or_api_key(
     """Tenant principal from either a user JWT or an org API key (``mk_``).
 
     API keys are the documented credential for CI/CD and external agents
-    (PRD §9.3 / §5.2): ``runner`` keys can trigger runs and call read
-    endpoints; ``operator`` keys are reserved for future HITL-approval
-    wiring. This dependency is only wired into ``trigger_run`` and
-    ``get_run_status`` — the HITL-approval routes (``observe_run_node``,
-    ``recover_run_node``) and other write endpoints still require a user
-    JWT, so API keys cannot approve gates or modify pipelines.
+    (PRD §9.3 / §5.2): ``runner`` keys can trigger runs, call read endpoints,
+    and submit run-scoped tool events; ``operator`` keys are reserved for
+    future HITL-approval wiring. This dependency is wired into
+    ``trigger_run``, ``get_run_status``, the run-scoped tool-event ingest
+    dependency, and several API-key-accepting routes (including tags, model
+    backends, triggers, service accounts and ``/me``). The HITL-approval
+    routes (``observe_run_node``, ``recover_run_node``) and other endpoints
+    that still depend on :func:`get_current_tenant_user` require a user JWT,
+    so API keys cannot approve gates or modify those resources.
 
     Note that FAR-681 threads a team-scoped key's ``team_id`` into the
     returned principal: team-scoped keys carry a hard team boundary enforced

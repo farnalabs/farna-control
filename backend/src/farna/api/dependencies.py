@@ -490,36 +490,23 @@ def _is_run_scoped_runner_credential(principal: TenantPrincipal) -> bool:
     return principal.via_api_key and principal.api_key_role == "runner" and principal.org_role == "runner" and principal.api_key_run_id is not None
 
 
-async def _resolve_tool_event_run_org(system_session: AsyncSession, run_id: uuid.UUID) -> uuid.UUID | None:
-    from sqlalchemy import select
-
-    from farna.db.models.run import Run
-
-    async with system_session.begin():
-        return (await system_session.execute(select(Run.organisation_id).where(Run.id == run_id))).scalar_one_or_none()
-
-
 async def _record_tool_event_auth_rejection(
     *,
     session: AsyncSession,
-    system_session: AsyncSession,
     engine: AsyncEngine,
     run_id: uuid.UUID,
     reason: str,
-    org_id: uuid.UUID | None,
+    principal_org_id: uuid.UUID | None,
 ) -> None:
+    if principal_org_id is None:
+        return
     from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, record_auth_rejection
     from farna.db.rls import set_rls_org
 
-    resolved_org = org_id
     try:
-        if resolved_org is None:
-            resolved_org = await _resolve_tool_event_run_org(system_session, run_id)
-        if resolved_org is None:
-            return
         async with session.begin():
-            await set_rls_org(session, resolved_org)
-            record = await record_auth_rejection(session, org_id=resolved_org, run_id=run_id, reason=reason)
+            await set_rls_org(session, principal_org_id)
+            record = await record_auth_rejection(session, org_id=principal_org_id, run_id=run_id, reason=reason)
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -532,7 +519,7 @@ async def _record_tool_event_auth_rejection(
     if record is not None and record.unavailable_transitioned:
         await dispatch_stream_unavailable_alert(
             engine=engine,
-            org_id=resolved_org,
+            org_id=principal_org_id,
             run_id=run_id,
             reason=record.unavailable_reason or reason,
             rejected_count=record.rejected_count,
@@ -545,7 +532,10 @@ def require_run_scoped_tool_event_credential() -> Any:
     Resolves the credential through the existing ``mk_`` API-key auth path,
     enforces the runner permission floor, requires the key to be runner-role
     and run-scoped (``OrgApiKey.run_id`` set), and binds it to the path run.
-    Rejections are counted and audited against the run without failing it.
+    Only an authenticated principal in the run's own organisation can have a
+    rejection counted and audited against that run; an unauthenticated or
+    different-organisation request is refused with no write into the target
+    run's stream, audit chain or notifications.
     """
     permission = _RUN_SCOPED_TOOL_EVENT_PERMISSION
     required = resolve_required(permission)
@@ -555,7 +545,6 @@ def require_run_scoped_tool_event_credential() -> Any:
         credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
         settings: Settings = Depends(get_settings),
         session: AsyncSession = Depends(get_db_session),
-        system_session: AsyncSession = Depends(get_system_db_session),
         engine: AsyncEngine = Depends(_get_engine),
     ) -> RunScopedToolEventCredential:
         run_id = _tool_event_run_id(request)
@@ -570,31 +559,28 @@ def require_run_scoped_tool_event_credential() -> Any:
         except HTTPException as exc:
             await _record_tool_event_auth_rejection(
                 session=session,
-                system_session=system_session,
                 engine=engine,
                 run_id=run_id,
                 reason=_auth_rejection_reason(exc, credentials),
-                org_id=principal.organisation_id if principal is not None else None,
+                principal_org_id=principal.organisation_id if principal is not None else None,
             )
             raise
         if not _is_run_scoped_runner_credential(principal):
             await _record_tool_event_auth_rejection(
                 session=session,
-                system_session=system_session,
                 engine=engine,
                 run_id=run_id,
                 reason="not_run_scoped_runner_credential",
-                org_id=principal.organisation_id,
+                principal_org_id=principal.organisation_id,
             )
             raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Run-scoped runner credential required")
         if principal.api_key_run_id != run_id:
             await _record_tool_event_auth_rejection(
                 session=session,
-                system_session=system_session,
                 engine=engine,
                 run_id=run_id,
                 reason="credential_run_mismatch",
-                org_id=principal.organisation_id,
+                principal_org_id=principal.organisation_id,
             )
             raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Credential is bound to a different run")
         return RunScopedToolEventCredential(

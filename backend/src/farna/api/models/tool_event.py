@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from farna.core.guardrails.action_descriptor import (
     MAX_ACTION_DESCRIPTOR_ARGS_BYTES,
@@ -37,6 +37,12 @@ class ToolEventRequest(BaseModel):
         if size > MAX_ACTION_DESCRIPTOR_ARGS_BYTES:
             raise ValueError("args exceeds the action descriptor size bound")
         return value
+
+    @model_validator(mode="after")
+    def _bound_witnessed_via(self) -> ToolEventRequest:
+        if len(self.runtime) + len("/plugin@") + len(self.plugin_hash) > 255:
+            raise ValueError("runtime and plugin_hash together exceed the witnessed_via column bound")
+        return self
 
     def to_descriptor(self) -> ActionDescriptor:
         return ActionDescriptor(

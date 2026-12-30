@@ -4165,6 +4165,7 @@ export default {
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
       "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable",
       "response_body": "Response Body",
       "admin_view_of_all_webhook_notification_deliveries": "Admin view of all webhook notification deliveries",
       "failed_to_load_delivery_logs": "Failed to load delivery logs:",
@@ -7394,7 +7395,8 @@ export default {
       "capacity_redis_pressure": "Queue Store Memory Pressure",
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
-      "audit_chain_lapse": "Audit Chain Continuity Alert"
+      "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable"
     },
     "NotificationBell": {
       "notifications": "Notifications",
