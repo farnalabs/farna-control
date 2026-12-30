@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb",
+  "batch_head_sha": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -518,9 +518,18 @@
       "group_total": 2,
       "partial": false,
       "sha": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb"
+    },
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "preflight:migration_heads",
+      "group_total": 2,
+      "partial": false,
+      "sha": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342"
     }
   ],
-  "repair_commit": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb",
+  "repair_commit": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342",
   "repair_progress": {
     "groups": [
       {
@@ -548,11 +557,12 @@
       }
     ],
     "groups_done": [
-      "preflight:lock_inventory"
+      "preflight:lock_inventory",
+      "preflight:migration_heads"
     ],
     "run_id": 0
   },
   "run_id": null,
-  "updated_at": "2026-12-30T01:12:51Z",
+  "updated_at": "2026-12-30T01:14:11Z",
   "version": 1
 }
