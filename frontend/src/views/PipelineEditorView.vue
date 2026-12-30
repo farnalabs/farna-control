@@ -533,8 +533,8 @@
                 class="whitespace-nowrap text-[10px] text-muted-foreground"
                 :title="$t('views.PipelineEditorView.queue_timeout_help')"
               >{{ $t('views.PipelineEditorView.queue_timeout_label') }}:</label>
-              <!-- Raw for the same reject-and-revert reason as the queue timeout
-                   input above (PipelineEditorViewQueueTimeout proves the revert). -->
+              <!-- Raw for the same reject-and-revert reason as the HITL window input
+                   above (PipelineEditorViewQueueTimeout proves the revert). -->
               <input id="pipeline-queue-timeout"
                 v-model="queueTimeoutInput"
                 type="number"
@@ -551,8 +551,8 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
-            <!-- FAR-3739: per-pipeline capacity-queue priority (0..9, lower runs sooner). -->
-            <PipelineQueuePriorityControl :pipeline-id="pipelineId" :pipeline="pipeline" :can-update-pipeline="canUpdatePipeline" />            <div class="relative">
+            <PipelineQueuePriorityControl :pipeline-id="pipelineId" :pipeline="pipeline" :can-update-pipeline="canUpdatePipeline" />
+            <div class="relative">
               <Button
                 type="button"
                 ref="retryPolicyToggleRef"

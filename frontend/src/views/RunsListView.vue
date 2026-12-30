@@ -350,9 +350,6 @@ function snapshotVersionOf(row: unknown): number | null {
   return typeof ver === 'number' ? ver : null
 }
 
-// FAR-3739: capacity-queue priority snapshot (0..9, lower runs sooner). The
-// band name is rendered from the stored number; a missing or out-of-range
-// payload throws naming the run and field rather than showing a fallback.
 function priorityBandName(row: RunListItem): string {
   return queuePriorityBandLabel(row.queue_priority, `run ${row.run_id} queue_priority`, t)
 }

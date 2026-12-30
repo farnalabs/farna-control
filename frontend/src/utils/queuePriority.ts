@@ -1,21 +1,9 @@
-/**
- * FAR-3739: capacity-queue priority band mapping. The backend stores only the
- * integer 0..9 (lower runs sooner, 5 = Normal); the UI renders the band name.
- * Every surface (pipeline editor, runs list, run detail) goes through this one
- * mapping so they can never disagree, and a missing or out-of-range value
- * raises instead of rendering a fallback band.
- */
 export type QueuePriorityBand = 'urgent' | 'high' | 'normal' | 'low' | 'background'
 
 export const QUEUE_PRIORITY_MIN = 0
 export const QUEUE_PRIORITY_MAX = 9
 export const QUEUE_PRIORITY_DEFAULT = 5
 
-/**
- * Band for a stored queue priority. `context` names the source record and
- * field (for example `run <id> queue_priority`) so the raised error is
- * actionable and never silently orders or renders a bad value as Normal.
- */
 export function queuePriorityBand(priority: unknown, context: string): QueuePriorityBand {
   if (
     typeof priority !== 'number'
@@ -34,7 +22,6 @@ export function queuePriorityBand(priority: unknown, context: string): QueuePrio
   return 'background'
 }
 
-/** Localised band name for a stored queue priority (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background). */
 export function queuePriorityBandLabel(
   priority: unknown,
   context: string,
@@ -43,7 +30,6 @@ export function queuePriorityBandLabel(
   return t(`common.queue_priority.band_${queuePriorityBand(priority, context)}`)
 }
 
-/** Hover/accessible explanation for a queue-priority badge: numeric value, band and ordering direction. */
 export function queuePriorityTitle(
   priority: unknown,
   context: string,
