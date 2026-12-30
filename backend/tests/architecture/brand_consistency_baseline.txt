@@ -200,7 +200,7 @@ backend/src/farna/core/registry/__init__.py	18
 backend/src/farna/core/run_context/autonomy_telemetry.py	1
 backend/src/farna/core/run_log_correlation.py	6
 backend/src/farna/core/run_teardown.py	1
-backend/src/farna/core/runner_capacity.py	5
+backend/src/farna/core/runner_capacity.py	4
 backend/src/farna/core/runtime_config/store.py	1
 backend/src/farna/core/runtime_provider/__init__.py	1
 backend/src/farna/core/runtime_provider/docker.py	4
@@ -218,7 +218,11 @@ backend/src/farna/core/workflow_import_export/__init__.py	3
 backend/src/farna/db/bootstrap_role.py	1
 backend/src/farna/db/bundled_runner_template.py	4
 backend/src/farna/db/capacity.py	1
+# FAR-1833: the org cost-state advisory lock namespace moved from
+# core/runner_capacity.py into the DB layer; same reserved internal prefix,
+# re-homed rather than new drift.
 backend/src/farna/db/crud/notifications.py	1
+backend/src/farna/db/crud/org_cost_state_lock.py	1
 backend/src/farna/db/crud/org_deletion.py	2
 backend/src/farna/db/crud/run.py	12
 backend/src/farna/db/crud/run_retention.py	4
