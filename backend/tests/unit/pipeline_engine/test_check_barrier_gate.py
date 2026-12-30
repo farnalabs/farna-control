@@ -54,9 +54,11 @@ def _check_def(
 def _stub_agent_factory(
     runs: list[str],
     verdicts: dict[str, str] | None = None,
+    state_fields: dict[str, dict[str, Any]] | None = None,
 ) -> Any:
     """Return a make_node_fn replacement writing an agent contract envelope."""
     chosen = verdicts or {}
+    fields = state_fields or {}
 
     def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
         node_id = str(node_def["id"])
@@ -73,6 +75,7 @@ def _stub_agent_factory(
                         "output": {"verdict": verdict},
                     }
                 ],
+                **fields.get(node_id, {}),
             }
 
         _fn.__name__ = node_id
@@ -87,12 +90,13 @@ def _compile(
     check_defs: dict[str, list[CheckDefDTO]] | None = None,
     runs: list[str] | None = None,
     verdicts: dict[str, str] | None = None,
+    state_fields: dict[str, dict[str, Any]] | None = None,
     pipeline_retry_policy: dict[str, Any] | None = None,
 ) -> Any:
     recorded = runs if runs is not None else []
     with patch(
         "farna.core.pipeline_engine.graph_cache.make_node_fn",
-        new=_stub_agent_factory(recorded, verdicts),
+        new=_stub_agent_factory(recorded, verdicts, state_fields),
     ):
         compiled = build_graph_from_json(
             copy.deepcopy(graph_json),
@@ -167,8 +171,9 @@ def test_warn_only_node_gets_no_barrier() -> None:
     assert not check_barrier_owned_node_ids(graph, {"source": [check]})
 
 
-def test_existing_hitl_gate_is_not_duplicated_by_check_barrier() -> None:
-    """A node that already has a HITL gate keeps that gate; no second barrier."""
+def test_existing_hitl_gate_gets_node_level_barrier_fronting_gate() -> None:
+    """A node with a HITL gate still gets ONE node-level barrier fronting every
+    forwarding route, including the gate edge (node-level ownership)."""
     graph = {
         "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
         "edges": [
@@ -184,8 +189,13 @@ def test_existing_hitl_gate_is_not_duplicated_by_check_barrier() -> None:
     compiled = _compile(graph, check_defs={"source": [check]})
 
     nodes = _graph_nodes(compiled)
+    edges = _graph_edges(compiled)
     assert "hitl_review_source_next" in nodes
-    assert "check_barrier_source" not in nodes
+    assert "check_barrier_source" in nodes
+    assert sum(name.startswith("check_barrier_") for name in nodes) == 1
+    assert ("source", "check_barrier_source") in edges
+    assert ("check_barrier_source", "hitl_review_source_next") in edges
+    assert ("source", "hitl_review_source_next") not in edges
     assert check_barrier_owned_node_ids(graph, {"source": [check]}) == frozenset({"source"})
 
 
@@ -462,6 +472,7 @@ async def test_warn_only_graph_runs_successor_without_barrier() -> None:
             "router",
             {
                 "nodes": [
+                    {"id": "first", "role": None},
                     {
                         "id": "source",
                         "node_type": "router",
@@ -469,7 +480,10 @@ async def test_warn_only_graph_runs_successor_without_barrier() -> None:
                     },
                     {"id": "next", "role": None},
                 ],
-                "edges": [{"source": "source", "target": "next", "type": "normal"}],
+                "edges": [
+                    {"source": "first", "target": "source", "type": "normal"},
+                    {"source": "source", "target": "next", "type": "normal"},
+                ],
             },
         ),
         (
@@ -643,15 +657,25 @@ async def _stream_graph_status(
     *,
     runs: list[str],
     verdicts: dict[str, str],
+    state_fields: dict[str, dict[str, Any]] | None = None,
+    autonomy: str = "manual_approval",
+    pipeline_retry_policy: dict[str, Any] | None = None,
 ) -> tuple[str, str | None]:
-    compiled = _compile(graph, check_defs=check_defs, runs=runs, verdicts=verdicts)
+    compiled = _compile(
+        graph,
+        check_defs=check_defs,
+        runs=runs,
+        verdicts=verdicts,
+        state_fields=state_fields,
+        pipeline_retry_policy=pipeline_retry_policy,
+    )
     executor = PipelineExecutor(MagicMock())
     broker = MagicMock()
     node_ids = {str(node["id"]) for node in graph["nodes"]}
     owned = check_barrier_owned_node_ids(graph, check_defs)
     status, code, _detail, _usage = await executor._stream_graph(
         compiled,
-        _initial_state(),
+        _initial_state(autonomy),
         {"configurable": {"thread_id": str(uuid.uuid4())}},
         node_ids,
         broker,
@@ -807,7 +831,8 @@ async def test_existing_hitl_gate_does_not_get_post_node_block_second_evaluation
         runs=[],
         verdicts={"source": PASSING_PATTERN},
     )
-    assert not any(name.startswith("check_barrier_") for name in _graph_nodes(compiled))
+    assert "check_barrier_source" in _graph_nodes(compiled)
+    assert ("check_barrier_source", "hitl_review_source_next") in _graph_edges(compiled)
     executor = PipelineExecutor(MagicMock())
     broker = MagicMock()
 
@@ -930,3 +955,661 @@ def test_check_barrier_owned_node_ids_handles_missing_inputs() -> None:
     assert not check_barrier_owned_node_ids({}, {"source": [check]})
     assert not check_barrier_owned_node_ids({"nodes": [], "edges": []}, None)
     assert not check_barrier_owned_node_ids(None, {"source": [check]})  # type: ignore[arg-type]
+
+
+# ---------------------------------------------------------------------------
+# Node-level barrier ownership: every forwarding route is behind the barrier
+# ---------------------------------------------------------------------------
+
+
+async def test_mixed_gated_and_ungated_fan_out_failing_barrier_blocks_ungated_successor() -> None:
+    """Critical 1: with one gated edge and one plain edge from a checked node,
+    the node-level barrier blocks BOTH successors before the gate can run."""
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "gated", "role": None},
+            {"id": "ungated", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "source",
+                "target": "gated",
+                "type": "normal",
+                "hitl_review_config": {"human_only": False},
+            },
+            {"source": "source", "target": "ungated", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("source")
+    compiled = _compile(graph, check_defs={"source": [check]}, runs=runs, verdicts={"source": FAILING_VERDICT})
+
+    edges = _graph_edges(compiled)
+    assert ("source", "check_barrier_source") in edges
+    assert ("source", "ungated") not in edges
+    assert ("source", "hitl_review_source_gated") not in edges
+    assert ("check_barrier_source", "ungated") in edges
+    assert ("check_barrier_source", "hitl_review_source_gated") in edges
+
+    status, code = await _stream_graph_status(graph, {"source": [check]}, runs=runs, verdicts={"source": FAILING_VERDICT})
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert runs == ["source"]
+    assert "ungated" not in runs
+    assert "gated" not in runs
+
+
+async def test_condition_skippable_gate_still_blocked_by_barrier_before_gate_condition() -> None:
+    """Critical 2: a gate with a falsy condition cannot skip the block check —
+    the barrier runs first and blocks the run."""
+    graph = {
+        "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
+        "edges": [
+            {
+                "source": "source",
+                "target": "next",
+                "type": "normal",
+                "hitl_review_config": {
+                    "human_only": False,
+                    "condition": "verdict == 'never'",
+                },
+            }
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("source")
+    status, code = await _stream_graph_status(
+        graph,
+        {"source": [check]},
+        runs=runs,
+        verdicts={"source": FAILING_VERDICT},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert runs == ["source"]
+    assert "next" not in runs
+
+
+async def test_two_gated_edges_from_one_source_evaluate_block_check_once_and_block_both() -> None:
+    """Major 1: multiple gates on one source share the single barrier block-check
+    evaluation; a failure blocks both successors."""
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "source",
+                "target": "a",
+                "type": "normal",
+                "hitl_review_config": {"human_only": False, "condition": "verdict == 'never'"},
+            },
+            {
+                "source": "source",
+                "target": "b",
+                "type": "normal",
+                "hitl_review_config": {"human_only": False, "condition": "verdict == 'never'"},
+            },
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("source")
+    evaluations: list[str] = []
+    real = CheckEngine.evaluate_result
+
+    def _spy(self: CheckEngine, target: Any, check_def: Any, **kwargs: Any) -> Any:
+        evaluations.append(str(check_def.name))
+        return real(self, target, check_def, **kwargs)
+
+    with patch.object(CheckEngine, "evaluate_result", _spy):
+        status, code = await _stream_graph_status(
+            graph,
+            {"source": [check]},
+            runs=runs,
+            verdicts={"source": FAILING_VERDICT},
+        )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert evaluations == ["must-pass"]
+    assert runs == ["source"]
+    assert "a" not in runs
+    assert "b" not in runs
+
+
+# ---------------------------------------------------------------------------
+# Join / convergence: conditional, gated and multi-hop barrier paths
+# ---------------------------------------------------------------------------
+
+
+async def test_conditional_into_join_failing_barrier_never_starts_join() -> None:
+    """Critical 3: a conditional edge into a converging join cannot outrun a
+    failing barrier on another incoming path."""
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "branch-a", "role": None},
+            {"id": "branch-b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "branch-a", "type": "normal"},
+            {"source": "source", "target": "branch-b", "type": "normal"},
+            {"source": "branch-a", "target": "join", "type": "normal"},
+            {
+                "source": "branch-b",
+                "target": "join",
+                "type": "conditional",
+                "condition_expression": "verdict == 'never'",
+                "default_target": "join",
+            },
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("branch-a")
+    status, code = await _stream_graph_status(
+        graph,
+        {"branch-a": [check]},
+        runs=runs,
+        verdicts={"branch-a": FAILING_VERDICT},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert "branch-a" in runs
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+async def test_conditional_into_join_passing_barrier_runs_join_once() -> None:
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "branch-a", "role": None},
+            {"id": "branch-b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "branch-a", "type": "normal"},
+            {"source": "source", "target": "branch-b", "type": "normal"},
+            {"source": "branch-a", "target": "join", "type": "normal"},
+            {
+                "source": "branch-b",
+                "target": "join",
+                "type": "conditional",
+                "condition_expression": "verdict == 'never'",
+                "default_target": "join",
+            },
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("branch-a")
+    compiled = _compile(graph, check_defs={"branch-a": [check]}, runs=runs, verdicts={"branch-a": PASSING_PATTERN})
+    await _run_compiled(compiled, thread_id="conditional-join-passing")
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_multihop_barrier_into_join_failing_barrier_never_starts_join() -> None:
+    """Critical 3: barrier -> mid -> join beside branch-b -> join."""
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "branch-a", "role": None},
+            {"id": "branch-b", "role": None},
+            {"id": "mid", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "branch-a", "type": "normal"},
+            {"source": "source", "target": "branch-b", "type": "normal"},
+            {"source": "branch-a", "target": "mid", "type": "normal"},
+            {"source": "mid", "target": "join", "type": "normal"},
+            {"source": "branch-b", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("branch-a")
+    status, code = await _stream_graph_status(
+        graph,
+        {"branch-a": [check]},
+        runs=runs,
+        verdicts={"branch-a": FAILING_VERDICT},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+async def test_multihop_barrier_into_join_passing_barrier_runs_join_once() -> None:
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "branch-a", "role": None},
+            {"id": "branch-b", "role": None},
+            {"id": "mid", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "branch-a", "type": "normal"},
+            {"source": "source", "target": "branch-b", "type": "normal"},
+            {"source": "branch-a", "target": "mid", "type": "normal"},
+            {"source": "mid", "target": "join", "type": "normal"},
+            {"source": "branch-b", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("branch-a")
+    compiled = _compile(graph, check_defs={"branch-a": [check]}, runs=runs, verdicts={"branch-a": PASSING_PATTERN})
+    await _run_compiled(compiled, thread_id="multi-hop-join-passing")
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_gated_incoming_path_into_join_failing_barrier_never_starts_join() -> None:
+    """A HITL-gated incoming path beside a plain path: barrier blocks before
+    the gate and before the converging join."""
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "gated-path", "role": None},
+            {"id": "plain-path", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "gated-path", "type": "normal"},
+            {"source": "source", "target": "plain-path", "type": "normal"},
+            {
+                "source": "gated-path",
+                "target": "join",
+                "type": "normal",
+                "hitl_review_config": {"human_only": False, "condition": "verdict == 'never'"},
+            },
+            {"source": "plain-path", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("gated-path")
+    status, code = await _stream_graph_status(
+        graph,
+        {"gated-path": [check]},
+        runs=runs,
+        verdicts={"gated-path": FAILING_VERDICT},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+async def test_gated_incoming_path_into_join_passing_barrier_runs_join_once() -> None:
+    graph = {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "gated-path", "role": None},
+            {"id": "plain-path", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "gated-path", "type": "normal"},
+            {"source": "source", "target": "plain-path", "type": "normal"},
+            {
+                "source": "gated-path",
+                "target": "join",
+                "type": "normal",
+                "hitl_review_config": {"human_only": False, "condition": "verdict == 'never'"},
+            },
+            {"source": "plain-path", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("gated-path")
+    compiled = _compile(graph, check_defs={"gated-path": [check]}, runs=runs, verdicts={"gated-path": PASSING_PATTERN})
+    await _run_compiled(compiled, thread_id="gated-join-passing")
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_conditional_branch_skipping_does_not_deadlock_join() -> None:
+    """Conditional chooses route 'a' (not 'b'); both alternatives converge on
+    the join. The barrier waits for a, skips b as inactive, and runs the join
+    once without deadlocking."""
+    graph = {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "a",
+                "type": "conditional",
+                "condition_expression": "route == 'a'",
+                "default_target": "a",
+            },
+            {
+                "source": "cond",
+                "target": "b",
+                "type": "conditional",
+                "condition_expression": "route == 'b'",
+                "default_target": "a",
+            },
+            {"source": "a", "target": "join", "type": "normal"},
+            {"source": "b", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        graph,
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN, "a": "ok", "b": "ok"},
+        state_fields={"cond": {"route": "a"}},
+    )
+    await _run_compiled(compiled, thread_id="conditional-skip-join")
+    assert "a" in runs
+    assert "b" not in runs
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_conditional_branch_skip_with_failing_barrier_blocks_join() -> None:
+    graph = {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "a",
+                "type": "conditional",
+                "condition_expression": "route == 'a'",
+                "default_target": "a",
+            },
+            {
+                "source": "cond",
+                "target": "b",
+                "type": "conditional",
+                "condition_expression": "route == 'b'",
+                "default_target": "a",
+            },
+            {"source": "a", "target": "join", "type": "normal"},
+            {"source": "b", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("cond")
+    status, code = await _stream_graph_status(
+        graph,
+        {"cond": [check]},
+        runs=runs,
+        verdicts={"cond": FAILING_VERDICT, "a": "ok", "b": "ok"},
+        state_fields={"cond": {"route": "a"}},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert runs == ["cond"]
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+# ---------------------------------------------------------------------------
+# Terminal, retry, routing execution, and guardrail predicate
+# ---------------------------------------------------------------------------
+
+
+async def test_terminal_node_block_check_blocked_execution() -> None:
+    graph = {"nodes": [{"id": "only", "role": None}], "edges": []}
+    runs: list[str] = []
+    check = _check_def("only")
+    status, code = await _stream_graph_status(
+        graph,
+        {"only": [check]},
+        runs=runs,
+        verdicts={"only": FAILING_VERDICT},
+    )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert runs == ["only"]
+
+
+async def test_retry_policy_failing_block_check_evaluated_once_and_no_successor() -> None:
+    """A retry policy does not re-run the barrier's block check or let the
+    successor start on failure."""
+    graph = {
+        "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
+        "edges": [{"source": "source", "target": "next", "type": "normal"}],
+    }
+    runs: list[str] = []
+    check = _check_def("source")
+    evaluations: list[str] = []
+    real = CheckEngine.evaluate_result
+
+    def _spy(self: CheckEngine, target: Any, check_def: Any, **kwargs: Any) -> Any:
+        evaluations.append(str(check_def.name))
+        return real(self, target, check_def, **kwargs)
+
+    with patch.object(CheckEngine, "evaluate_result", _spy):
+        status, code = await _stream_graph_status(
+            graph,
+            {"source": [check]},
+            runs=runs,
+            verdicts={"source": FAILING_VERDICT},
+            pipeline_retry_policy={"on": ["failure"], "max_retries": 2},
+        )
+    assert status == "check_failed"
+    assert code == "check.blocked"
+    assert runs == ["source"]
+    assert evaluations == ["must-pass"]
+
+
+async def test_retried_source_succeeds_then_barrier_evaluates_once() -> None:
+    """A source that fails once and retries to success reaches the barrier once
+    and lets the successor run."""
+    graph = {
+        "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
+        "edges": [{"source": "source", "target": "next", "type": "normal"}],
+    }
+    attempts: list[str] = []
+    evaluations: list[str] = []
+    real = CheckEngine.evaluate_result
+
+    def _spy(self: CheckEngine, target: Any, check_def: Any, **kwargs: Any) -> Any:
+        evaluations.append(str(check_def.name))
+        return real(self, target, check_def, **kwargs)
+
+    def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
+        node_id = str(node_def["id"])
+        count = {"n": 0}
+
+        async def _fn(_state: dict[str, Any]) -> dict[str, Any]:
+            attempts.append(node_id)
+            count["n"] += 1
+            if node_id == "source" and count["n"] == 1:
+                raise TimeoutError("transient source timeout")
+            verdict = PASSING_PATTERN if node_id == "source" else "ok"
+            return {
+                "output": {"verdict": verdict},
+                "artifacts": [
+                    {
+                        "node_id": node_id,
+                        "status": "completed",
+                        "output": {"verdict": verdict},
+                    }
+                ],
+            }
+
+        _fn.__name__ = node_id
+        return _fn
+
+    check = _check_def("source")
+    with (
+        patch("farna.core.pipeline_engine.graph_cache.make_node_fn", new=_factory),
+        patch.object(CheckEngine, "evaluate_result", _spy),
+    ):
+        compiled = build_graph_from_json(
+            copy.deepcopy(graph),
+            check_definitions_by_node={"source": [check]},
+            pipeline_retry_policy={"on": ["failure", "timeout"], "max_retries": 2},
+        )
+        compiled.checkpointer = InMemorySaver()
+        await _run_compiled(compiled, thread_id="retried-source-passing")
+
+    assert attempts == ["source", "source", "next"]
+    assert evaluations == ["must-pass"]
+
+
+@pytest.mark.parametrize(
+    ("name", "graph"),
+    [
+        (
+            "router",
+            {
+                "nodes": [
+                    {"id": "first", "role": None},
+                    {
+                        "id": "source",
+                        "node_type": "router",
+                        "router_config": {"rules": [{"default": True, "target": "next"}]},
+                    },
+                    {"id": "next", "role": None},
+                ],
+                "edges": [
+                    {"source": "first", "target": "source", "type": "normal"},
+                    {"source": "source", "target": "next", "type": "normal"},
+                ],
+            },
+        ),
+        (
+            "conditional",
+            {
+                "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
+                "edges": [
+                    {
+                        "source": "source",
+                        "target": "next",
+                        "type": "conditional",
+                        "condition_expression": "verdict == 'never'",
+                        "default_target": "next",
+                    }
+                ],
+            },
+        ),
+        (
+            "loop",
+            {
+                "nodes": [{"id": "source", "role": None}, {"id": "next", "role": None}],
+                "edges": [
+                    {"source": "source", "target": "next", "type": "normal"},
+                    {
+                        "source": "source",
+                        "target": "next",
+                        "type": "loop",
+                        "max_iterations": 2,
+                        "condition_expression": "false",
+                        "default_target": "next",
+                    },
+                ],
+            },
+        ),
+        (
+            "llm",
+            {
+                "nodes": [
+                    {"id": "source", "role": None, "routing_mode": "llm", "default_target": "next"},
+                    {"id": "next", "role": None},
+                ],
+                "edges": [{"source": "source", "target": "next", "type": "normal"}],
+            },
+        ),
+    ],
+)
+async def test_routing_branches_failing_barrier_block_execution(name: str, graph: dict[str, Any]) -> None:
+    """Router/conditional/loop/LLM routes all sit behind the barrier at run time."""
+    runs: list[str] = []
+    check = _check_def("source")
+    status, code = await _stream_graph_status(
+        graph,
+        {"source": [check]},
+        runs=runs,
+        verdicts={"source": FAILING_VERDICT},
+    )
+    assert status == "check_failed", name
+    assert code == "check.blocked", name
+    if name == "router":
+        assert runs == ["first"], name
+    else:
+        assert runs == ["source"], name
+    assert "next" not in runs, name
+
+
+def test_barrier_predicate_ignores_guardrail_and_human_governed_blocks() -> None:
+    """The shared predicate ignores guardrail-typed and human-governed defs so
+    neither an automated barrier nor a logged guardrail-skip warning is produced."""
+    guardrail = _check_def("source", name="guardrail", failure_behaviour="block")
+    guardrail.check_type = "guardrail"
+    human = _check_def("source", name="human-block", failure_behaviour="block")
+    human.policy_gate_evaluation_mode = "human"
+    regex_block = _check_def("source", name="regex-block", failure_behaviour="block")
+
+    from farna.core.pipeline_engine.check_persist_order import is_blocking_check_dto
+
+    assert not is_blocking_check_dto(guardrail)
+    assert not is_blocking_check_dto(human)
+    assert is_blocking_check_dto(regex_block)
+
+    barrier = make_check_barrier_fn(
+        "source",
+        check_definitions=[guardrail, human, regex_block],
+        node_type_map={"source": "agent"},
+    )
+    evaluated: list[str] = []
+    real = CheckEngine.evaluate_result
+
+    def _spy(self: CheckEngine, target: Any, check_def: Any, **kwargs: Any) -> Any:
+        evaluated.append(str(check_def.name))
+        return real(self, target, check_def, **kwargs)
+
+    import asyncio
+
+    async def _run() -> Any:
+        with patch.object(CheckEngine, "evaluate_result", _spy):
+            return await barrier(
+                {
+                    "artifacts": [
+                        {
+                            "node_id": "source",
+                            "status": "completed",
+                            "output": {"verdict": PASSING_PATTERN},
+                        }
+                    ]
+                }
+            )
+
+    result = asyncio.run(_run())
+    assert not result
+    assert evaluated == ["regex-block"]

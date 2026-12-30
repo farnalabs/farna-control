@@ -98,6 +98,7 @@ from farna.core.pipeline_engine import retry_compensation as rc  # noqa: F401
 from farna.core.pipeline_engine import retry_policy as _retry_policy_module
 from farna.core.pipeline_engine.check_persist_order import (
     CheckDefDTO,
+    is_blocking_check_dto,
     run_checks_persist_before_decide,
 )
 from farna.core.pipeline_engine.decorator import (
@@ -1365,7 +1366,7 @@ class PipelineExecutor(_HitlMixin, _StreamingMixin, _RunExecuteMixin, _FinalizeM
         # evaluation of it would be a second evaluation; warn/observation
         # checks still run here as before.
         if name in ctx.block_check_owned_nodes:
-            check_defs = [d for d in check_defs if getattr(d, "failure_behaviour", None) != "block"]
+            check_defs = [d for d in check_defs if not is_blocking_check_dto(d)]
         if check_defs:
             await self._run_post_node_checks(
                 name,

@@ -371,12 +371,14 @@ class StreamingMixin(_ExecutorHost):
     ) -> tuple[Any, _TerminalOutcome | None]:
         # FAR-305/FAR-3701: standalone post-node check path — run a completed
         # node's remaining node-scoped checks against its contract output.
-        # ADR 078: block checks are evaluated ONCE inside the graph — in the
-        # node's compiled HITL gate or automated check barrier — so the post-node
-        # path excludes barrier/gate-owned block checks (ctx.block_check_owned_nodes
-        # is filtered in _intercept_node_output_and_run_checks). Warn/observation
-        # checks still run here as before, and a remaining post-node block check
-        # (e.g. an unowned node) still raises CheckBlockedError -> check_failed.
+        # ADR 078: an automatic block check is evaluated ONCE inside the graph,
+        # in the node's compiled check barrier (which fronts every forwarding
+        # route, HITL gates included), so the post-node path excludes
+        # barrier-owned block checks (ctx.block_check_owned_nodes is filtered
+        # in _intercept_node_output_and_run_checks). Warn/observation checks
+        # still run here as before, and a remaining post-node block check
+        # (e.g. an unowned synthetic case) still raises CheckBlockedError ->
+        # check_failed.
         #
         # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
         # here — they are interception-owned, not check-owned. Output-point

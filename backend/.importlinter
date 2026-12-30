@@ -281,6 +281,13 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # Budget reservation admission (reserve_run_budget) takes the shared
+    # per-org cost-state advisory lock helper so admission serialises against
+    # terminal spend recording (check_and_record_spend takes the same lock).
+    # Narrow lock-helper exemption, same pattern as the db.crud.* audit /
+    # guardrail exemptions above: the DB layer only invokes the lock helper;
+    # lock key derivation and wait semantics stay in core.runner_capacity.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

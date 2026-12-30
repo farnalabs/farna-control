@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import hashlib
+import inspect
 import json
 import threading
 import uuid
@@ -46,7 +47,7 @@ from farna.core.graph_validator._types import (
     _GRAPH_TOP_LEVEL_FIELDS,
 )
 from farna.core.node_output_split import DEFAULT_NODE_TYPE
-from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
+from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, is_blocking_check_dto
 from farna.core.pipeline_engine.errors import RouterNoMatchError
 from farna.core.pipeline_engine.hitl_context import REJECT_DISPOSITION_TERMINATE, resolve_reject_disposition
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_condition
@@ -301,24 +302,12 @@ def _make_check_barrier_id(source: str) -> str:
     return f"check_barrier_{source}"
 
 
-def _is_blocking_check_dto(dto: Any) -> bool:
-    """True for a node-scoped check that must run as a block barrier (ADR 078).
-
-    Guardrail-typed defs are interception-owned (output interception runs them
-    at the output seam), never run through the CheckEngine loop, and so never
-    need a check barrier.
-    """
-    if str(getattr(dto, "check_type", "")) == "guardrail":
-        return False
-    return getattr(dto, "failure_behaviour", None) == "block"
-
-
 def _block_check_node_ids(
     nodes: list[dict[str, Any]],
     check_definitions_by_node: dict[str, list[CheckDefDTO]],
 ) -> list[str]:
     graph_node_ids = {str(n["id"]) for n in nodes if n.get("id") is not None}
-    return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in graph_node_ids and any(_is_blocking_check_dto(dto) for dto in defs)]
+    return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in graph_node_ids and any(is_blocking_check_dto(dto) for dto in defs)]
 
 
 def plan_check_barriers(
@@ -326,45 +315,332 @@ def plan_check_barriers(
     edges: list[dict[str, Any]],
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> dict[str, str]:
-    """Map each source needing an automated block barrier to its stable node id.
+    """Map each block-check source node to its stable barrier node id.
 
-    A node gets a barrier when it carries at least one node-scoped blocking
-    check and has NO HITL gate already compiled for it (the shared dispatch
-    classifier's ``gate_edges``). A node that already has a HITL gate keeps
-    that gate as its barrier; a warn-only node gets no barrier.
+    Barrier ownership is NODE-level (ADR 078): EVERY node carrying an automatic
+    node-scoped ``failure_behaviour='block'`` check gets one ``check_barrier_<source>``
+    barrier, regardless of whether it also has HITL gates or conditional/LLM/loop/
+    router outgoing edges. All forwarding routes leave the barrier, so no route
+    can bypass it, and a HITL gate on the same node cannot be skipped before the
+    block check runs. ``edges`` is accepted for API stability; ownership does not
+    depend on the outgoing edge mix.
     """
     if not check_definitions_by_node:
         return {}
-    nodes_by_id = {str(n["id"]): n for n in nodes if n.get("id") is not None}
-    source_edges = _group_forwarding_edges(edges)
-    barriers: dict[str, str] = {}
-    for node_id in _block_check_node_ids(nodes, check_definitions_by_node):
-        dispatch = classify_source_dispatch(source_edges.get(node_id, []), nodes_by_id.get(node_id, {}))
-        if dispatch.gate_edges:
-            continue
-        barriers[node_id] = _make_check_barrier_id(node_id)
-    return barriers
+    del edges
+    return {node_id: _make_check_barrier_id(node_id) for node_id in _block_check_node_ids(nodes, check_definitions_by_node)}
 
 
 def check_barrier_owned_node_ids(
     graph_json: dict[str, Any],
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> frozenset[str]:
-    """Node ids whose block checks are owned by a compiled HITL gate or barrier.
+    """Node ids whose automatic block checks are owned by a compiled barrier.
 
     The post-node check path must not evaluate a block check a second time
-    (ADR 078): a block check on a gate-owned node runs in that gate, and a
-    block check on any other node runs in the compiled check barrier. This
-    helper recomputes the same ownership the compiler applies, from the same
-    graph_json and check definitions.
+    (ADR 078): every automatic node-scoped block check runs once in the node's
+    compiled check barrier (which fronts all forwarding routes, HITL gates
+    included). This helper recomputes the same ownership the compiler applies,
+    from the same graph_json and check definitions.
     """
     if not isinstance(graph_json, dict) or not check_definitions_by_node:
         return frozenset()
     nodes = graph_json.get("nodes", [])
-    # Every node-scoped block check in the graph is owned: the compiler gives
-    # it a barrier when it has no gate, and the existing HITL gate owns it when
-    # it does. So the owned set is exactly the graph's block-check node ids.
+    # Every automatic node-scoped block check is barrier-owned: the compiler
+    # inserts a barrier for every such node (node-level ownership covers all
+    # forwarding routes, HITL gates included). The post-node path never
+    # evaluates it a second time.
     return frozenset(_block_check_node_ids(nodes, check_definitions_by_node))
+
+
+# ---------------------------------------------------------------------------
+# Check-barrier route/join tracking
+# ---------------------------------------------------------------------------
+
+_COMPLETED_NODES_KEY = "__completed_nodes"
+_ROUTE_DONE = "done"
+_ROUTE_PENDING = "pending"
+_ROUTE_INACTIVE = "inactive"
+_WAIT_DISPATCHED = "dispatched"
+_WAIT_DONE = "done"
+
+
+@dataclasses.dataclass
+class _CompileTrace:
+    """Compile-time routing metadata for barrier-safe joins (ADR 078).
+
+    When a graph has at least one check barrier, nodes record completion in
+    internal state and conditional routers select synthetic choice relays. A
+    join waiter can then tell whether each incoming path is done, still
+    pending, or legitimately skipped, without a static wait-all deadlocking on
+    an unchosen conditional branch.
+    """
+
+    relay_targets: dict[str, str] = dataclasses.field(default_factory=dict)
+    relay_owner: dict[str, str] = dataclasses.field(default_factory=dict)
+    relays_by_owner: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+
+
+@dataclasses.dataclass(frozen=True)
+class _JoinTopology:
+    status_parents: dict[str, tuple[str, ...]]
+    relay_owner: dict[str, str]
+    relays_by_owner: dict[str, tuple[str, ...]]
+
+
+def _completed_nodes(state: dict[str, Any]) -> set[str]:
+    raw = state.get(_COMPLETED_NODES_KEY)
+    if isinstance(raw, (list, tuple, set)):
+        return {str(item) for item in raw}
+    return set()
+
+
+def _wrap_node_completion(node_id: str, node_fn: Any) -> Any:
+    """Record a node's completion in internal state after its real body returns.
+
+    ``__completed_nodes`` is concatenated by ``_pipeline_state_reducer``, so
+    parallel branches never clobber each other's completion records. The node
+    body's own state update is preserved unchanged; only the internal marker
+    key is appended.
+    """
+
+    async def _wrapped(state: dict[str, Any]) -> Any:
+        result = node_fn(state)
+        if inspect.isawaitable(result):
+            result = await result
+        if isinstance(result, dict):
+            update = dict(result)
+            existing = update.get(_COMPLETED_NODES_KEY)
+            prior = list(existing) if isinstance(existing, (list, tuple)) else []
+            update[_COMPLETED_NODES_KEY] = [*prior, node_id]
+            return update
+        if result is None:
+            return {_COMPLETED_NODES_KEY: [node_id]}
+        return result
+
+    _wrapped.__name__ = f"completed_{node_id}"
+    return _wrapped
+
+
+def _add_node_with_trace(graph: StateGraph[Any], node_id: str, node_fn: Any, trace: _CompileTrace | None) -> None:
+    if trace is None:
+        graph.add_node(node_id, node_fn)
+        return
+    graph.add_node(node_id, _wrap_node_completion(node_id, node_fn))
+
+
+def _make_noop_node_fn(node_id: str) -> Any:
+    def _noop(_state: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    _noop.__name__ = node_id
+    return _noop
+
+
+def _install_router(
+    graph: StateGraph[Any],
+    source: str,
+    router: Callable[[dict[str, Any]], Any],
+    possible_targets: list[str],
+    target_ids: set[str],
+    trace: _CompileTrace | None,
+) -> None:
+    """Install a conditional router, relaying choices when barrier tracking is on.
+
+    With ``trace`` enabled every router choice goes through a synthetic relay
+    node (one per possible target, including ``END``). A relay executes only
+    when its route is chosen, so a join waiter can read relay completions to
+    distinguish a chosen-but-unfinished path from a legitimately skipped
+    conditional alternative. Without barriers, compilation is unchanged.
+    """
+    if trace is None:
+        graph.add_conditional_edges(source, router)
+        return
+    unique_targets = [str(target) for target in dict.fromkeys(possible_targets)]
+    mapping: dict[str, str] = {}
+    relay_ids: list[str] = []
+    for index, target in enumerate(unique_targets):
+        relay_id = f"__route_relay_{source}_{index}"
+        _add_node_with_trace(graph, relay_id, _make_noop_node_fn(relay_id), trace)
+        trace.relay_targets[relay_id] = target
+        trace.relay_owner[relay_id] = source
+        trace.relays_by_owner.setdefault(source, []).append(relay_id)
+        mapping[target] = relay_id
+        relay_ids.append(relay_id)
+        if target != END:
+            graph.add_edge(relay_id, target)
+            target_ids.add(target)
+    target_ids.update(relay_ids)
+
+    def _relay_router(state: dict[str, Any]) -> Any:
+        chosen = router(state)
+        if isinstance(chosen, (list, tuple)):
+            return [mapping.get(item, item) for item in chosen]
+        return mapping.get(chosen, chosen)
+
+    graph.add_conditional_edges(source, _relay_router)
+
+
+def _router_config_targets(router_config: dict[str, Any]) -> list[str]:
+    targets: list[str] = []
+    for rule in router_config.get("rules", []) or []:
+        for key in ("target", "target_port"):
+            value = rule.get(key)
+            if value is not None:
+                targets.append(str(value))
+    return targets
+
+
+def _route_status(
+    node_id: str,
+    completed: set[str],
+    topology: _JoinTopology,
+    memo: dict[str, str],
+    visiting: set[str],
+) -> str:
+    if node_id in completed:
+        return _ROUTE_DONE
+    if node_id in memo:
+        return memo[node_id]
+    if node_id in visiting:
+        return _ROUTE_PENDING
+    visiting.add(node_id)
+    owner = topology.relay_owner.get(node_id)
+    if owner is not None:
+        owner_status = _route_status(owner, completed, topology, memo, visiting)
+        if owner_status != _ROUTE_DONE:
+            result = owner_status
+        else:
+            siblings = topology.relays_by_owner.get(owner, ())
+            result = _ROUTE_INACTIVE if any(sibling != node_id and sibling in completed for sibling in siblings) else _ROUTE_PENDING
+    else:
+        parents = topology.status_parents.get(node_id, ())
+        if not parents:
+            result = _ROUTE_PENDING
+        else:
+            statuses = [_route_status(parent, completed, topology, memo, visiting) for parent in parents]
+            result = _ROUTE_PENDING if any(status in (_ROUTE_DONE, _ROUTE_PENDING) for status in statuses) else _ROUTE_INACTIVE
+    visiting.discard(node_id)
+    memo[node_id] = result
+    return result
+
+
+def _is_join_ready(incoming_preds: tuple[str, ...], completed: set[str], topology: _JoinTopology) -> bool:
+    memo: dict[str, str] = {}
+    statuses = [_route_status(pred, completed, topology, memo, set()) for pred in incoming_preds]
+    if any(status == _ROUTE_PENDING for status in statuses):
+        return False
+    return any(status == _ROUTE_DONE for status in statuses)
+
+
+def _make_join_wait_fn(
+    wait_id: str,
+    target: str,
+    incoming_preds: tuple[str, ...],
+    topology: _JoinTopology,
+) -> Any:
+    """Return the barrier-aware join coordinator node function.
+
+    It runs whenever any incoming route to *target* fires (or a router choice
+    resolves). It dispatches *target* only when every incoming route is done
+    or legitimately inactive and at least one route is done, so a barrier-delayed
+    path is waited for and a skipped conditional branch never deadlocks it.
+    The ``dispatched`` -> ``done`` token consumed on the next invocation keeps
+    *target* to a single execution when a wake edge re-triggers the waiter.
+    """
+    fired_key = f"__join_wait_fired_{wait_id}"
+
+    async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
+        completed = _completed_nodes(state)
+        fired = state.get(fired_key)
+        if target in completed:
+            if fired == _WAIT_DISPATCHED:
+                return {fired_key: _WAIT_DONE}
+            return {}
+        if fired == _WAIT_DISPATCHED:
+            return {fired_key: _WAIT_DONE}
+        if fired == _WAIT_DONE:
+            return {}
+        if _is_join_ready(incoming_preds, completed, topology):
+            return {fired_key: _WAIT_DISPATCHED}
+        return {}
+
+    _join_wait.__name__ = wait_id
+    return _join_wait
+
+
+def _make_join_wait_router(fired_key: str, target: str) -> Callable[[dict[str, Any]], Any]:
+    def _router(state: dict[str, Any]) -> Any:
+        if state.get(fired_key) == _WAIT_DISPATCHED:
+            return target
+        return []
+
+    return _router
+
+
+def _install_join_waiters(
+    graph: StateGraph[Any],
+    barrier_node_ids: set[str],
+    trace: _CompileTrace | None,
+    target_ids: set[str],
+) -> None:
+    """Redirect converging-target incoming routes through barrier-aware waiters.
+
+    A target is barrier-affected when it has two or more incoming route tails
+    and any tail is a check barrier or reachable from one. Its incoming edges
+    are redirected to a ``__join_wait_<target>`` node that dispatches the target
+    once all active routes finish. Router relays also wake the waiter so a
+    conditional decision that skips a branch resolves promptly. Graphs with no
+    barrier-affected convergence compile identically to before.
+    """
+    if not barrier_node_ids or trace is None:
+        return
+    raw_parents: dict[str, list[str]] = {}
+    for source, target in list(graph.edges):
+        if END in (source, target):
+            continue
+        raw_parents.setdefault(target, []).append(source)
+    adjacency: dict[str, list[str]] = {}
+    parents_dedup: dict[str, tuple[str, ...]] = {}
+    for target, raw in raw_parents.items():
+        preds = tuple(dict.fromkeys(raw))
+        parents_dedup[target] = preds
+        for pred in preds:
+            adjacency.setdefault(pred, []).append(target)
+    for owner, relays in trace.relays_by_owner.items():
+        adjacency.setdefault(owner, []).extend(relays)
+    descendants: set[str] = set(barrier_node_ids)
+    queue = list(barrier_node_ids)
+    while queue:
+        current = queue.pop()
+        for nxt in adjacency.get(current, ()):
+            if nxt not in descendants:
+                descendants.add(nxt)
+                queue.append(nxt)
+    topology = _JoinTopology(
+        status_parents=parents_dedup,
+        relay_owner=dict(trace.relay_owner),
+        relays_by_owner={owner: tuple(relays) for owner, relays in trace.relays_by_owner.items()},
+    )
+    waiters: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for target, preds in parents_dedup.items():
+        if len(preds) < 2:
+            continue
+        if not any(pred in descendants for pred in preds):
+            continue
+        wait_id = f"__join_wait_{target}"
+        wait_fn = _make_join_wait_fn(wait_id, target, preds, topology)
+        _add_node_with_trace(graph, wait_id, wait_fn, trace)
+        graph.add_conditional_edges(wait_id, _make_join_wait_router(f"__join_wait_fired_{wait_id}", target), {target: target})
+        target_ids.add(wait_id)
+        waiters[target] = (wait_id, preds)
+    relay_ids = list(trace.relay_targets.keys())
+    for target, (wait_id, preds) in waiters.items():
+        for pred in preds:
+            graph.edges.discard((pred, target))
+            graph.add_edge(pred, wait_id)
+        for relay_id in relay_ids:
+            graph.add_edge(relay_id, wait_id)
 
 
 # ---------------------------------------------------------------------------
@@ -794,6 +1070,7 @@ _CONCAT_KEYS: frozenset[str] = frozenset(
         "_hitl_gates",  # _hitl_gates: transition shim
         "_run_context_write_log",
         "_iteration_counts",
+        _COMPLETED_NODES_KEY,
         POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
     }
 )
@@ -1263,6 +1540,7 @@ def _add_loop_edges(
     target_ids: set[str],
     *,
     entry_node: str | None = None,
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Compile loop edges via synthetic counter nodes and read-only routers.
 
@@ -1286,7 +1564,7 @@ def _add_loop_edges(
 
         loop_key = f"{source}->{target}"
         counter_id = _make_loop_counter_id(source, target)
-        graph.add_node(counter_id, make_loop_counter_fn(loop_key))
+        _add_node_with_trace(graph, counter_id, make_loop_counter_fn(loop_key), trace)
         graph.add_edge(attach, counter_id)
 
         counter_router = _make_loop_counter_router(
@@ -1296,7 +1574,7 @@ def _add_loop_edges(
             max_iterations,
             condition_expression,
         )
-        graph.add_conditional_edges(counter_id, counter_router)
+        _install_router(graph, counter_id, counter_router, [target, default_target_str], target_ids, trace)
         target_ids.add(target)
         target_ids.add(default_target_str)
 
@@ -1320,6 +1598,7 @@ def _add_llm_routing(
     target_ids: set[str],
     *,
     entry_node: str | None = None,
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Compile LLM-driven conditional routing for a source node.
 
@@ -1332,7 +1611,11 @@ def _add_llm_routing(
     default_target: str | None = source_node_def.get("default_target")
 
     router = _make_llm_router(llm_edges, normal_targets, default_target)
-    graph.add_conditional_edges(entry_node or source, router)
+    possible_targets = [_get_edge_val(edge, "target", "target_node_id") for edge in llm_edges]
+    possible_targets.extend(normal_targets)
+    if default_target:
+        possible_targets.append(str(default_target))
+    _install_router(graph, entry_node or source, router, possible_targets, target_ids, trace)
 
 
 def _add_conditional_routing(
@@ -1343,6 +1626,7 @@ def _add_conditional_routing(
     target_ids: set[str],
     *,
     entry_node: str | None = None,
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Compile JMESPath conditional routing for a source node.
 
@@ -1354,7 +1638,11 @@ def _add_conditional_routing(
     default_target = _find_conditional_default(conditional)
 
     router = _make_conditional_router(conditional, normal_targets, default_target, source=source)
-    graph.add_conditional_edges(entry_node or source, router)
+    possible_targets = [_get_edge_val(edge, "target", "target_node_id") for edge in conditional]
+    possible_targets.extend(normal_targets)
+    if default_target:
+        possible_targets.append(str(default_target))
+    _install_router(graph, entry_node or source, router, possible_targets, target_ids, trace)
 
 
 def _add_hitl_review_edge(
@@ -1370,11 +1658,16 @@ def _add_hitl_review_edge(
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
+    edge_source: str | None = None,
+    trace: _CompileTrace | None = None,
 ) -> None:
-    """Insert a HITL gate node between *source* and *target*.
+    """Insert a HITL gate node between *edge_source* and *target*.
 
-    Kick-back target priority: gate config ``reject_target`` first, then the
-    source's reject edge target.
+    *source* remains the logical pipeline node (review id, reject lookup, check
+    ownership) while ``edge_source`` is the graph tail that feeds the gate — a
+    check barrier node when one fronts *source* (ADR 078). Kick-back target
+    priority: gate config ``reject_target`` first, then the source's reject edge
+    target.
     """
     review_id = _make_review_id(source, target)
     hitl_config["review_id"] = review_id
@@ -1388,7 +1681,8 @@ def _add_hitl_review_edge(
     # (the executor finalize keys its ``rejected`` downgrade on it).
     hitl_config["reject_disposition"] = resolve_reject_disposition(hitl_config, has_reject_route=bool(reject_target))
     node_checks = check_definitions_by_node.get(source) if check_definitions_by_node is not None else None
-    graph.add_node(
+    _add_node_with_trace(
+        graph,
         review_id,
         make_hitl_review_fn(
             hitl_config,
@@ -1397,8 +1691,9 @@ def _add_hitl_review_edge(
             org_id=org_id,
             node_type_map=node_type_map,
         ),
+        trace,
     )
-    graph.add_edge(source, review_id)
+    graph.add_edge(edge_source or source, review_id)
 
     if reject_target:
         reject_target_str = str(reject_target)
@@ -1407,13 +1702,13 @@ def _add_hitl_review_edge(
             reject_target_str,
             review_id=review_id,
         )
-        graph.add_conditional_edges(review_id, gate_router)
+        _install_router(graph, review_id, gate_router, [target, reject_target_str], target_ids, trace)
         target_ids.add(reject_target_str)
     elif resolve_reject_disposition(hitl_config, has_reject_route=False) == REJECT_DISPOSITION_TERMINATE:
         # No reject route, no correction_target, no explicit
         # ``on_reject: proceed`` -> a stamped rejection ENDS the run. The
         # approve target stays reachable via the same conditional edge.
-        graph.add_conditional_edges(review_id, _make_gate_terminate_router(target, review_id=review_id))
+        _install_router(graph, review_id, _make_gate_terminate_router(target, review_id=review_id), [target, END], target_ids, trace)
     else:
         # Explicit ``on_reject: proceed`` (or an automated correction_target):
         # a rejection continues to the approve target, as before.
@@ -1436,16 +1731,16 @@ def _add_normal_edges(
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
     edge_source: str,
-    plain_edge_collector: list[tuple[str, str]],
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Add direct edges (or HITL-gated edges) for a source's normal edges.
 
     ``edge_source`` is the barrier node that replaces *source* as the tail of
-    plain edges when a check barrier fronts it (ADR 078). ``plain_edge_collector``
-    defers plain-edge insertion to :func:`_assemble_edges` so converging targets
-    can be compiled as a wait-all join when a check barrier sits on one
-    incoming path (preserving join topology and preventing a sibling branch
-    from triggering the join a superstep ahead of the barrier).
+    every forwarding edge when a check barrier fronts it (ADR 078), including
+    the tail feeding each HITL gate. ``check_definitions_by_node`` here is the
+    gate-filtered map: the barrier owns automatic block checks, so gates keep
+    only their non-block checks. Aggregated convergence waits are installed
+    after all edges exist by :func:`_install_join_waiters`.
     """
     for edge_def in normal:
         target = _get_edge_val(edge_def, "target", "target_node_id")
@@ -1463,37 +1758,12 @@ def _add_normal_edges(
                 session_factory=session_factory,
                 org_id=org_id,
                 node_type_map=node_type_map,
+                edge_source=edge_source,
+                trace=trace,
             )
         else:
             target_ids.add(target)
-            plain_edge_collector.append((edge_source, target))
-
-
-def _add_pending_plain_edges(
-    graph: StateGraph[Any],
-    pending_plain_edges: list[tuple[str, str]],
-    barrier_node_ids: set[str],
-) -> None:
-    """Compile deferred plain edges, joining converging targets safely.
-
-    A converging target whose incoming paths include a check barrier is added
-    as a single wait-all join edge (``add_edge([preds...], target)``) so the
-    target cannot start a superstep early from a sibling branch while the
-    barrier is still evaluating. Graphs without a barrier on a converging path
-    keep the original per-edge insertion unchanged.
-    """
-    if not pending_plain_edges:
-        return
-    predecessors_by_target: dict[str, list[str]] = {}
-    for tail, target in pending_plain_edges:
-        predecessors_by_target.setdefault(target, []).append(tail)
-    for target, raw_preds in predecessors_by_target.items():
-        preds = list(dict.fromkeys(raw_preds))
-        if len(preds) > 1 and any(pred in barrier_node_ids for pred in preds):
-            graph.add_edge(preds, target)
-        else:
-            for pred in preds:
-                graph.add_edge(pred, target)
+            graph.add_edge(edge_source, target)
 
 
 # ---------------------------------------------------------------------------
@@ -1585,6 +1855,7 @@ def _assemble_nodes(
     pipeline_retry_policy: dict[str, Any] | None,
     node_idempotency_key: Callable[[str, dict[str, Any]], str | None] | None,
     pipeline_stdout_retention_config: dict[str, Any] | None,
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Build and add every pipeline node's wrapped callable to *graph*.
 
@@ -1642,7 +1913,7 @@ def _assemble_nodes(
             idempotency_key=node_idempotency_key,
             node_defs=retry_nodes_by_id,
         )
-        graph.add_node(node_id, wrapped)
+        _add_node_with_trace(graph, node_id, wrapped, trace)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -1732,7 +2003,7 @@ def _link_sources(
     org_id: uuid.UUID | None,
     node_type_map: dict[str, str],
     barrier_id: str | None = None,
-    plain_edge_collector: list[tuple[str, str]],
+    trace: _CompileTrace | None = None,
 ) -> None:
     """Compile one source node's outgoing edges onto *graph*.
 
@@ -1743,11 +2014,12 @@ def _link_sources(
     conditional edges > normal edges.
 
     ``barrier_id`` is the automated check barrier compiled for this source
-    (ADR 078) when it carries a blocking check and no HITL gate: *source* feeds
-    the barrier and every forwarding route (direct edges, router, loop counter,
-    conditional/LLM router) is attached to the barrier instead of *source*, so
-    no successor or router decision can bypass it.
+    (ADR 078) whenever it carries an automatic blocking check: *source* feeds
+    the barrier and every forwarding route (direct edges, HITL gates, router,
+    loop counter, conditional/LLM router) is attached to the barrier instead of
+    *source*, so no successor, gate condition or routing decision can bypass it.
     """
+
     source_node_def = nodes_by_id.get(source, {})
     dispatch = classify_source_dispatch(src_edges, source_node_def)
     conditional, loop_edges, normal = dispatch.conditional, dispatch.loop_edges, dispatch.normal
@@ -1761,7 +2033,8 @@ def _link_sources(
         # Compile-time default-rule enforcement guards mis-configured graphs.
         router_config = dict(source_node_def.get("router_config") or {})
         _validate_router_config(router_config, source)
-        graph.add_conditional_edges(entry_node, make_router_node_fn(router_config, node_id=source))
+        router = make_router_node_fn(router_config, node_id=source)
+        _install_router(graph, entry_node, router, _router_config_targets(router_config), target_ids, trace)
     elif dispatch.branch == "hitl":
         # HITL node: stamp the node-level hitl_config onto
         # every outgoing normal edge, then compile them via the legacy
@@ -1779,14 +2052,14 @@ def _link_sources(
             org_id=org_id,
             node_type_map=node_type_map,
             edge_source=entry_node,
-            plain_edge_collector=plain_edge_collector,
+            trace=trace,
         )
     elif dispatch.branch == "loop":
-        _add_loop_edges(graph, source, loop_edges, normal, target_ids, entry_node=entry_node)
+        _add_loop_edges(graph, source, loop_edges, normal, target_ids, entry_node=entry_node, trace=trace)
     elif dispatch.branch == "llm":
-        _add_llm_routing(graph, source, source_node_def, conditional, normal, target_ids, entry_node=entry_node)
+        _add_llm_routing(graph, source, source_node_def, conditional, normal, target_ids, entry_node=entry_node, trace=trace)
     elif dispatch.branch == "conditional":
-        _add_conditional_routing(graph, source, conditional, normal, target_ids, entry_node=entry_node)
+        _add_conditional_routing(graph, source, conditional, normal, target_ids, entry_node=entry_node, trace=trace)
     else:
         _add_normal_edges(
             graph,
@@ -1800,7 +2073,7 @@ def _link_sources(
             org_id=org_id,
             node_type_map=node_type_map,
             edge_source=entry_node,
-            plain_edge_collector=plain_edge_collector,
+            trace=trace,
         )
 
 
@@ -1813,11 +2086,13 @@ def _assemble_edges(
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
     session_factory: Callable[..., Any] | None,
     org_id: uuid.UUID | None,
+    barriers: dict[str, str] | None = None,
 ) -> set[str]:
     """Compile every edge of the graph (HITL gates, loop counters, routers).
 
-    Returns ``target_ids`` — every node id reachable as an edge, gate or router
-    target — which the caller uses for entry-point selection.
+    Returns ``target_ids`` — every node id reachable as an edge, gate, router
+    or synthetic relay/wait target — which the caller uses for entry-point
+    selection.
     """
     # Build reject-edge lookup for kick-back routing.
     reject_targets_by_source = _build_reject_targets(edges)
@@ -1832,11 +2107,13 @@ def _assemble_edges(
 
     _register_router_rule_targets(nodes, target_ids)
 
-    barriers = plan_check_barriers(nodes, edges, check_definitions_by_node)
+    planned_barriers = dict(barriers) if barriers is not None else plan_check_barriers(nodes, edges, check_definitions_by_node)
     definitions_by_node = check_definitions_by_node or {}
-    for source_id, barrier_id in barriers.items():
+    trace = _CompileTrace() if planned_barriers else None
+    for source_id, barrier_id in planned_barriers.items():
         node_checks = definitions_by_node.get(source_id)
-        graph.add_node(
+        _add_node_with_trace(
+            graph,
             barrier_id,
             make_check_barrier_fn(
                 source_id,
@@ -1846,11 +2123,16 @@ def _assemble_edges(
                 node_type_map=node_type_map,
                 barrier_id=barrier_id,
             ),
+            trace,
         )
         target_ids.add(barrier_id)
         gate_node_ids.add(barrier_id)
 
-    pending_plain_edges: list[tuple[str, str]] = []
+    # Gates share the node's check list minus the automatic block checks the
+    # barrier evaluates once; warn/observation checks and human-governed defs
+    # stay on the gate unchanged.
+    gate_defs_by_node = {node_id: [dto for dto in defs if not is_blocking_check_dto(dto)] for node_id, defs in definitions_by_node.items()}
+
     for source, src_edges in source_edges.items():
         _link_sources(
             graph,
@@ -1860,19 +2142,19 @@ def _assemble_edges(
             target_ids=target_ids,
             gate_node_ids=gate_node_ids,
             reject_targets_by_source=reject_targets_by_source,
-            check_definitions_by_node=check_definitions_by_node,
+            check_definitions_by_node=gate_defs_by_node,
             session_factory=session_factory,
             org_id=org_id,
             node_type_map=node_type_map,
-            barrier_id=barriers.get(source),
-            plain_edge_collector=pending_plain_edges,
+            barrier_id=planned_barriers.get(source),
+            trace=trace,
         )
     # A checked node with no compiled forwarding edges still gets its barrier
     # as its terminal successor so the block check remains enforced.
-    for source_id, barrier_id in barriers.items():
+    for source_id, barrier_id in planned_barriers.items():
         if source_id not in source_edges:
             graph.add_edge(source_id, barrier_id)
-    _add_pending_plain_edges(graph, pending_plain_edges, set(barriers.values()))
+    _install_join_waiters(graph, set(planned_barriers.values()), trace, target_ids)
     return target_ids
 
 
@@ -2016,6 +2298,9 @@ def build_graph_from_json(
     # decide nothing at runtime.
     _validate_human_mode_pause_edges(nodes, edges, check_definitions_by_node)
 
+    barriers = plan_check_barriers(nodes, edges, check_definitions_by_node)
+    trace = _CompileTrace() if barriers else None
+
     _assemble_nodes(
         graph,
         nodes,
@@ -2025,6 +2310,7 @@ def build_graph_from_json(
         pipeline_retry_policy=pipeline_retry_policy,
         node_idempotency_key=node_idempotency_key,
         pipeline_stdout_retention_config=pipeline_stdout_retention_config,
+        trace=trace,
     )
 
     target_ids = _assemble_edges(
@@ -2035,6 +2321,7 @@ def build_graph_from_json(
         check_definitions_by_node=check_definitions_by_node,
         session_factory=session_factory,
         org_id=org_id,
+        barriers=barriers,
     )
 
     entry_candidates = [str(n["id"]) for n in nodes if str(n["id"]) not in target_ids]

@@ -59,7 +59,11 @@ from farna.core.node_output_split import (
     resolve_node_contract_output,
 )
 from farna.core.pipeline_engine import escalation_claims
-from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
+from farna.core.pipeline_engine.check_persist_order import (
+    CheckDefDTO,
+    is_blocking_check_dto,
+    run_checks_persist_before_decide,
+)
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_result
@@ -1635,16 +1639,18 @@ def make_check_barrier_fn(
     """Return an automated check-only barrier node function (ADR 078, FAR-3701).
 
     The barrier is compiled between a source node that carries a node-scoped
-    ``failure_behaviour='block'`` check and that node's successors (when the
-    node has no HITL gate of its own). It has no human, no review row and no
-    autonomy decision: it runs the block checks through the same
-    ``_run_gate_checks`` persistence/decide path a HITL gate uses, raises
-    ``CheckBlockedError`` on failure in every autonomy level (including
-    ``fully_autonomous``), and otherwise returns an empty update so successors
-    proceed normally. Warn/observation checks are not run here.
+    automatic ``failure_behaviour='block'`` check and EVERY forwarding route
+    (successors, HITL gates, routers, conditional/LLM/loop branches) from that
+    node. It has no human, no review row and no autonomy decision: it runs the
+    source's block checks through the same ``_run_gate_checks``
+    persistence/decide path a HITL gate uses, raises ``CheckBlockedError`` on
+    failure in every autonomy level (including ``fully_autonomous``), and
+    otherwise returns an empty update so every route proceeds normally.
+    Guardrail and human-governed checks are not barrier-owned (see
+    ``is_blocking_check_dto``); warn/observation checks stay post-node.
     """
     gate_id = barrier_id or f"check_barrier_{source_node_id}"
-    block_definitions: list[CheckDefDTO] = [dto for dto in (check_definitions or ()) if getattr(dto, "failure_behaviour", None) == "block"]
+    block_definitions: list[CheckDefDTO] = [dto for dto in (check_definitions or ()) if is_blocking_check_dto(dto)]
 
     async def _check_barrier(state: dict[str, Any]) -> dict[str, Any]:
         await _run_gate_checks(
