@@ -17,13 +17,17 @@ replay resistance, which the per-run runner credential already provides.
 Failed authentication and rejected events fail closed on the EVENT, never on
 the run: the event is dropped, audited, and counted, and sustained rejection
 marks the per-run stream ``unavailable`` as a reported fact with a notifier
-alert. A periodic absence sweep marks non-terminal runs whose stream has no
-accepted event within the configured absence window as unavailable (audit and
-notifier once); an in-event elapsed-time check is deliberately absent so a
-healthy stream that resumes after a quiet spell is not false-positived. The
-node is never failed. An unavailable stream remains unavailable permanently;
-its notifier alert is best-effort after commit, so a failed alert is surfaced
-in the sweep's ``notify_failed`` count and the audit record remains.
+alert. A periodic absence sweep marks existing per-run streams whose non-terminal
+run has no accepted event within the absence window (default 1800 seconds,
+``TOOL_EVENT_STREAM_ABSENCE_WINDOW_SECONDS``) as unavailable (audit and notifier
+once). A stream exists only once the run first contacts ingest (an accepted
+event or a post-permission-floor rejection); a run whose plugin never contacts
+ingest has no stream row and is not swept or marked. An in-event elapsed-time
+check is deliberately absent so a healthy stream that resumes after a quiet
+spell is not false-positived. The node is never failed. An unavailable stream
+remains unavailable permanently; its notifier alert is best-effort after commit,
+so a failed or budget-skipped alert is surfaced in the sweep's ``notify_failed``
+count and the audit record remains.
 """
 
 from __future__ import annotations
@@ -432,6 +436,8 @@ async def sweep_tool_event_stream_absence(
                 break
             transitioned: list[tuple[uuid.UUID, int]] = []
             try:
+                org_scanned = 0
+                org_marked = 0
                 async with _bound_org(org_id), factory() as session, session.begin():
                     await set_rls_org(session, org_id)
                     stale_expression = or_(
@@ -455,8 +461,10 @@ async def sweep_tool_event_stream_absence(
                             )
                         ).scalars()
                     )
-                    scanned += len(streams)
                     for stream in streams:
+                        if time.monotonic() > deadline:
+                            break
+                        org_scanned += 1
                         if await _mark_unavailable(
                             session,
                             stream,
@@ -466,8 +474,13 @@ async def sweep_tool_event_stream_absence(
                             now=current,
                         ):
                             transitioned.append((stream.run_id, stream.rejected_count))
-                            marked += 1
+                            org_marked += 1
+                scanned += org_scanned
+                marked += org_marked
                 for run_id, rejected_count in transitioned:
+                    if time.monotonic() > deadline:
+                        notify_failed += 1
+                        continue
                     alerted = await dispatch_stream_unavailable_alert(
                         engine=engine,
                         org_id=org_id,

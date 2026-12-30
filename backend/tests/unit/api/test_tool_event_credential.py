@@ -310,7 +310,7 @@ async def test_dependency_invalid_credential_records_reason(monkeypatch: pytest.
     assert recorded.calls[0]["principal_org_id"] is None
 
 
-async def test_dependency_permission_denied_records_principal_org(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_dependency_permission_denied_writes_no_run_rejection(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
     principal = _principal(org_role="viewer", api_key_role="viewer")
 
@@ -334,13 +334,12 @@ async def test_dependency_permission_denied_records_principal_org(monkeypatch: p
             engine=cast(Any, object()),
         )
     assert exc_info.value.status_code == 403
-    assert recorded.calls[0]["reason"] == "permission_denied"
-    assert recorded.calls[0]["principal_org_id"] == principal.organisation_id
+    assert not recorded.calls
 
 
 async def test_dependency_rejects_non_run_scoped_credential(monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _RecordingRejections()
-    principal = _principal(via_api_key=False, api_key_run_id=None, api_key_role=None)
+    principal = _principal(org_role="admin", via_api_key=False, api_key_run_id=None, api_key_role=None)
 
     async def _current(*args: object, **kwargs: object) -> TenantPrincipal:
         return principal

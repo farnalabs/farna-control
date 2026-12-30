@@ -11654,7 +11654,7 @@ async def _sweep_tool_event_streams(summary: dict[str, Any]) -> None:
         summary["tool_event_streams_marked_unavailable"] = 0
         summary["tool_event_streams_notified"] = 0
         summary["tool_event_streams_notify_failed"] = 0
-        summary["tool_event_streams_errors"] = 0
+        summary["tool_event_streams_errors"] = 1
         _log.warning("dispatcher_reconcile.tool_event_stream_sweep_failed", exc_info=True)
 
 

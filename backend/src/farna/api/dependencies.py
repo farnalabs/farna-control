@@ -499,6 +499,7 @@ async def _record_tool_event_auth_rejection(
     principal_org_id: uuid.UUID | None,
 ) -> None:
     if principal_org_id is None:
+        logger.warning("tool_event.auth_rejection_unauthenticated", extra={"run_id": str(run_id), "reason": reason})
         return
     from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, record_auth_rejection
     from farna.db.rls import set_rls_org
@@ -532,9 +533,11 @@ def require_run_scoped_tool_event_credential() -> Any:
     Resolves the credential through the existing ``mk_`` API-key auth path,
     enforces the runner permission floor, requires the key to be runner-role
     and run-scoped (``OrgApiKey.run_id`` set), and binds it to the path run.
-    Only an authenticated principal in the run's own organisation can have a
-    rejection counted and audited against that run; an unauthenticated or
-    different-organisation request is refused with no write into the target
+    Only an authenticated principal in the run's own organisation that passes
+    the runner permission floor can have a rejection counted and audited
+    against that run; a permission-floor failure keeps the existing 403
+    permission-denial path, and an unauthenticated or different-organisation
+    request is refused with only a warning log and no write into the target
     run's stream, audit chain or notifications.
     """
     permission = _RUN_SCOPED_TOOL_EVENT_PERMISSION
@@ -555,7 +558,6 @@ def require_run_scoped_tool_event_credential() -> Any:
             if credentials is None:
                 raise InvalidToken
             principal = await get_current_tenant_user_or_api_key(credentials=credentials, settings=settings, request=request)
-            await _assert_tenant_permission(session, principal, permission, required, request=request)
         except HTTPException as exc:
             await _record_tool_event_auth_rejection(
                 session=session,
@@ -565,6 +567,7 @@ def require_run_scoped_tool_event_credential() -> Any:
                 principal_org_id=principal.organisation_id if principal is not None else None,
             )
             raise
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
         if not _is_run_scoped_runner_credential(principal):
             await _record_tool_event_auth_rejection(
                 session=session,

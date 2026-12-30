@@ -845,3 +845,68 @@ async def test_sweep_isolates_org_errors_and_propagates_cancellation(monkeypatch
     factory = _AsyncFactory([_SequenceSession([], begin_exc=asyncio.CancelledError())])
     with pytest.raises(asyncio.CancelledError):
         await sweep_tool_event_stream_absence(factory, now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC))
+
+
+async def test_sweep_budget_breaks_inside_stream_and_notify_loops(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _audit(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    async def _noop(*args: Any, **kwargs: Any) -> None:
+        return None
+
+    dispatched: list[dict[str, Any]] = []
+
+    async def _dispatch(**kwargs: Any) -> bool:
+        dispatched.append(kwargs)
+        return True
+
+    monkeypatch.setattr(tool_event_ingest, "append_audit_event", _audit)
+    monkeypatch.setattr("farna.db.rls.set_rls_org", _noop)
+    monkeypatch.setattr("farna.core.cron_helpers._bound_org", lambda org_id: _AsyncContext())
+    monkeypatch.setattr(tool_event_ingest, "dispatch_stream_unavailable_alert", _dispatch)
+    org_id = uuid.uuid4()
+    stale = _stream()
+    stale.organisation_id = org_id
+
+    stream_ticks = {"count": 0, "values": [0.0, 0.0, 100.0]}
+
+    def _stream_monotonic() -> float:
+        index = min(stream_ticks["count"], len(stream_ticks["values"]) - 1)
+        stream_ticks["count"] += 1
+        return stream_ticks["values"][index]
+
+    monkeypatch.setattr(tool_event_ingest, "time", SimpleNamespace(monotonic=_stream_monotonic))
+    factory = _AsyncFactory(
+        [
+            _SequenceSession([_ScalarResult([org_id])]),
+            _SequenceSession([_ScalarResult([stale])]),
+        ]
+    )
+    result = await sweep_tool_event_stream_absence(factory, now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC), budget_seconds=1.0)
+    assert result["scanned"] == 0
+    assert result["marked"] == 0
+    assert stale.unavailable is False
+
+    notify_ticks = {"count": 0, "values": [0.0, 0.0, 0.0, 100.0]}
+
+    def _notify_monotonic() -> float:
+        index = min(notify_ticks["count"], len(notify_ticks["values"]) - 1)
+        notify_ticks["count"] += 1
+        return notify_ticks["values"][index]
+
+    stale_two = _stream()
+    stale_two.organisation_id = org_id
+    monkeypatch.setattr(tool_event_ingest, "time", SimpleNamespace(monotonic=_notify_monotonic))
+    factory = _AsyncFactory(
+        [
+            _SequenceSession([_ScalarResult([org_id])]),
+            _SequenceSession([_ScalarResult([stale_two])]),
+        ]
+    )
+    result = await sweep_tool_event_stream_absence(factory, now=datetime(2026, 1, 1, 12, 0, tzinfo=UTC), budget_seconds=1.0)
+    assert result["scanned"] == 1
+    assert result["marked"] == 1
+    assert result["notified"] == 0
+    assert result["notify_failed"] == 1
+    assert stale_two.unavailable is True
+    assert not dispatched

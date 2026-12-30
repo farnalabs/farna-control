@@ -625,14 +625,14 @@ async def test_concurrent_first_stream_rejections_do_not_race(
     assert stream.rejected_count == 2
 
 
-async def test_user_jwt_and_viewer_jwt_are_rejected_403(
+async def test_viewer_jwt_leaves_stream_untouched_and_admin_jwt_is_counted(
     tool_event_client: AsyncClient,
     db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
     run_id = await _create_run(db_engine, test_org, test_user)
-    user_token = create_access_token(
+    admin_token = create_access_token(
         subject=f"user-{test_user.hex[:8]}",
         secret_key="a" * 32,
         organisation_id=str(test_org),
@@ -658,17 +658,62 @@ async def test_user_jwt_and_viewer_jwt_are_rejected_403(
             text("INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'viewer')"),
             {"mid": str(uuid.uuid4()), "aid": str(viewer_id), "oid": str(test_org)},
         )
+    path = _TOOL_EVENT_PATH.format(run_id=run_id)
 
-    user_response = await tool_event_client.post(_TOOL_EVENT_PATH.format(run_id=run_id), json=_event(), headers=_headers(user_token))
-    assert user_response.status_code == 403
-    viewer_response = await tool_event_client.post(_TOOL_EVENT_PATH.format(run_id=run_id), json=_event(), headers=_headers(viewer_token))
-    assert viewer_response.status_code == 403
-    stream = await _stream_row(db_engine, run_id)
-    assert stream.rejected_count == 2
+    first_viewer = await tool_event_client.post(path, json=_event(), headers=_headers(viewer_token))
+    assert first_viewer.status_code == 403
+    assert await _stream_row(db_engine, run_id) is None
     audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
-    reasons = [row.payload_json["reason"] for row in audit]
-    assert "not_run_scoped_runner_credential" in reasons
-    assert "permission_denied" in reasons
+    assert not audit
+    notifications = [
+        row
+        for row in await _fetchall(
+            db_engine,
+            "SELECT category, title FROM notifications WHERE organisation_id = :oid AND category = 'guardrails.tool_event_stream_unavailable'",
+            {"oid": str(test_org)},
+        )
+        if str(run_id) in row.title
+    ]
+    assert not notifications
+
+    admin_response = await tool_event_client.post(path, json=_event(), headers=_headers(admin_token))
+    assert admin_response.status_code == 403
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.rejected_count == 1
+    audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
+    assert len(audit) == 1
+    assert audit[0].payload_json["reason"] == "not_run_scoped_runner_credential"
+
+    second_viewer = await tool_event_client.post(path, json=_event(), headers=_headers(viewer_token))
+    assert second_viewer.status_code == 403
+    stream = await _stream_row(db_engine, run_id)
+    assert stream.rejected_count == 1
+    audit = [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_REJECTED_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
+    assert len(audit) == 1
+
+
+async def test_absence_sweep_does_not_mark_or_create_a_run_with_no_stream(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+) -> None:
+    run_id = await _create_run(db_engine, test_org, test_user)
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    result = await sweep_tool_event_stream_absence(factory, engine=app_engine)
+    assert result["errors"] == 0
+    assert await _stream_row(db_engine, run_id) is None
+    assert not [row for row in await _audit_rows(db_engine, test_org, TOOL_EVENT_STREAM_UNAVAILABLE_AUDIT_EVENT) if row.payload_json["run_id"] == str(run_id)]
+    notifications = [
+        row
+        for row in await _fetchall(
+            db_engine,
+            "SELECT category, title FROM notifications WHERE organisation_id = :oid AND category = 'guardrails.tool_event_stream_unavailable'",
+            {"oid": str(test_org)},
+        )
+        if str(run_id) in row.title
+    ]
+    assert not notifications
 
 
 async def test_tool_event_rows_and_streams_are_org_scoped_under_rls(

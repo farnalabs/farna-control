@@ -53,7 +53,7 @@ async def test_sweep_tool_event_streams_swallows_failure(monkeypatch: pytest.Mon
     summary: dict[str, Any] = {}
     with caplog.at_level("WARNING", logger="farna.core.cron_helpers"):
         await cron_helpers._sweep_tool_event_streams(summary)
-    assert summary["tool_event_streams_errors"] == 0
+    assert summary["tool_event_streams_errors"] == 1
     assert any("dispatcher_reconcile.tool_event_stream_sweep_failed" in message for message in caplog.messages)
 
 
