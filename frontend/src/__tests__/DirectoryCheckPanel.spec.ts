@@ -234,7 +234,7 @@ describe('DirectoryCheckPanel', () => {
     expect(wrapper.text()).toContain('Write-only and stored encrypted')
     expect(wrapper.find('[data-testid="directory-check-save"]').text()).toBe('Save connection')
     expect(wrapper.find('[data-testid="directory-check-delete"]').exists()).toBe(false)
-    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page_size: 100 } } })
+    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 1, page_size: 100 } } })
   })
 
   it('shows the configured Okta connection and never renders a credential value', async () => {
@@ -345,6 +345,25 @@ describe('DirectoryCheckPanel', () => {
         match_attribute: 'id',
       },
     })
+  })
+
+  it('clears the displayed group links when the saved provider changes', async () => {
+    mockPut.mockResolvedValue({ data: entraConnection() })
+    const wrapper = await mountPanel({
+      [CONNECTION_URL]: () => ({ data: oktaConnection() }),
+      [LINKS_URL]: () => ({ data: { items: [{ team_id: 'team-1', group_id: 'group-1' }] } }),
+    })
+
+    expect(wrapper.findAll('[data-testid="directory-check-link-row"]')).toHaveLength(1)
+
+    await choose(wrapper, 'directory-check-provider', 'entra')
+    await wrapper.find('[data-testid="directory-check-tenant-id"]').setValue('11111111-1111-1111-1111-111111111111')
+    await wrapper.find('[data-testid="directory-check-client-id"]').setValue('client-entra')
+    await wrapper.find('[data-testid="directory-check-credential"]').setValue('s3cret')
+    await submitConnectionForm(wrapper)
+
+    expect(wrapper.find('[data-testid="directory-check-link-row"]').exists()).toBe(false)
+    expect(wrapper.text()).toContain('No team is linked to a directory group yet.')
   })
 
   it('rejects an incomplete connection form before calling the API', async () => {
@@ -551,6 +570,92 @@ describe('DirectoryCheckPanel', () => {
     const row = wrapper.find('[data-testid="directory-check-link-row"]')
     expect(row.text()).toContain('team-7')
     expect(row.text()).toContain('group-7')
+  })
+
+  it('loads every team page so teams beyond the first 100 can be selected', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `team-${index + 1}`,
+      name: `Team ${index + 1}`,
+      description: null,
+      account_id: 'acct-1',
+      created_at: '2026-01-01T00:00:00Z',
+    }))
+    const secondPage = [
+      { id: 'team-101', name: 'Team 101', description: null, account_id: 'acct-1', created_at: '2026-01-01T00:00:00Z' },
+    ]
+    mockGet.mockImplementation((path: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (path === TEAMS_URL) {
+        const page = options?.params?.query?.page ?? 1
+        return Promise.resolve({
+          data: { items: page === 1 ? firstPage : secondPage, total: 101, page, page_size: 100 },
+        })
+      }
+      return Promise.resolve(defaultResponse(path))
+    })
+
+    const wrapper = mount(DirectoryCheckPanel)
+    await flushPromises()
+
+    const options = selectByTestId(wrapper, 'directory-check-link-team').props('options') as Array<{ value: string; label: string }>
+    expect(options).toHaveLength(101)
+    expect(options[100]).toEqual({ value: 'team-101', label: 'Team 101' })
+    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 1, page_size: 100 } } })
+    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 2, page_size: 100 } } })
+  })
+
+  it('offers the manual team id entry when a later team page cannot be loaded', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `team-${index + 1}`,
+      name: `Team ${index + 1}`,
+      description: null,
+      account_id: 'acct-1',
+      created_at: '2026-01-01T00:00:00Z',
+    }))
+    mockGet.mockImplementation((path: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (path === TEAMS_URL) {
+        const page = options?.params?.query?.page ?? 1
+        if (page === 1) {
+          return Promise.resolve({ data: { items: firstPage, total: 150, page: 1, page_size: 100 } })
+        }
+        return Promise.resolve({ error: { detail: 'Forbidden' } })
+      }
+      return Promise.resolve(defaultResponse(path))
+    })
+
+    const wrapper = mount(DirectoryCheckPanel)
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="directory-check-link-team"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
+  })
+
+  it('offers the manual team id entry when the team request rejects or returns short pages', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path === TEAMS_URL) return Promise.reject(new Error('Network down'))
+      return Promise.resolve(defaultResponse(path))
+    })
+    const rejected = mount(DirectoryCheckPanel)
+    await flushPromises()
+    expect(rejected.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === TEAMS_URL) {
+        return Promise.resolve({ data: { items: TEAMS, total: 10, page: 1, page_size: 100 } })
+      }
+      return Promise.resolve(defaultResponse(path))
+    })
+    const shortPage = mount(DirectoryCheckPanel)
+    await flushPromises()
+    expect(shortPage.find('[data-testid="directory-check-link-team"]').exists()).toBe(true)
+    expect(shortPage.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === TEAMS_URL) return Promise.resolve({ data: undefined })
+      return Promise.resolve(defaultResponse(path))
+    })
+    const emptyData = mount(DirectoryCheckPanel)
+    await flushPromises()
+    expect(emptyData.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
   })
 
   it('clears the chosen team when the team select reports a non-string value', async () => {

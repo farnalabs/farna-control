@@ -6015,7 +6015,7 @@ export default {
       "team": "Team",
       "select_team": "Select a team",
       "team_id": "Team id",
-      "team_id_help": "The team list could not be loaded. Enter the team id (UUID) instead.",
+      "team_id_help": "Not in the list? Enter the team id (UUID).",
       "group_id": "Directory group id",
       "add_link": "Add link",
       "remove_link": "Remove",
