@@ -4235,7 +4235,9 @@ export default {
       "cancel": "Cancel",
       "pipeline_ready": "{name} is ready.",
       "model_backend": "Model backend",
-      "model_backend_placeholder": "Select a model backend"
+      "model_backend_placeholder": "Select a model backend",
+      "model_backends_load_failed": "Failed to load model backends: {detail}",
+      "model_backends_too_many": "Could not list all model backends"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",
