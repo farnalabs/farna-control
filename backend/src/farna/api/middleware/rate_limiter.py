@@ -1008,7 +1008,6 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         return response
 
     async def _record_response_outcome(self, response: Response, failure_keys: list[str], valid_token: bool) -> None:
-        """Update failure / success counters from the handler's response."""
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)

@@ -617,7 +617,6 @@ async def _emit_audit_for_outcome(
     fail_closed: bool,
     request_id: str | None,
 ) -> None:
-    """Append one coarse audit event and mark machine requests as audited."""
     emitted = await _emit(
         session=session,
         principal=principal,
@@ -643,7 +642,6 @@ async def _emit_success_after_handler(
     request_id: str | None,
     success_event_inline: bool,
 ) -> None:
-    """Append the SUCCESS event unless the handler already recorded it or made no change."""
     if success_event_inline or getattr(request.state, "audit_no_change", None) is True:
         return
     await _emit_audit_for_outcome(
@@ -738,8 +736,6 @@ def audited(
             )
             raise
         else:
-            # ``audit_no_change`` / ``success_event_inline``: skip the SUCCESS
-            # event, never the attempt.
             await _emit_success_after_handler(
                 request,
                 session=session,

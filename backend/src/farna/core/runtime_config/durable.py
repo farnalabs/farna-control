@@ -149,7 +149,6 @@ _store_reset_listener_registered: bool = False
 
 
 def _ensure_store_reset_listener_registered() -> None:
-    """Register the refresh-cache reset hook once, on first use rather than at import."""
     global _store_reset_listener_registered
     if not _store_reset_listener_registered:
         register_store_reset_listener(reset_durable_override_refresh_cache)
