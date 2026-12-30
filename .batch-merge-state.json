@@ -1,5 +1,5 @@
 {
-  "attempt": 9,
+  "attempt": 10,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "4bb3e73631887f3ef2d1da7f197a90f3c0ed6caf",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "de0d56e8-fcef-49df-b4e8-9dace97fc5db",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T15:52:37Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T15:32:18Z",
+  "dispatched_at": "2026-12-30T16:02:04Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -98,47 +97,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T15:52:01Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163373254763,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163373254871,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163383492808,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 9,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163373254763,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163373254871,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163383492808,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52781625075
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -345,7 +303,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -354,7 +312,8 @@
     52752361161,
     52762189340,
     52769950183,
-    52775865418
+    52775865418,
+    52781625075
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -648,34 +607,8 @@
     }
   ],
   "repair_commit": "4bb3e73631887f3ef2d1da7f197a90f3c0ed6caf",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: integration shard 1/4"
-    ],
-    "run_id": 52781625075
-  },
-  "run_id": 52781625075,
-  "updated_at": "2026-12-30T16:02:00Z",
-  "validation_conclusion": "failure",
+  "run_id": 52786970481,
+  "updated_at": "2026-12-30T16:02:36Z",
   "validation_pr_number": 4992,
   "version": 1
 }
