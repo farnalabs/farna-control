@@ -203,10 +203,12 @@ them case-insensitively, and rejects an unknown path with `invalidPath`.
 
 **Observation that passes.**
 
-1. User deactivation with `{"op": "replace", "path": "active", "value": false}`
-   (Okta form) returns `200`, and a following `GET` shows `active` `false`.
-2. The same operation with `{"op": "Replace", ...}` (Entra form) returns `200`
-   and has the same effect.
+1. User deactivation with the Okta path-less form
+   `{"op": "replace", "value": {"active": false}}` returns `200`, and a
+   following `GET` shows `active` `false`.
+2. User deactivation with the Entra form
+   `{"op": "Replace", "path": "active", "value": false}` returns `200` and has
+   the same effect.
 3. `{"op": "Add", ...}` and `{"op": "Remove", ...}` are accepted in any
    letter case (`add`, `Add`, `ADD`; `remove`, `Remove`, `REMOVE`), and an
    unsupported verb (for example `"merge"`) returns `400` with

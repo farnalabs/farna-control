@@ -271,6 +271,14 @@ def test_builtin_scenarios_record_their_lifecycle_steps(scenario_name: str, expe
     assert expected_step in names
 
 
+def _patch_operation(transactions: list[dict], name: str) -> dict:
+    transaction = next(transaction for transaction in transactions if transaction["name"] == name)
+    assert transaction["request"]["method"] == "PATCH"
+    body = json.loads(transaction["request"]["body"])
+    assert len(body["Operations"]) == 1
+    return body["Operations"][0]
+
+
 def test_okta_scenario_uses_real_okta_shapes_and_never_deletes_a_user() -> None:
     transport, _ = _transport(200, json.dumps({"id": RESOURCE_ID}))
     session = CaptureSession(
@@ -286,7 +294,16 @@ def test_okta_scenario_uses_real_okta_shapes_and_never_deletes_a_user() -> None:
     assert len(put_updates) == 1
     assert put_updates[0]["request"]["method"] == "PUT"
     assert "users.repost-same-external-id" in names
-    assert "users.patch.final-deactivate" in names
+    for step, active in (
+        ("users.patch.deactivate", False),
+        ("users.patch.reactivate", True),
+        ("users.patch.final-deactivate", False),
+        ("users.patch.cleanup-deactivate", False),
+    ):
+        operation = _patch_operation(transactions, step)
+        assert operation == {"op": "replace", "value": {"active": active}}
+        assert "path" not in operation
+    assert names.index("users.patch.final-deactivate") < names.index("users.repost-same-external-id")
     assert not any(name.startswith("users.delete") for name in names)
     assert not any(transaction["request"] is not None and transaction["request"]["method"] == "DELETE" and transaction["request"]["path"].startswith("/scim/v2/Users") for transaction in transactions)
 

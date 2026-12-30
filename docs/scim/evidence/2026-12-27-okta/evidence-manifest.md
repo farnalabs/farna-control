@@ -31,7 +31,7 @@ started 21:34 UTC).
 | Create two users | `#5` to `#8` | filter `userName eq` `200`, then `201` | observed |
 | Create a group with both members | `#9` | `201` | observed |
 | Add members by `PATCH`, with `display` | `#10` | **`400` `invalidPath`** | observed |
-| Profile update (`PUT`, not `PATCH`) | `#11`, `#12` | `200` | observed |
+| Profile update (`PUT`) | `#11`, `#12` | `200` | observed |
 | Deactivate (path-less `replace`, `active` false) | `#13` | `200`, `active` false | observed |
 | Reactivate | `#14` to `#17` | `200`, `active` true | observed |
 | Group update echoing the group's own `id` | `#18`, `#19` | **`400` `mutability`** | observed |
@@ -50,7 +50,7 @@ No criterion is passed.
 
 | Criterion | Status | What exists |
 |---|---|---|
-| AC1 Okta full cycle | blocked | Create, update, deactivate and reactivate observed. Not observed: `ServiceProviderConfig`, `DELETE`, re-push after delete, provisioning log. The update was a `PUT`, not the `PATCH` the contract names. |
+| AC1 Okta full cycle | blocked | Create, `PUT` profile update, deactivate and reactivate observed. Not observed: `ServiceProviderConfig`, re-push of the same `externalId`, provisioning log. Okta never sent a user `DELETE` (it deactivates instead); the 2026-12-29 contract update records `PUT` as the Okta update form and the path-less `replace` as the Okta deactivation/deletion form. |
 | AC3 Filters | blocked | Only `userName eq` observed. |
 | AC4 PATCH | blocked | Path-less `replace` observed. The two failing shapes passed on 2026-12-28. |
 | AC5 Lifecycle | blocked | Deactivate and reactivate observed. No delete. |
