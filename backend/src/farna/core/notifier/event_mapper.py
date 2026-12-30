@@ -39,9 +39,10 @@ the webhook-subscribable subset is ``AVAILABLE_EVENTS`` in
   - audit_chain_lapse → level: error, scope: admin — FAR-1465 continuity lapse;
                         the org audit chain broke or went silent while runs are
                         active
-  - autonomy_demoted  → level: warning, scope: org (ADR 062 S3;
-                        an evidence rule tripped and the pipeline's earned
-                        autonomy was automatically lowered one step)
+  - autonomy_demoted  → level: warning, scope: org (user-scoped when a
+                        target_user_id is supplied; ADR 062 S3 — an evidence
+                        rule tripped and the pipeline's earned autonomy was
+                        automatically lowered one step)
 """
 
 from __future__ import annotations
@@ -385,9 +386,10 @@ _EVENT_CONFIG: dict[str, dict[str, Any]] = {
         "dismissible_at_scope": True,
         "ttl_hours": 24,
     },
-    # ADR 062 S3 — automatic demotion. ORG scope (the pipeline's
-    # owner acts on it; the payload carries the accountable reliability owner),
-    # warning level, 168h TTL so an unreviewed demotion outlives a weekend.
+    # ADR 062 S3 — automatic demotion. ORG scope by default; when the
+    # evaluator supplies target_user_id (the pipeline's reliability owner) the
+    # mapper narrows it to user scope. Warning level, 168h TTL so an
+    # unreviewed demotion outlives a weekend.
     EVENT_AUTONOMY_DEMOTED: {
         "level": "warning",
         "scope": "org",
@@ -628,17 +630,21 @@ class NotificationEventMapper:
         if ttl_hours is not None and ttl_hours > 0:
             expires_at = datetime.now(UTC) + timedelta(hours=ttl_hours)
 
+        # A targeted notification is private to that user: user scope makes
+        # only target_user_id able to read it, and user_only prevents another
+        # principal (or a scope-wide dismissal) from hiding it for everyone.
+        targeted = target_user_id is not None
         notification = await create_notification(
             session=session,
             org_id=org_id,
-            scope=config["scope"],
+            scope="user" if targeted else config["scope"],
             level=config["level"],
             category=config["category"],
             title=title,
             body=body,
             action_url=action_url,
-            dismiss_strategy=config["dismiss_strategy"],
-            dismissible_at_scope=config["dismissible_at_scope"],
+            dismiss_strategy="user_only" if targeted else config["dismiss_strategy"],
+            dismissible_at_scope=False if targeted else config["dismissible_at_scope"],
             target_user_id=target_user_id,
             expires_at=expires_at,
         )

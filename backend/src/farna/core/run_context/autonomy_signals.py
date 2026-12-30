@@ -14,11 +14,17 @@ and, under the ``autonomy_gating`` flag, enforces automatic demotion (S3):
 * **Promotion stays shadow-only** until S4: a promotion decision appends
   ``pipeline.autonomy_promotion_shadowed`` and changes no state.
 * **Idempotency**: the same evidence must not double-demote. Each automatic
-  demotion records an evidence fingerprint (signals + values + counts +
-  policy hash, excluding the moving window timestamps and the current/proposed
-  level), and an evaluation whose fingerprint matches the latest automatic
-  demotion event emits nothing and writes no state. Genuine newer evidence
-  changes the fingerprint and can demote again.
+  demotion records an evidence fingerprint over the DECISION-RELEVANT evidence
+  (the triggering signals and their values/counts plus the policy hash,
+  excluding non-triggering signals, the moving window timestamps and the
+  current/proposed level), and an evaluation whose fingerprint matches the
+  latest automatic demotion event emits nothing and writes no state. Genuine
+  newer triggering evidence changes the fingerprint and can demote again; an
+  unrelated gate decision on a non-triggering signal cannot re-arm the guard.
+* **Concurrency**: evaluation takes a ``SELECT ... FOR UPDATE`` lock on the
+  pipeline row before reading the earned level or the latest fingerprint, so
+  two concurrent evaluations for the same evidence serialise and the second
+  observes the first's committed demotion and skips.
 * **Flag OFF** leaves behaviour unchanged: the entry point skips evaluation
   entirely (no state change, no events, no notifications).
 
@@ -215,7 +221,11 @@ class SignalCounts:
 
 @dataclass(frozen=True)
 class PipelineSignalReport:
-    """The evaluated signals plus the shadow decision for one pipeline."""
+    """The evaluated signals plus the decision for one pipeline.
+
+    Serves both the S2 shadow report and the S3 enforced-demotion report (a
+    demotion decision under ``autonomy_gating`` carries ``demotion_applied``).
+    """
 
     pipeline_id: uuid.UUID
     window_start: datetime
@@ -260,7 +270,7 @@ class PipelineSignalReport:
         return max((signal.sample_size for signal in self.signals.values()), default=0)
 
     def evidence_snapshot(self) -> dict[str, Any]:
-        """The evidence snapshot recorded on a shadow event."""
+        """The evidence snapshot recorded on a demotion or shadow audit event."""
         return {
             "pipeline_id": str(self.pipeline_id),
             "mode": self.mode,
@@ -702,22 +712,26 @@ def _proposed_level(decision: str, current: AutonomyLevel, ceiling: AutonomyLeve
 
 
 def _evidence_fingerprint(report: PipelineSignalReport) -> str:
-    """Stable fingerprint of the EVIDENCE that tripped a decision.
+    """Stable fingerprint of the DECISION-RELEVANT evidence that tripped a decision.
 
     Excludes the moving window timestamps (``window.start`` / ``window.end``
     move with every evaluation) and excludes the current/proposed level (which
     changes after a demotion, and must NOT let the same evidence demote again).
-    Includes the policy hash, decision, triggering signals and every signal's
-    value, sample size and counts/details, so a genuinely newer evidence event
-    produces a different fingerprint.
+    Includes ONLY the policy hash, decision, triggering signals and the
+    triggering signals' values/sample sizes/counts/details. Non-triggering
+    signals (e.g. the human-rejection promotion signal during a demotion) are
+    omitted so an unrelated gate decision cannot change the fingerprint and
+    re-arm the idempotency guard for unchanged triggering evidence.
     """
+    triggering = list(report.triggering_signals)
+    triggering_evidence = {name: report.signals[name].to_dict() for name in sorted(triggering) if name in report.signals}
     canonical = {
         "pipeline_id": str(report.pipeline_id),
         "policy_hash": report.policy_hash,
         "decision": report.decision,
-        "triggering_signals": list(report.triggering_signals),
+        "triggering_signals": triggering,
         "sample_size": report.primary_sample_size(),
-        "signals": {name: signal.to_dict() for name, signal in sorted(report.signals.items())},
+        "triggering_evidence": triggering_evidence,
     }
     encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
@@ -740,7 +754,7 @@ async def _latest_demotion_fingerprint(
             AuditEvent.resource_id == pipeline_id,
             json_text_field(AuditEvent.payload_json, "evidence_fingerprint", dialect).is_not(None),
         )
-        .order_by(AuditEvent.created_at.desc())
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
         .limit(1)
     )
     payload = (await session.execute(stmt)).scalar_one_or_none()
@@ -822,10 +836,14 @@ async def evaluate_pipeline_in_session(
     """
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
-    from farna.db.crud.pipeline import get_pipeline, set_earned_autonomy_level
+    from farna.db.crud.pipeline import get_pipeline_for_update, set_earned_autonomy_level
 
     evaluated_at = _aware_utc(now)
-    pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+    # Serialise per pipeline: the row lock is held until the caller commits,
+    # so a concurrent evaluation waits here, then re-reads the earned level and
+    # the latest demotion fingerprint under the lock and skips unchanged
+    # evidence rather than double-applying a demotion.
+    pipeline = await get_pipeline_for_update(session, pipeline_id, organisation_id=org_id)
     if pipeline is None:
         return None
 
@@ -940,11 +958,11 @@ def _demotion_notification_payload(report: PipelineSignalReport) -> dict[str, An
     """Payload for the ``autonomy_demoted`` owner notification.
 
     Every template placeholder is always present so the mapper never renders
-    ``[unknown]``. ``reliability_owner_id`` (the accountability-owner field) is carried for routing:
-    the Notifier's webhook endpoints are team/org scoped and its in-app
-    notifications are org-scoped, so ``owner_team_id`` remains the team-scoping
-    key (the reliability owner is always an eligible member of an owner team
-    when one is set, and the payload names the accountable owner explicitly).
+    ``[unknown]``. ``reliability_owner_id`` is the targeted in-app recipient
+    when set (an eligible reliability owner need not belong to
+    ``owner_team_id`` for an org-visible pipeline); ``owner_team_id`` routes
+    webhook endpoints, and when no reliability owner is assigned the in-app
+    notification falls back to org scope.
     """
     triggering = list(report.triggering_signals)
     return {
@@ -975,9 +993,11 @@ async def _notify_autonomy_demoted(
     """Dispatch the owner notification for an enforced demotion (post-commit).
 
     Bounded and failure-isolated: a slow/failed notification is logged and
-    never rolls back the already-committed demotion. ``team_id=owner_team_id``
-    routes to the owner team's endpoints first with org-wide fallback; a
-    pipeline without an owner team notifies org-wide (``team_id=None``).
+    never rolls back the already-committed demotion. Webhooks route to the
+    owner team's endpoints first with org-wide fallback (``team_id=None``
+    when the pipeline has no owner team). The in-app notification targets the
+    pipeline's ``reliability_owner_id`` (user-scoped) when assigned; otherwise
+    it falls back to org scope.
     """
     try:
         if notifier is None:
@@ -1001,6 +1021,7 @@ async def _notify_autonomy_demoted(
                 EVENT_AUTONOMY_DEMOTED,
                 _demotion_notification_payload(report),
                 team_id=report.owner_team_id,
+                target_user_id=report.reliability_owner_id,
             ),
             timeout=_NOTIFY_TIMEOUT_SECONDS,
         )

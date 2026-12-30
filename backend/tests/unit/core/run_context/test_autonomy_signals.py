@@ -1119,7 +1119,7 @@ class TestFlagGatingAndFailOpen:
 
 class TestEnforcedDemotion:
     @pytest.mark.asyncio
-    async def test_demotes_one_step_with_full_evidence_and_notifies_owner_team(self, engine: AsyncEngine) -> None:
+    async def test_demotes_one_step_with_full_evidence_and_notifies_reliability_owner(self, engine: AsyncEngine) -> None:
         now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
         owner_team_id = uuid.uuid4()
         reliability_owner_id = uuid.uuid4()
@@ -1191,6 +1191,32 @@ class TestEnforcedDemotion:
         assert sent_payload["reliability_owner_id"] == str(reliability_owner_id)
         assert sent_payload["owner_team_id"] == str(owner_team_id)
         assert notifier.dispatch_event.await_args.kwargs["team_id"] == owner_team_id
+        assert notifier.dispatch_event.await_args.kwargs["target_user_id"] == reliability_owner_id
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_owner_team_when_reliability_owner_absent(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        owner_team_id = uuid.uuid4()
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(
+                session,
+                default="fully_autonomous",
+                ceiling="fully_autonomous",
+                owner_team_id=owner_team_id,
+                reliability_owner_id=None,
+            )
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.demotion_applied is True
+        notifier.dispatch_event.assert_awaited_once()
+        kwargs = notifier.dispatch_event.await_args.kwargs
+        assert kwargs["team_id"] == owner_team_id
+        assert kwargs["target_user_id"] is None
 
     @pytest.mark.asyncio
     async def test_floor_at_manual_approval_changes_nothing_and_emits_nothing(self, engine: AsyncEngine) -> None:
@@ -1242,6 +1268,63 @@ class TestEnforcedDemotion:
             assert len(await _demotion_events(session)) == 1
 
     @pytest.mark.asyncio
+    async def test_non_triggering_human_gate_change_does_not_rearm_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+
+        # A human decision on a fired gate moves only the non-triggering
+        # human-rejection signal; the escape evidence is byte-identical.
+        async with maker() as session, session.begin():
+            run_id = await _add_run(session, run_number=2, created_at=now - timedelta(minutes=30))
+            await _add_gate_event(
+                session,
+                run_id=run_id,
+                gate_outcome="fired",
+                created_at=now - timedelta(minutes=30),
+                review_id="fired-gate-1",
+            )
+            session.add(
+                HitlClaim(
+                    organisation_id=_ORG,
+                    run_id=run_id,
+                    pipeline_id=_PIPELINE,
+                    review_id="fired-gate-1",
+                    decision="approved",
+                    decided_by=_ACCOUNT,
+                    expires_at=now,
+                )
+            )
+            await session.flush()
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(
+            lambda: maker(),
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            now=now + timedelta(hours=1),
+            notifier=second_notifier,
+        )
+        assert second is not None
+        assert first.signals[sig.SIGNAL_HUMAN_REJECTION].sample_size == 0
+        assert second.signals[sig.SIGNAL_HUMAN_REJECTION].sample_size == 1
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
     async def test_new_evidence_after_demotion_demotes_again(self, engine: AsyncEngine) -> None:
         now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
         maker = async_sessionmaker(engine, expire_on_commit=False)
@@ -1259,6 +1342,7 @@ class TestEnforcedDemotion:
         second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=2), notifier=AsyncMock())
         assert second is not None
         assert second.demotion_applied is True
+        assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
         async with maker() as session:
             pipeline = await _pipeline_row(session)
             assert pipeline.earned_autonomy_level == "manual_approval"
@@ -1379,6 +1463,7 @@ class TestEnforcedDemotion:
         assert report.demotion_applied is True
         notifier.dispatch_event.assert_awaited_once()
         assert notifier.dispatch_event.await_args.kwargs["team_id"] is None
+        assert notifier.dispatch_event.await_args.kwargs["target_user_id"] is None
 
     @pytest.mark.asyncio
     async def test_notification_timeout_is_logged_and_swallowed(self, engine: AsyncEngine, caplog: pytest.LogCaptureFixture) -> None:

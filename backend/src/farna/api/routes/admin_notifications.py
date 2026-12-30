@@ -103,7 +103,8 @@ AVAILABLE_EVENTS = [
     EVENT_PIPELINE_DECAY_RECOVERED,
     EVENT_AUDIT_CHAIN_LAPSE,
     # ADR 062 S3 — an evidence rule tripped and the pipeline's
-    # earned autonomy was automatically lowered one step.
+    # earned autonomy was automatically lowered one step. Webhook-subscribable;
+    # the in-app notification targets the reliability owner when assigned.
     EVENT_AUTONOMY_DEMOTED,
 ]
 

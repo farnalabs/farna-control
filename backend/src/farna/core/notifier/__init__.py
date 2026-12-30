@@ -330,9 +330,11 @@ EVENT_PIPELINE_DECAY_RECOVERED = "pipeline_decay_recovered"
 EVENT_AUDIT_CHAIN_LAPSE = "audit_chain_lapse"
 # ADR 062 S3 — an evidence rule tripped and the pipeline's earned
 # autonomy level was automatically lowered one step (enforced behind the
-# ``autonomy_gating`` flag). Dispatched to the pipeline's owner team with an
-# org-wide fallback; the payload carries previous/new level, the triggering
-# signals, the policy hash and the evidence fingerprint.
+# ``autonomy_gating`` flag). Dispatched to the pipeline's owner team endpoints
+# with an org-wide fallback; the in-app notification targets the pipeline's
+# reliability owner (user-scoped) when assigned, otherwise falls back to org
+# scope. The payload carries previous/new level, the triggering signals, the
+# policy hash and the evidence fingerprint.
 EVENT_AUTONOMY_DEMOTED = "autonomy_demoted"
 
 
@@ -365,6 +367,7 @@ class Notifier:
         run_id: uuid.UUID | None = None,
         retain_payload: bool = False,
         team_id: uuid.UUID | None = None,
+        target_user_id: uuid.UUID | None = None,
     ) -> list[DispatchResult]:
         """Dispatch a notification event to subscribed endpoints.
 
@@ -374,9 +377,21 @@ class Notifier:
 
         When ``team_id`` is None, dispatches only to org-wide endpoints.
 
+        When ``target_user_id`` is provided, the in-app notification is
+        created user-scoped for that account so only it sees the row;
+        otherwise the event config's scope applies.
+
         Returns a list of DispatchResult, one per endpoint.
         """
-        return await self._dispatch_inline(org_id, event_type, payload, run_id, retain_payload, team_id)
+        return await self._dispatch_inline(
+            org_id,
+            event_type,
+            payload,
+            run_id,
+            retain_payload,
+            team_id,
+            target_user_id,
+        )
 
     async def has_subscribers(self, org_id: uuid.UUID, event_type: str) -> bool:
         """Whether ANY active org-wide endpoint is subscribed to ``event_type``.
@@ -640,6 +655,7 @@ class Notifier:
         run_id: uuid.UUID | None,
         retain_payload: bool,
         team_id: uuid.UUID | None = None,
+        target_user_id: uuid.UUID | None = None,
     ) -> list[DispatchResult]:
         from farna.core.notifier.event_mapper import canonicalize_error_payload
 
@@ -710,6 +726,7 @@ class Notifier:
                     org_id=org_id,
                     event_type=event_type,
                     payload=payload,
+                    target_user_id=target_user_id,
                 )
         except asyncio.CancelledError:
             raise

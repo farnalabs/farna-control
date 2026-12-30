@@ -68,7 +68,7 @@ telemetry emits gate-outcome events for observability.
       HITL gate and the publish-review step require a human instead of using the
       level pinned at run start, and the reason is logged and recorded
       <!-- behaviour: run-context-09 | tests: backend/tests/unit/pipeline_engine/test_node_runner_hitl.py::test_gate_interrupts_and_records_reason, backend/tests/unit/pipeline_engine/test_publish_review_node.py::test_run_refuses_to_post_when_autonomy_state_is_unreadable, backend/tests/unit/core/run_context/test_autonomy_earned_reads.py::test_registry_error_is_unreadable -->
-- [x] Shadow-mode autonomy signal evaluation (FAR-1176, ADR 062 S2): behind
+- [x] Autonomy signal evaluation (FAR-1176/FAR-1177, ADR 062 S2+S3): behind
       the default-off `autonomy_gating` flag, each pipeline is evaluated over a
       rolling window for the four defined signals — persistent guardrail
       violations (the corrected-pass `budget_exhausted` trail), evasion drift
@@ -79,12 +79,21 @@ telemetry emits gate-outcome events for observability.
       human rejection rate on fired gates — never a raw pass rate. A signal
       below its sample minimum is an explicit `insufficient_evidence` no-op,
       and the policy thresholds/sample minimums come from the applied
-      guardrail config-as-code pin (`autonomy_policy`). The evaluator emits
-      `pipeline.autonomy_demotion_shadowed` / `pipeline.autonomy_promotion_shadowed`
-      with an evidence snapshot and NEVER changes the pipeline's
-      `earned_autonomy_level`; it runs after run terminalization (failure
-      isolated) and via an hourly system sweep.
-      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility -->
+      guardrail config-as-code pin (`autonomy_policy`). With the flag OFF no
+      evaluation runs. With the flag ON a tripped demotion rule enforces a
+      one-step drop of `earned_autonomy_level` (floor `manual_approval`),
+      appends `pipeline.autonomy_demoted` with the full evidence snapshot and
+      notifies the pipeline's reliability owner (user-targeted in-app
+      notification) with owner-team webhook routing and an org-wide fallback
+      when no reliability owner is assigned. The evidence fingerprint covers
+      only the triggering signals, so unchanged evidence never double-demotes
+      even when an unrelated human-gate decision changes a non-triggering
+      signal, while genuinely newer triggering evidence demotes again.
+      Concurrent evaluations serialize on the pipeline row lock, and a
+      promotion decision remains shadow-only (`pipeline.autonomy_promotion_shadowed`)
+      with no state change. The evaluator runs after run terminalization
+      (failure isolated) and via an hourly system sweep.
+      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_demotes_one_step_with_full_evidence_and_notifies_reliability_owner, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_falls_back_to_owner_team_when_reliability_owner_absent, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_non_triggering_human_gate_change_does_not_rearm_fingerprint, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_new_evidence_after_demotion_demotes_again, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/notifier/test_autonomy_demoted_event.py::test_mapper_targets_reliability_owner_when_supplied, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility, backend/tests/integration/test_autonomy_signals_integration.py::test_concurrent_evaluations_for_same_evidence_demote_once, backend/tests/integration/test_autonomy_signals_integration.py::test_flag_off_leaves_state_events_and_gate_unchanged -->
 
 ## Known Gaps
 

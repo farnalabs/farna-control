@@ -248,9 +248,11 @@ INVENTORY: dict[str, PathRecord] = {
         ("src/farna/core/guardrails/kill_switch_drill.py", "append_system_audit_event("),
         ("src/farna/core/guardrails/kill_switch_drill.py", '_KILL_SWITCH_DRILL_EVENT_TYPE = "kill_switch_drill"'),
     ),
-    # FAR-1176 (ADR 062 S2): shadow-mode autonomy signal sweep. Appends the
-    # per-pipeline shadow evidence audit events (append_audit_event) and changes
-    # no autonomy state.
+    # FAR-1176/FAR-1177 (ADR 062 S2/S3): autonomy signal sweep. Appends the
+    # per-pipeline evidence audit events (append_audit_event) and, with the
+    # default-off autonomy_gating flag on, enforces automatic one-step demotion
+    # (writes earned_autonomy_level and appends pipeline.autonomy_demoted);
+    # promotion decisions remain shadow-only.
     "autonomy_shadow_sweep": _audited(
         ("src/farna/core/run_context/autonomy_signals.py", "append_audit_event("),
         ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"'),

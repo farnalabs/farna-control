@@ -1151,6 +1151,7 @@ export default {
           "overdue": "HITL overdue"
         },
         "pipeline": {
+          "autonomy_demoted": "Autonomy demoted",
           "decay": "Pipeline success rate degraded",
           "decay_recovered": "Pipeline success rate recovered"
         },

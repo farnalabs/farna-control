@@ -16,6 +16,7 @@ Real Postgres (testcontainers) + real migrations + real FastAPI routes. Covers:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
@@ -137,9 +138,18 @@ class _StubNotifier:
         run_id: uuid.UUID | None = None,
         retain_payload: bool = False,
         team_id: uuid.UUID | None = None,
+        target_user_id: uuid.UUID | None = None,
     ) -> list[object]:
         del run_id, retain_payload
-        self.calls.append({"org_id": org_id, "event_type": event_type, "payload": payload, "team_id": team_id})
+        self.calls.append(
+            {
+                "org_id": org_id,
+                "event_type": event_type,
+                "payload": payload,
+                "team_id": team_id,
+                "target_user_id": target_user_id,
+            }
+        )
         return []
 
 
@@ -531,7 +541,16 @@ async def test_same_evidence_does_not_double_demote_across_evaluations(db_engine
 @pytest.mark.asyncio
 async def test_flag_off_leaves_state_events_and_gate_unchanged(db_engine: AsyncEngine, app_engine: AsyncEngine, integration_client: AsyncClient) -> None:
     now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
-    seeded = await _seed_base(db_engine, now, autonomy_gating=False, default_level="fully_autonomous")
+    # Seed a live earned level that WOULD fire the gate if gating were wrongly
+    # enabled (min(pinned fully_autonomous, live manual_approval) = manual),
+    # so the flag-off skip assertion cannot pass vacuously.
+    seeded = await _seed_base(
+        db_engine,
+        now,
+        autonomy_gating=False,
+        default_level="fully_autonomous",
+        earned_level="manual_approval",
+    )
     org_id = seeded["org_id"]
     pipeline_id = seeded["pipeline_id"]
     user_id = seeded["user_id"]
@@ -543,7 +562,7 @@ async def test_flag_off_leaves_state_events_and_gate_unchanged(db_engine: AsyncE
     assert report is None
     assert not notifier.calls
     earned, updated = await _pipeline_state(db_engine, pipeline_id)
-    assert earned is None
+    assert earned == "manual_approval"
     assert updated is None
 
     resp = await integration_client.get(
@@ -555,7 +574,8 @@ async def test_flag_off_leaves_state_events_and_gate_unchanged(db_engine: AsyncE
     assert resp.json()["total"] == 0
 
     # Flag off: the gate ignores earned state and uses the pinned default
-    # (fully_autonomous), so the non-human_only gate still skips.
+    # (fully_autonomous), so the non-human_only gate still skips even though a
+    # live manual_approval earned level exists.
     node_fn = make_hitl_review_fn(
         {"review_id": "flag-off-gate", "human_only": False},
         session_factory=factory,
@@ -563,3 +583,78 @@ async def test_flag_off_leaves_state_events_and_gate_unchanged(db_engine: AsyncE
     )
     result = await node_fn(_gate_state(pipeline_id, uuid.uuid4(), default_level="fully_autonomous"))
     assert result["artifacts"][0]["status"] == "skipped"
+
+
+async def _pipeline_lock_waiter_count(db_engine: AsyncEngine) -> int:
+    """Count ungranted row-lock waiters (a FOR UPDATE conflict waits on a row lock)."""
+    async with db_engine.connect() as conn:
+        rows = await conn.execute(text("SELECT count(*) FROM pg_locks WHERE NOT granted AND pid <> pg_backend_pid()"))
+        return int(rows.scalar_one())
+
+
+async def _demotion_event_count(db_engine: AsyncEngine, org_id: uuid.UUID, pipeline_id: uuid.UUID) -> int:
+    async with db_engine.connect() as conn:
+        rows = await conn.execute(
+            text("SELECT count(*) FROM audit_events WHERE organisation_id = :oid AND event_type = :et AND resource_type = 'pipeline' AND resource_id = :pid"),
+            {"oid": str(org_id), "et": sig.AUTONOMY_DEMOTED, "pid": str(pipeline_id)},
+        )
+        return int(rows.scalar_one())
+
+
+@pytest.mark.asyncio
+async def test_concurrent_evaluations_for_same_evidence_demote_once(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    await _seed_escape_evidence(db_engine, seeded, now=now)
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+
+    first_entered = asyncio.Event()
+    release_first = asyncio.Event()
+    call_count = 0
+    original_gather = sig._gather_signal_counts
+
+    async def gated_gather(*args: object, **kwargs: object) -> object:
+        nonlocal call_count
+        call_count += 1
+        if call_count == 1:
+            first_entered.set()
+            await release_first.wait()
+        return await original_gather(*args, **kwargs)
+
+    monkeypatch.setattr(sig, "_gather_signal_counts", gated_gather)
+
+    first = asyncio.create_task(sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier))
+    await asyncio.wait_for(first_entered.wait(), timeout=10)
+
+    second = asyncio.create_task(sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier))
+    waiter_count = 0
+    for _ in range(200):
+        waiter_count = await _pipeline_lock_waiter_count(db_engine)
+        if waiter_count:
+            break
+        await asyncio.sleep(0.05)
+    assert waiter_count >= 1, "second evaluation did not block on the pipeline row lock"
+    assert call_count == 1
+    assert not second.done()
+    assert not notifier.calls
+
+    release_first.set()
+    first_report = await asyncio.wait_for(first, timeout=30)
+    second_report = await asyncio.wait_for(second, timeout=30)
+
+    assert first_report is not None
+    assert first_report.demotion_applied is True
+    assert second_report is not None
+    assert second_report.decision == sig.DECISION_DEMOTION
+    assert second_report.demotion_applied is False
+    assert len(notifier.calls) == 1
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"

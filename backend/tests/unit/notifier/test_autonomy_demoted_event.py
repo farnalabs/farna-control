@@ -121,4 +121,33 @@ async def test_mapper_creates_notification_without_unknown_placeholder() -> None
     assert "[unknown]" not in kwargs["body"]
     assert kwargs["level"] == "warning"
     assert kwargs["scope"] == "org"
+    assert kwargs["dismiss_strategy"] == "org_admin"
+    assert kwargs["target_user_id"] is None
     assert kwargs["action_url"] == f"/pipelines/{_PIPELINE}/editor"
+
+
+async def test_mapper_targets_reliability_owner_when_supplied() -> None:
+    mapper = NotificationEventMapper()
+    session = AsyncMock()
+    report = _report()
+    owner_id = report.reliability_owner_id
+    assert owner_id is not None
+    with patch(
+        "farna.core.notifier.event_mapper.create_notification",
+        new_callable=AsyncMock,
+        return_value=MagicMock(spec=Notification),
+    ) as mock_create:
+        result = await mapper.create_from_event(
+            session,
+            org_id=uuid.uuid4(),
+            event_type=_EVENT,
+            payload=dict(_payload()),
+            target_user_id=owner_id,
+        )
+
+    assert result is not None
+    kwargs = mock_create.call_args.kwargs
+    assert kwargs["scope"] == "user"
+    assert kwargs["target_user_id"] == owner_id
+    assert kwargs["dismiss_strategy"] == "user_only"
+    assert kwargs["dismissible_at_scope"] is False
