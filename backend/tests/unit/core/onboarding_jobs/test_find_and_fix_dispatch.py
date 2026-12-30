@@ -1226,7 +1226,7 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
         )
     agent_resolver.assert_not_awaited()
     stored_agent = execute_mock.await_args.kwargs["run_agent"]
-    proposal = await stored_agent(SimpleNamespace())
+    proposal = stored_agent(SimpleNamespace())
     assert proposal.summary == "stored claim"
     assert [change.path for change in proposal.changes] == ["src/calc.py", "tests/test_calc.py"]
     assert execute_mock.await_args.kwargs["stored_observed"] == stored_outputs["node"]["observed"]
