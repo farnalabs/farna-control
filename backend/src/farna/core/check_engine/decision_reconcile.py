@@ -28,6 +28,11 @@ Anomaly classes (the three the chunk spec names):
    write path only reaches the decision-record step after a successful
    ``CheckResult`` persist, so every row it writes carries a result id; a NULL
    row came from another path (backfill/legacy) and is itself an anomaly.
+   ``resolved_action = 'escalate'`` is a ROUTING TRANSITION, not a terminal
+   resolution FAR-1694 S5 / chunk 12 RQ1: the invariant still applies to an
+   escalate row (it is written after a persisted result like any other), and
+   the sample detail carries ``routing`` / ``terminal`` flags so no consumer
+   reads an escalate row as a terminal outcome.
 3. **Rows whose referenced entities no longer exist** —
    ``orphaned_check_result`` (``check_result_id`` points at no ``CheckResult``)
    and ``orphaned_run`` (``run_id`` points at no ``Run``). Both columns are
@@ -52,7 +57,11 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.models.check_result import CheckResult
-from farna.db.models.policy_gate_decision import PolicyGateDecision
+from farna.db.models.policy_gate_decision import (
+    TERMINAL_RESOLVED_ACTION_VALUES,
+    PolicyGateDecision,
+    is_routing_resolved_action,
+)
 from farna.db.models.run import Run
 
 _log = logging.getLogger(__name__)
@@ -192,6 +201,8 @@ async def reconcile_decision_records(
                     "policy_gate_id": str(row[2]),
                     "check_id": str(row[3]),
                     "resolved_action": row[4],
+                    "routing": is_routing_resolved_action(row[4]),
+                    "terminal": row[4] in TERMINAL_RESOLVED_ACTION_VALUES,
                 },
             )
         )

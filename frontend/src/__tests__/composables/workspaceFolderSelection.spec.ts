@@ -15,7 +15,7 @@ import {
 
 const FOLDER = {
   id: '11111111-1111-1111-1111-111111111111',
-  name: 'Default workspace',
+  name: 'Default run directory',
   read_only: false,
   is_default: true,
   exists_on_disk: true,

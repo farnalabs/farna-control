@@ -1170,7 +1170,11 @@ def require_feature_any_credential(feature_name: str) -> DependsParameter:
     return cast("DependsParameter", Depends(_check))
 
 
-def require_entitlement(entitlement_key: str) -> DependsParameter:
+def require_entitlement(
+    entitlement_key: str,
+    *,
+    plan_context_dependency: Callable[..., Any] | None = None,
+) -> DependsParameter:
     """FastAPI dependency factory — blocks a route unless the plan holds an ENTITLEMENT.
 
     FAR-2665: an entitlement is the COMMERCIAL grant (a bundle of behaviour
@@ -1198,6 +1202,12 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
     Returns 402 Payment Required when the entitlement is not granted or every
     flag implementing it is switched off.
 
+    ``plan_context_dependency`` selects how the plan context is resolved. It
+    defaults to the JWT-only ``get_plan_context``; a route that must accept an
+    ``mk_`` key uses :func:`require_entitlement_any_credential`, which passes
+    ``get_plan_context_any_credential`` (the same split as
+    :func:`require_feature` / :func:`require_feature_any_credential`).
+
     .. code-block:: python
 
        dependencies=[require_entitlement("identity"), require_permission("team.list")]
@@ -1206,8 +1216,9 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
 
     validate_entitlement_key(entitlement_key)
     entitlement = get_entitlement(entitlement_key)
+    resolved_plan_context_dependency = plan_context_dependency or get_plan_context
 
-    def _check(ctx: PlanContext = Depends(get_plan_context)) -> None:
+    def _check(ctx: PlanContext = Depends(resolved_plan_context_dependency)) -> None:
         if entitlement_available(ctx, entitlement_key):
             return
         if entitlement_key not in plan_entitlements(ctx):
@@ -1221,6 +1232,26 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
         )
 
     return cast("DependsParameter", Depends(_check))
+
+
+def require_entitlement_any_credential(entitlement_key: str) -> DependsParameter:
+    """FastAPI dependency factory — entitlement gate for a JWT OR ``mk_`` API-key caller.
+
+    Identical entitlement decision to :func:`require_entitlement`, but the plan
+    is resolved from :func:`get_plan_context_any_credential`, which authenticates
+    through ``get_current_tenant_user_or_api_key`` rather than the JWT-only
+    ``get_current_user``. Plain :func:`require_entitlement` therefore rejects an
+    ``mk_`` org API key with 401 before the route's any-credential permission
+    gate can run (the same regression :func:`require_feature_any_credential`
+    closes, FAR-2729).
+
+    Delegates to :func:`require_entitlement` with the any-credential plan
+    dependency, so the entitlement decision is single-sourced.
+
+    Use this ONLY on a route that is already any-credential: paired with a
+    JWT-only ``require_permission`` gate it would still narrow the route.
+    """
+    return require_entitlement(entitlement_key, plan_context_dependency=get_plan_context_any_credential)
 
 
 def require_org_feature(

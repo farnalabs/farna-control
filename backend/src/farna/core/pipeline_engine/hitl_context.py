@@ -155,6 +155,10 @@ class HitlReviewContext(TypedDict, total=False):
     #: Threaded from the gate config at fire time so the UI can render
     #: the option set from the briefing without re-resolving the graph.
     response_contract: dict[str, Any] | None
+    #: FAR-1694: structured, summary-only context for a mid-loop guardrail
+    #: escalation gate (tool, guardrail, direction, reason, args_sha256).
+    #: Conditional key — omitted for ordinary edge/node gates.
+    escalation: dict[str, Any] | None
 
 
 def serialize_value(value: Any) -> str:
@@ -352,6 +356,8 @@ async def build_hitl_review_context(
     subject: str | None = None,
     subject_parent: dict[str, Any] | None = None,
     subject_leaf_key: str | None = None,
+    description: str | None = None,
+    escalation: dict[str, Any] | None = None,
 ) -> HitlReviewContext | None:
     """Build the fire-time briefing bundle for a HITL gate, or ``None``.
 
@@ -366,9 +372,12 @@ async def build_hitl_review_context(
     run state (the same root the condition evaluates against) so the builder
     does not need the state dict. ``subject_parent`` / ``subject_leaf_key``
     (FAR-862) are the container holding the subject and the key within it, so
-    the frontend can reconstruct a shape-preserving ``modified_output``. Any
-    error logs and returns ``None``: a briefing defect must never block the
-    interrupt (failure-isolation contract).
+    the frontend can reconstruct a shape-preserving ``modified_output``.
+    ``description`` is an optional human summary for a gate with no
+    edge/node config in the snapshot graph (a mid-loop escalation gate);
+    ``escalation`` is its structured summary-only context. Any error logs and
+    returns ``None``: a briefing defect must never block the interrupt
+    (failure-isolation contract).
     """
     try:
         return await _build_context_inner(
@@ -382,6 +391,8 @@ async def build_hitl_review_context(
             subject=subject,
             subject_parent=subject_parent,
             subject_leaf_key=subject_leaf_key,
+            description=description,
+            escalation=escalation,
         )
     except asyncio.CancelledError:
         raise
@@ -429,6 +440,8 @@ class ActorFrame:
     subject: str | None
     subject_parent: dict[str, Any] | None
     subject_leaf_key: str | None
+    description_override: str | None = None
+    escalation: dict[str, Any] | None = None
 
 
 async def _load_snapshot_graph(
@@ -645,6 +658,8 @@ def _load_actor_frame(
     subject: str | None,
     subject_parent: dict[str, Any] | None,
     subject_leaf_key: str | None,
+    description: str | None = None,
+    escalation: dict[str, Any] | None = None,
 ) -> ActorFrame:
     """Carry the caller-supplied fire-time provenance alongside the artifacts.
 
@@ -661,6 +676,8 @@ def _load_actor_frame(
         subject=subject,
         subject_parent=subject_parent if isinstance(subject_parent, dict) else None,
         subject_leaf_key=subject_leaf_key,
+        description_override=description,
+        escalation=escalation if isinstance(escalation, dict) else None,
     )
 
 
@@ -787,14 +804,34 @@ def _response_contract(frame: ReviewFrame) -> dict[str, Any] | None:
     return contract
 
 
+def _bounded_description_override(override: str | None, fallback: str | None) -> str | None:
+    """The bounded, redacted description override (mid-loop escalation gates)."""
+    if isinstance(override, str) and override.strip():
+        scrubbed = scrub_text_credentials(override) or ""
+        return _bound_text(sanitize_error_text(scrubbed))
+    return fallback
+
+
+def _bound_escalation(escalation: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Bound the summary-only escalation context values (never raw args)."""
+    if not isinstance(escalation, dict):
+        return None
+    bounded: dict[str, Any] = {}
+    for key, value in sorted(escalation.items()):
+        text = value if isinstance(value, str) else serialize_value(value)
+        scrubbed = scrub_text_credentials(text) or ""
+        bounded[str(key)] = _bound_text(sanitize_error_text(scrubbed))
+    return bounded
+
+
 def _render_review_payload(frame: ReviewFrame, actor: ActorFrame) -> HitlReviewContext:
     """Pure assembly of the returned briefing bundle from the two frames."""
     condition_evidence = _condition_evidence(frame, actor)
     bounded_subject = _bound_subject(actor)
     bounded_subject_parent, bounded_subject_leaf_key = _bound_subject_parent(actor)
     label = _snapshot_node_label(frame.graph_json, frame.source_node_id)
-    return {
-        "description": frame.description,
+    payload: HitlReviewContext = {
+        "description": _bounded_description_override(actor.description_override, frame.description),
         "condition": frame.condition,
         "condition_result": condition_evidence,
         "trigger": frame.trigger,
@@ -809,6 +846,10 @@ def _render_review_payload(frame: ReviewFrame, actor: ActorFrame) -> HitlReviewC
         "consequences": _consequences(frame),
         "response_contract": _response_contract(frame),
     }
+    bounded_escalation = _bound_escalation(actor.escalation)
+    if bounded_escalation is not None:
+        payload["escalation"] = bounded_escalation
+    return payload
 
 
 async def _build_context_inner(
@@ -823,6 +864,8 @@ async def _build_context_inner(
     subject: str | None,
     subject_parent: dict[str, Any] | None,
     subject_leaf_key: str | None,
+    description: str | None = None,
+    escalation: dict[str, Any] | None = None,
 ) -> HitlReviewContext | None:
     """Thin orchestrator: load the frames, render the payload (S3776 split).
 
@@ -840,6 +883,8 @@ async def _build_context_inner(
         subject=subject,
         subject_parent=subject_parent,
         subject_leaf_key=subject_leaf_key,
+        description=description,
+        escalation=escalation,
     )
     return _render_review_payload(frame, actor)
 

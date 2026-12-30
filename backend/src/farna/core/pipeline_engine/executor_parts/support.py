@@ -24,7 +24,7 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
@@ -405,6 +405,12 @@ class _StreamContext:
     node_token_budgets: dict[str, int] | None
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None
     node_type_map: dict[str, str] | None
+    # FAR-1694: commits a completed node's returned update to the LangGraph
+    # checkpoint as that node, advancing the checkpoint's ``next`` to its
+    # successors before a post-node escalation suspends the run. Defaults to
+    # None so existing constructors/tests keep working; the stream driver
+    # always sets it, and the post-node escalation path fails closed without it.
+    checkpoint_post_node: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
 
 
 class _CapacitySnapshot(NamedTuple):

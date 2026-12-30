@@ -153,6 +153,7 @@ _ROW_LOCK_FILES: frozenset[str] = frozenset(
         "db/crud/pipeline_snapshot_versioning.py",
         "db/crud/run.py",
         "db/crud/run_node_outputs.py",
+        "db/crud/scim_oauth.py",
         "db/crud/snippet.py",
         "db/crud/sso_provider.py",
         "db/crud/token_family.py",

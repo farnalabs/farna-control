@@ -9,9 +9,6 @@
  *
  * Reads the backend route files and frontend view files as plain text (no
  * module import / no component mount) and compares the feature-name sets.
- *
- * Known acceptable exceptions — backend-only features with no UI surface:
- *   - scim: SCIM provisioning is API-only (no UI)
  */
 import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
@@ -25,12 +22,11 @@ const BACKEND_ENTITLEMENTS = join(REPO_ROOT, 'backend', 'src', 'farna', 'core', 
 
 /**
  * Known acceptable exceptions — backend-only features with no UI surface:
- *   - scim: SCIM provisioning is API-only (no UI)
  *   - system_maps: the discovery/draft-generation API is backend-only in this
  *     change; the internal System Maps review UI (a separate change) is the
  *     first frontend surface and will add the featureEnabled reference.
  */
-const BACKEND_ONLY_EXCEPTIONS = new Set(['scim', 'system_maps'])
+const BACKEND_ONLY_EXCEPTIONS = new Set(['system_maps'])
 
 /**
  * Known acceptable exceptions — frontend-gated features with no backend route

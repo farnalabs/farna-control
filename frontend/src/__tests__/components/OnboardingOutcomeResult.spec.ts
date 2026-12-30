@@ -95,6 +95,7 @@ describe('OnboardingOutcomeResult - live and non-terminal states', () => {
     const block = wrapper.find('[data-testid="first-run-wizard-awaiting-human"]')
     expect(block.exists()).toBe(true)
     expect(block.text()).toContain('Waiting for your review')
+    expect(block.text()).toContain('Run status: awaiting_human')
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('awaiting_human')
     expect(wrapper.find('[data-testid="first-run-wizard-result-summary"]').exists()).toBe(false)
     await wrapper.find('[data-testid="first-run-wizard-awaiting-human-open-run"]').trigger('click')
@@ -113,7 +114,9 @@ describe('OnboardingOutcomeResult - live and non-terminal states', () => {
       run: { ...completedRun, status: 'running' },
       showRecord: false,
     })
-    expect(wrapper.find('[data-testid="first-run-wizard-handoff"]').exists()).toBe(true)
+    const block = wrapper.find('[data-testid="first-run-wizard-handoff"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('Run status: running')
     expect(wrapper.find('[data-testid="first-run-wizard-live-status"]').text()).toBe('running')
     expect(wrapper.find('[data-testid="first-run-wizard-handoff-open-run"]').attributes('data-route')).toBe('run-detail')
   })
@@ -240,6 +243,7 @@ describe('OnboardingOutcomeResult - success and change facts', () => {
     const review = wrapper.find('[data-testid="first-run-wizard-change-review"]')
     expect(review.text()).toContain('approved')
     expect(review.text()).toContain('review-1')
+    expect(review.text()).toContain('Review ID: review-1')
     expect(wrapper.find('[data-testid="first-run-wizard-change-review-link"]').attributes('href')).toBe('https://github.com/acme/repo/pull/9#review')
     expect(wrapper.find('[data-testid="first-run-wizard-reported-change"]').exists()).toBe(false)
   })

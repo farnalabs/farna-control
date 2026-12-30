@@ -919,6 +919,27 @@ def _interrupt_subject_leaf_key(gate_payload: dict[str, Any]) -> str | None:
     return result if isinstance(result, str) else None
 
 
+def _interrupt_description(gate_payload: dict[str, Any]) -> str | None:
+    """The interrupt payload's ``description`` override, or None.
+
+    Used by mid-loop guardrail escalations, whose gate has no edge
+    or node ``hitl_review_config`` in the snapshot graph: the node stamps the
+    summary-only escalation description into the interrupt payload.
+    """
+    result = gate_payload.get("description")
+    return result if isinstance(result, str) and result.strip() else None
+
+
+def _interrupt_escalation(gate_payload: dict[str, Any]) -> dict[str, Any] | None:
+    """The interrupt payload's structured ``escalation`` context, or None.
+
+    Summary-only evidence (tool, guardrail, direction, reason, args hash) for
+    a mid-loop escalation gate.
+    """
+    result = gate_payload.get("escalation")
+    return result if isinstance(result, dict) else None
+
+
 def _clamp_to_ceiling(base_level: AutonomyLevel, ceiling: str | None) -> str:
     """Clamp ``base_level`` to a raw ceiling string, by rank.
 

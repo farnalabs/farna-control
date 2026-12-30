@@ -177,15 +177,14 @@ Runs on-save (via the REST API's `PUT /{pipeline_id}/graph` endpoint) and pre-ru
 | `SANDBOX_SCHEMA_INCOMPLETE` | Warning | `output_schema_json` lacks `type` or `$ref` |
 | `SANDBOX_EGRESS_POLICY_INVALID` | Error | `egress_policy` is not one of `None` / `default` / `deny_all` / `selected` (FAR-296) |
 | `SANDBOX_EGRESS_ALLOWLIST_INVALID` | Error | `egress_allowlist` is malformed; `selected` requires a non-empty allowlist |
-| `SANDBOX_EGRESS_SELECTED_METADATA_ONLY` | Warning | `egress_policy='selected'` currently denies all egress; the allowlist is metadata-only until a template-side enforcement point exists |
+| `SANDBOX_EGRESS_SELECTED_METADATA_ONLY` | Warning | `egress_policy='selected'` applies the allowlist through the egress mediator on the Docker runner and in-sandbox with the fail-closed policy script on E2B; the Kubernetes and local runners refuse it |
 | `SANDBOX_RESOURCE_LIMITS_INVALID` | Error | `resource_limits` is not an object |
 | `SANDBOX_RESOURCE_LIMITS_UNKNOWN_KEY` | Error | `resource_limits` contains unknown keys (fail-closed, never silently dropped) |
 | `SANDBOX_READ_ONLY_INVALID` | Error | `read_only` is not a genuine boolean (FAR-212) |
 | `SANDBOX_GIT_CREDENTIALS_INVALID` | Error | `git_credentials` scope is not recognized (FAR-212) |
 | `SANDBOX_POLICY_FIELD_ON_NON_SANDBOX` | Error | `read_only` / `git_credentials` / `single_pr_per_run` / `egress_policy` / `egress_allowlist` set on a non-`sandbox_agent` node |
 | `SANDBOX_WALLCLOCK_BUDGET_INVALID` | Error | `wallclock_budget_seconds` is not a valid positive budget (FAR-296) |
-| `SANDBOX_LOOP_INTERCEPT_MALFORMED` | Error | `loop_intercept` config is not a valid object (FAR-211) |
-| `SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS` | Warning | `loop_intercept.intercepted_tool_patterns` is empty; no tool calls will be intercepted |
+| `SANDBOX_LOOP_INTERCEPT_MALFORMED` | Error | `loop_intercept` config is not a valid object or carries a removed field such as `intercepted_tool_patterns` (FAR-211, FAR-2085) |
 | `SANDBOX_SINGLE_PR_PER_RUN_INVALID` | Error | `single_pr_per_run` is not a boolean (true = arm the one-PR-per-run guard for this sandbox run) |
 | `SANDBOX_MANAGED_INPUTS_INVALID` | Error | The sandbox node's managed workspace inputs config is invalid |
 | `SANDBOX_MODEL_VAR_REQUIRES_MODEL_CLASS` | Error | The `{{ model }}` template variable has no resolution source (the node's `model_class`, or registry pipeline-map / `pipelines_default` coverage for this pipeline); without one the reference would render empty and dispatch the sandbox with a blank model (FAR-1743 / ADR 037) |

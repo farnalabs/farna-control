@@ -433,6 +433,26 @@ class TestGraphNodeMaskingHelpers:
         assert masked["composite_parameter_values"]["token"] == SENSITIVE_VALUE_MASK
         assert not masked["parameter_overrides"]
 
+    def test_resolved_parameters_are_masked_without_mutating_the_source(self) -> None:
+        secret = "ghp_" + "0123456789abcdef" * 3
+        node = {
+            "id": "n1",
+            "_resolved_parameters": {"allowed_files": ["a.py"], "api_key": "opaque", "notes": f"token {secret}"},
+        }
+        masked = _masked_node_fields(node)
+
+        assert masked["_resolved_parameters"]["allowed_files"] == ["a.py"]
+        assert masked["_resolved_parameters"]["api_key"] == SENSITIVE_VALUE_MASK
+        assert secret not in masked["_resolved_parameters"]["notes"]
+        assert node["_resolved_parameters"]["api_key"] == "opaque"
+
+    def test_non_dict_resolved_parameters_fails_closed(self) -> None:
+        node = {"id": "n1", "_resolved_parameters": ["unexpected"]}
+
+        masked = _masked_node_fields(node)
+
+        assert masked["_resolved_parameters"] == SENSITIVE_VALUE_MASK
+
     def test_scrub_masks_dict_fields_and_leaves_others_alone(self) -> None:
         node = {
             "env_vars": {"API_KEY": "real-key"},
@@ -446,6 +466,13 @@ class TestGraphNodeMaskingHelpers:
         assert scrubbed["composite_parameter_values"] == {"token": SENSITIVE_VALUE_MASK}
         assert scrubbed["context_files"] is None
         assert scrubbed["parameter_overrides"] == "not-a-dict"
+
+    def test_scrub_masks_resolved_parameters(self) -> None:
+        node = {"id": "n1", "_resolved_parameters": {"allowed_files": ["a.py"]}}
+
+        scrubbed = _scrub_node_secrets(node)
+
+        assert scrubbed["_resolved_parameters"] == SENSITIVE_VALUE_MASK
 
 
 # ---------------------------------------------------------------------------

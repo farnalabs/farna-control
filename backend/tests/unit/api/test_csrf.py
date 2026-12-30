@@ -275,3 +275,22 @@ class TestCustomExemptPaths:
         with TestClient(app) as client:
             resp = client.post("/custom-exempt")
         assert resp.status_code == 200
+
+
+def test_scim_token_endpoint_is_exempt_but_only_that_exact_path() -> None:
+    """RFC 6749 token requests carry client credentials and no CSRF token."""
+    app = _make_app(_make_settings())
+
+    @app.post("/scim/oauth/token")
+    async def token() -> dict[str, bool]:
+        return {"ok": True}
+
+    @app.post("/scim/oauth/token-other")
+    async def other() -> dict[str, bool]:
+        return {"ok": True}
+
+    client = TestClient(app)
+    client.cookies.set("access_token", "cookie-session")
+
+    assert client.post("/scim/oauth/token").status_code == 200
+    assert client.post("/scim/oauth/token-other").status_code == 403

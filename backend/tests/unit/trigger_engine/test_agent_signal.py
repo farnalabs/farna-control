@@ -16,6 +16,7 @@ from farna.core.exceptions import (
 )
 from farna.core.trigger_engine.agent_signal import _log_signal_event, fire_agent_signal
 from farna.db.settings_resolver import PAUSE_SKIP_REASON
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 
 
@@ -515,6 +516,37 @@ class TestFireAgentSignal:
         assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
         assert not [c for c in mock_session.add.call_args_list if getattr(c.args[0], "validation_result", None) == "validation_failed"]
 
+    async def test_create_run_floor_component_absent_propagates(
+        self,
+        mock_session: MagicMock,
+        mock_create_run: AsyncMock,
+    ) -> None:
+        """FLOOR-04: an absent policy-floor component is a refusal, never a
+        swallowed ``validation_failed`` event."""
+        org_id = uuid.uuid4()
+        source_pipeline_id = uuid.uuid4()
+        trigger = _make_trigger(
+            org_id=org_id,
+            source_pipeline_id=source_pipeline_id,
+            source_node_id="my-node",
+        )
+        _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+        error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+        mock_create_run.side_effect = error
+
+        with pytest.raises(FloorComponentAbsentError) as exc_info:
+            await fire_agent_signal(
+                mock_session,
+                org_id=org_id,
+                source_run_id=uuid.uuid4(),
+                source_pipeline_id=source_pipeline_id,
+                completed_node_id="my-node",
+            )
+
+        assert exc_info.value is error
+        assert exc_info.value.component is FloorComponent.POLICY_ENFORCEMENT_POINT
+        assert not [c for c in mock_session.add.call_args_list if getattr(c.args[0], "validation_result", None) == "validation_failed"]
+
     async def test_create_run_cancelled_error_propagates(
         self,
         mock_session: MagicMock,
@@ -950,3 +982,72 @@ async def test_log_signal_event_preserves_clean_detail_and_none(mock_session: Ma
 
     none_event = await _log_signal_event(mock_session, trigger, uuid.uuid4(), result="signal_fired")
     assert none_event.error_detail is None
+
+
+async def test_create_run_budget_reservation_refusal_is_typed_skip_with_event(
+    mock_session: MagicMock,
+    mock_create_run: AsyncMock,
+) -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    org_id = uuid.uuid4()
+    source_pipeline_id = uuid.uuid4()
+    trigger = _make_trigger(
+        org_id=org_id,
+        source_pipeline_id=source_pipeline_id,
+        source_node_id="my-node",
+    )
+    _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+    mock_create_run.side_effect = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+    results = await fire_agent_signal(
+        mock_session,
+        org_id=org_id,
+        source_run_id=uuid.uuid4(),
+        source_pipeline_id=source_pipeline_id,
+        completed_node_id="my-node",
+    )
+
+    assert len(results) == 1
+    assert results[0]["status"] == "skipped"
+    assert results[0]["reason"] == "budget_reservation_exceeded"
+    assert results[0]["detail"]["error"] == "budget.reservation_exceeded"
+    events = [c[0][0] for c in mock_session.add.call_args_list if getattr(c[0][0], "validation_result", None) == "spend_limit_reached"]
+    assert len(events) == 1
+    assert "scope=organisation" in events[0].error_detail
+
+
+async def test_child_run_none_without_skip_raises_invariant(
+    mock_session: MagicMock,
+    mock_create_run: AsyncMock,
+) -> None:
+    org_id = uuid.uuid4()
+    source_pipeline_id = uuid.uuid4()
+    trigger = _make_trigger(org_id=org_id, source_pipeline_id=source_pipeline_id, source_node_id="my-node")
+    _setup_session(mock_session, [trigger], snapshot_id=uuid.uuid4())
+
+    with (
+        patch(
+            "farna.core.trigger_engine.agent_signal._create_child_run_in_savepoint",
+            new=AsyncMock(return_value=(None, None)),
+        ),
+        pytest.raises(RuntimeError, match="child run creation failed"),
+    ):
+        await fire_agent_signal(
+            mock_session,
+            org_id=org_id,
+            source_run_id=uuid.uuid4(),
+            source_pipeline_id=source_pipeline_id,
+            completed_node_id="my-node",
+        )

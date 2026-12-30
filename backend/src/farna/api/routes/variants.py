@@ -25,12 +25,13 @@ from farna.api.db_error_handling import (
 )
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
-from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
+from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, budget_reservation_http, pipeline_not_runnable_http
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import WorkItemRefsCapExceededError, get_run
 from farna.db.crud.variant_group import (
     check_pipeline_run_quota,
@@ -50,6 +51,7 @@ from farna.db.crud.variant_group import (
 )
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_VARIANTS_CREATE_GROUP = "variants.create_group"
@@ -689,7 +691,9 @@ async def run_variant(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except WorkItemRefsCapExceededError as exc:
         raise work_item_refs_cap_http(exc) from None
@@ -713,6 +717,14 @@ async def run_variant(
         "variant_name": result["variant"].get("name", "unknown"),
         "merged_payload": _mask_output_value(result["merged_payload"]),
     }
+
+
+def _snapshot_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        return budget_reservation_http(exc)
+    return snapshot_mismatch_http(exc)
 
 
 async def _run_variant_batch_capped(
@@ -804,8 +816,8 @@ async def run_batch(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
-    except SnapshotPipelineMismatchError as exc:
-        raise snapshot_mismatch_http(exc) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
+        raise _snapshot_mismatch_or_budget_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a batch is all-or-nothing through the create_run choke
         # point — an archived/soft-deleted pipeline refuses the whole batch
@@ -816,7 +828,7 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

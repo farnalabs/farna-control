@@ -253,8 +253,9 @@ Evidence: `docs/product-map/pipelines/snapshot-versioning.md`;
 **Q: How is agent output verified?**
 
 A: Check definitions score output against a pinned definition version;
-policy gates can block, warn, escalate or continue based on the result, and the
-result is persisted before the decision.
+policy gates can block, warn, escalate (suspending the run for a human
+decision) or continue based on the result, and the result is persisted before
+the decision.
 
 Evidence: `docs/checks.md`; `docs/product-map/configure/guardrails.md`.
 

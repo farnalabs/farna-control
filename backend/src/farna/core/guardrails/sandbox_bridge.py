@@ -18,7 +18,11 @@ The server's decision is enforced:
             STOPPED for a human decision (FAR-1694): the ``--wrap`` CLI kills
             the child, prints a typed ``FARNA_CONTROL_BRIDGE_ESCALATED:<json>`` marker
             and exits with the dedicated ``ESCALATED_EXIT_CODE`` so the host
-            can tell an escalation from a block without parsing prose.
+            can tell an escalation from a block without parsing prose. An
+            ``escalate`` verdict only ever applies to the ``before`` direction;
+            an ``after``-direction verdict is downgraded to ``warn`` by the
+            host callback (FAR-1694 D2 — the call already ran, nothing to
+            approve).
   redact -> ``masked_args`` replace the original args before execution.
   warn/pass -> proceed.
 
@@ -28,11 +32,11 @@ a transparent proxy for that stream (every non-``FARNA_CONTROL_BRIDGE_EVENT`` ch
 line is echoed verbatim) and returns the child's exit code when no refusal
 occurs, so a compromised or prompt-injected agent can forge BOTH the marker and
 exit code 4. The marker is therefore evidence only: it MUST NOT gate a control
-decision. The S3 suspension slice (which turns the marker into ``interrupt()``
-/ ``awaiting_human``) MUST authenticate the channel first — e.g. deliver the
-escalation over the host callback, a child-inaccessible pipe/fd, or a
-host-recorded decision — before acting on it. S2 consumes the marker solely to
-explain a failure the node has already failed closed on.
+decision. S3 (landed) authenticates the channel with a HOST-RECORDED decision
+— ``LoopInterceptCallbackServer`` records the ``escalate`` verdict it returned
+before the node calls ``interrupt()``; a forged marker without a host record
+fails the node closed as an ordinary command failure and never suspends. The
+marker remains the human-readable explanation for a non-host-authorised stop.
 
 The bridge is BEST-EFFORT and fail-open: any transport error, timeout, or
 malformed response means the call proceeds (the interior interception must
@@ -43,7 +47,6 @@ never wedge the agent loop). The Modulo side records the failure as a
 from __future__ import annotations
 
 import argparse
-import fnmatch
 import hashlib
 import json
 import os
@@ -54,34 +57,20 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-DEFAULT_PATTERNS = (
-    "git push*",
-    "gh pr create*",
-    "gh issue create*",
-    "gh repo create*",
-    "gh api*",
-    "curl*",
-    "wget*",
-    "fly deploy*",
-    "flyctl deploy*",
-    "docker push*",
-    "npm publish*",
-    "pip install*",
-)
+DEFAULT_RUNTIME = "opencode@unknown"
 
 EVENT_MARKER = "FARNA_CONTROL_BRIDGE_EVENT:"
 BLOCKED_MARKER = "FARNA_CONTROL_BRIDGE_BLOCKED:"
 # FAR-1694 S2: emitted when an in-loop ``escalate`` verdict stops the loop. The
 # payload is a single line of JSON (see :func:`_escalation_payload`).
 # UNTRUSTED: the marker rides the agent's own stdout (which this wrapper proxies
-# verbatim), so an agent can forge it — see the module docstring. It must never
-# gate a control decision until S3 authenticates the channel.
+# verbatim), so an agent can forge it — see the module docstring. S3 suspends
+# only on the host-recorded escalation decision; this marker is evidence only.
 ESCALATED_MARKER = "FARNA_CONTROL_BRIDGE_ESCALATED:"
 
 # Dedicated process exit codes for a bridge-enforced loop stop. Distinct so the
 # host can tell an escalation from a block without parsing prose — 3 = blocked,
-# 4 = escalated. The escalation code is the protocol's typed stop signal; the
-# mid-loop suspension that acts on it ships in a later FAR-1694 slice.
+# 4 = escalated. The escalation code is the protocol's typed stop signal.
 BLOCKED_EXIT_CODE = 3
 ESCALATED_EXIT_CODE = 4
 
@@ -160,11 +149,11 @@ class BridgeClient:
         endpoint: str = DEFAULT_ENDPOINT,
         *,
         timeout: float = 1.0,
-        patterns: tuple[str, ...] = DEFAULT_PATTERNS,
+        runtime: str = DEFAULT_RUNTIME,
     ) -> None:
         self._endpoint = endpoint.rstrip("/")
         self._timeout = timeout
-        self._patterns = tuple(patterns)
+        self._runtime = runtime or DEFAULT_RUNTIME
         self._last_decision: dict[str, Any] | None = None
 
     @property
@@ -176,6 +165,10 @@ class BridgeClient:
         return self._timeout
 
     @property
+    def runtime(self) -> str:
+        return self._runtime
+
+    @property
     def last_decision(self) -> dict[str, Any]:
         """The most recent server decision (``{}`` before any event).
 
@@ -185,9 +178,6 @@ class BridgeClient:
         reason) from the server's decision without a second POST.
         """
         return self._last_decision or {}
-
-    def should_intercept(self, tool_name: str) -> bool:
-        return any(fnmatch.fnmatch(tool_name, pattern) for pattern in self._patterns)
 
     def notify(
         self,
@@ -202,14 +192,13 @@ class BridgeClient:
         malformed response returns ``{"action": "pass"}`` (fail-open). The
         Modulo side is responsible for auditing the failure.
         """
-        if not self.should_intercept(tool_name):
-            return {"action": "pass", "blocked": False, "masked_args": None, "reason": "not-intercepted"}
         payload = json.dumps(
             {
                 "tool_name": tool_name,
                 "args": args,
                 "direction": direction,
                 "result_summary": result_summary,
+                "runtime": self._runtime,
             }
         ).encode("utf-8")
         request = urllib.request.Request(  # noqa: S310 - trusted Modulo-side endpoint (loopback/config)
@@ -294,16 +283,16 @@ def _load_config(config_path: str | None) -> dict[str, Any]:
                 raw = loaded
         except (OSError, ValueError):
             pass
-    patterns = raw.get("intercepted_tool_patterns")
-    resolved = tuple(str(p) for p in patterns if isinstance(p, str)) if isinstance(patterns, list) else DEFAULT_PATTERNS
-    return {"patterns": resolved}
+    runtime = raw.get("runtime")
+    resolved = runtime if isinstance(runtime, str) and runtime else DEFAULT_RUNTIME
+    return {"runtime": resolved}
 
 
 def _build_client() -> tuple[BridgeClient, dict[str, Any]]:
     endpoint = os.environ.get("FARNA_CONTROL_BRIDGE_ENDPOINT") or DEFAULT_ENDPOINT
     config_path = os.environ.get("FARNA_CONTROL_BRIDGE_CONFIG")
     config = _load_config(config_path)
-    return BridgeClient(endpoint, patterns=config.get("patterns", DEFAULT_PATTERNS)), config
+    return BridgeClient(endpoint, runtime=config.get("runtime", DEFAULT_RUNTIME)), config
 
 
 def _wrap_command(argv: list[str], client: BridgeClient) -> int:
@@ -434,7 +423,7 @@ def _build_cli_client(args: argparse.Namespace) -> BridgeClient:
     if args.config:
         config = _load_config(args.config)
         endpoint = args.endpoint or os.environ.get("FARNA_CONTROL_BRIDGE_ENDPOINT") or DEFAULT_ENDPOINT
-        return BridgeClient(endpoint, patterns=config.get("patterns", DEFAULT_PATTERNS))
+        return BridgeClient(endpoint, runtime=config.get("runtime", DEFAULT_RUNTIME))
     if args.endpoint:
         return BridgeClient(args.endpoint)
     client, _ = _build_client()

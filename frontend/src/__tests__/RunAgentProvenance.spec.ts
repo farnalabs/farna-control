@@ -148,6 +148,13 @@ describe('RunAgentProvenance (FAR-3530)', () => {
     expect(wrapper.get('[data-testid="run-agent-provenance-pin"]').text()).toContain('PR Reviewer')
   })
 
+  it('separates the bootstrap code label from its value with a single space', () => {
+    const wrapper = mountWith(provenance())
+
+    const failure = wrapper.get('[data-testid="run-agent-provenance-bootstrap-failure"]')
+    expect(failure.text()).toContain('Code: bootstrap.digest_mismatch')
+  })
+
   it('shows the typed bootstrap failure code and stage for a fetch failure', () => {
     const wrapper = mountWith(
       provenance({

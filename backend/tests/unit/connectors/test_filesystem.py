@@ -1,6 +1,7 @@
 """Unit tests for FilesystemConnector."""
 
-from pathlib import PureWindowsPath
+import contextlib
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
@@ -71,6 +72,90 @@ async def test_path_traversal_in_write_blocked(connector):
                 data={"path": "../../escape.txt", "content": "bad"},
             )
         )
+
+
+_NETWORK_PATHS = [
+    "//",
+    r"\\",
+    "//server/share/file.txt",
+    r"\\server\share\file.txt",
+    "//?/UNC/server/share/file.txt",
+    r"\\?\UNC\server\share\file.txt",
+    r"\\.\pipe\device",
+    r"/\server/share/file.txt",
+    r"\/server/share/file.txt",
+]
+
+
+def _trap_resolve(monkeypatch):
+    def _fail_resolve(self):
+        raise AssertionError("Path.resolve must not be called for a network path")
+
+    monkeypatch.setattr(Path, "resolve", _fail_resolve)
+
+
+def _record_resolve_calls(monkeypatch):
+    resolved: list[Path] = []
+    real_resolve = Path.resolve
+
+    def _recording_resolve(self):
+        resolved.append(self)
+        return real_resolve(self)
+
+    monkeypatch.setattr(Path, "resolve", _recording_resolve)
+    return resolved
+
+
+@pytest.mark.parametrize("network_path", _NETWORK_PATHS)
+async def test_network_path_refused_before_resolve_in_file_query(connector, network_path, monkeypatch):
+    _trap_resolve(monkeypatch)
+    with pytest.raises(PathTraversalError):
+        await connector.query(ConnectorQuery(resource="file", filters={"path": network_path}))
+
+
+@pytest.mark.parametrize("network_path", _NETWORK_PATHS)
+async def test_network_path_refused_before_resolve_in_directory_query(connector, network_path, monkeypatch):
+    _trap_resolve(monkeypatch)
+    with pytest.raises(PathTraversalError):
+        await connector.query(ConnectorQuery(resource="directory", filters={"path": network_path}))
+
+
+@pytest.mark.parametrize("network_path", _NETWORK_PATHS)
+async def test_network_path_refused_before_resolve_in_write(connector, network_path, monkeypatch):
+    _trap_resolve(monkeypatch)
+    with pytest.raises(PathTraversalError):
+        await connector.write(ConnectorPayload(resource="file", data={"path": network_path, "content": "blocked"}))
+
+
+async def test_relative_path_with_embedded_double_separator_is_accepted(connector, tmp_path):
+    written = await connector.write(ConnectorPayload(resource="file", data={"path": "sub//nested.txt", "content": "ok"}))
+    assert (tmp_path / "sub" / "nested.txt").read_text(encoding="utf-8") == "ok"
+    assert written["path"].endswith("/sub/nested.txt")
+    read = await connector.query(ConnectorQuery(resource="file", filters={"path": "sub//nested.txt"}))
+    assert read.records[0]["content"] == "ok"
+
+
+@pytest.mark.parametrize("single_separator_path", ["/x", "\\x"])
+def test_single_leading_separator_is_not_refused_before_resolve(connector, single_separator_path, monkeypatch):
+    resolved = _record_resolve_calls(monkeypatch)
+    with contextlib.suppress(PathTraversalError):
+        connector._safe_path(single_separator_path)
+    assert len(resolved) == 1
+
+
+def test_single_separator_root_path_is_not_refused_before_resolve(connector, monkeypatch):
+    resolved = _record_resolve_calls(monkeypatch)
+    with pytest.raises(PathTraversalError):
+        connector._safe_path("/")
+    assert len(resolved) == 1
+
+
+@pytest.mark.parametrize("drive_path", ["C:/data/file.txt", "C:\\data\\file.txt"])
+def test_drive_letter_path_is_not_refused_before_resolve(connector, drive_path, monkeypatch):
+    resolved = _record_resolve_calls(monkeypatch)
+    with contextlib.suppress(PathTraversalError):
+        connector._safe_path(drive_path)
+    assert len(resolved) == 1
 
 
 async def test_unsupported_query_resource(connector):

@@ -39,10 +39,17 @@ from inspect import isawaitable
 from typing import TYPE_CHECKING, Any, cast
 
 from langgraph.errors import GraphInterrupt, NodeCancelledError
+from langgraph.types import Interrupt
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.bundled_runner.runner_dispatch import EnvironmentProfilePinMismatchError
 from farna.core.check_engine import CheckBlockedError
+from farna.core.check_engine.policy_gate_escalation import (
+    ESCALATION_STAGE_POST_NODE,
+    PolicyGateEscalationRequiredError,
+    build_policy_gate_escalation,
+    policy_gate_escalation_interrupt_payload,
+)
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
@@ -116,6 +123,15 @@ else:
 
 
 _TerminalOutcome = tuple[str, str | None, str | None, dict[str, Any] | None]
+
+# FAR-1694: name of the completed node stamped into LangGraph state alongside a
+# post-node escalation checkpoint commit. The resume path's ``aupdate_state``
+# (which injects ``_hitl_decision`` without ``as_node``) resolves ``as_node``
+# from ``versions_seen`` and rewinds ``next`` to the completed node; the stream
+# driver replays this marker as ``as_node`` so resume continues at the node's
+# successors and the completed node is not re-executed. Cleared to None once
+# the replay runs.
+_POST_NODE_ESCALATION_COMPLETED_NODE_KEY = "_post_node_escalation_completed_node"
 
 
 def _terminal_outcome(
@@ -291,13 +307,124 @@ class StreamingMixin(_ExecutorHost):
             )
             return None
 
+    async def _suspend_post_node_policy_gate_escalation(
+        self,
+        exc: PolicyGateEscalationRequiredError,
+        state: _StreamState,
+        ctx: _StreamContext,
+        *,
+        node_name: str,
+        node_output: dict[str, Any],
+    ) -> _TerminalOutcome:
+        """Park a post-node policy-gate escalation through the shared HITL path.
+
+        The post-node check runs outside a LangGraph node, so there is no
+        in-node ``interrupt()`` to raise. Instead the stream handler routes the
+        escalation through the SAME ``_handle_graph_interrupt`` machinery an
+        edge gate / in-loop escalation uses (gate row + claim + awaiting_human
+        + notifications). The escalation context is persisted on the claim by
+        ``_create_interrupt_gate_row`` and resolved on the resume path.
+
+        BEFORE creating the gate row, the completed node's returned update is
+        committed to the LangGraph checkpoint as that node
+        (``aupdate_state(..., as_node=node_name)``), so the checkpoint's
+        ``next`` advances to the node's successors and an approved resume
+        continues at the NEXT node instead of re-executing the completed node
+        (which would re-run the sandbox and duplicate side effects). A missing
+        commit callback fails closed rather than creating a gate that would
+        re-run the node.
+        """
+        checkpoint_post_node = ctx.checkpoint_post_node
+        if checkpoint_post_node is None:
+            raise RuntimeError("post-node policy-gate escalation requires checkpoint_post_node to commit the completed node before suspending; refusing to create a gate that would re-execute it")
+        await checkpoint_post_node(node_name, node_output)
+        escalation = build_policy_gate_escalation(
+            exc,
+            run_id=ctx.run_id,
+            stage=ESCALATION_STAGE_POST_NODE,
+        )
+        _log.info(
+            "policy_gate.post_node_escalation_suspended",
+            extra={
+                "review_id": escalation.review_id,
+                "run_id": str(ctx.run_id),
+                "node_id": escalation.node_id,
+                "policy_gate_id": escalation.policy_gate_id,
+                "check_id": escalation.check_id,
+            },
+        )
+        payload = policy_gate_escalation_interrupt_payload(escalation)
+        return await self._handle_graph_interrupt(
+            [Interrupt(value=payload)],
+            state,
+            ctx,
+        )
+
+    async def _apply_post_node_checks(
+        self,
+        *,
+        state: _StreamState,
+        ctx: _StreamContext,
+        name: str,
+        output: Any,
+        raw_update: Any,
+    ) -> tuple[Any, _TerminalOutcome | None]:
+        # FAR-305: standalone post-node check path — run any node-scoped checks
+        # for this node against its inner output dict. This is independent of
+        # HITL gates: a plain node (no gate) now gets its node-scoped checks
+        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
+        # propagates and the existing ``except CheckBlockedError`` below
+        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
+        # If this node ALSO feeds a HITL gate with check-before-interrupt,
+        # the checks run twice (once here post-node, once in the gate) —
+        # acceptable for now, the gate's check is a separate node.
+        #
+        # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
+        # here — they are interception-owned, not check-owned. Output-point
+        # ones intercept THIS envelope; anything else would raise
+        # GuardrailMisroutedError inside the check engine and crash the run.
+        if not ctx.check_definitions_by_node:
+            return output, None
+        try:
+            return await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx), None
+        except PolicyGateEscalationRequiredError as exc:
+            terminal = await self._suspend_post_node_policy_gate_escalation(
+                exc,
+                state,
+                ctx,
+                node_name=name,
+                node_output=raw_update if raw_update is not None else output,
+            )
+            return output, terminal
+
+    @staticmethod
+    def _apply_chain_end_markers(
+        *,
+        state: _StreamState,
+        ctx: _StreamContext,
+        name: str,
+        output: Any,
+        stall_reason: Any,
+        agent_failure: Any,
+        session_lost: Any,
+        session_lost_text: str | None,
+    ) -> None:
+        if stall_reason:
+            state.stall_reason = stall_reason
+        if agent_failure:
+            state.agent_failure_reason = agent_failure
+        _ref("_record_connector_failure")(state, ctx, name, output)
+        if session_lost:
+            state.session_lost_reason = session_lost
+            state.session_lost_retained_text = session_lost_text
+
     async def _handle_chain_end_event(
         self,
         *,
         state: _StreamState,
         ctx: _StreamContext,
         lg_event: Any,
-    ) -> None:
+    ) -> _TerminalOutcome | None:
         """Handle one ``on_chain_end`` event: capture + stamp the completed
         node's output and latch its stall / agent-failure / session-lost markers.
 
@@ -305,6 +432,12 @@ class StreamingMixin(_ExecutorHost):
         loop body stays small and single-responsibility. Also fires the
         FAR-305 standalone post-node check path against the node's contract
         output. ``ctx.completed_node_outputs`` / ``state`` are mutated in place.
+
+        Returns a terminal 4-tuple when a post-node policy-gate escalation
+        parks the run (``awaiting_human``); None otherwise. The escalation path
+        commits the completed node's returned update to the LangGraph
+        checkpoint (``as_node=name``) before the gate row is created, so resume
+        continues at the node's successors and does not re-execute the node.
         """
         name = lg_event.get("name", "")
         if name not in ctx.node_ids:
@@ -312,10 +445,12 @@ class StreamingMixin(_ExecutorHost):
             # stamped terminate-rejection so finalize can downgrade the run.
             if _ref("_is_terminating_rejection_output")(name, (lg_event.get("data") or {}).get("output")):
                 state.terminating_rejected_gates.add(name)
-            return
+            return None
         state.segments_completed += 1
         if ctx.guard is not None:
             ctx.guard.record_step()
+        raw_data = lg_event.get("data")
+        raw_update = raw_data.get("output") if isinstance(raw_data, dict) else None
         output = _ref("_record_chain_end_output")(
             ctx.completed_node_outputs,
             name,
@@ -325,7 +460,7 @@ class StreamingMixin(_ExecutorHost):
             lg_event.get("run_id"),
         )
         if output is None:
-            return
+            return None
         # Markers are extracted from the RAW output BEFORE interception — a
         # FAR-209 Track B redaction (transform/policy) must never blank the
         # stall / agent-failure / session-lost evidence path (these publish to
@@ -341,30 +476,26 @@ class StreamingMixin(_ExecutorHost):
         # interception rewrites it) — the wrapper's ``no_output_reason`` is the
         # only place the killing provider error (e.g. HTTP 402) survives.
         session_lost_text = _ref("_node_output_sandbox_session_lost_text")(output) if session_lost else None
-        # FAR-305: standalone post-node check path — run any node-scoped checks
-        # for this node against its inner output dict. This is independent of
-        # HITL gates: a plain node (no gate) now gets its node-scoped checks
-        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
-        # propagates and the existing ``except CheckBlockedError`` below
-        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
-        # If this node ALSO feeds a HITL gate with check-before-interrupt,
-        # the checks run twice (once here post-node, once in the gate) —
-        # acceptable for now, the gate's check is a separate node.
-        #
-        # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
-        # here — they are interception-owned, not check-owned. Output-point
-        # ones intercept THIS envelope; anything else would raise
-        # GuardrailMisroutedError inside the check engine and crash the run.
-        if ctx.check_definitions_by_node:
-            output = await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx)
-        if stall_reason:
-            state.stall_reason = stall_reason
-        if agent_failure:
-            state.agent_failure_reason = agent_failure
-        _ref("_record_connector_failure")(state, ctx, name, output)
-        if session_lost:
-            state.session_lost_reason = session_lost
-            state.session_lost_retained_text = session_lost_text
+        output, terminal = await self._apply_post_node_checks(
+            state=state,
+            ctx=ctx,
+            name=name,
+            output=output,
+            raw_update=raw_update,
+        )
+        if terminal is not None:
+            return terminal
+        self._apply_chain_end_markers(
+            state=state,
+            ctx=ctx,
+            name=name,
+            output=output,
+            stall_reason=stall_reason,
+            agent_failure=agent_failure,
+            session_lost=session_lost,
+            session_lost_text=session_lost_text,
+        )
+        return None
 
     async def _handle_stream_event(
         self,
@@ -391,7 +522,9 @@ class StreamingMixin(_ExecutorHost):
         event_kind = lg_event.get("event", "")
         # Capture node output for agent_signal trigger firing.
         if event_kind == "on_chain_end":
-            await self._handle_chain_end_event(state=state, ctx=ctx, lg_event=lg_event)
+            chain_outcome = await self._handle_chain_end_event(state=state, ctx=ctx, lg_event=lg_event)
+            if chain_outcome is not None:
+                return chain_outcome
         if event_kind == "on_chat_model_end":
             _ref("_accumulate_chat_model_tokens")(lg_event, state.node_token_usage, ctx.guard, ctx.node_token_budgets)
         elif event_kind == "on_llm_end":
@@ -696,6 +829,42 @@ class StreamingMixin(_ExecutorHost):
             state.node_token_usage or None,
         )
 
+    async def _restore_post_node_checkpoint_next(
+        self,
+        compiled: Any,
+        config: dict[str, Any],
+    ) -> None:
+        """Replay a post-node escalation's completed node as ``as_node`` on resume.
+
+        ``_resume_stream_and_handle_errors`` injects ``_hitl_decision`` with an
+        ``aupdate_state`` call that passes no ``as_node``; LangGraph then infers
+        ``as_node`` from ``versions_seen``, which for a post-node checkpoint
+        commit resolves to the completed node's predecessor and rewinds
+        ``next`` back onto the completed node — re-executing it on every
+        approval. The suspension callback stamps the completed node name into
+        state; replaying it here as ``as_node`` (and clearing the marker) puts
+        ``next`` back on the node's successors so resume starts at the NEXT
+        node. No-op for a normal resume (no marker) and for fake compiled
+        graphs whose state has no dict values.
+        """
+        aget_state = getattr(compiled, "aget_state", None)
+        if not callable(aget_state):
+            return
+        snapshot = aget_state(config)
+        if isawaitable(snapshot):
+            snapshot = await snapshot
+        values = getattr(snapshot, "values", None)
+        if not isinstance(values, dict):
+            return
+        completed_node = values.get(_POST_NODE_ESCALATION_COMPLETED_NODE_KEY)
+        if not isinstance(completed_node, str) or not completed_node:
+            return
+        await compiled.aupdate_state(
+            config,
+            {_POST_NODE_ESCALATION_COMPLETED_NODE_KEY: None},
+            as_node=completed_node,
+        )
+
     async def _stream_graph(
         self,
         compiled: Any,
@@ -729,6 +898,12 @@ class StreamingMixin(_ExecutorHost):
         """
         state = _StreamState()
         self._terminating_rejected_gates = set()
+
+        async def _checkpoint_post_node(node_name: str, node_output: dict[str, Any]) -> None:
+            update = dict(node_output)
+            update[_POST_NODE_ESCALATION_COMPLETED_NODE_KEY] = node_name
+            await compiled.aupdate_state(config, update, as_node=node_name)
+
         ctx = _StreamContext(
             node_ids=node_ids,
             guard=guard,
@@ -741,6 +916,7 @@ class StreamingMixin(_ExecutorHost):
             node_token_budgets=node_token_budgets,
             check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,
+            checkpoint_post_node=_checkpoint_post_node,
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}
         # FAR-198: seed the OTel context with the run's deterministic trace id
@@ -756,6 +932,8 @@ class StreamingMixin(_ExecutorHost):
         ctx.run_trace_id = run_trace_id
         run_root_token = _ref("context_api").attach(_ref("set_span_in_context")(run_root_span)) if run_root_span is not None else None
         try:
+            if initial_state is None:
+                await self._restore_post_node_checkpoint_next(compiled, config)
             async for lg_event in compiled.astream_events(initial_state, lg_config, version="v2"):
                 if ctx.guard is not None:
                     ctx.guard.check_duration()

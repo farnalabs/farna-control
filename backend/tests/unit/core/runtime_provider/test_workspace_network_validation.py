@@ -334,3 +334,11 @@ def test_crud_validate_profile_workspace_network_no_key() -> None:
     from farna.db.crud.environment_profile import validate_profile_workspace_network
 
     assert validate_profile_workspace_network({"timeout_seconds": 3600}) is None
+
+
+def test_docker_provider_allowlist_key_matches_the_engine_key() -> None:
+    """The Docker provider's mirrored metadata key must stay equal to the engine's."""
+    from farna.core.pipeline_engine.egress import WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY
+    from farna.core.runtime_provider import docker
+
+    assert docker._EGRESS_ALLOWLIST_KEY == WORKSPACE_METADATA_EGRESS_ALLOWLIST_KEY
