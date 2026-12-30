@@ -517,6 +517,13 @@ def _machine_request_id(request: Request) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _machine_event_request_id(request: Request, principal: TenantPrincipal) -> str | None:
+    """Correlation id for a machine-attributed event; ``None`` for other principals."""
+    if _is_machine(principal):
+        return _machine_request_id(request)
+    return None
+
+
 def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPrincipal) -> dict[str, Any]:
     """Default payload: enough to tell what was called and how it finished.
 
@@ -675,7 +682,7 @@ def audited(
                 resource_id=_resolve_audit_resource(request),
                 payload=_coarse_payload(request, "error", principal),
                 fail_closed=False,
-                request_id=_machine_request_id(request) if _is_machine(principal) else None,
+                request_id=_machine_event_request_id(request, principal),
             )
             setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
             raise
@@ -697,7 +704,7 @@ def audited(
                     resource_id=_resolve_audit_resource(request),
                     payload=_coarse_payload(request, "success", principal),
                     fail_closed=fail_closed,
-                    request_id=_machine_request_id(request) if _is_machine(principal) else None,
+                    request_id=_machine_event_request_id(request, principal),
                 )
 
     return dependency
