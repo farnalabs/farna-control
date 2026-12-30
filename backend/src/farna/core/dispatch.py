@@ -402,6 +402,27 @@ async def _park_behind_higher_priority(
     )
 
 
+async def _defer_behind_higher_priority(
+    session: AsyncSession,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    job_type: str,
+    run: Any,
+) -> bool:
+    if job_type == "resume_run" or getattr(run, "status", None) != "pending":
+        return False
+    ahead_run_id = await _higher_priority_queue_ahead(session, run_id, org_id)
+    if ahead_run_id is None:
+        return False
+    await _park_behind_higher_priority(session, run_id, run, ahead_run_id)
+    _log.info(
+        "dispatch_run: run %s parked behind higher-priority queued run %s (no enqueue)",
+        run_id,
+        ahead_run_id,
+    )
+    return True
+
+
 async def _saq_retries_for_run(run_id: uuid.UUID, *, org_id: uuid.UUID, job_type: str) -> int:
     """Transport retry allowance for one enqueue, bounded by the policy (FAR-2076).
 
@@ -1021,16 +1042,8 @@ async def dispatch_run(
             if await _slot_saturated(session, rid):
                 _log.info("dispatch_run: run %s slot-saturated (no enqueue)", rid)
                 return ("deferred", None)
-            if job_type != "resume_run" and getattr(run, "status", None) == "pending":
-                ahead_run_id = await _higher_priority_queue_ahead(session, rid, oid)
-                if ahead_run_id is not None:
-                    await _park_behind_higher_priority(session, rid, run, ahead_run_id)
-                    _log.info(
-                        "dispatch_run: run %s parked behind higher-priority queued run %s (no enqueue)",
-                        rid,
-                        ahead_run_id,
-                    )
-                    return ("deferred", None)
+            if await _defer_behind_higher_priority(session, rid, oid, job_type, run):
+                return ("deferred", None)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

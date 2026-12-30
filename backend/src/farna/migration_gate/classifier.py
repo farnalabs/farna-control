@@ -303,11 +303,20 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
         )
     if server_default is None:
         return None
+    return _classify_add_column_default(op, table, nullable is not True and table not in created_tables, server_default)
+
+
+def _classify_add_column_default(
+    op: RecordedOp,
+    table: str | None,
+    not_null_existing: bool,
+    server_default: object,
+) -> Violation | None:
     raw_default = getattr(server_default, "arg", server_default)
     default_sql = _sql_text(raw_default) if not isinstance(raw_default, str) else raw_default
     if default_sql is None:
         default_sql = str(raw_default)
-    if nullable is not True and table not in created_tables and _NULL_DEFAULT_RE.match(default_sql.strip()):
+    if not_null_existing and _NULL_DEFAULT_RE.match(default_sql.strip()):
         return Violation(
             path=Path(op.filename).name,
             revision="",
@@ -383,7 +392,7 @@ def _index_name_key(raw: str) -> str:
 def _sql_texts_of(ops: list[RecordedOp]) -> list[str]:
     texts: list[str] = []
     for op in ops:
-        if op.name not in {"execute", "bind.execute"} or not op.args:
+        if op.name not in {"execute", _BIND_EXECUTE} or not op.args:
             continue
         sql = _sql_text(op.args[0])
         if sql is not None:
@@ -538,6 +547,20 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
     )
 
 
+def _classify_drop_index(op: RecordedOp, recreated_index_names: set[str]) -> Violation | None:
+    recreated_name = _dropped_index_name(op)
+    if recreated_name is not None and recreated_name in recreated_index_names:
+        return None
+    return Violation(
+        path=Path(op.filename).name,
+        revision="",
+        operation=op.name,
+        detail=f"{op.name} is contraction: a running previous release still references the old shape",
+        remedy="land it in a later release behind a declared upgrade stop",
+        lineno=op.lineno,
+    )
+
+
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = {op.args[0] for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
@@ -558,19 +581,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
             result = _classify_create_constraint(op, created_tables)
         elif op.name == "drop_index":
-            recreated_name = _dropped_index_name(op)
-            if recreated_name is not None and recreated_name in recreated_index_names:
-                result = None
-            else:
-                result = Violation(
-                    path=Path(op.filename).name,
-                    revision="",
-                    operation=op.name,
-                    detail=f"{op.name} is contraction: a running previous release still references the old shape",
-                    remedy="land it in a later release behind a declared upgrade stop",
-                    lineno=op.lineno,
-                )
-        elif op.name in {"execute", "bind.execute"}:
+            result = _classify_drop_index(op, recreated_index_names)
+        elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, annotation_cache, recreated_index_names)
         elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(

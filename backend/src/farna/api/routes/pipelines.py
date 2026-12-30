@@ -243,6 +243,8 @@ _SnapshotVersion = Annotated[int, Path(ge=1, le=2**31 - 1)]
 
 logger = logging.getLogger(__name__)
 
+_PIPELINE_CREATE_PERMISSION = "pipeline.create"
+
 router = APIRouter(prefix="/api/v1/pipelines", tags=["pipelines"])
 _CLI_APPLY_HEADER = "X-Farna-Control-Apply"
 
@@ -3591,7 +3593,7 @@ async def create_pipeline_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
-    principal: TenantPrincipal = require_permission_any_credential("pipeline.create"),
+    principal: TenantPrincipal = require_permission_any_credential(_PIPELINE_CREATE_PERMISSION),
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
@@ -5995,7 +5997,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission("pipeline.create"),
+    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside
@@ -6158,7 +6160,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission("pipeline.create")],
+    principal: Annotated[TenantPrincipal, require_permission(_PIPELINE_CREATE_PERMISSION)],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),
