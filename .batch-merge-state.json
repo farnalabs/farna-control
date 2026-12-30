@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "32bc069482f42ec7688da3001b918f861b78b321",
+  "batch_head_sha": "0bd3c690d89ca63a462bba4a136cb35677566735",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -400,13 +400,7 @@
       ],
       "number": 4955,
       "title": "feat(FAR-3357): fail closed when policy floor components are absent"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3727-release-channel-docs",
       "head_sha": "73847fa1f65890e263a739605ae5d8465d4da9c2",
@@ -419,7 +413,13 @@
       ],
       "number": 4956,
       "title": "docs(FAR-3727): correct remaining trigger release-channel claims"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "far-1694-escalate-s3-s4",
       "head_sha": "00b9ec9ff70b251626da61f648c9b9c1a336da3b",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T00:19:45Z",
+  "updated_at": "2026-12-30T00:20:28Z",
   "version": 1
 }
