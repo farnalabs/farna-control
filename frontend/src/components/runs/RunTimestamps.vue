@@ -43,8 +43,6 @@ const props = defineProps<{
 
 const { t } = useI18n()
 
-// FAR-3739: stored capacity-queue priority snapshot, rendered as its band
-// name with the numeric value and ordering in the title/aria-label.
 const queuePriorityBand = computed(() =>
   queuePriorityBandLabel(props.queuePriority, `run ${props.runId} queue_priority`, t),
 )

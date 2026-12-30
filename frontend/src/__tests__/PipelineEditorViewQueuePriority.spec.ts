@@ -1,8 +1,3 @@
-// FAR-3739: per-pipeline capacity-queue priority. Structurally the sibling of
-// PipelineEditorViewQueueTimeout.spec.ts - the control shows the stored number
-// with its derived band name, PATCHes a valid integer 0..9, rejects
-// out-of-range/non-integer input without calling the API, and reverts to the
-// stored value when the write fails.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { flushPromises } from '@vue/test-utils'
 import { nextTick } from 'vue'

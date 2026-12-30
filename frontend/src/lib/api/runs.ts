@@ -7,7 +7,6 @@ export interface RunListItem extends Record<string, unknown> {
   pipeline_name: string | null
   status: string
   trigger_type: string
-  /** FAR-3739: capacity-queue priority snapshot (0..9, lower runs sooner). */
   queue_priority: number
   /**
    * FAR-1141 / ADR-042 run provenance: `'dispatched'` when the run's frozen

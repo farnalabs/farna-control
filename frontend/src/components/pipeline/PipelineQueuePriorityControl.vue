@@ -8,9 +8,6 @@
       class="whitespace-nowrap text-[10px] text-muted-foreground"
       :title="$t('views.PipelineEditorView.queue_priority_help')"
     >{{ $t('views.PipelineEditorView.queue_priority_label') }}:</label>
-    <!-- The key remount resets PrimeVue's internal input DOM on a rejected
-         write: resetting the model back to the value already rendered is a
-         no-op patch, which would leave the rejected text on screen. -->
     <Input
       :key="inputRenderKey"
       id="pipeline-queue-priority"
