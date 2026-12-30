@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "935b6d29d088acde476e545daf9666c60dd91bb9",
+  "batch_head_sha": "5905d9a78d7089b57dcdfc3647682c8393f0e9db",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -502,9 +502,18 @@
       "group_total": 10,
       "partial": false,
       "sha": "935b6d29d088acde476e545daf9666c60dd91bb9"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 7,
+      "group_key": "job:Validation: frontend e2e slices",
+      "group_total": 10,
+      "partial": false,
+      "sha": "5905d9a78d7089b57dcdfc3647682c8393f0e9db"
     }
   ],
-  "repair_commit": "935b6d29d088acde476e545daf9666c60dd91bb9",
+  "repair_commit": "5905d9a78d7089b57dcdfc3647682c8393f0e9db",
   "repair_progress": {
     "groups": [
       {
@@ -594,12 +603,13 @@
       "job:Validation: backend unit (shard 2/6)",
       "job:Validation: bdd (full suite)",
       "job:Validation: container images build (Node frontend stage)",
-      "job:Validation: frontend checks and build"
+      "job:Validation: frontend checks and build",
+      "job:Validation: frontend e2e slices"
     ],
     "run_id": 52738325332
   },
   "run_id": 52738325332,
-  "updated_at": "2026-12-30T11:52:58Z",
+  "updated_at": "2026-12-30T11:55:36Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
