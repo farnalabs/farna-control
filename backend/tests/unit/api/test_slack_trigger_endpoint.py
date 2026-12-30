@@ -40,6 +40,7 @@ from farna.core.trigger_engine.slack_app_mention import (
     SlackSignatureError,
     SlackTimestampExpiredError,
 )
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.conftest import _ProvisionedSystemSettings, make_system_session_mock
@@ -361,6 +362,40 @@ def test_app_mention_unbound_installation_slot_returns_409(client: TestClient) -
     assert error.requirement in detail
 
 
+def test_app_mention_floor_component_absent_returns_409(client: TestClient) -> None:
+    from farna.api.routes import slack as slack_routes
+
+    body = _event_body()
+    ts = str(int(time.time()))
+    error = FloorComponentAbsentError(FloorComponent.POLICY_ENFORCEMENT_POINT)
+    recorded: list[BaseException] = []
+    orig_mint = slack_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
+    with (
+        patch("farna.api.routes.slack.mint_refusal_http", new=_record),
+        patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock, side_effect=error),
+        patch("farna.api.routes.slack.set_rls_org"),
+        patch("farna.api.routes.slack.create_snapshot_from_live_graph", new_callable=AsyncMock) as snap,
+    ):
+        snap_mock = MagicMock()
+        snap_mock.id = uuid.uuid4()
+        snap.return_value = snap_mock
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/slack",
+            content=body,
+            headers={**_headers(ts, body), "Content-Type": "application/json"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]
+
+
 def test_app_mention_bad_signature_returns_401(client: TestClient) -> None:
     body = _event_body()
     ts = str(int(time.time()))
@@ -653,6 +688,55 @@ def test_app_mention_rate_limited_records_event_then_returns_429(client: TestCli
     # The fresh transaction COMMITTED — begin() exited cleanly (no rollback).
     assert fresh_begin_cm.__aexit__.await_count == 1
     assert fresh_begin_cm.__aexit__.await_args.args == (None, None, None)
+
+
+def test_app_mention_budget_reservation_refused_records_event_then_returns_409(client: TestClient) -> None:
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.models.trigger_event import TriggerEvent
+
+    fresh_session = AsyncMock()
+    fresh_begin_cm = AsyncMock()
+    fresh_begin_cm.__aenter__ = AsyncMock(return_value=None)
+    fresh_begin_cm.__aexit__ = AsyncMock(return_value=False)
+    fresh_session.begin = MagicMock(return_value=fresh_begin_cm)
+    fresh_session.in_transaction = MagicMock(return_value=True)
+    fresh_session.add = MagicMock()
+
+    @asynccontextmanager
+    async def _fresh_factory() -> AsyncGenerator[AsyncMock, None]:
+        yield fresh_session
+
+    detail = {
+        "error": "budget.reservation_exceeded",
+        "scope": "organisation",
+        "detail": "budget reservation exceeded: scope=organisation limit=2.000000",
+    }
+    body = _event_body()
+    ts = str(int(time.time()))
+    with (
+        patch("farna.api.routes.slack.handle_app_mention", new_callable=AsyncMock) as m,
+        patch("farna.api.routes.slack.set_rls_org"),
+        patch("farna.api.trigger_busy.async_sessionmaker", return_value=_fresh_factory),
+        patch("farna.api.trigger_busy.get_or_create_engine", return_value=MagicMock()),
+        patch("farna.api.trigger_busy.get_settings", return_value=_make_settings()),
+        patch("farna.api.trigger_busy.set_rls_org", new_callable=AsyncMock),
+        patch("farna.db.crud.pipeline_snapshot._dedicated_lock_engine", return_value=_lock_engine_stub()),
+    ):
+        m.side_effect = BudgetReservationHTTPError(detail)
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/slack",
+            content=body,
+            headers={**_headers(ts, body), "Content-Type": "application/json"},
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert resp.json()["code"] == "budget.reservation_exceeded"
+    added = [call.args[0] for call in fresh_session.add.call_args_list]
+    events = [obj for obj in added if isinstance(obj, TriggerEvent)]
+    assert len(events) == 1
+    assert events[0].validation_result == "spend_limit_reached"
+    assert events[0].trigger_id == _TRIGGER_ID
+    assert "scope=organisation" in events[0].error_detail
 
 
 def test_app_mention_archived_pipeline_returns_409(client: TestClient) -> None:

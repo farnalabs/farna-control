@@ -172,6 +172,8 @@
             </div>
           </BaseCard>
         </div>
+
+        <ScimClientsCard v-if="planStore.featureEnabled('scim')" />
       </template>
     </div>
   </FeatureGate>
@@ -197,6 +199,7 @@ import FeatureGate from '../components/FeatureGate.vue'
 import { formatError } from '../lib/utils'
 import { formatApiError } from '../lib/api/formatError'
 import { usePlanStore } from '../stores/planStore'
+import ScimClientsCard from '../components/settings/ScimClientsCard.vue'
 
 type SsoProviderResponse = components['schemas']['SsoProviderResponse']
 type SsoProviderCreate = components['schemas']['SsoProviderCreate']

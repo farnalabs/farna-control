@@ -1,4 +1,4 @@
-"""Migration 0412 adds workspaces and pipeline workspace containment, expand-only (FAR-3678)."""
+"""Migration 0413 adds workspaces and pipeline workspace containment, expand-only (FAR-3678)."""
 
 from __future__ import annotations
 
@@ -22,12 +22,12 @@ from sqlalchemy.engine import make_url
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0412_workspaces.py"
-_PG_URL_ENV = "FARNA_0412_TEST_PG_URL"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0413_workspaces.py"
+_PG_URL_ENV = "FARNA_0413_TEST_PG_URL"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0412_workspaces", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0413_workspaces", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -37,7 +37,7 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0412_workspaces"
+    assert assert_single_linear_head(script_directory()) == "0413_workspaces"
     assert not classify_file(_MIGRATION_PATH)
 
 

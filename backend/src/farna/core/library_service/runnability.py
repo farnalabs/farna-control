@@ -276,14 +276,22 @@ def _unmet_tier_backend_requirements(
     ]
 
 
+def _checklist_group(entry: dict[str, Any]) -> str | None:
+    for key in ("requirement_group", "alternative_group"):
+        group = entry.get(key)
+        if isinstance(group, str) and group.strip():
+            return group.strip()
+    return None
+
+
 def _apply_checklist_entry(
     entry: dict[str, Any],
     pending_groups: dict[str, list[str]],
     met_groups: set[str],
 ) -> str | None:
     connector_type_id = str(entry.get("connector_type_id") or "unknown")
-    group = entry.get("alternative_group")
-    if isinstance(group, str) and group:
+    group = _checklist_group(entry)
+    if group is not None:
         if entry.get("status") == "configured+bound":
             met_groups.add(group)
         else:

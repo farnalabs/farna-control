@@ -37,6 +37,11 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.connectors.base import CompensationOutcome, CompensationResult
+from farna.connectors.credential_issuance import (
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    IssuedConnectorCredential,
+)
 from farna.core.guardrails.compensation import compensate_blocked_run
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.trigger_engine import is_guardrail_blocked_run
@@ -597,6 +602,18 @@ class _RecordingWriteConnector:
     async def write(self, payload: Any) -> dict[str, Any]:
         self.writes.append(payload)
         return {"check": {"state": payload.data.get("state")}}
+
+    def with_agent_identity(self, identity: AgentIdentity) -> _RecordingWriteConnector:
+        return self
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> _RecordingWriteConnector:
+        return self
+
+    async def issue_connector_credential(
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        return None
 
 
 @pytest_asyncio.fixture

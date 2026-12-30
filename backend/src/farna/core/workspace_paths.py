@@ -1,4 +1,4 @@
-"""Host workspace path rules for the built-in runner.
+"""Host run directory path rules for the built-in runner.
 
 The built-in runner may only work inside host folders an administrator has
 explicitly added to the organisation allowlist (stored in
@@ -62,7 +62,7 @@ _TRAVERSAL_PART = ".."
 
 
 class WorkspacePathValidationError(ValueError):
-    """A host workspace path was refused by the allowlist path rules.
+    """A host run directory path was refused by the allowlist path rules.
 
     ``code`` is a stable machine-readable discriminator the API/UI can branch on;
     the message is actionable prose naming the offending path and rule.
@@ -81,7 +81,7 @@ class SelectedWorkspaceFolder:
     local runner and the allowlist store use it). For the Docker runner the
     bind source must be a path the Docker daemon resolves on the HOST:
     ``docker_host_path`` carries that path when an explicit container-to-host
-    mapping applies (Compose's default workspace folder), and
+    mapping applies (Compose's default run directory), and
     ``docker_host_mapped`` marks it as a translated daemon-only path whose
     existence is checked by the daemon rather than this process.
     """
@@ -132,36 +132,36 @@ def _validate_absolute_host_path(raw: Any, *, require_directory: bool) -> Path:
     if isinstance(raw, Path):
         raw = str(raw)
     if not isinstance(raw, str):
-        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace path must be a string.")
+        raise WorkspacePathValidationError("workspace_path_invalid", "Run directory path must be a string.")
     value = raw.strip()
     if not value:
-        raise WorkspacePathValidationError("workspace_path_empty", "Workspace path must not be empty.")
+        raise WorkspacePathValidationError("workspace_path_empty", "Run directory path must not be empty.")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace path contains control characters.")
+        raise WorkspacePathValidationError("workspace_path_invalid", "Run directory path contains control characters.")
     if _has_traversal(value):
-        raise WorkspacePathValidationError("workspace_path_traversal", f"Workspace path {raw!r} must not contain '..' traversal components.")
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Run directory path {raw!r} must not contain '..' traversal components.")
     if is_filesystem_root(value):
         raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
     candidate = Path(value).expanduser()
     if not candidate.is_absolute():
-        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Workspace path {raw!r} must be an absolute path.")
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Run directory path {raw!r} must be an absolute path.")
     if is_filesystem_root(candidate):
         raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
     try:
         resolved = candidate.resolve(strict=True)
     except FileNotFoundError as exc:
-        raise WorkspacePathValidationError("workspace_path_not_found", f"Workspace folder {raw!r} does not exist on this host.") from exc
+        raise WorkspacePathValidationError("workspace_path_not_found", f"Run directory {raw!r} does not exist on this host.") from exc
     except OSError as exc:
-        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Workspace folder {raw!r} could not be resolved: {exc}") from exc
+        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Run directory {raw!r} could not be resolved: {exc}") from exc
     if is_filesystem_root(resolved):
-        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow a workspace path that resolves to the filesystem root ({raw!r}).")
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow a run directory path that resolves to the filesystem root ({raw!r}).")
     if require_directory and not resolved.is_dir():
-        raise WorkspacePathValidationError("workspace_path_not_directory", f"Workspace path {raw!r} is not a directory.")
+        raise WorkspacePathValidationError("workspace_path_not_directory", f"Run directory path {raw!r} is not a directory.")
     return resolved
 
 
 def validate_host_workspace_path(raw: Any) -> Path:
-    """Validate and canonicalise one host workspace folder path.
+    """Validate and canonicalise one host run directory path.
 
     Rules (fail closed, each with a typed ``code``):
 
@@ -193,7 +193,7 @@ def _is_syntactically_absolute_host_path(value: str) -> bool:
 
 
 def validate_docker_host_workspace_path(raw: Any) -> str:
-    """Syntactically validate a Docker-daemon-visible host workspace path.
+    """Syntactically validate a Docker-daemon-visible host run directory path.
 
     Used only for an explicit server-side container-to-host mapping (the
     Compose default folder), where the host path exists on the Docker host but
@@ -204,18 +204,18 @@ def validate_docker_host_workspace_path(raw: Any) -> str:
     Docker daemon when the container is created.
     """
     if not isinstance(raw, str):
-        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace host path must be a string.")
+        raise WorkspacePathValidationError("workspace_path_invalid", "Run directory host path must be a string.")
     value = raw.strip()
     if not value:
-        raise WorkspacePathValidationError("workspace_path_empty", "Workspace host path must not be empty.")
+        raise WorkspacePathValidationError("workspace_path_empty", "Run directory host path must not be empty.")
     if any(ord(char) < 32 or ord(char) == 127 for char in value):
-        raise WorkspacePathValidationError("workspace_path_invalid", "Workspace host path contains control characters.")
+        raise WorkspacePathValidationError("workspace_path_invalid", "Run directory host path contains control characters.")
     if _has_traversal(value):
-        raise WorkspacePathValidationError("workspace_path_traversal", f"Workspace host path {raw!r} must not contain '..' traversal components.")
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Run directory host path {raw!r} must not contain '..' traversal components.")
     if is_filesystem_root(value):
         raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Refusing to allow the filesystem root {raw!r}; choose a dedicated folder.")
     if not _is_syntactically_absolute_host_path(value):
-        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Workspace host path {raw!r} must be an absolute path.")
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Run directory host path {raw!r} must be an absolute path.")
     return value
 
 
@@ -232,7 +232,7 @@ def validate_path_within_root(candidate: str | Path, root: str | Path) -> Path:
     if canonical_candidate != canonical_root and canonical_root not in canonical_candidate.parents:
         raise WorkspacePathValidationError(
             "workspace_path_outside_root",
-            f"Workspace path {str(candidate)!r} resolves outside the allowlisted root {str(canonical_root)!r}.",
+            f"Run directory path {str(candidate)!r} resolves outside the allowlisted root {str(canonical_root)!r}.",
         )
     return canonical_candidate
 
@@ -252,7 +252,7 @@ def default_workspace_host_path() -> str | None:
 
 
 def default_workspace_path() -> Path:
-    """The configured or per-user default workspace folder (not created)."""
+    """The configured or per-user default run directory (not created)."""
     configured = read_env(os.environ, LOCAL_WORKSPACE_DIR_ENV)
     if configured:
         return Path(configured).expanduser()
@@ -260,7 +260,7 @@ def default_workspace_path() -> Path:
 
 
 def ensure_default_workspace_dir() -> Path:
-    """Create the default workspace folder idempotently and return its path.
+    """Create the default run directory idempotently and return its path.
 
     Creates the folder (and parents) only when missing, with owner-only mode
     ``0700``. An existing directory is kept exactly as it is — an upgrade never
@@ -270,28 +270,28 @@ def ensure_default_workspace_dir() -> Path:
     configured = read_env(os.environ, LOCAL_WORKSPACE_DIR_ENV)
     raw = configured or str(Path.home().joinpath(*DEFAULT_WORKSPACE_SUBPATH))
     if _has_traversal(raw):
-        raise WorkspacePathValidationError("workspace_path_traversal", f"Default workspace path {raw!r} must not contain '..' traversal components.")
+        raise WorkspacePathValidationError("workspace_path_traversal", f"Default run directory path {raw!r} must not contain '..' traversal components.")
     if is_filesystem_root(raw):
-        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default workspace path {raw!r} must not be the filesystem root.")
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default run directory path {raw!r} must not be the filesystem root.")
     path = Path(raw).expanduser()
     if not path.is_absolute():
-        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Default workspace path {raw!r} must be an absolute path.")
+        raise WorkspacePathValidationError("workspace_path_not_absolute", f"Default run directory path {raw!r} must be an absolute path.")
     existed = path.exists()
     if existed:
         if not path.is_dir():
-            raise WorkspacePathValidationError("workspace_path_not_directory", f"Default workspace path {raw!r} exists but is not a directory.")
+            raise WorkspacePathValidationError("workspace_path_not_directory", f"Default run directory path {raw!r} exists but is not a directory.")
     else:
         try:
             path.mkdir(mode=0o700, parents=True, exist_ok=True)
         except OSError as exc:
-            raise WorkspacePathValidationError("workspace_path_uncreatable", f"Default workspace folder {raw!r} could not be created: {exc}") from exc
+            raise WorkspacePathValidationError("workspace_path_uncreatable", f"Default run directory {raw!r} could not be created: {exc}") from exc
         # Best-effort hardening on platforms/filesystems that refuse chmod.
         with contextlib.suppress(OSError):
             path.chmod(0o700)
     try:
         resolved = path.resolve(strict=True)
     except OSError as exc:
-        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Default workspace folder {raw!r} could not be resolved: {exc}") from exc
+        raise WorkspacePathValidationError("workspace_path_unresolvable", f"Default run directory {raw!r} could not be resolved: {exc}") from exc
     if is_filesystem_root(resolved):
-        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default workspace folder {raw!r} resolves to the filesystem root.")
+        raise WorkspacePathValidationError("workspace_path_root_forbidden", f"Default run directory {raw!r} resolves to the filesystem root.")
     return resolved

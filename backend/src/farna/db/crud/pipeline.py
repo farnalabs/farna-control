@@ -1910,7 +1910,7 @@ def graph_update_audit_payload(
 # ``farna.db`` -> ``farna.api``, so neither layer may own the other's copy;
 # a duplicate on either side would let an edit silently desynchronise the key.
 
-_POLICY_GATE_ACTIONS = ("warn", "block")
+_POLICY_GATE_ACTIONS = ("warn", "escalate", "block")
 
 
 def _iter_declared_policy_gates(nodes: list[dict[str, Any]]) -> list[tuple[str, str, str]]:

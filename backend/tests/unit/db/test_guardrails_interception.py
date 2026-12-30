@@ -806,6 +806,36 @@ async def test_create_run_conformance_satisfied_passes(session: AsyncSession):
     assert run.status == "pending"
 
 
+async def test_create_run_conformance_satisfied_escalate_passes(session: AsyncSession):
+    await _seed(session)
+    await _seed_env_profile(session, capabilities=["docker"])
+    await _seed_guardrail(
+        session,
+        name="escalate-needs-docker",
+        action="escalate",
+        config={"required_capabilities": ["docker"]},
+    )
+    run = await _create(session, input_payload={"body": "clean"})
+    assert run.status == "pending"
+
+
+@pytest.mark.parametrize("profile_capabilities", [None, ["other-capability"]])
+async def test_create_run_conformance_non_conformant_escalate_fails_closed(session: AsyncSession, profile_capabilities: list[str] | None):
+    await _seed(session)
+    if profile_capabilities is not None:
+        await _seed_env_profile(session, capabilities=profile_capabilities)
+    await _seed_guardrail(
+        session,
+        name="escalate-needs-docker",
+        action="escalate",
+        config={"required_capabilities": ["docker"]},
+    )
+    run = await _create(session, input_payload={"body": "clean"})
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
+    assert "non-conformant" in (run.error_detail or "")
+
+
 async def test_create_run_conformance_observe_never_blocks(session: AsyncSession):
     await _seed(session)
     await _seed_guardrail(

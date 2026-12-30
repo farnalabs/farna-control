@@ -73,9 +73,10 @@ from farna.api.team_scope import (
     team_membership_exists,
     validate_owner_team_for_create,
 )
-from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
-from farna.auth.jwt import TenantPrincipal
+from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key, set_rls_credential_scope_for_principal
+from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.permissions import (
+    PIPELINE_CREATE_PERMISSION,
     PermissionDenied,
     assert_org_role,
     grants_and_role,
@@ -126,6 +127,7 @@ from farna.core.reports.quality_report import (
     generate_quality_report,
 )
 from farna.core.retry_budget import RETRY_POLICY_MAX_RETRIES
+from farna.core.run_authored_values import mask_parameter_bindings_json
 from farna.core.run_context.autonomy import (
     AutonomyLevel,
     autonomy_change_payload,
@@ -218,7 +220,6 @@ _sync_agent_row_commands = sync_agent_row_commands
 _extract_agent_command_sync_updates = extract_agent_command_sync_updates
 
 _CODE_PIPELINE_LIST = "pipeline.list"
-_CODE_PIPELINE_CREATE = "pipeline.create"
 _CODE_ROUTES_PIPELINES = "routes.pipelines"
 _CODE_PIPELINE_GRAPH_UPDATE = "pipeline.graph.update"
 _CODE_PIPELINE_UPDATE = "pipeline.update"
@@ -579,6 +580,7 @@ async def _deny_hitl_review(
     account_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     exc: HitlReviewWeakeningDenied,
+    principal: AuthenticatedPrincipal,
     request_id: str | None = None,
 ) -> None:
     """Append the denial audit event and translate to HTTP (hitl-gate-removal-guard-plan.md v19 §5).
@@ -590,6 +592,7 @@ async def _deny_hitl_review(
     try:
         async with session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             payload = exc.payload_json or {
                 "caller_type": "rest",
                 "reason_code": exc.reason_code,
@@ -683,6 +686,7 @@ async def _handle_graph_write_denials(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
         return
     raise HTTPException(
@@ -1560,7 +1564,7 @@ class PipelineGraphPolicyGate(BaseModel):
     # ``db.crud.pipeline.reconcile_graph_policy_gates`` — a stored block with no
     # row governs nothing.
 
-    action: Literal["warn", "block"]
+    action: Literal["warn", "escalate", "block"]
     check_id: uuid.UUID
 
 
@@ -1791,7 +1795,7 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
     # never carry the gate. Absent = no gate declared on this node.
     policy_gate: PipelineGraphPolicyGate | None = Field(
         default=None,
-        description="Node-attached policy gate: {action: 'warn'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
+        description="Node-attached policy gate: {action: 'warn'|'escalate'|'block', check_id: <uuid>}. Absent means no gate is declared on this node.",
     )
     # FAR-402 P3 / FAR-417: scatter (fan-out). A property on an agent /
     # sandbox_agent / composite node (NOT a new node_type). When set, the node
@@ -3589,7 +3593,7 @@ async def create_pipeline_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     # any_credential: declarative apply (FAR-681) creates pipelines with mk_
     # org API keys; roles are clamped to the key's live membership.
-    principal: TenantPrincipal = require_permission_any_credential(_CODE_PIPELINE_CREATE),
+    principal: TenantPrincipal = require_permission_any_credential(PIPELINE_CREATE_PERMISSION),
     idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key", min_length=1, max_length=128)] = None,
 ) -> PipelineResponse:
     try:
@@ -6001,7 +6005,7 @@ async def clone_pipeline_endpoint(
     pipeline_id: uuid.UUID,
     req: PipelineCloneRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: TenantPrincipal = require_permission(_CODE_PIPELINE_CREATE),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     # FAR-1276: parity + defence-in-depth with the sibling mutations (update /
     # replace-graph / convert-to-agent / revert-to-manual) - the request-time
     # membership-or-admin gate, then the in-txn re-check inside
@@ -6170,7 +6174,7 @@ async def save_as_composite_endpoint(
     pipeline_id: uuid.UUID,
     req: SaveAsCompositeRequest,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    principal: Annotated[TenantPrincipal, require_permission(_CODE_PIPELINE_CREATE)],
+    principal: Annotated[TenantPrincipal, require_permission(PIPELINE_CREATE_PERMISSION)],
     _: Annotated[
         TenantPrincipal,
         require_team_membership_or_admin(resolve_pipeline_team_scope),
@@ -6420,6 +6424,11 @@ class SnapshotDetailResponse(SnapshotResponse):
     connector_bindings_json: list[dict[str, Any]] | None = None
     schema_pins_json: list[dict[str, Any]] | None = None
     prompt_pins_json: list[dict[str, Any]] | None = None
+    # FAR-1397: the run-frozen authored parameter values captured at snapshot
+    # mint (``parameter_bindings_json``), exposed on the snapshot read model so
+    # a check can read the instruction an agent received. Masked on read
+    # exactly like the graph masker masks ``parameter_overrides``.
+    parameter_bindings_json: dict[str, Any] | None = None
     model_backend_pins_json: list[dict[str, Any]] | None = None
     environment_profile_pins_json: dict[str, Any] | None = None
     agent_pins_json: dict[str, Any] | None = None
@@ -6528,7 +6537,11 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
     For the historic (read-only) snapshot view, sensitive fields must not be
     present at all — not even masked. This strips ``env_vars``,
     ``context_files``, ``composite_parameter_values``, and ``parameter_overrides``
-    from every node. Non-dict payloads are returned unchanged.
+    from every node, plus the resolved-parameter copy baked by the snapshot
+    resolver (``_resolved_parameters``, FAR-1397): its values can carry a
+    ``parameter_overrides`` secret, and the snapshot response exposes the same
+    frozen values through the masked ``parameter_bindings_json`` field.
+    Non-dict payloads are returned unchanged.
     """
     if not isinstance(graph_json, dict):
         return graph_json
@@ -6542,7 +6555,7 @@ def _sanitized_snapshot_graph(graph_json: Any) -> Any:
 def _strip_node_secrets(node: dict[str, Any]) -> dict[str, Any]:
     """Return a copy of *node* with all credential-bearing fields removed."""
     stripped = dict(node)
-    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides"):
+    for field in ("env_vars", "context_files", "composite_parameter_values", "parameter_overrides", "_resolved_parameters"):
         stripped.pop(field, None)
     return stripped
 
@@ -6564,6 +6577,7 @@ def _snapshot_to_detail_response(s: Any) -> SnapshotDetailResponse:
         connector_bindings_json=s.connector_bindings_json,
         schema_pins_json=s.schema_pins_json,
         prompt_pins_json=s.prompt_pins_json,
+        parameter_bindings_json=mask_parameter_bindings_json(getattr(s, "parameter_bindings_json", None)),
         model_backend_pins_json=s.model_backend_pins_json,
         environment_profile_pins_json=getattr(s, "environment_profile_pins_json", None),
         agent_pins_json=getattr(s, "agent_pins_json", None),
@@ -7389,6 +7403,7 @@ async def _finalize_locked_graph_save(
             pipeline_id=pipeline_id,
             exc=exc,
             request_id=getattr(principal, "request_id", None),
+            principal=principal,
         )
     if isinstance(exc, GuardrailBindingStripDenied):
         raise HTTPException(

@@ -31,6 +31,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from farna.core.egress_metrics import record_broker_token_denied
 from farna.core.provider_endpoints import PROVIDER_BASE_URLS
+from farna.fernet_key import canonicalise_fernet_key
 
 _log = logging.getLogger(__name__)
 
@@ -44,10 +45,44 @@ __all__ = [
 ]
 
 EGRESS_AUDIENCE_MODEL = "model-egress"
+EGRESS_AUDIENCE_GENERAL = "general-egress"
+SEALED_EGRESS_SELECTED = "selected"
+SEALED_EGRESS_OUTBOUND = "outbound"
 EGRESS_BROKER_TOKEN_ENV = "FARNA_CONTROL_EGRESS_BROKER_TOKEN"
 EGRESS_BROKER_AUDIENCE_ENV = "FARNA_CONTROL_EGRESS_BROKER_AUDIENCE"
 EGRESS_BROKER_URL_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL"
+EGRESS_BROKER_URL_DOCKER_ENV = "FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER"
+EGRESS_TOKEN_KEY_ENV = "FARNA_CONTROL_EGRESS_TOKEN_KEY"
+EGRESS_TOKEN_KEY_OLD_ENV = "FARNA_CONTROL_EGRESS_TOKEN_KEY_OLD"
+_SIGNING_KEY_NOT_CONFIGURED = "egress broker signing key is not configured"
+EGRESS_TOKEN_KEY_PURPOSE_MODEL = "model"
+EGRESS_TOKEN_KEY_PURPOSE_GENERAL = "general"
+_EGRESS_TOKEN_KEY_DOMAINS = {
+    EGRESS_TOKEN_KEY_PURPOSE_MODEL: b"farna-egress-token-key-v1:model:",
+    EGRESS_TOKEN_KEY_PURPOSE_GENERAL: b"farna-egress-token-key-v1:general:",
+}
+_OPENCODE_GO_PROVIDER_ID = "opencode-go"
 EGRESS_BROKER_PROXY_PATH_TEMPLATE = "/api/v1/egress/broker/{run_id}/proxy"
+DOCKER_PROVIDER_TYPES = frozenset({"runner_docker", "docker", "local_docker"})
+
+
+def derive_egress_token_key(fernet_key: str, *, purpose: str = EGRESS_TOKEN_KEY_PURPOSE_GENERAL) -> str:
+    domain = _EGRESS_TOKEN_KEY_DOMAINS.get(purpose)
+    if domain is None:
+        raise ValueError(f"unknown egress token key purpose {purpose!r}")
+    canonical = canonicalise_fernet_key(str(fernet_key))
+    digest = hashlib.sha256(domain + canonical.encode("utf-8")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii")
+
+
+def docker_broker_url_applies(provider_type: str | None) -> bool:
+    provider = (provider_type or "").strip().lower()
+    if provider not in DOCKER_PROVIDER_TYPES:
+        return False
+    from farna.core.egress_mediation import EgressMediationMode, egress_mediation_mode
+
+    return egress_mediation_mode() is EgressMediationMode.REQUIRED
+
 
 #: Upper bound on the in-memory denial ledger (the authoritative record is the
 #: structured log + denied-token metric + optional denial_sink). Entries also
@@ -61,8 +96,8 @@ DENIAL_RETENTION_SECONDS = 3600
 #: EGRESS-03 deliverable; a credential that is not in this table has no mediated
 #: endpoint and is refused, never forwarded to a different provider.
 _MEDIATED_PROVIDERS: tuple[tuple[str, tuple[str, ...], str], ...] = (
-    ("OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
-    ("FARNA_CONTROL_OPENCODE_API_KEY", ("opencode-go", "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("OPENCODE_API_KEY", (_OPENCODE_GO_PROVIDER_ID, "opencode"), PROVIDER_BASE_URLS["opencode"]),
+    ("FARNA_CONTROL_OPENCODE_API_KEY", (_OPENCODE_GO_PROVIDER_ID, "opencode"), PROVIDER_BASE_URLS["opencode"]),
     ("OPENAI_API_KEY", ("openai",), PROVIDER_BASE_URLS["openai"]),
     ("ANTHROPIC_API_KEY", ("anthropic",), f"{PROVIDER_BASE_URLS['anthropic']}/v1"),
     ("OPENROUTER_API_KEY", ("openrouter",), PROVIDER_BASE_URLS["openrouter"]),
@@ -233,6 +268,25 @@ def _valid_host_credentials(host_credentials_expected: Any, raw_host_credentials
     return raw_host_credentials in (None, {})
 
 
+def _sealed_policy_from_payload(raw: Any) -> SealedEgressPolicy | None:
+    if not isinstance(raw, Mapping):
+        return None
+    mode = raw.get("m")
+    allowlist = raw.get("a")
+    if not isinstance(allowlist, list) or any(not isinstance(entry, str) for entry in allowlist):
+        return None
+    try:
+        return SealedEgressPolicy(mode=str(mode), allowlist=tuple(allowlist))
+    except ValueError:
+        return None
+
+
+def _valid_optional_claims(payload: Mapping[str, Any]) -> bool:
+    if not isinstance(payload.get("nid"), (str, type(None))):
+        return False
+    return "egr" not in payload or _sealed_policy_from_payload(payload["egr"]) is not None
+
+
 def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_run: str | None, presented_audience: str | None, issued_raw: Any, expires_raw: Any) -> bool:
     host_credentials_expected = payload.get("hcr", False)
     return (
@@ -242,6 +296,7 @@ def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_
         and presented_audience is not None
         and isinstance(host_credentials_expected, bool)
         and _valid_host_credentials(host_credentials_expected, payload.get("hcred"))
+        and _valid_optional_claims(payload)
         and not isinstance(issued_raw, bool)
         and isinstance(issued_raw, (int, float))
         and not isinstance(expires_raw, bool)
@@ -360,6 +415,20 @@ class IssuedEgressToken:
 
 
 @dataclass(frozen=True)
+class SealedEgressPolicy:
+    mode: str
+    allowlist: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode not in {SEALED_EGRESS_SELECTED, SEALED_EGRESS_OUTBOUND}:
+            raise ValueError(f"unrecognised sealed egress mode {self.mode!r}")
+        if self.mode == SEALED_EGRESS_SELECTED and not self.allowlist:
+            raise ValueError("a selected egress policy needs at least one approved destination")
+        if self.mode == SEALED_EGRESS_OUTBOUND and self.allowlist:
+            raise ValueError("an outbound egress policy cannot carry an allowlist")
+
+
+@dataclass(frozen=True)
 class EgressTokenClaims:
     """Verified claims carried inside an encrypted broker token.
 
@@ -376,6 +445,8 @@ class EgressTokenClaims:
     expires_at: datetime
     host_credentials_expected: bool = False
     host_credentials: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
+    node_id: str | None = None
+    egress_policy: SealedEgressPolicy | None = None
 
 
 class EgressTokenBroker:
@@ -392,8 +463,8 @@ class EgressTokenBroker:
         self._clock = clock or _utc_now
         self._denial_sink = denial_sink
         self._denials: deque[EgressTokenDenial] = deque(maxlen=MAX_RECORDED_DENIALS)
-        self._fernet_cache: Fernet | None = None
-        self._fernet_old_cache: Fernet | None = None
+        self._model_keys: tuple[Fernet, Fernet | None] | None = None
+        self._general_keys: tuple[Fernet, Fernet | None] | None = None
         self._fernet_resolved = False
         self._lock = threading.Lock()
 
@@ -404,41 +475,70 @@ class EgressTokenBroker:
         derived = base64.urlsafe_b64encode(hashlib.sha256(str(key_material).encode("utf-8")).digest())
         return Fernet(derived)
 
+    @staticmethod
+    def _configured_master_keys() -> tuple[Any, Any]:
+        try:
+            from farna.settings import get_settings
+
+            settings = get_settings()
+            master = getattr(settings, "fernet_key", None)
+            old_master = getattr(settings, "fernet_key_old", None)
+        except Exception:
+            master = None
+            old_master = None
+        return (
+            master if master is not None else os.environ.get("FERNET_KEY"),
+            old_master if old_master is not None else os.environ.get("FERNET_KEY_OLD"),
+        )
+
     def _resolve_fernet_keys(self) -> None:
         if self._fernet_resolved:
             return
-        key_material = self._signing_key
-        old_key_material: Any = None
-        if key_material is None:
-            try:
-                from farna.settings import get_settings
-
-                settings = get_settings()
-                key_material = getattr(settings, "fernet_key", None)
-                old_key_material = getattr(settings, "fernet_key_old", None)
-            except Exception:
-                key_material = None
-                old_key_material = None
-            if key_material is None:
-                key_material = os.environ.get("FERNET_KEY")
-            if old_key_material is None:
-                old_key_material = os.environ.get("FERNET_KEY_OLD")
-        current = self._derive_fernet(key_material)
-        if current is None:
-            raise EgressBrokerUnavailableError("egress broker signing key is not configured")
-        self._fernet_cache = current
-        self._fernet_old_cache = self._derive_fernet(old_key_material)
+        if self._signing_key is not None:
+            current = self._derive_fernet(self._signing_key)
+            if current is None:
+                raise EgressBrokerUnavailableError(_SIGNING_KEY_NOT_CONFIGURED)
+            self._model_keys = (current, None)
+            self._general_keys = (current, None)
+            self._fernet_resolved = True
+            return
+        env_general = os.environ.get(EGRESS_TOKEN_KEY_ENV, "").strip()
+        if env_general:
+            current = cast(Fernet, self._derive_fernet(env_general))
+            old_env = os.environ.get(EGRESS_TOKEN_KEY_OLD_ENV, "").strip() or None
+            self._general_keys = (current, self._derive_fernet(old_env))
+            self._model_keys = None
+            self._fernet_resolved = True
+            return
+        master, old_master = self._configured_master_keys()
+        model_material = derive_egress_token_key(str(master), purpose=EGRESS_TOKEN_KEY_PURPOSE_MODEL) if master else None
+        general_material = derive_egress_token_key(str(master), purpose=EGRESS_TOKEN_KEY_PURPOSE_GENERAL) if master else None
+        model_current = self._derive_fernet(model_material)
+        if model_current is None:
+            raise EgressBrokerUnavailableError(_SIGNING_KEY_NOT_CONFIGURED)
+        general_current = cast(Fernet, self._derive_fernet(general_material))
+        model_old = derive_egress_token_key(str(old_master), purpose=EGRESS_TOKEN_KEY_PURPOSE_MODEL) if old_master else None
+        general_old = derive_egress_token_key(str(old_master), purpose=EGRESS_TOKEN_KEY_PURPOSE_GENERAL) if old_master else None
+        self._model_keys = (model_current, self._derive_fernet(model_old))
+        self._general_keys = (general_current, self._derive_fernet(general_old))
         self._fernet_resolved = True
 
-    def _fernet(self) -> Fernet:
+    def _keys_for(self, audience: str) -> tuple[Fernet, Fernet | None]:
         self._resolve_fernet_keys()
-        return cast("Fernet", self._fernet_cache)
+        keys = self._general_keys if audience == EGRESS_AUDIENCE_GENERAL else self._model_keys
+        if keys is None or keys[0] is None:
+            raise EgressBrokerUnavailableError(_SIGNING_KEY_NOT_CONFIGURED)
+        return keys
 
-    def _fernet_candidates(self) -> tuple[Fernet, ...]:
-        candidates = [self._fernet()]
-        if self._fernet_old_cache is not None:
-            candidates.append(self._fernet_old_cache)
-        return tuple(candidates)
+    def _fernet(self) -> Fernet:
+        return self._keys_for(EGRESS_AUDIENCE_MODEL)[0]
+
+    def _fernet_candidates(self, audience: str) -> tuple[Fernet, ...]:
+        current, old = self._keys_for(audience)
+        return (current, old) if old is not None else (current,)
+
+    def assert_signing_key_available(self, *, audience: str = EGRESS_AUDIENCE_GENERAL) -> None:
+        self._keys_for(audience)
 
     def mint_token(
         self,
@@ -449,9 +549,13 @@ class EgressTokenBroker:
         ttl_seconds: int = DEFAULT_EGRESS_TOKEN_TTL_SECONDS,
         now: datetime | None = None,
         host_credentials: Mapping[str, str] | None = None,
+        node_id: str | None = None,
+        egress_policy: SealedEgressPolicy | None = None,
     ) -> IssuedEgressToken:
         run_value = _required_text(run_id, "run_id")
         audience_value = _required_text(audience, "audience")
+        if audience_value == EGRESS_AUDIENCE_GENERAL and host_credentials:
+            raise ValueError("general egress tokens cannot carry host credentials")
         if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or ttl_seconds <= 0 or ttl_seconds > MAX_EGRESS_TOKEN_TTL_SECONDS:
             raise ValueError(f"ttl_seconds must be an integer between 1 and {MAX_EGRESS_TOKEN_TTL_SECONDS}")
         issued_at = _as_utc(now or self._clock())
@@ -470,7 +574,11 @@ class EgressTokenBroker:
         }
         if host_credentials:
             payload["hcred"] = {str(key): str(value) for key, value in host_credentials.items()}
-        encrypted = self._fernet().encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        if node_id:
+            payload["nid"] = node_id
+        if egress_policy is not None:
+            payload["egr"] = {"m": egress_policy.mode, "a": list(egress_policy.allowlist)}
+        encrypted = self._keys_for(audience_value)[0].encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         token = _TOKEN_PREFIX + encrypted.decode("ascii")
         return IssuedEgressToken(
             token=token,
@@ -493,7 +601,7 @@ class EgressTokenBroker:
         expected_run = _required_text(run_id, "run_id")
         expected_audience = _required_text(audience, "audience")
         current = _as_utc(now or self._clock())
-        payload = self._decrypt_payload(token)
+        payload = self._decrypt_payload(token, expected_audience=expected_audience)
         if payload is None:
             self._deny(
                 reason=DENIAL_INVALID_TOKEN,
@@ -578,6 +686,8 @@ class EgressTokenBroker:
             expires_at=expires_at,
             host_credentials_expected=host_credentials_expected,
             host_credentials=sealed_credentials,
+            node_id=payload.get("nid"),
+            egress_policy=_sealed_policy_from_payload(payload.get("egr")),
         )
 
     def _deny(
@@ -630,12 +740,12 @@ class EgressTokenBroker:
         self._denials = kept
         return removed
 
-    def _decrypt_payload(self, token: str) -> dict[str, Any] | None:
+    def _decrypt_payload(self, token: str, *, expected_audience: str = EGRESS_AUDIENCE_MODEL) -> dict[str, Any] | None:
         if not isinstance(token, str) or not token.startswith(_TOKEN_PREFIX) or not _EGRESS_TOKEN_CHARSET.match(token):
             return None
         ciphertext = token[len(_TOKEN_PREFIX) :].encode("ascii")
         raw: bytes | None = None
-        for fernet in self._fernet_candidates():
+        for fernet in self._fernet_candidates(expected_audience):
             try:
                 raw = fernet.decrypt(ciphertext)
                 break
@@ -726,6 +836,7 @@ def build_container_egress_env(
     provider_credentials: Mapping[str, str] | None = None,
     broker: EgressTokenBroker | None = None,
     now: datetime | None = None,
+    node_id: str | None = None,
 ) -> dict[str, str]:
     """Mint a per-run broker token and return the env vars the container receives."""
     resolved_broker = broker if broker is not None else default_egress_broker()
@@ -737,6 +848,7 @@ def build_container_egress_env(
         ttl_seconds=ttl_seconds,
         now=now,
         host_credentials=provider_credentials,
+        node_id=node_id,
     )
     if provider_credentials:
         expected = {str(key): str(value) for key, value in provider_credentials.items()}
@@ -772,7 +884,7 @@ def _rewrite_loopback_egress_url(resolved: str, provider: str) -> str:
     host = (parsed.hostname or "").lower()
     if host not in {"localhost", "127.0.0.1", "::1"}:
         return resolved
-    if provider in {"runner_docker", "docker", "local_docker"}:
+    if provider in DOCKER_PROVIDER_TYPES:
         netloc = f"host.docker.internal:{parsed.port}" if parsed.port else "host.docker.internal"
         return urlunsplit((parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)).rstrip("/")
     if provider in {"e2b", "kubernetes"}:
@@ -786,18 +898,25 @@ def _rewrite_loopback_egress_url(resolved: str, provider: str) -> str:
 def resolve_egress_broker_base_url(provider_type: str | None = None) -> str:
     """Resolve the control-plane base URL job containers use to reach the broker.
 
-    An explicit ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. Otherwise the
+    For Docker providers ``FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER`` is checked
+    first (a compose/native Docker-reachable origin). Otherwise an explicit
+    ``FARNA_CONTROL_EGRESS_BROKER_URL`` setting wins. If neither is set the
     public URL is used; for a local Docker workspace the loopback default is
     rewritten to ``host.docker.internal`` (the Docker provider maps that name to
     the host gateway) so the container reaches the control plane.
     """
+    provider = (provider_type or "").strip().lower()
+    docker_provider = docker_broker_url_applies(provider)
+    if docker_provider:
+        docker_explicit = os.environ.get(EGRESS_BROKER_URL_DOCKER_ENV, "").strip()
+        if docker_explicit:
+            return docker_explicit.rstrip("/")
     explicit, resolved = _explicit_or_public_egress_urls()
     if explicit:
         return resolved.rstrip("/")
     if not resolved:
         resolved = os.environ.get("FARNA_CONTROL_PUBLIC_URL", "") or "http://localhost:8000"
     resolved = resolved.rstrip("/")
-    provider = (provider_type or "").strip().lower()
     return _rewrite_loopback_egress_url(resolved, provider)
 
 
@@ -846,7 +965,7 @@ def _is_allowed_opencode_api_key(value: Any, broker_token: str | None) -> bool:
 
 def _provider_credential_env_map(credential_env_names: Iterable[str] | None) -> dict[str, str]:
     if credential_env_names is None:
-        return {"opencode-go": "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
+        return {_OPENCODE_GO_PROVIDER_ID: "OPENCODE_API_KEY", "opencode": "OPENCODE_API_KEY"}
     names = {str(name) for name in credential_env_names}
     ordered_names = [name for name in _CREDENTIAL_PRIORITY if name in names]
     ordered_names.extend(sorted(name for name in names if name not in _CREDENTIAL_PRIORITY))

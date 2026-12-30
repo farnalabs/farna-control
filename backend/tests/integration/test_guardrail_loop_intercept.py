@@ -96,7 +96,7 @@ async def _seed_guardrail(
     check_id = uuid.uuid4()
     config: dict[str, Any] = {
         "action": action,
-        "interception_point": "input",
+        "interception_point": "loop",
         "type": "regex",
         "field": "args.url",
         "pattern": r"ghp_[A-Za-z0-9]{20,}",
@@ -201,7 +201,7 @@ async def test_stub_agent_blocked_outcome_persists_audit(db_engine: AsyncEngine,
 
         def _stub_agent_call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", {"url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
+            return client.decide_before("bash", {"command": "git push origin main", "url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
 
         allowed, masked, action = await asyncio.to_thread(_stub_agent_call)
         assert allowed is False
@@ -214,7 +214,7 @@ async def test_stub_agent_blocked_outcome_persists_audit(db_engine: AsyncEngine,
     events = await _audit_events_for(db_engine, test_org, "guardrail.loop_blocked")
     assert events, "no guardrail.loop_blocked audit event persisted"
     payload = events[0]["payload"]
-    assert payload["tool"] == "git push"
+    assert payload["tool"] == "bash"
     assert payload["guardrail"] == "block-token"
     assert _SECRET not in json.dumps(payload)
 
@@ -237,7 +237,7 @@ async def test_stub_agent_warned_outcome_proceeds(db_engine: AsyncEngine, app_en
 
         def _stub_agent_call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", {"url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
+            return client.decide_before("bash", {"command": "git push origin main", "url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
 
         allowed, _, action = await asyncio.to_thread(_stub_agent_call)
         assert allowed is True
@@ -262,7 +262,7 @@ async def test_stub_agent_redacted_outcome_masks_args(db_engine: AsyncEngine, ap
 
         def _stub_agent_call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git push", {"url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
+            return client.decide_before("bash", {"command": "git push origin main", "url": f"https://x-access-token:{_SECRET}@github.com/a/b.git"})
 
         allowed, masked, action = await asyncio.to_thread(_stub_agent_call)
         assert allowed is True
@@ -285,7 +285,7 @@ async def test_stub_agent_pass_outcome_for_low_risk_tool(db_engine: AsyncEngine,
 
         def _stub_agent_call() -> tuple[bool, dict | None, str]:
             client = BridgeClient(f"http://127.0.0.1:{port}", timeout=5.0)
-            return client.decide_before("git status", {"repo": "/tmp/repo"})
+            return client.decide_before("webfetch", {"url": "https://example.com"})
 
         allowed, masked, action = await asyncio.to_thread(_stub_agent_call)
         assert allowed is True

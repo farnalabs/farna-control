@@ -1514,6 +1514,156 @@ class TestHumanOnlyClientKindEnforcement:
         reject.assert_awaited_once()
 
 
+class TestEscalationHumanOnlyRestEnforcement:
+    """FAR-1694 D7: escalation reviews are real HITL gates and obey the
+    human_only default on claim and decision. Escalation ids are not
+    topology-derived, so the shared resolver and the fail-closed claim check
+    recognise them by prefix."""
+
+    _ESCALATION_IDS = (
+        "guardrail_escalation_n1_abc123",
+        "policy_gate_escalation_node_n1_abc123",
+        "policy_gate_escalation_post_n1_abc123",
+    )
+
+    @pytest.fixture(autouse=True)
+    def _no_real_audit_db(self) -> Generator[None, None, None]:
+        with patch(
+            "farna.api.routes.hitl.get_or_create_engine",
+            side_effect=RuntimeError("no db in unit tests"),
+        ):
+            yield
+
+    @staticmethod
+    def _install_session(
+        run: MagicMock,
+        snapshot: object = None,
+        edge: object = None,
+        pipeline_nodes: object = None,
+        claim_row: object = None,
+    ) -> None:
+        mock_session = _hitl_session(run, snapshot=snapshot, edge=edge, pipeline_nodes=pipeline_nodes, claim_row=claim_row)
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+
+    @staticmethod
+    def _gate_claim_mock(review_id: str) -> MagicMock:
+        gate = MagicMock()
+        gate.run_id = _RUN_ID
+        gate.review_id = review_id
+        gate.claim_token = "tok-escalation"
+        gate.expires_at = datetime.now(UTC) + timedelta(minutes=15)
+        return gate
+
+    @pytest.mark.parametrize("review_id", _ESCALATION_IDS)
+    def test_claim_stamped_escalation_api_key_denied(self, client: TestClient, review_id: str) -> None:
+        claim = AsyncMock()
+        with (
+            patch("farna.api.routes.hitl.HITLManager") as mgr_cls,
+            patch("farna.api.routes.hitl.transition_run", new=AsyncMock()),
+        ):
+            mgr_cls.return_value.claim = claim
+            _override_principal(via_api_key=True)
+            self._install_session(_make_hitl_run(snapshot_id=None), claim_row={"human_only": True})
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/claim", json={"expiry_minutes": 15})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == _HUMAN_ONLY_DETAIL
+        claim.assert_not_called()
+
+    @pytest.mark.parametrize("review_id", _ESCALATION_IDS)
+    def test_claim_escalation_stamp_without_human_only_defaults_true_denied(self, client: TestClient, review_id: str) -> None:
+        claim = AsyncMock()
+        with (
+            patch("farna.api.routes.hitl.HITLManager") as mgr_cls,
+            patch("farna.api.routes.hitl.transition_run", new=AsyncMock()),
+        ):
+            mgr_cls.return_value.claim = claim
+            _override_principal(via_api_key=True)
+            self._install_session(_make_hitl_run(snapshot_id=None), claim_row={"label": "Escalation"})
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/claim", json={"expiry_minutes": 15})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == _HUMAN_ONLY_DETAIL
+        claim.assert_not_called()
+
+    def test_claim_unresolved_fired_escalation_api_key_denied(self, client: TestClient) -> None:
+        review_id = "guardrail_escalation_n1_abc123"
+        claim = AsyncMock()
+        with (
+            patch("farna.api.routes.hitl.HITLManager") as mgr_cls,
+            patch("farna.api.routes.hitl.transition_run", new=AsyncMock()),
+        ):
+            mgr_cls.return_value.claim = claim
+            _override_principal(via_api_key=True)
+            self._install_session(_make_hitl_run(snapshot_id=None), snapshot=None, edge=None, claim_row=MagicMock())
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/claim", json={"expiry_minutes": 15})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == _UNRESOLVABLE_DETAIL
+        claim.assert_not_called()
+
+    @pytest.mark.parametrize("review_id", _ESCALATION_IDS)
+    def test_approve_stamped_escalation_api_key_denied(self, client: TestClient, review_id: str) -> None:
+        approve = AsyncMock()
+        with patch("farna.api.routes.hitl.HITLManager") as mgr_cls:
+            mgr_cls.return_value.approve = approve
+            _override_principal(via_api_key=True)
+            self._install_session(_make_hitl_run(snapshot_id=None), claim_row={"human_only": True})
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/approve", json={"claim_token": "tok"})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == _HUMAN_ONLY_DETAIL
+        approve.assert_not_called()
+
+    def test_approve_unresolved_fired_escalation_api_key_denied(self, client: TestClient) -> None:
+        review_id = "policy_gate_escalation_node_n1_abc123"
+        approve = AsyncMock()
+        with patch("farna.api.routes.hitl.HITLManager") as mgr_cls:
+            mgr_cls.return_value.approve = approve
+            _override_principal(via_api_key=True)
+            self._install_session(_make_hitl_run(snapshot_id=None), snapshot=None, edge=None, claim_row=MagicMock())
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/approve", json={"claim_token": "tok"})
+
+        assert resp.status_code == 403
+        assert resp.json()["detail"] == _UNRESOLVABLE_DETAIL
+        approve.assert_not_called()
+
+    @pytest.mark.parametrize("review_id", _ESCALATION_IDS)
+    def test_claim_stamped_escalation_browser_jwt_allowed(self, client: TestClient, review_id: str) -> None:
+        claim = AsyncMock(return_value=self._gate_claim_mock(review_id))
+        with (
+            patch("farna.api.routes.hitl.HITLManager") as mgr_cls,
+            patch("farna.api.routes.hitl.transition_run", new=AsyncMock(return_value=True)),
+        ):
+            mgr_cls.return_value.claim = claim
+            _override_principal(via_api_key=False)
+            self._install_session(_make_hitl_run(snapshot_id=None), claim_row={"human_only": True})
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/claim", json={"expiry_minutes": 15})
+
+        assert resp.status_code == 200
+        assert resp.json()["claim_token"] == "tok-escalation"
+        claim.assert_awaited_once()
+
+    @pytest.mark.parametrize("review_id", _ESCALATION_IDS)
+    def test_approve_stamped_escalation_browser_jwt_allowed(self, client: TestClient, review_id: str) -> None:
+        approve = AsyncMock()
+        with (
+            patch("farna.api.routes.hitl.HITLManager") as mgr_cls,
+            patch("farna.api.routes.hitl._build_resume_executor", return_value=_resume_executor()),
+        ):
+            mgr_cls.return_value.approve = approve
+            _override_principal(via_api_key=False)
+            self._install_session(_make_hitl_run(snapshot_id=None), claim_row={"human_only": True})
+            resp = client.post(f"/api/v1/runs/{_RUN_ID}/hitl/{review_id}/approve", json={"claim_token": "tok"})
+
+        assert resp.status_code == 200
+        approve.assert_awaited_once()
+
+
 class TestHumanOnlyDenialAudit:
     """FAR-634: every human_only denial emits a warning log + the
     ``hitl.human_only_denied`` audit event (fresh session, failure-isolated:

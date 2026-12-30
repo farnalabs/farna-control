@@ -8,7 +8,7 @@ import inspect
 import json
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import datetime
 from typing import Any, Literal
 
@@ -55,6 +55,7 @@ from farna.connectors.github import (
 )
 from farna.connectors.github import REQUIRED_SCOPES as GITHUB_REQUIRED_SCOPES
 from farna.connectors.github import GitHubConnector, GitHubNetworkError, is_fine_grained_pat
+from farna.connectors.github.app_auth import GitHubAppCredentials, github_app_credentials_from_config
 from farna.connectors.rest import RestConnector
 from farna.core import air_gap
 from farna.core.audit_coverage import audited
@@ -574,7 +575,26 @@ def _set_verification_warning_header(response: Response, warning: str | None) ->
         response.headers[_VERIFICATION_WARNING_HEADER] = _verification_warning_header_value(warning)
 
 
-async def _verify_github_credentials(credentials: str, base_url: str | None = None) -> str | None:
+def _github_app_credentials_from_credentials(
+    credentials: str,
+    config_json: Mapping[str, Any] | None,
+) -> GitHubAppCredentials | None:
+    parsed: Mapping[str, Any] | None = None
+    try:
+        raw = json.loads(credentials)
+    except (TypeError, ValueError):
+        raw = None
+    if isinstance(raw, Mapping):
+        parsed = raw
+    return github_app_credentials_from_config(config_json, parsed)
+
+
+async def _verify_github_credentials(
+    credentials: str,
+    base_url: str | None = None,
+    *,
+    config_json: Mapping[str, Any] | None = None,
+) -> str | None:
     """Verify a GitHub token's scopes AGAINST THE INSTANCE IT TARGETS (FAR-1762).
 
     *base_url* is the connector's configured API base (a GHES instance's
@@ -600,6 +620,22 @@ async def _verify_github_credentials(credentials: str, base_url: str | None = No
     instance" cases and fail closed.
     """
     target = base_url or GITHUB_DEFAULT_BASE_URL
+    try:
+        app_credentials = _github_app_credentials_from_credentials(credentials, config_json)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"Invalid GitHub App credentials: {exc}"[:_VERIFY_FAILURE_DETAIL_MAX_LEN],
+        ) from None
+    if app_credentials is not None:
+        app_connector = GitHubConnector(app=app_credentials, base_url=target)
+        app_result = await app_connector.health_check()
+        if not app_result.ok:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=f"Cannot verify GitHub App credentials — {app_result.detail}"[:_VERIFY_FAILURE_DETAIL_MAX_LEN],
+            )
+        return None
     temp = GitHubConnector(token=credentials, base_url=target)
     try:
         missing = await temp.verify_scopes()
@@ -792,7 +828,11 @@ async def create_connector_endpoint(
     if req.connector_type_id == "github":
         # FAR-1762: verify against the connector's configured instance (GHES),
         # not the github.com default.
-        verification_warning = await _verify_github_credentials(resolved_credentials, base_url=_github_base_url(req.config_json))
+        verification_warning = await _verify_github_credentials(
+            resolved_credentials,
+            base_url=_github_base_url(req.config_json),
+            config_json=req.config_json,
+        )
 
     if req.connector_type_id == "rest":
         _validate_rest_connector_payload(resolved_credentials, req.config_json)
@@ -1376,6 +1416,7 @@ async def _verify_github_token_for_update(
     new_credentials: str | None,
     *,
     base_url: str | None = None,
+    config_json: Mapping[str, Any] | None = None,
 ) -> str | None:
     """Verify a GitHub token's scopes when the PATCH rotates credentials (FAR-1762).
 
@@ -1402,7 +1443,7 @@ async def _verify_github_token_for_update(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Credential payload missing during GitHub token verification.",
         )
-    return await _verify_github_credentials(new_credentials, base_url=base_url)
+    return await _verify_github_credentials(new_credentials, base_url=base_url, config_json=config_json)
 
 
 async def _validate_team_scope_update(
@@ -1491,6 +1532,7 @@ async def _apply_connector_update(
             credentials_updated,
             new_credentials,
             base_url=_github_base_url(effective_config),
+            config_json=effective_config,
         )
         await _validate_team_scope_update(session, principal, existing, updates)
         updated = await update_connector_instance(session, connector_id, updates)

@@ -27,8 +27,8 @@ Drops ``pipelines.workspace_id`` (and its index, FK and check constraint) and
 the ``workspaces`` table. **DATA LOSS**: every workspace and pipeline assignment
 written or backfilled by this migration is discarded.
 
-Revision ID: 0412_workspaces
-Revises: 0411_account_sso_provider_key
+Revision ID: 0413_workspaces
+Revises: 0412_scim_oauth_clients
 Create Date: 2026-12-29
 """
 
@@ -39,8 +39,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0412_workspaces"
-down_revision: str | None = "0411_account_sso_provider_key"
+revision: str = "0413_workspaces"
+down_revision: str | None = "0412_scim_oauth_clients"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -144,10 +144,10 @@ BEGIN
           AND w.deleted_at IS NULL
     );
     IF missing_pipelines > 0 THEN
-        RAISE EXCEPTION '0412_workspaces: % pipeline(s) left without a workspace', missing_pipelines;
+        RAISE EXCEPTION '0413_workspaces: % pipeline(s) left without a workspace', missing_pipelines;
     END IF;
     IF missing_orgs > 0 THEN
-        RAISE EXCEPTION '0412_workspaces: % organisation(s) left without a Default workspace', missing_orgs;
+        RAISE EXCEPTION '0413_workspaces: % organisation(s) left without a Default workspace', missing_orgs;
     END IF;
 END
 $$

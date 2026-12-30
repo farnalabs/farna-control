@@ -174,6 +174,18 @@ class TestControlUrl:
         _patch_urls(monkeypatch, public="http://localhost:8000", egress_url="https://egress.control.internal/")
         assert resolve_agent_bundle_control_url("e2b") == "https://egress.control.internal"
 
+    def test_docker_uses_docker_specific_broker_origin_over_global(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="https://control.example.test", egress_url="https://egress.control.internal")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "http://backend:8000"
+        assert resolve_agent_bundle_control_url("e2b") == "https://egress.control.internal"
+
+    def test_unmediated_docker_ignores_the_mediated_control_origin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_urls(monkeypatch, public="https://control.example.test")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        assert resolve_agent_bundle_control_url("runner_docker") == "https://control.example.test"
+
     def test_docker_explicit_host_route_is_used(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_urls(monkeypatch, bundle_url="http://192.168.1.20:8000")
         assert resolve_agent_bundle_control_url("runner_docker") == "http://192.168.1.20:8000"
@@ -617,6 +629,7 @@ def test_bootstrap_fetch_script_writes_verified_bundle_without_token_leak(tmp_pa
     error_path = tmp_path / "errors" / "bootstrap-error.json"
     env = {
         "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
         CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
         AGENT_BUNDLE_TOKEN_ENV: "good-token",
@@ -676,6 +689,7 @@ def test_bootstrap_fetch_script_wrong_token_maps_auth_failed_without_bundle(tmp_
     error_path = tmp_path / "wrong-token" / "bootstrap-error.json"
     env = {
         "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
         CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
         AGENT_BUNDLE_TOKEN_ENV: "bad-token",
@@ -706,6 +720,7 @@ def test_bootstrap_fetch_script_clears_stale_error_envelope_on_successful_retry(
     error_path = tmp_path / "retry" / "bootstrap-error.json"
     base_env = {
         "PATH": os.environ.get("PATH", ""),
+        "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
         "FARNA_BOOTSTRAP_ERROR_PATH": str(error_path),
         CONTROL_URL_ENV: f"http://127.0.0.1:{port}",
         AGENT_BUNDLE_VERSION_ENV: "v1",

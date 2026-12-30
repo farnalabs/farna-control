@@ -72,6 +72,8 @@ SECRET_USE_PERMISSION = "secret.use"
 SNIPPET_LIST_PERMISSION = "snippet.list"
 SNIPPET_MANAGE_PERMISSION = "snippet.manage"
 RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
+# Shared by every route module that creates pipelines (REST + template copy).
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -305,6 +307,8 @@ PERMISSIONS: dict[str, str] = {
     # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
     "scim_sync.list": "admin",
     "scim_sync.acknowledge": "admin",
+    # FAR-3657: SCIM OAuth client credentials (mint, rotate, revoke, list).
+    "scim_oauth_client.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",

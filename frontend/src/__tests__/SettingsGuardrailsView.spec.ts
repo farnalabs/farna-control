@@ -48,7 +48,13 @@ const formDialogStub = {
   emits: ['update:open', 'confirm'],
   template: '<div><slot /><button v-if="open" class="formdialog-confirm" @click="$emit(\'confirm\')">{{ confirmText }}</button></div>',
 }
-const selectStub = { template: '<div><slot /></div>' }
+const selectStub = {
+  name: 'Select',
+  props: ['options', 'modelValue', 'placeholder'],
+  emits: ['update:modelValue'],
+  template:
+    '<select :value="modelValue" @change="$emit(\'update:modelValue\', $event.target.value)"><option v-for="o in options" :key="o.value" :value="o.value">{{ o.label }}</option></select>',
+}
 
 function fakeJwt(orgRole: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
@@ -230,6 +236,78 @@ describe('SettingsGuardrailsView', () => {
     const badge = wrapper.find('[data-testid="settings-guardrails-observe-badge"]')
     expect(badge.exists()).toBe(true)
     expect(badge.attributes('aria-live')).toBe('polite')
+  })
+
+  it('offers escalate in the guardrail action selector with its locale label', async () => {
+    const wrapper = mountView(fakeJwt('admin'))
+    await flush()
+
+    const actionSelect = wrapper.find('[data-testid="settings-guardrails-form-action"]')
+    expect(actionSelect.exists()).toBe(true)
+    const optionValues = actionSelect.findAll('option').map((o) => (o.element as HTMLOptionElement).value)
+    expect(optionValues).toContain('escalate')
+    expect(actionSelect.text()).toContain('Escalate')
+  })
+
+  it('selecting escalate renders the escalation disclosure and submits action escalate', async () => {
+    const wrapper = mountView(fakeJwt('admin'))
+    await flush()
+
+    const actionSelect = wrapper.find('[data-testid="settings-guardrails-form-action"]')
+    await actionSelect.setValue('escalate')
+    await nextTick()
+
+    const vm = vmOf(wrapper)
+    expect(vm.form.action).toBe('escalate')
+    const disclosure = wrapper.find('[data-testid="settings-guardrails-form-disclosure"]')
+    expect(disclosure.text()).toContain('escalate runs')
+
+    vm.form.name = 'escalate_cc'
+    vm.form.pipeline_id = 'p1'
+    vm.form.detectionType = 'regex'
+    vm.form.field = 'payload.card_number'
+    vm.form.pattern = '^4[0-9]{12}$'
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(api.POST).toHaveBeenCalledWith('/api/v1/checks', {
+      body: {
+        pipeline_id: 'p1',
+        node_id: null,
+        name: 'escalate_cc',
+        check_type: 'guardrail',
+        config_json: expect.objectContaining({
+          interception_point: 'input',
+          action: 'escalate',
+          type: 'regex',
+          field: 'payload.card_number',
+          pattern: '^4[0-9]{12}$',
+        }),
+      },
+    })
+  })
+
+  it('renders an escalate guardrail row without the observe badge', async () => {
+    const wrapper = mountView(fakeJwt('admin'), {
+      list: {
+        items: [
+          guardrailItem({
+            name: 'escalate_secrets',
+            config_json: { action: 'escalate', type: 'regex', field: 'payload.secret', pattern: 'sk-' },
+          }),
+        ],
+        total: 1,
+        page: 1,
+        page_size: 100,
+      },
+    })
+    await flush()
+
+    const rows = wrapper.findAll('tbody tr')
+    expect(rows.length).toBe(1)
+    expect(rows[0].findAll('td')[1].text()).toContain('escalate')
+    expect(wrapper.find('[data-testid="settings-guardrails-observe-badge"]').exists()).toBe(false)
   })
 
   it('does not show the observe badge for block/warn/redact guardrails', async () => {

@@ -378,7 +378,7 @@ async def copy_to_adapt(
     org_role: str = "admin",
     via_mcp: bool = False,
 ) -> LibraryPrimitive:
-    """Clone a primitive into the org workspace.
+    """Clone a primitive into the organisation library.
 
     Raises BuiltinPrimitiveReadOnlyError if via_mcp=True and the source is a built-in primitive.
     Raises LookupError if the primitive does not exist.

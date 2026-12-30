@@ -75,7 +75,7 @@ section labelled Detection only and Reported.
 
 ## Known Gaps
 
-- The workspace rules surface (RULES-01/02/03) shipped in
+- The instance rules surface (RULES-01/02/03) shipped in
   feat-core-workspace-rules and reuses this detection-only contract; this entry
   covers the detection-only recording, API, evidence check and run-detail
   rendering. The rules-projection port emits projected rule files with reported

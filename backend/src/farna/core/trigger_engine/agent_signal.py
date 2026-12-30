@@ -40,11 +40,16 @@ from farna.core.run_admission import (
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
 from farna.core.trigger_validation import snapshot_exists
 from farna.core.wire_keys import AGENT_SIGNAL
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_SKIP_REASON,
+    BudgetReservationExceededError,
+)
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.settings_resolver import PAUSE_SKIP_REASON, org_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _log = logging.getLogger(__name__)
@@ -316,6 +321,22 @@ async def _process_trigger(
         )
     except (TriggersPausedError, PipelineNotRunnableError, SnapshotPipelineMismatchError) as exc:
         return await _refusal_skip_result(session, trigger, org_id, str_trigger_id, exc)
+    except BudgetReservationExceededError as exc:
+        await _log_signal_event(
+            session,
+            trigger,
+            org_id,
+            result="spend_limit_reached",
+            error_detail=exc.event_detail(),
+        )
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": BUDGET_RESERVATION_SKIP_REASON,
+                "detail": dict(exc.detail),
+            }
+        ]
 
     if create_skip is not None:
         return [create_skip]
@@ -526,6 +547,8 @@ async def _create_child_run_in_savepoint(
         SnapshotPipelineMismatchError,
         UnboundSlotError,
         BindingRefusedError,
+        BudgetReservationExceededError,
+        FloorComponentAbsentError,
         asyncio.CancelledError,
     ):
         raise

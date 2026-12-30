@@ -157,6 +157,10 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "get_hitl_review": ToolRequirement(_SCOPE_HITL_LIST),
     "get_pipeline_reviews": ToolRequirement("pipeline.graph.read"),
     "get_run_output": ToolRequirement("run.output"),
+    # FAR-1397: the run-frozen authored-values read mirrors the REST twin
+    # GET /api/v1/runs/{run_id}/authored-values, gated by the run-detail
+    # viewer-level permission key (not a new key).
+    "get_run_authored_values": ToolRequirement("run.status"),
     "create_pipeline": ToolRequirement("pipeline.create"),
     "update_pipeline_graph": ToolRequirement("pipeline.graph.update"),
     "bind_connector_to_node": ToolRequirement("pipeline.bind_connector"),

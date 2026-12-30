@@ -42,10 +42,10 @@
               <span
                 v-if="checkGateActions[ev.id]"
                 class="inline-block rounded px-2 py-0.5 text-xs font-medium"
-                :class="checkGateActions[ev.id] === 'block' ? 'bg-destructive/10 text-destructive-text' : 'bg-warning/10 text-warning-text'"
+                :class="policyGateBadge(checkGateActions[ev.id]).className"
                 data-testid="policy-gate-badge"
               >
-                {{ checkGateActions[ev.id] === 'block' ? $t('views.CheckEditorView.policyGate.badgeBlock') : $t('views.CheckEditorView.policyGate.badgeWarn') }}
+                {{ $t(policyGateBadge(checkGateActions[ev.id]).labelKey) }}
               </span>
               <span v-if="ev.pass_threshold != null" class="text-xs text-muted-foreground">
                 {{ $t('views.CheckEditorView.threshold', { value: ev.pass_threshold.toFixed(2) }) }}
@@ -149,6 +149,31 @@ const emit = defineEmits<{
   (event: 'cancel-delete'): void
   (event: 'retry'): void
 }>()
+
+/**
+ * Presentation for each policy-gate action (enforcement order warn < escalate < block).
+ * `escalate` reuses the primary/info tokens already used by ActionBadge for the
+ * same action, so the two surfaces read alike. An action outside the vocabulary
+ * takes the warn presentation (the least severe), never a block one.
+ */
+const POLICY_GATE_BADGE: Record<string, { className: string; labelKey: string }> = {
+  warn: {
+    className: 'bg-warning/10 text-warning-text',
+    labelKey: 'views.CheckEditorView.policyGate.badgeWarn',
+  },
+  escalate: {
+    className: 'bg-primary/10 text-primary-text',
+    labelKey: 'views.CheckEditorView.policyGate.badgeEscalate',
+  },
+  block: {
+    className: 'bg-destructive/10 text-destructive-text',
+    labelKey: 'views.CheckEditorView.policyGate.badgeBlock',
+  },
+}
+
+function policyGateBadge(action: string): { className: string; labelKey: string } {
+  return POLICY_GATE_BADGE[action] ?? POLICY_GATE_BADGE.warn
+}
 
 /** Re-run the view's checks read (ErrorAlert's retry affordance). */
 function retry(): void {

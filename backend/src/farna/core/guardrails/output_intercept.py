@@ -42,6 +42,7 @@ _log = logging.getLogger(__name__)
 
 INPUT_INTERCEPTION_POINT = "input"
 OUTPUT_INTERCEPTION_POINT = "output"
+LOOP_INTERCEPTION_POINT = "loop"
 
 
 class SupportsGuardrailConfig(Protocol):
@@ -78,16 +79,21 @@ def filter_output_interception_definitions(
     return [d for d in definitions if is_output_interception(d)]
 
 
-def exclude_output_interception_definitions(
+def is_loop_interception(check_def: SupportsGuardrailConfig) -> bool:
+    point = check_def.config.get("interception_point", INPUT_INTERCEPTION_POINT)
+    return bool(point == LOOP_INTERCEPTION_POINT)
+
+
+def filter_loop_interception_definitions(
     definitions: Sequence[CheckDefinition],
 ) -> list[CheckDefinition]:
-    """Keep only the NON-output guardrail defs (input-pass helper, D5).
+    return [d for d in definitions if is_loop_interception(d)]
 
-    Unknown ``interception_point`` values are kept — the input pass's strict
-    validation then fails closed for guarding actions instead of the guardrail
-    dropping silently from both passes.
-    """
-    return [d for d in definitions if not is_output_interception(d)]
+
+def exclude_non_input_interception_definitions(
+    definitions: Sequence[CheckDefinition],
+) -> list[CheckDefinition]:
+    return [d for d in definitions if not is_output_interception(d) and not is_loop_interception(d)]
 
 
 async def read_output_interception_flags(
@@ -177,10 +183,13 @@ async def run_output_interception_async(
 
 __all__ = [
     "INPUT_INTERCEPTION_POINT",
+    "LOOP_INTERCEPTION_POINT",
     "OUTPUT_INTERCEPTION_POINT",
     "SupportsGuardrailConfig",
-    "exclude_output_interception_definitions",
+    "exclude_non_input_interception_definitions",
+    "filter_loop_interception_definitions",
     "filter_output_interception_definitions",
+    "is_loop_interception",
     "is_output_interception",
     "read_output_interception_flags",
     "run_output_interception_async",

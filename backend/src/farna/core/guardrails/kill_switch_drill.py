@@ -91,13 +91,14 @@ class _FailingReadSession:
 
 
 def _synthetic_guardrail_defs() -> list[CheckDefinition]:
-    """Build one guardrail definition per action (block/redact/warn/observe)."""
+    """Build one guardrail definition per action (block/redact/escalate/warn/observe)."""
     from farna.core.check_engine import CheckDefinition, CheckType
     from farna.core.guardrails import GuardrailAction
 
     actions = (
         GuardrailAction.BLOCK,
         GuardrailAction.REDACT,
+        GuardrailAction.ESCALATE,
         GuardrailAction.WARN,
         GuardrailAction.OBSERVE,
     )
@@ -128,7 +129,7 @@ def verify_kill_switch_invariants() -> DrillOutcome:
     defs = _synthetic_guardrail_defs()
 
     observed_actions = {str(d.config.get("action")) for d in defs}
-    non_vacuous = bool(observed_actions & {GuardrailAction.BLOCK.value, GuardrailAction.REDACT.value})
+    non_vacuous = bool(observed_actions & {GuardrailAction.BLOCK.value, GuardrailAction.REDACT.value, GuardrailAction.ESCALATE.value})
 
     downgraded = _downgrade_guardrails_to_observe(defs)
     # Set equality (not ``all()``) so an EMPTY downgraded set fails the check

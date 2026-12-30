@@ -13,9 +13,14 @@ observe   compute + validate + discard + log would-block (shadow).
 warn      log the violation; the run continues.
 block     the run transitions to ``check_failed`` (TERMINAL).
 redact    field-scoped redaction at the ingestion edge.
-escalate  recognised action reserved for in-run human escalation
-          (FAR-1694). Behaviour is unchanged until the escalation slices
-          land: the vocabulary accepts it, but nothing yet suspends a run.
+escalate  in-run human escalation (FAR-1694). In the sandbox loop the
+          interception seam suspends the node for a human (S3/S4) and a
+          Policy Gate with action ``escalate`` routes a failed check
+          through the same escalation path (S5). At the pre-run / output
+          interception seams (this module's synchronous ``evaluate_guardrails``
+          / ``_detect_block`` and capture paths) there is no suspension
+          primitive, so a direct ``escalate`` action fails CLOSED exactly
+          like ``block`` — never a silent continue.
 
 Redaction
 ---------
@@ -72,6 +77,7 @@ from farna.core.check_engine import (
     CheckType,
     GuardrailMisroutedError,
 )
+from farna.core.check_engine.policy_gate_escalation import PolicyGateEscalationRequiredError
 from farna.core.guardrails.redaction_mode import (
     GuardrailRedactionMechanismError,
     destroy_candidates,
@@ -92,9 +98,9 @@ class GuardrailAction(StrEnum):
     WARN = "warn"
     BLOCK = "block"
     REDACT = "redact"
-    # FAR-1694: in-run human escalation. Added to the vocabulary in S1
-    # (behaviour-neutral); the bridge protocol and mid-loop suspension that
-    # give it effect ship in later slices.
+    # FAR-1694: in-run human escalation. Suspends the sandbox loop for a
+    # human (S3/S4); at a synchronous seam without a suspension primitive
+    # (pre-run ingestion / output capture) it fails closed like block (S5).
     ESCALATE = "escalate"
 
 
@@ -116,6 +122,9 @@ class FieldRedactionMode(StrEnum):
 
 # Fixed mask token — never derived from payload content, never reversible.
 REDACTION_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
+
+# RedactionEntry reason recorded when a policy's field is absent from the payload.
+_FIELD_ABSENT_REASON = "field-absent"
 
 # System fields a guardrail may NEVER touch. These are author-independent and
 # are enforced regardless of what an author configures.
@@ -194,20 +203,59 @@ class FieldRedactionPolicy(BaseModel):
     mode: FieldRedactionMode = FieldRedactionMode.TRANSFORM
 
 
+class GuardrailLoopSelector(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    kind: Literal["command", "tool"] | None = None
+    tool: str | None = Field(default=None, min_length=1)
+
+
+def loop_selector_error(selector: Any) -> str | None:
+    """Canonical loop-selector shape validator; return an error or ``None``.
+
+    The single implementation shared by the runtime scope check, the
+    check-definition write validator and config-as-code rebuild.
+    """
+    if selector is None:
+        return None
+    if not isinstance(selector, dict):
+        return f"selector must be an object (got {type(selector).__name__})"
+    unknown = sorted(set(selector) - {"kind", "tool"})
+    if unknown:
+        return f"selector has unknown keys: {', '.join(unknown)}"
+    kind = selector.get("kind")
+    if kind is not None and kind not in ("command", "tool"):
+        return f"selector kind must be command|tool (got {kind!r})"
+    tool = selector.get("tool")
+    if tool is not None and (not isinstance(tool, str) or not tool):
+        return "selector tool must be a non-empty string"
+    return None
+
+
+class GuardrailEventOutcome(StrEnum):
+    OUT_OF_SCOPE = "out_of_scope"
+    EVALUATED_NO_MATCH = "evaluated_no_match"
+    EVALUATED_MATCH = "evaluated_match"
+    ERRORED = "errored"
+
+
 class GuardrailConfig(BaseModel):
     """The ``config_json`` shape of an check_type='guardrail' definition.
 
-    ``interception_point`` is always ``"input"`` in T1 (the ingestion edge).
-    ``redaction`` is a list of static field-path policies applied by
-    redact-action guardrails. ``required_capabilities`` optionally declares a
-    conformance claim (see :func:`derive_conformance_state`); empty means no
-    conformance claim.
+    ``interception_point`` selects the seam: ``"input"`` (the run-creation
+    ingestion edge, the default), ``"output"`` (the node-output seam), or
+    ``"loop"`` (the agent-loop action-descriptor seam, optionally narrowed by
+    ``selector``). ``redaction`` is a list of static field-path policies
+    applied by redact-action guardrails. ``required_capabilities`` optionally
+    declares a conformance claim (see :func:`derive_conformance_state`);
+    empty means no conformance claim.
     """
 
-    interception_point: Literal["input", "output"] = "input"
+    interception_point: Literal["input", "output", "loop"] = "input"
     action: GuardrailAction = GuardrailAction.OBSERVE
     redaction: list[FieldRedactionPolicy] = Field(default_factory=list)
     required_capabilities: list[str] = Field(default_factory=list)
+    selector: GuardrailLoopSelector | None = None
     max_guardrails_per_node: int = Field(default=DEFAULT_MAX_GUARDRAILS_PER_NODE, ge=0)
     guardrail_timeout_seconds: float = Field(default=DEFAULT_GUARDRAIL_TIMEOUT_SECONDS, gt=0)
 
@@ -338,7 +386,7 @@ def _apply_block_policy(
     present = value is not None and (not isinstance(value, (str, list, dict)) or bool(value))
     if present and raise_on_block:
         raise GuardrailBlockedError(guardrail_name, f"blocked field {path!r} present in payload")
-    return RedactionEntry(path=path, mode=policy.mode.value, applied=present, reason="present" if present else "field-absent")
+    return RedactionEntry(path=path, mode=policy.mode.value, applied=present, reason="present" if present else _FIELD_ABSENT_REASON)
 
 
 def _apply_drop_policy(redacted: dict[str, Any], policy: FieldRedactionPolicy, path: str) -> RedactionEntry:
@@ -348,7 +396,7 @@ def _apply_drop_policy(redacted: dict[str, Any], policy: FieldRedactionPolicy, p
         path=path,
         mode=policy.mode.value,
         applied=dropped,
-        reason="dropped" if dropped else "field-absent",
+        reason="dropped" if dropped else _FIELD_ABSENT_REASON,
     )
 
 
@@ -411,7 +459,7 @@ def _apply_one_redaction_policy(
         return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason="allowlist")
     found, value = resolve_static_path(redacted, path)
     if not found:
-        return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason="field-absent")
+        return RedactionEntry(path=path, mode=policy.mode.value, applied=False, reason=_FIELD_ABSENT_REASON)
     if policy.mode == FieldRedactionMode.BLOCK:
         return _apply_block_policy(value, policy, path, raise_on_block=raise_on_block, guardrail_name=guardrail_name)
     if policy.mode == FieldRedactionMode.DROP:
@@ -544,20 +592,22 @@ def _resolve_detection(check_def: CheckDefinition) -> tuple[str, dict[str, Any]]
 
 
 def _validate_guarding_regex_pattern(check_def: CheckDefinition, pattern: Any) -> None:
-    """Fail closed when a BLOCK/REDACT guardrail's regex pattern cannot compile.
+    """Fail closed when a BLOCK/REDACT/ESCALATE guardrail's regex pattern cannot compile.
 
     FAR-1700. The check engine's ``_regex_search_result`` swallows ``re.error``
     and returns a FAILED result. Under regex violation semantics (``passed``
     means "pattern matched" — see :func:`_interpret_violation`) a failed
-    result reads as *no match*, so a block/redact guardrail whose pattern does
-    not compile would silently behave like a detector that found nothing and
-    let the payload through. A broken detection mechanism must never be
-    indistinguishable from one that detected nothing.
+    result reads as *no match*, so a block/redact/escalate guardrail whose
+    pattern does not compile would silently behave like a detector that found
+    nothing and let the payload through. A broken detection mechanism must
+    never be indistinguishable from one that detected nothing.
 
     The compile failure is therefore raised here as a
     :class:`GuardrailConfigError`, which the detection loop already treats as
     a detection MECHANISM ERROR — the FAR-209 path: fail CLOSED (recorded as
-    a block) for block/redact, log-and-continue for observe/warn.
+    a block) for block/redact/escalate, log-and-continue for observe/warn.
+    A direct ``escalate`` action has no suspension primitive at a synchronous
+    seam, so it fails closed exactly like ``block`` (FAR-1694 S5).
 
     Non-blocking (observe/warn) guardrails are deliberately NOT checked: they
     are advisory, and their existing behaviour — a recorded failed result,
@@ -567,7 +617,7 @@ def _validate_guarding_regex_pattern(check_def: CheckDefinition, pattern: Any) -
     repetition number that is too large (e.g. ``a{999999999999}``) — also a
     pattern that cannot compile.
     """
-    if _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT):
+    if _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE):
         return
     if not isinstance(pattern, str):
         raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection pattern must be a string (got {type(pattern).__name__})")
@@ -589,14 +639,18 @@ def _validate_guardrail_definition(check_def: CheckDefinition) -> GuardrailConfi
         if not isinstance(effective_config.get("schema"), dict):
             raise GuardrailConfigError(f"Guardrail {check_def.name!r} json_schema detection requires a 'schema' dict (got config {check_def.config!r})")
     elif not effective_config.get("pattern") or not effective_config.get("field"):
-        # Fail-closed at validation: a block/redact guardrail whose detector
-        # cannot run (missing pattern/field) must not silently pass through.
+        # Fail-closed at validation: a block/redact/escalate guardrail whose
+        # detector cannot run (missing pattern/field) must not silently pass
+        # through.
         raise GuardrailConfigError(f"Guardrail {check_def.name!r} regex detection requires non-empty 'pattern' and 'field' (got config {check_def.config!r})")
     else:
         # FAR-1700: a present-but-uncompilable pattern is the same
-        # "detector cannot run" failure — fail closed for block/redact.
+        # "detector cannot run" failure — fail closed for block/redact/escalate.
         _validate_guarding_regex_pattern(check_def, effective_config.get("pattern"))
-    return GuardrailConfig.from_check_config(check_def.config)
+    config = GuardrailConfig.from_check_config(check_def.config)
+    if config.selector is not None and config.interception_point != "loop":
+        raise GuardrailConfigError(f"Guardrail {check_def.name!r} declares a selector but is not loop-scoped")
+    return config
 
 
 def _interpret_violation(detection_type: str, result: CheckResult) -> bool:
@@ -676,11 +730,13 @@ def evaluate_guardrails(
 ) -> list[CheckResult]:
     """Evaluate ALL *definitions* against *payload* (phase one).
 
-    Pure detection only. A violation on a ``block``-action guardrail raises
-    :class:`GuardrailBlockedError` (terminal) when *raise_on_block* is True.
-    ``warn``/``observe`` guardrails never raise. Guardrail detection reuses
-    the pure check helpers by building a transient regex/json_schema
-    ``CheckDefinition`` mirror of the guardrail.
+    Pure detection only. A violation on a ``block``-action or ``escalate``-action
+    guardrail raises :class:`GuardrailBlockedError` (terminal) when
+    *raise_on_block* is True — a direct ``escalate`` has no suspension
+    primitive at this synchronous seam, so it fails closed. ``warn``/``observe``
+    guardrails never raise. Guardrail detection reuses the pure check helpers
+    by building a transient regex/json_schema ``CheckDefinition`` mirror of
+    the guardrail.
 
     When *policy_gates* is provided (a mapping of check_id → PolicyGate row),
     the Policy Gate resolver (``resolve_policy_gate``) is the enforcement
@@ -701,8 +757,10 @@ def evaluate_guardrails(
             if not check_def.is_muted:
                 _record_gated_violation(check_def, result, gate_row, violations)
             continue
-        # No gate row — fall back to direct config_json.action check.
-        if not check_def.is_muted and check_def.config.get("action") == GuardrailAction.BLOCK:
+        # No gate row — fall back to direct config_json.action check. A direct
+        # ``escalate`` action has no suspension primitive at this synchronous
+        # seam, so it fails CLOSED like ``block`` (never a silent continue).
+        if not check_def.is_muted and check_def.config.get("action") in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
             violations.append((check_def, result))
 
     if violations and raise_on_block:
@@ -763,11 +821,23 @@ def _apply_gate_outcome(
     result: CheckResult,
     violations: list[tuple[CheckDefinition, CheckResult]],
 ) -> None:
-    """Apply one Policy Gate outcome (undefined / block / warn / continue)."""
+    """Apply one Policy Gate outcome (undefined / block / escalate / warn / continue)."""
     if outcome.result is None:
         _handle_undefined_outcome(outcome, gate_row, check_def)
     elif outcome.action == "block":
         violations.append((check_def, result))
+    elif outcome.action == "escalate":
+        # FAR-1694 S5: an escalation verdict is a routing transition. Raise the
+        # typed escalation so an in-run seam can suspend for a human; a caller
+        # with no suspension handler fails the run loudly (fail closed).
+        raise PolicyGateEscalationRequiredError(
+            node_id=str(check_def.node_id) if check_def.node_id else "",
+            policy_gate_id=str(gate_row.id),
+            check_id=str(check_def.id),
+            check_name=check_def.name,
+            check_result_id=str(result.id) if result.id is not None else None,
+            detail=str(result.detail or ""),
+        )
     elif outcome.action == "warn":
         _log.warning(
             "guardrails.resolver_warn",
@@ -777,9 +847,10 @@ def _apply_gate_outcome(
 
 
 def _handle_undefined_outcome(outcome: Any, gate_row: Any, check_def: CheckDefinition) -> None:
-    """Fail closed on a block gate, log-and-continue otherwise (§5.2.1)."""
-    if outcome.action == "block":
-        # Fail closed — raise with error code in detail.
+    """Fail closed on a block OR escalate gate, log-and-continue otherwise (§5.2.1)."""
+    if outcome.action in ("block", "escalate"):
+        # Fail closed — raise with error code in detail. An escalate gate with
+        # no evaluation result has nothing to ground a human decision on.
         raise GuardrailBlockedError(
             check_def.name,
             f"guardrail_undefined_resolution: {outcome.error}",
@@ -799,8 +870,8 @@ def _resolve_action(check_def: CheckDefinition) -> GuardrailAction:
     """Best-effort action resolution for mechanism-error decisions.
 
     A malformed/unknown action string resolves to OBSERVE — matching the
-    pre-existing seam behaviour (only a declared block/redact action is
-    treated as guarding) so a malformed row never silently becomes a block.
+    pre-existing seam behaviour (only a declared block/redact/escalate action
+    is treated as guarding) so a malformed row never silently becomes a block.
     """
     try:
         return GuardrailAction(check_def.config.get("action") or GuardrailAction.OBSERVE.value)
@@ -849,14 +920,18 @@ def _detect_block(
 
     The ingestion edge uses the direct ``config_json.action`` check — the
     Policy Gate resolver is NOT wired here (§1/§3.3: the ingestion edge is
-    a pre-run safety gate, not a per-node policy evaluation).
+    a pre-run safety gate, not a per-node policy evaluation). A direct
+    ``escalate`` action has no suspension primitive at this synchronous seam,
+    so it fails CLOSED exactly like ``block`` (FAR-1694 S5).
     """
     for check_def, result in zip(definitions, results, strict=True):
         detection_type, _ = _resolve_detection(check_def)
-        if not check_def.is_muted and _interpret_violation(detection_type, result) and check_def.config.get("action") == GuardrailAction.BLOCK:
+        action = check_def.config.get("action")
+        if not check_def.is_muted and _interpret_violation(detection_type, result) and action in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
+            reason = "blocked" if action == GuardrailAction.BLOCK else "escalation cannot suspend at this seam; failing closed"
             return BlockDecision(
                 blocked=True,
-                block_message=f"Guardrail {check_def.name!r} blocked: {result.detail}",
+                block_message=f"Guardrail {check_def.name!r} {reason}: {result.detail}",
                 blocking_check_name=check_def.name,
             )
     return BlockDecision()
@@ -882,7 +957,7 @@ def _apply_redaction_phase(
         except (GuardrailConfigError, GuardrailMisroutedError, ValidationError):
             # A malformed guardrail already failed at the evaluation stage
             # (mechanism error handled by the caller: fail-closed for
-            # block/redact, log-and-continue for observe/warn). Re-validating
+            # block/redact/escalate, log-and-continue for observe/warn). Re-validating
             # here must NOT re-raise and kill the whole pass — skip the
             # redaction phase for it so the caller's decided outcome stands.
             # ValidationError covers the shape-level failures (a bad
@@ -1231,7 +1306,7 @@ def _over_budget_enforcement_outcome(
     seam: str,
 ) -> GuardrailInterceptionOutcome:
     """Fail-closed outcome for an over-budget payload under enforcement guardrails."""
-    any_guarding = any(not d.is_muted and _resolve_action(d) in (GuardrailAction.BLOCK, GuardrailAction.REDACT) for d in definitions)
+    any_guarding = any(not d.is_muted and _resolve_action(d) in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE) for d in definitions)
     if any_guarding:
         _log.warning("guardrails.payload_over_budget", extra={"reason": reason, "seam": seam})
         return GuardrailInterceptionOutcome(
@@ -1316,16 +1391,16 @@ async def _run_detection_loop(
     """Run every guardrail detection under its budget.
 
     A mechanism error (timeout / malformed config / misrouting) fails CLOSED
-    for block/redact guardrails (recorded as a block); observe/warn — and any
-    guardrail in detection-only replay mode — records an errored result so it
-    stays observable (never silently dropped).
+    for block/redact/escalate guardrails (recorded as a block); observe/warn —
+    and any guardrail in detection-only replay mode — records an errored
+    result so it stays observable (never silently dropped).
     """
     results: list[CheckResult] = []
     evaluated_defs: list[CheckDefinition] = []
     decision = BlockDecision()
     for check_def in definitions:
         action = _resolve_action(check_def)
-        guarding = not check_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT)
+        guarding = not check_def.is_muted and action in (GuardrailAction.BLOCK, GuardrailAction.REDACT, GuardrailAction.ESCALATE)
         try:
             # NOTE — known trade-off (runaway thread): ``wait_for`` only bounds
             # how long WE wait; the worker thread started by ``to_thread`` keeps
@@ -1340,7 +1415,7 @@ async def _run_detection_loop(
             raise
         except Exception as exc:
             # Mechanism error (timeout, malformed config, misrouting). Fail
-            # closed for block/redact; log-and-continue for observe/warn.
+            # closed for block/redact/escalate; log-and-continue for observe/warn.
             # In detection_only mode the mechanism error is ALWAYS recorded as
             # an errored result — never dropped — so the replay keeps the
             # evidence of what happened (guardrail_summary errored bucket).
@@ -1379,23 +1454,23 @@ async def run_interception_pass_async(
     * **Per-guardrail hard timeout** — each detection runs in a worker thread
       under ``asyncio.wait_for`` (default
       :data:`DEFAULT_GUARDRAIL_TIMEOUT_SECONDS`, configurable per-row). A
-      timeout is a mechanism error: fail CLOSED for block/redact guardrails
-      (recorded as a block), log-and-continue for observe/warn (recorded as a
+      timeout is a mechanism error: fail CLOSED for block/redact/escalate
+      guardrails (recorded as a block), log-and-continue for observe/warn (recorded as a
       failed result so it stays observable).
     * **Bounded payload** — a payload over ``max_payload_bytes`` (ReDoS
-      amplification guard) fails closed for block/redact and log-and-continues
-      for observe/warn. NEVER a raw payload in any log line.
+      amplification guard) fails closed for block/redact/escalate and
+      log-and-continues for observe/warn. NEVER a raw payload in any log line.
     * **Skipped guardrails** — *skipped* entries (e.g. a soft-deleted pinned
       guardrail, item 10) are carried on the outcome; the seam audits + alerts.
     * **Detection-only replays** (``detection_only=True``, item 10) never act,
       but a mechanism error is ALWAYS recorded as an errored result — even for
-      block/redact guardrails. The replay must preserve the evidence of what
+      block/redact/escalate guardrails. The replay must preserve the evidence of what
       happened (including errors) for the guardrail_summary errored bucket;
       it is never silently dropped.
 
     A detection that raises (malformed config, misrouting) is handled the same
-    way as a timeout: fail-closed for block/redact, log-and-continue for
-    observe/warn — except in detection-only mode, where a guarding guardrail's
+    way as a timeout: fail-closed for block/redact/escalate, log-and-continue
+    for observe/warn — except in detection-only mode, where a guarding guardrail's
     mechanism error is recorded (not dropped) so the replay keeps the evidence.
 
     *seam* names the caller's interception point and is carried verbatim in a
@@ -1487,12 +1562,13 @@ def non_conformant_blocking_guardrails(
     definitions: Sequence[CheckDefinition],
     registered: dict[str, bool | None],
 ) -> list[tuple[CheckDefinition, ConformanceDerivation]]:
-    """Block-action guardrails whose conformance claim is NOT satisfied.
+    """Block/escalate-action guardrails whose conformance claim is NOT satisfied.
 
     *registered* maps a capability to True (confirmed present) / False
-    (confirmed absent) / None (unreadable). Fail-closed: a block-action
-    guardrail with ``required_capabilities`` whose derivation is ``absent`` OR
-    ``unknown`` is non-conformant. observe/warn guardrails never participate.
+    (confirmed absent) / None (unreadable). Fail-closed: a block-action or
+    escalate-action guardrail with ``required_capabilities`` whose derivation
+    is ``absent`` OR ``unknown`` is non-conformant. observe/warn guardrails
+    never participate.
 
     FAR-1615: *registered* comes from NON-CONNECTOR surfaces (profile
     ``capabilities_json``), so its keys are reduced to the BARE vocabulary
@@ -1504,7 +1580,7 @@ def non_conformant_blocking_guardrails(
     canonical_registered = _bare_registered_capability_map(registered)
     out: list[tuple[CheckDefinition, ConformanceDerivation]] = []
     for check_def in definitions:
-        if check_def.is_muted or _resolve_action(check_def) != GuardrailAction.BLOCK:
+        if check_def.is_muted or _resolve_action(check_def) not in (GuardrailAction.BLOCK, GuardrailAction.ESCALATE):
             continue
         required = check_def.config.get("required_capabilities") or []
         if not required:
@@ -1609,6 +1685,21 @@ GUARDRAIL_SKIP_EXPECTED_REASONS: frozenset[str] = frozenset({"soft_deleted"})
 # malformed config). The summary derivation recognises an errored row by this
 # marker; it is a stable substring of the persisted detail (no raw payload).
 GUARDRAIL_MECHANISM_ERROR_MARKER = "mechanism error:"
+GUARDRAIL_OUT_OF_SCOPE_MARKER = "out of scope: "
+
+
+def _out_of_scope_result(check_def: CheckDefinition, reason: str) -> CheckResult:
+    return CheckResult(
+        run_id=uuid.uuid4(),
+        node_id=check_def.node_id or "",
+        check_id=check_def.id,
+        passed=False,
+        detail=f"{GUARDRAIL_OUT_OF_SCOPE_MARKER}{reason}",
+    )
+
+
+def _is_out_of_scope_result(result: CheckResult) -> bool:
+    return bool(result.detail) and result.detail.startswith(GUARDRAIL_OUT_OF_SCOPE_MARKER)
 
 
 @dataclass(frozen=True)
@@ -1626,6 +1717,10 @@ class GuardrailSummary:
     raw ``passed`` column): for a regex guardrail ``passed=True`` means the
     pattern MATCHED — which is a violation. ``passed`` counts clean detections
     that found NO violation; ``violated`` counts clean detections that fired.
+    ``out_of_scope`` counts bound loop guardrails whose seam/selector did not
+    cover the action descriptor; those rows count INSIDE ``evaluated`` (they
+    are clean, non-errored, non-skipped outcomes) and are excluded from
+    ``passed`` and ``violated``.
     """
 
     bound: int
@@ -1637,6 +1732,7 @@ class GuardrailSummary:
     redacted: int
     skipped: int
     expected_skips: int
+    out_of_scope: int = 0
 
     @property
     def unexpected_skips(self) -> int:
@@ -1655,6 +1751,7 @@ class GuardrailSummary:
             "skipped": self.skipped,
             "expected_skips": self.expected_skips,
             "unexpected_skips": self.unexpected_skips,
+            "out_of_scope": self.out_of_scope,
         }
 
     @classmethod
@@ -1676,6 +1773,7 @@ class GuardrailSummary:
                 redacted=int(data["redacted"]),
                 skipped=int(data["skipped"]),
                 expected_skips=int(data["expected_skips"]),
+                out_of_scope=int(data.get("out_of_scope", 0)),
             )
         except (KeyError, TypeError, ValueError) as exc:
             raise ValueError(f"malformed guardrail summary: {exc}") from exc
@@ -1712,13 +1810,17 @@ def build_guardrail_summary(
     *bound* is ``len(definitions) + len(skipped)`` — every bound guardrail plus
     every skipped pin. Mechanism-error result rows (the
     ``_mechanism_fail_result`` detail marker) are split OUT of ``evaluated``
-    into ``errored``; ``errored`` additionally absorbs any bound guardrail that
+    into ``errored``; out-of-scope result rows (the
+    ``GUARDRAIL_OUT_OF_SCOPE_MARKER`` prefix) stay INSIDE ``evaluated`` and are
+    counted separately in ``out_of_scope``, excluded from ``passed`` and
+    ``violated``; ``errored`` additionally absorbs any bound guardrail that
     produced no clean detection (blocked pre-pass / blocked mechanism error),
     guaranteeing ``evaluated + errored + skipped == bound``.
     """
     detection_types = {d.id: _resolve_detection(d)[0] for d in definitions}
-    clean = [r for r in results if not _is_mechanism_error_result(r)]
-    evaluated = len(clean)
+    out_of_scope_results = [r for r in results if _is_out_of_scope_result(r)]
+    clean = [r for r in results if not _is_mechanism_error_result(r) and not _is_out_of_scope_result(r)]
+    evaluated = len(clean) + len(out_of_scope_results)
     violations = [r for r in clean if _result_is_violation(r, detection_types)]
     observed = sum(1 for r in clean if observed_by_check and observed_by_check.get(r.check_id, False))
     skipped_count = len(skipped)
@@ -1728,13 +1830,14 @@ def build_guardrail_summary(
     return GuardrailSummary(
         bound=bound,
         evaluated=evaluated,
-        passed=evaluated - len(violations),
+        passed=len(clean) - len(violations),
         violated=len(violations),
         observed=observed,
         errored=errored,
         redacted=redacted,
         skipped=skipped_count,
         expected_skips=expected_skips,
+        out_of_scope=len(out_of_scope_results),
     )
 
 
@@ -1931,6 +2034,7 @@ __all__ = [
     "GUARDRAIL_DETECTION_TYPES",
     "GUARDRAIL_FORBIDDEN_FAILURE_BEHAVIOURS",
     "GUARDRAIL_NEVER_TOUCH_FIELDS",
+    "GUARDRAIL_OUT_OF_SCOPE_MARKER",
     "GUARDRAIL_SKIP_EXPECTED_REASONS",
     "REDACTION_MASK",
     "SEAM_INGESTION_EDGE",
@@ -1943,7 +2047,9 @@ __all__ = [
     "GuardrailBlockedError",
     "GuardrailConfig",
     "GuardrailConfigError",
+    "GuardrailEventOutcome",
     "GuardrailInterceptionOutcome",
+    "GuardrailLoopSelector",
     "GuardrailMisroutedError",
     "GuardrailPassResult",
     "GuardrailRedactionMechanismError",
@@ -1961,6 +2067,7 @@ __all__ = [
     "guardrail_cap_violation",
     "guardrail_pattern_hash",
     "log_guardrail_fired_signatures",
+    "loop_selector_error",
     "non_conformant_blocking_guardrails",
     "notify_guardrail_event",
     "resolve_guardrail_cap",

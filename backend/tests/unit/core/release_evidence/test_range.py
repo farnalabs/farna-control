@@ -147,3 +147,33 @@ class TestRefParsing:
         from farna.core.release_evidence.collect import _refs_of
 
         assert _refs_of([{"ref": 5}, "not-a-mapping", {"ref": ""}, {"ref": "FAR-1"}]) == ["FAR-1"]
+
+
+class TestContributors:
+    def test_committer_and_co_authors_are_collected_case_insensitively(self) -> None:
+        message = "x\n\nco-authored-by: Pair <Pair@Example.com>\nCo-Authored-By: bare@example.com\nSigned-off-by: <no@example.com>\n"
+        range_ = build_release_range("a", "b", [{"sha": "1", "subject": "x", "author_email": "A@x.com", "committer_email": " C@x.com ", "message": message}])
+
+        (commit,) = range_.commits
+        assert commit.co_author_emails == ("bare@example.com", "pair@example.com")
+        assert commit.contributor_emails() == {"a@x.com", "c@x.com", "bare@example.com", "pair@example.com"}
+        assert commit.to_json()["committer_email"] == "C@x.com"
+
+    def test_mixed_bracketed_and_bare_addresses_are_both_collected(self) -> None:
+        message = "fix\n\nCo-authored-by: A <a@x.com>, b@x.com\n"
+        range_ = build_release_range("a", "b", [{"sha": "1", "subject": "fix", "author_email": "dev@x.com", "message": message}])
+
+        (commit,) = range_.commits
+        assert commit.co_author_emails == ("a@x.com", "b@x.com")
+
+    def test_bare_addresses_strip_surrounding_punctuation(self) -> None:
+        message = "fix\n\nCo-authored-by: bob@example.com.\nCo-authored-by: (carol@example.com)\n"
+        range_ = build_release_range("a", "b", [{"sha": "1", "subject": "fix", "author_email": "dev@x.com", "message": message}])
+
+        (commit,) = range_.commits
+        assert commit.co_author_emails == ("bob@example.com", "carol@example.com")
+
+    @pytest.mark.parametrize(("from_ref", "to_ref"), [("--output=x", "b"), ("a", "-x")])
+    def test_a_ref_that_looks_like_an_option_is_refused(self, tmp_path, from_ref: str, to_ref: str) -> None:
+        with pytest.raises(ReleaseRangeError, match="must not start with"):
+            collect_git_range(tmp_path, from_ref, to_ref)

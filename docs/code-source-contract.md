@@ -1,7 +1,7 @@
 # Code-source contract
 
 The code-source contract is the provider-neutral boundary used when onboarding a
-repository or local workspace. It lives in
+repository or local run directory. It lives in
 `backend/src/farna/connectors/code_source.py` and deliberately describes only
 the operations onboarding needs; it does not expose a forge-specific API.
 

@@ -31,6 +31,7 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.check_engine.policy_gate_escalation import POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY
 from farna.core.environment_profile_pinning import (
     RESOLVED_ENVIRONMENT_PROFILE_FIELD,
     NodeProfileBindingContext,
@@ -722,6 +723,7 @@ _CONCAT_KEYS: frozenset[str] = frozenset(
         "_hitl_gates",  # _hitl_gates: transition shim
         "_run_context_write_log",
         "_iteration_counts",
+        POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
     }
 )
 

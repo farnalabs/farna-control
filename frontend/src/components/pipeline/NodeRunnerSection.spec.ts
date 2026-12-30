@@ -67,6 +67,23 @@ describe('NodeRunnerSection', () => {
     wrapper.unmount()
   })
 
+  it('separates each runner label from its value with a single space and no margin class', () => {
+    const wrapper = mountRunner()
+
+    const effective = MESSAGES.views.PipelineEditorView.node_runner_no_profile
+    const source = MESSAGES.views.PipelineEditorView.node_runner_source_legacy_default
+    const paragraph = wrapper.find('p[aria-live="polite"]')
+    expect(paragraph.text()).toContain(
+      `${MESSAGES.views.PipelineEditorView.node_runner_effective_label}: ${effective}`,
+    )
+    expect(paragraph.text()).toContain(
+      `${MESSAGES.views.PipelineEditorView.node_runner_source_label}: ${source}`,
+    )
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-effective"]').classes()).not.toContain('ml-1')
+    expect(wrapper.find('[data-testid="pipeline-editor-node-runner-source"]').classes()).not.toContain('ml-1')
+    wrapper.unmount()
+  })
+
   it('emits the chosen profile id and an explicit null for inherit, rejecting non-string values', async () => {
     const wrapper = mountRunner()
 

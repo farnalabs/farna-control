@@ -49,6 +49,7 @@ from farna.api.middleware.sensitive_mask import (
 from farna.api.pagination_params import validate_page
 from farna.api.routes.runs import (
     _org_deleted_http,
+    budget_reservation_http,
     drain_or_mismatch_http,
     pipeline_not_runnable_http,
     triggers_paused_http,
@@ -93,6 +94,7 @@ from farna.core.trigger_streak import (
 )
 from farna.core.trigger_validation import require_snapshot_pin, validate_ongoing_config, validate_trigger_config_keys
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import WorkItemRefsCapExceededError, create_run
@@ -108,6 +110,7 @@ from farna.db.models.trigger import (
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.settings_resolver import org_row_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import Settings, get_settings
 
@@ -1920,6 +1923,15 @@ async def _record_manual_test_run(
     return str(run.id)
 
 
+def _drain_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | DeploymentDrainError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("triggers.test_trigger budget_reservation_exceeded scope=%s", exc.scope)
+        return budget_reservation_http(exc)
+    return drain_or_mismatch_http(exc)
+
+
 @router.post(
     "/triggers/{trigger_id}/test",
     status_code=status.HTTP_200_OK,
@@ -2004,11 +2016,11 @@ async def test_trigger(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (SnapshotPipelineMismatchError, DeploymentDrainError) as exc:
+    except (SnapshotPipelineMismatchError, DeploymentDrainError, BudgetReservationExceededError) as exc:
         # The deployment drain (a TriggersPausedError subclass) refuses at the
         # create_run choke point. This route's in-body generic arm must not
         # convert that typed refusal to a 500 before @handle_db_errors sees it.
-        raise drain_or_mismatch_http(exc) from None
+        raise _drain_mismatch_or_budget_http(exc) from None
     except TriggersPausedError as exc:
         # The org-wide pause kill-switch reaches the same choke point; map it
         # here for the same reason.
@@ -2036,7 +2048,7 @@ async def test_trigger(
         ) from exc
     except StorageExhaustedError:
         raise
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

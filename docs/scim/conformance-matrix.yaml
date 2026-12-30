@@ -37,7 +37,7 @@ non_goals:
     summary: "changePassword.supported is false and SCIM never writes a local password."
   - id: per-tenant-tokens
     row: rfc7644-per-tenant-tokens
-    summary: "One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
+    summary: "The static bearer and OAuth client credentials target one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
 
 known_gaps: []
 
@@ -117,8 +117,11 @@ rows:
       - backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version
       - backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get
+      - backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_add_patch_advances_meta_last_modified
+      - backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_remove_patch_advances_meta_last_modified
+      - backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_replace_patch_advances_meta_last_modified
       - backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_each_schema_document_is_an_rfc_7643_schema_resource
-    note: "meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported."
+    note: "meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported. A group's lastModified advances when its members are added, removed or replaced through PATCH (FAR-3658)."
 
   - id: rfc7644-discovery
     standard: RFC 7644
@@ -404,7 +407,7 @@ rows:
     requirement: "Per-tenant token isolation for multi-tenant deployments."
     status: not_supported
     tests: []
-    note: "Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
+    note: "Authentication (static bearer or OAuth client credentials) serves one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope."
 
   - id: deployment-frontdoor-routing
     standard: Deployment
