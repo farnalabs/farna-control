@@ -192,6 +192,57 @@
       "title": "fix(FAR-3758): surface swallowed openapi-fetch error responses in frontend call sites"
     }
   ],
+  "failed_at": "2026-12-30T23:55:33Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163645008093,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163647499306,
+      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163658965563,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163659156178,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 2,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163645008093,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163647499306,
+        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163658965563,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163659156178,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52861817821
+  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -350,7 +401,7 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52852546360
   ],
@@ -485,7 +536,8 @@
   ],
   "repair_commit": "b668dfeb84bceb83ecb3807cd6558767090a5e6c",
   "run_id": 52861817821,
-  "updated_at": "2026-12-30T23:26:47Z",
+  "updated_at": "2026-12-30T23:55:33Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
 }
