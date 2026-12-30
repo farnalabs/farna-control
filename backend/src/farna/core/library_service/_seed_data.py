@@ -15,10 +15,10 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
+import farna.core.library_service.onboarding_find_fix as onboarding_find_fix
 from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
-from farna.core.library_service import onboarding_find_fix
 from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE, ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
