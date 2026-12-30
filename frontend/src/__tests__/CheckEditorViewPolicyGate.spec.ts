@@ -65,7 +65,7 @@ function checkItem(over: Record<string, unknown> = {}) {
 
 let checksList: Record<string, unknown>[] = []
 let gateGetThrows = false
-const gateResponses: Record<string, { data: unknown; error: unknown }> = {}
+const gateResponses: Record<string, { data: unknown; error: unknown; response?: { status: number } }> = {}
 const responders: Record<string, { data: unknown; error: unknown }> = {}
 
 function installRouter() {
@@ -274,7 +274,8 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
 
   it('logs a console.warn when a gate badge lookup resolves a non-404 error envelope', async () => {
     checksList = [checkItem({ id: 'check-2', name: 'Broken' }), checkItem({ id: 'check-3', name: 'Gateless' })]
-    gateResponses['check-2'] = fail(500, 'server error')
+    // A real openapi-fetch error body carries no `status`; the code falls back to response.status.
+    gateResponses['check-2'] = { data: undefined, error: { detail: 'server error' }, response: { status: 500 } }
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     let warnedMessages: string[] = []
     try {

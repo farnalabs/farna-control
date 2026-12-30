@@ -995,4 +995,21 @@ describe('RunDetailView coverage — script logic branches', () => {
       warn.mockRestore()
     }
   })
+
+  it('treats a rejected run or IO GET as an empty payload instead of throwing', async () => {
+    for (const failingUrl of ['/api/v1/runs/{run_id}', '/api/v1/runs/{run_id}/io']) {
+      getMock.mockImplementation((url: string) => {
+        if (url === failingUrl) return Promise.reject(new Error('network down'))
+        if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun(), error: undefined })
+        if (url === '/api/v1/runs/{run_id}/io') return Promise.resolve({ data: {}, error: undefined })
+        return Promise.resolve({ data: null, error: undefined })
+      })
+      const wrapper = mountView()
+      await flushPromises()
+      await nextTick()
+      const hasRun = failingUrl !== '/api/v1/runs/{run_id}'
+      expect(wrapper.find('[data-testid="run-detail-breadcrumb-runs"]').exists()).toBe(hasRun)
+      wrapper.unmount()
+    }
+  })
 })
