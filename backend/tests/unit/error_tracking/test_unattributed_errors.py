@@ -14,6 +14,7 @@ Covers the changes that make pre-auth failures visible:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -495,3 +496,150 @@ class TestUnattributedMetric:
     def test_outcome_vocabulary_is_closed(self) -> None:
         with pytest.raises(ValueError, match="Unknown unattributed error outcome"):
             metrics_mod.record_unattributed_error_outcome("maybe")
+
+
+class TestUnattributedReads:
+    async def test_list_and_count_apply_route_and_error_class_filters(self, sqlite_db: _SqliteDb) -> None:
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/auth/refresh",
+                status_code=500,
+                error_class="ValueError",
+                message="refresh",
+                now=now,
+            )
+
+        async with sqlite_db.factory() as session, session.begin():
+            by_route = await list_unattributed_errors(session, route="/api/v1/auth/login")
+            by_class = await list_unattributed_errors(session, error_class="ValueError")
+            count_by_route = await count_unattributed_errors(session, route="/api/v1/auth/login")
+            count_by_class = await count_unattributed_errors(session, error_class="ValueError")
+
+        assert [event.message for _aggregate, event in by_route] == ["login"]
+        assert [event.message for _aggregate, event in by_class] == ["refresh"]
+        assert count_by_route == 1
+        assert count_by_class == 1
+
+    async def test_get_unattributed_error_returns_row_and_none(self, sqlite_db: _SqliteDb) -> None:
+        from farna.db.crud.error_tracking import get_unattributed_error
+
+        async with sqlite_db.factory() as session, session.begin():
+            aggregate = await record_unattributed_error(
+                session,
+                route="/api/v1/auth/login",
+                status_code=500,
+                error_class="RuntimeError",
+                message="login",
+            )
+            aggregate_id = aggregate.id
+
+        async with sqlite_db.factory() as session, session.begin():
+            found = await get_unattributed_error(session, aggregate_id=aggregate_id)
+            missing = await get_unattributed_error(session, aggregate_id=uuid.uuid4())
+
+        assert found is not None
+        assert found[0].id == aggregate_id
+        assert missing is None
+
+    async def test_record_raises_when_claim_vanishes_before_reload(self, sqlite_db: _SqliteDb) -> None:
+        async with sqlite_db.factory() as session, session.begin():
+            with patch.object(session, "scalar", AsyncMock(return_value=None)), pytest.raises(RuntimeError, match="aggregate row missing after upsert"):
+                await record_unattributed_error(
+                    session,
+                    route="/api/v1/auth/login",
+                    status_code=500,
+                    error_class="RuntimeError",
+                    message="login",
+                )
+
+
+class TestUnattributedHelpers:
+    def test_record_metric_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.api.middleware import catch_all
+
+        with (
+            patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
+            caplog.at_level("DEBUG", logger="farna.api.middleware.catch_all"),
+        ):
+            catch_all._record_unattributed_outcome("persisted")
+        assert any("middleware.unattributed_metric_failed" in record.getMessage() for record in caplog.records)
+
+    def test_format_exception_handles_none(self) -> None:
+        from farna.api.middleware.catch_all import _format_exception
+
+        assert _format_exception(None) is None
+
+    def test_error_class_prefers_exc_info_then_extra_then_default(self) -> None:
+        from farna.core.logging_config import _error_class_from_record
+
+        exc_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), (ValueError, ValueError("x"), None))
+        declared_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+        declared_record.error_class = "CustomError"  # type: ignore[attr-defined]
+        plain_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+
+        assert _error_class_from_record(exc_record) == "ValueError"
+        assert _error_class_from_record(declared_record) == "CustomError"
+        assert _error_class_from_record(plain_record) == "LogRecord"
+
+    def test_status_code_from_record_handles_bool_int_text_and_garbage(self) -> None:
+        from farna.core.logging_config import _status_code_from_record
+
+        bool_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+        bool_record.status_code = True  # type: ignore[attr-defined]
+        int_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+        int_record.status_code = 503  # type: ignore[attr-defined]
+        text_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+        text_record.status_code = "502"  # type: ignore[attr-defined]
+        garbage_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+        garbage_record.status_code = "not-a-number"  # type: ignore[attr-defined]
+        none_record = logging.LogRecord("t", logging.ERROR, __file__, 1, "boom", (), None)
+
+        assert _status_code_from_record(bool_record) == 0
+        assert _status_code_from_record(int_record) == 503
+        assert _status_code_from_record(text_record) == 502
+        assert _status_code_from_record(garbage_record) == 0
+        assert _status_code_from_record(none_record) == 0
+
+    def test_iso_formats_none_datetime_and_plain_value(self) -> None:
+        from farna.api.routes.errors import _iso
+
+        moment = datetime(2026, 12, 30, 12, 0, tzinfo=UTC)
+        assert not _iso(None)
+        assert _iso(moment) == moment.isoformat()
+        assert _iso("already-text") == "already-text"
+
+    def test_metric_helpers_cover_initialised_missing_meter_and_failure(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        handle = MagicMock()
+        with patch.dict(metrics_mod.__dict__, {"_unattributed_error_total": handle}):
+            metrics_mod._init_unattributed_error_counter()
+            metrics_mod.record_unattributed_error_outcome("persisted")
+        handle.add.assert_called_once_with(1, attributes={"outcome": "persisted"})
+
+        with (
+            patch.dict(metrics_mod.__dict__, {"_unattributed_error_total": None}),
+            patch.object(metrics_mod, "_get_meter", return_value=None),
+        ):
+            metrics_mod.record_unattributed_error_outcome("discarded")
+
+        broken_meter = MagicMock()
+        broken_meter.create_counter.side_effect = RuntimeError("meter down")
+        with (
+            patch.dict(metrics_mod.__dict__, {"_unattributed_error_total": None}),
+            patch.object(metrics_mod, "_get_meter", return_value=broken_meter),
+            caplog.at_level("WARNING", logger="farna.core.error_tracking.metrics"),
+        ):
+            metrics_mod.record_unattributed_error_outcome("discarded")
+        assert any("unattributed_error_counter_failed" in record.getMessage() for record in caplog.records)

@@ -641,6 +641,20 @@ class TestErrorTrackingLogHandlerEmit:
         assert handler._pending_tasks == handler._backlog_limit
         assert any("backlog_full" in r.getMessage() for r in caplog.records)
 
+    def test_backlog_full_without_org_counts_discarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core import logging_config as logging_config_mod
+
+        recorded: list[str] = []
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", recorded.append)
+        handler = ErrorTrackingLogHandler()
+        handler._pending_tasks = handler._backlog_limit
+        token = org_id_var.set(None)
+        try:
+            handler.emit(_record(level=logging.ERROR))
+        finally:
+            org_id_var.reset(token)
+        assert recorded == ["discarded"]
+
     def test_rate_limited_within_window(self) -> None:
         handler = ErrorTrackingLogHandler()
         ErrorTrackingLogHandler._last_write_time["org-1"] = time.time()
@@ -1064,3 +1078,47 @@ def test_emit_swallows_missing_event_loop() -> None:
         assert handler._pending_tasks == 0
     finally:
         org_id_var.reset(token)
+
+
+class TestUnattributedRecordHelpers:
+    def test_metric_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.core import logging_config as logging_config_mod
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        with (
+            patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
+            caplog.at_level(logging.DEBUG, logger="farna.core.logging_config"),
+        ):
+            logging_config_mod._record_unattributed_outcome("persisted")
+        assert any("unattributed_metric_failed" in record.getMessage() for record in caplog.records)
+
+    def test_error_class_prefers_exc_info_then_extra_then_default(self) -> None:
+        from farna.core.logging_config import _error_class_from_record
+
+        exc_record = _record(exc_info=(ValueError, ValueError("x"), None))
+        declared_record = _record()
+        declared_record.error_class = "CustomError"  # type: ignore[attr-defined]
+        plain_record = _record()
+
+        assert _error_class_from_record(exc_record) == "ValueError"
+        assert _error_class_from_record(declared_record) == "CustomError"
+        assert _error_class_from_record(plain_record) == "LogRecord"
+
+    def test_status_code_from_record_handles_bool_int_text_and_garbage(self) -> None:
+        from farna.core.logging_config import _status_code_from_record
+
+        bool_record = _record()
+        bool_record.status_code = True  # type: ignore[attr-defined]
+        int_record = _record()
+        int_record.status_code = 503  # type: ignore[attr-defined]
+        text_record = _record()
+        text_record.status_code = "502"  # type: ignore[attr-defined]
+        garbage_record = _record()
+        garbage_record.status_code = "not-a-number"  # type: ignore[attr-defined]
+        none_record = _record()
+
+        assert _status_code_from_record(bool_record) == 0
+        assert _status_code_from_record(int_record) == 503
+        assert _status_code_from_record(text_record) == 502
+        assert _status_code_from_record(garbage_record) == 0
+        assert _status_code_from_record(none_record) == 0

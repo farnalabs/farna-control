@@ -271,6 +271,37 @@ class TestIngestUnhandledError:
         assert any("unattributed_persist_failed" in message for message in messages)
         assert any("middleware.error_ingest_failed" in message for message in messages)
 
+    async def test_ingest_without_org_and_without_exception_uses_fallback_class(self) -> None:
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        recorded_kwargs: list[dict[str, Any]] = []
+
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> None:
+            recorded_kwargs.append(kwargs)
+
+        with (
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+            mock.patch("farna.db.crud.error_tracking.record_unattributed_error", side_effect=fake_record_unattributed),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", return_value=None),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"))
+
+        assert recorded_kwargs[0]["error_class"] == "UnhandledException"
+        assert recorded_kwargs[0]["stacktrace"] is None
+
+    def test_metric_record_failure_is_swallowed_and_logged(self, caplog: pytest.LogCaptureFixture) -> None:
+        from farna.api.middleware.catch_all import _record_unattributed_outcome
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        with (
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", side_effect=RuntimeError("metric down")),
+            caplog.at_level("DEBUG", logger="farna.api.middleware.catch_all"),
+        ):
+            _record_unattributed_outcome("persisted")
+        assert any("middleware.unattributed_metric_failed" in record.getMessage() for record in caplog.records)
+
     async def test_ingest_without_user_id(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error
 
