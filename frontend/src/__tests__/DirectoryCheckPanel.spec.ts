@@ -362,8 +362,38 @@ describe('DirectoryCheckPanel', () => {
     await wrapper.find('[data-testid="directory-check-credential"]').setValue('s3cret')
     await submitConnectionForm(wrapper)
 
+    expect(mockPut).toHaveBeenCalledWith(CONNECTION_URL, {
+      body: {
+        provider: 'entra',
+        tenant_id: '11111111-1111-1111-1111-111111111111',
+        client_id: 'client-entra',
+        match_attribute: 'id',
+        credential: 's3cret',
+      },
+    })
     expect(wrapper.find('[data-testid="directory-check-link-row"]').exists()).toBe(false)
     expect(wrapper.text()).toContain('No team is linked to a directory group yet.')
+  })
+
+  it('keeps the displayed group links when the saved provider is unchanged', async () => {
+    mockPut.mockResolvedValue({ data: oktaConnection() })
+    const wrapper = await mountPanel({
+      [CONNECTION_URL]: () => ({ data: oktaConnection() }),
+      [LINKS_URL]: () => ({ data: { items: [{ team_id: 'team-1', group_id: 'group-1' }] } }),
+    })
+
+    await submitConnectionForm(wrapper)
+
+    expect(mockPut).toHaveBeenCalledWith(CONNECTION_URL, {
+      body: {
+        provider: 'okta',
+        domain: 'acme.okta.com',
+        client_id: 'client-123',
+        key_id: 'kid-9',
+        match_attribute: 'id',
+      },
+    })
+    expect(wrapper.findAll('[data-testid="directory-check-link-row"]')).toHaveLength(1)
   })
 
   it('rejects an incomplete connection form before calling the API', async () => {
@@ -599,6 +629,7 @@ describe('DirectoryCheckPanel', () => {
     const options = selectByTestId(wrapper, 'directory-check-link-team').props('options') as Array<{ value: string; label: string }>
     expect(options).toHaveLength(101)
     expect(options[100]).toEqual({ value: 'team-101', label: 'Team 101' })
+    expect(wrapper.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(false)
     expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 1, page_size: 100 } } })
     expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 2, page_size: 100 } } })
   })
@@ -625,7 +656,48 @@ describe('DirectoryCheckPanel', () => {
     const wrapper = mount(DirectoryCheckPanel)
     await flushPromises()
 
-    expect(wrapper.find('[data-testid="directory-check-link-team"]').exists()).toBe(true)
+    const options = selectByTestId(wrapper, 'directory-check-link-team').props('options') as Array<{ value: string; label: string }>
+    expect(options).toHaveLength(100)
+    expect(options[0]).toEqual({ value: 'team-1', label: 'Team 1' })
+    expect(wrapper.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
+
+    await wrapper.find('[data-testid="directory-check-link-team-id"]').setValue('team-150')
+    await wrapper.find('[data-testid="directory-check-link-group-id"]').setValue('group-150')
+    await wrapper.find('[data-testid="directory-check-link-add"]').trigger('click')
+    expect(wrapper.find('[data-testid="directory-check-link-row"]').text()).toContain('team-150')
+  })
+
+  it('offers the manual team id entry when the team list returns an empty page', async () => {
+    const wrapper = await mountPanel({
+      [TEAMS_URL]: () => ({ data: { items: [], total: 5, page: 1, page_size: 100 } }),
+    })
+
+    expect(wrapper.find('[data-testid="directory-check-link-team"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
+  })
+
+  it('stops after the team page cap and offers manual entry for the rest', async () => {
+    let calls = 0
+    mockGet.mockImplementation((path: string) => {
+      if (path === TEAMS_URL) {
+        calls += 1
+        const items = Array.from({ length: 100 }, (_, index) => ({
+          id: `team-${calls}-${index}`,
+          name: `Team ${calls}-${index}`,
+          description: null,
+          account_id: 'acct-1',
+          created_at: '2026-01-01T00:00:00Z',
+        }))
+        return Promise.resolve({ data: { items, total: 5000, page: calls, page_size: 100 } })
+      }
+      return Promise.resolve(defaultResponse(path))
+    })
+
+    const wrapper = mount(DirectoryCheckPanel)
+    await flushPromises()
+
+    expect(calls).toBe(20)
+    expect(selectByTestId(wrapper, 'directory-check-link-team').props('options')).toHaveLength(2000)
     expect(wrapper.find('[data-testid="directory-check-link-team-id"]').exists()).toBe(true)
   })
 

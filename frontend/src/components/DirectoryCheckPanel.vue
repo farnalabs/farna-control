@@ -468,7 +468,7 @@ const MAX_POLL_ATTEMPTS = 40
 const MAX_GROUP_LINKS = 200
 const GROUP_ID_PATTERN = /^[A-Za-z0-9-]{1,100}$/
 const TEAM_PAGE_SIZE = 100
-const MAX_TEAM_PAGES = 100
+const MAX_TEAM_PAGES = 20
 
 const { t, te } = useI18n()
 
@@ -670,6 +670,8 @@ async function saveConnection() {
       draftLinks.value = []
       linksError.value = ''
       linksFlash.value = ''
+      selectedTeamId.value = ''
+      selectedGroupId.value = ''
     }
     connectionFlash.value = t('components.DirectoryCheckPanel.connection_saved')
   } catch (err) {
