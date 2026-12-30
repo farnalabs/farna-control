@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "1e985f8def6b146a006b1956cd232a211616284a",
+  "batch_head_sha": "64407c6004c62020fb65b8bceb10d2bf31e204fc",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -246,13 +246,7 @@
       ],
       "number": 4970,
       "title": "fix(FAR-3661): close SCIM acceptance contract gaps"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3743-run-dialog-error",
       "head_sha": "686eec565de020723f396f333a462f86fa7b6382",
@@ -276,7 +270,13 @@
       ],
       "number": 4972,
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "far-2042-judge-backend-registry",
       "head_sha": "f00effac0bcc8f6b36d52979d08d2ceb65e3b2ce",
@@ -342,6 +342,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T21:28:04Z",
+  "updated_at": "2026-12-30T21:29:26Z",
   "version": 1
 }
