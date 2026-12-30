@@ -25,6 +25,7 @@ from farna.api.main import app
 from farna.api.routes import admin as admin_routes
 from farna.api.routes import admin_orgs
 from farna.api.routes import auth as auth_routes
+from farna.api.routes import scim as scim_routes
 from farna.api.routes.auth import _ensure_invite_membership
 from farna.auth import sso
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
@@ -1047,18 +1048,97 @@ def test_current_org_team_precheck_refuses_managed_team_membership() -> None:
 
 
 @pytest.mark.parametrize(("is_system_admin", "is_break_glass"), [(True, False), (False, True)], ids=["system-admin", "break-glass"])
-def test_privileged_accounts_are_exempt_from_team_membership_guard(is_system_admin: bool, is_break_glass: bool) -> None:
-    session = AsyncMock()
+def test_current_org_team_precheck_still_locks_teams_for_exempt_account(
+    is_system_admin: bool,
+    is_break_glass: bool,
+) -> None:
+    session = MagicMock()
+    settings = _settings()
     account = MagicMock(id=_MEMBER_ID, is_system_admin=is_system_admin, is_break_glass=is_break_glass)
+    with patch.object(admin_routes, "account_has_scim_locked_team_membership", new=AsyncMock(return_value=False)) as check:
+        asyncio.run(admin_routes._refuse_scim_managed_team_membership(session, settings, ORG_ID, account))
 
-    result = asyncio.run(account_has_scim_locked_team_membership(session, _settings(), org_id=ORG_ID, account=account))
+    check.assert_awaited_once_with(session, settings, org_id=ORG_ID, account=account)
+
+
+def test_admin_update_deactivation_locks_team_rows_before_last_admin_guard(database: _Database, config: dict[str, Any]) -> None:
+    calls: list[str] = []
+
+    async def _team_guard(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("team")
+
+    async def _last_admin_guard(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("advisory")
+
+    async def _deactivate() -> None:
+        async with database.maker() as session:
+            await admin_routes.admin_update_user(
+                _MEMBER_ID,
+                admin_routes.UpdateUserRequest(is_active=False),
+                _org_admin(),
+                session,
+                config["settings"],
+            )
+
+    with (
+        patch.object(admin_routes, "_refuse_scim_managed_team_membership", new=_team_guard),
+        patch.object(admin_routes, "assert_not_last_admin", new=_last_admin_guard),
+    ):
+        asyncio.run(_deactivate())
+
+    assert calls == ["team", "advisory"]
+    assert database.member().deactivated_at is not None
+
+
+def test_scim_deactivation_locks_memberships_before_last_admin_guard(database: _Database) -> None:
+    database.manage()
+    calls: list[str] = []
+
+    async def _lock(*_args: Any, **_kwargs: Any) -> list[Any]:
+        calls.append("memberships")
+        return []
+
+    async def _last_admin_guard(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("advisory")
+
+    async def _deactivate() -> Any:
+        async with database.maker() as session, session.begin():
+            return await scim_routes._deactivate_scim_user(session, ORG_ID, _MEMBER_ID)
+
+    with (
+        patch.object(scim_routes, "_resolve_scim_admin_caller", new=AsyncMock(return_value=_ADMIN_ID)),
+        patch.object(scim_routes, "lock_scim_target_memberships", new=_lock),
+        patch.object(scim_routes, "assert_not_last_admin", new=_last_admin_guard),
+        patch.object(scim_routes, "scim_deactivate_user", new=AsyncMock(return_value=database.account(_MEMBER_ID))),
+    ):
+        account = asyncio.run(_deactivate())
+
+    assert account is not None
+    assert calls == ["memberships", "advisory"]
+
+
+@pytest.mark.parametrize(("is_system_admin", "is_break_glass"), [(True, False), (False, True)], ids=["system-admin", "break-glass"])
+def test_privileged_accounts_are_exempt_from_team_membership_guard(is_system_admin: bool, is_break_glass: bool) -> None:
+    result_rows = MagicMock()
+    result_rows.scalars.return_value = [_TEAM_ID]
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result_rows)
+    account = MagicMock(id=_MEMBER_ID, is_system_admin=is_system_admin, is_break_glass=is_break_glass)
+    team = MagicMock(id=_TEAM_ID, scim_managed=True)
+
+    with (
+        patch("farna.core.scim_managed.get_team_for_update", new=AsyncMock(return_value=team)) as lock_team,
+        patch("farna.core.scim_managed.scim_enforced_for_org", new=AsyncMock(return_value=True)),
+    ):
+        result = asyncio.run(account_has_scim_locked_team_membership(session, _settings(), org_id=ORG_ID, account=account))
+        locked = asyncio.run(scim_locked_team_ids_for_account(session, _settings(), org_id=ORG_ID, account=account))
 
     assert result is False
-    assert account_is_scim_exempt(account) is True
-    session.execute.assert_not_awaited()
-    locked = asyncio.run(scim_locked_team_ids_for_account(session, _settings(), org_id=ORG_ID, account=account))
     assert not locked
-    session.execute.assert_not_awaited()
+    assert account_is_scim_exempt(account) is True
+    assert lock_team.await_count == 2
+    for await_call in lock_team.await_args_list:
+        assert await_call.args == (session, _TEAM_ID)
 
 
 def test_admin_org_member_routes_take_the_membership_lock(database: _Database, config: dict[str, Any]) -> None:

@@ -639,6 +639,7 @@ def test_update_user_account_missing_404(api: tuple[TestClient, AsyncMock], monk
 def test_update_user_last_admin_guard_unavailable_503(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock(side_effect=admin.LastAdminLockoutUnavailableError(org_id=_ORG_ID)))
     resp = client.put(f"/api/v1/admin/users/{_TARGET_USER_ID}", json={"org_role": "viewer"})
     assert resp.status_code == 503
@@ -647,6 +648,7 @@ def test_update_user_last_admin_guard_unavailable_503(api: tuple[TestClient, Asy
 def test_update_user_programming_error_501(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=_membership()))
+    monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
     monkeypatch.setattr(admin, "assert_not_last_admin", AsyncMock(side_effect=ProgrammingError("s", {}, Exception("x"))))
     resp = client.put(f"/api/v1/admin/users/{_TARGET_USER_ID}", json={"org_role": "viewer"})
     assert resp.status_code == 501

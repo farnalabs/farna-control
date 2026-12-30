@@ -133,6 +133,7 @@ from farna.db.crud.org_membership import get_membership_by_account_and_org, list
 from farna.db.crud.scim import (
     ScimGroupRef,
     ScimUserAttributes,
+    lock_scim_target_memberships,
     scim_add_group_member,
     scim_create_group,
     scim_create_user,
@@ -519,6 +520,7 @@ async def _deactivate_scim_user(
             status.HTTP_409_CONFLICT,
             _MSG_NO_ACTIVE_ADMIN_EXISTS,
         )
+    await lock_scim_target_memberships(session, user_id=user_id)
     await assert_not_last_admin(
         session,
         org_id=org_id,
@@ -2321,6 +2323,7 @@ async def delete_user(
                 deleted = True
             else:
                 _refuse_system_admin_mutation(request, account)
+                await lock_scim_target_memberships(session, user_id=user_id)
                 await assert_not_last_admin(
                     session,
                     org_id=principal.organisation_id,

@@ -790,6 +790,20 @@ async def scim_update_user(
     return account
 
 
+async def lock_scim_target_memberships(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+) -> list[OrgMembership]:
+    """Lock every target membership in ascending organisation-id order.
+
+    Routes call this before the last-admin advisory lock so the canonical lock
+    order is membership rows, then team rows, then advisory locks.
+    """
+    async with bootstrap_read(session):
+        return await lock_memberships_for_account(session, user_id)
+
+
 async def _lock_scim_target_memberships(
     session: AsyncSession,
     *,
@@ -797,8 +811,7 @@ async def _lock_scim_target_memberships(
     org_id: uuid.UUID,
 ) -> bool:
     """Lock every target membership in organisation-id order and check *org_id*."""
-    async with bootstrap_read(session):
-        memberships = await lock_memberships_for_account(session, user_id)
+    memberships = await lock_scim_target_memberships(session, user_id=user_id)
     return any(membership.organisation_id == org_id for membership in memberships)
 
 

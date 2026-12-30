@@ -890,7 +890,7 @@ async def admin_delete_org_member(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
             await _refuse_scim_managed_member(session, settings, org_id, account, membership)
-            if not account_is_scim_exempt(account) and await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
+            if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
             await assert_not_last_admin(
                 session,

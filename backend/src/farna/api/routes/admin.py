@@ -324,8 +324,8 @@ async def _refuse_scim_managed_team_membership(
     org_id: uuid.UUID,
     account: Account,
 ) -> None:
-    if account_is_scim_exempt(account):
-        return
+    # Exempt accounts report no locked teams, but the helper still takes their
+    # team row locks so the later last-admin advisory lock stays canonical.
     if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
         _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
 
@@ -335,14 +335,14 @@ async def _lock_deactivation_target_memberships(
     current_user: TenantPrincipal,
     user_id: uuid.UUID,
 ) -> tuple[list[OrgMembership], set[uuid.UUID]]:
-    """Lock the target memberships a cross-org deactivation may mutate.
+    """Lock every target membership before team rows and advisory locks.
 
-    Canonical lock order for every SCIM/hand membership path is: target
-    membership rows in ascending organisation-id order, then team rows in
-    ascending team-id order. The caller's current organisation is always in
-    the lock set, even when its live membership no longer makes it part of the
-    caller-admin set, so the route can re-read its current membership without
-    taking an out-of-order lock.
+    Canonical lock order for every SCIM/hand membership path is: all target
+    membership rows in ascending organisation-id order, then target team rows
+    in ascending team-id order, then last-admin advisory locks. Locking every
+    target membership, not only caller-admin orgs, matches the definer's
+    all-membership advisory-lock scan and keeps concurrent callers serialised
+    on the same rows from the start.
     """
     async with bootstrap_read(session):
         caller_admin_org_ids = set(
@@ -356,8 +356,7 @@ async def _lock_deactivation_target_memberships(
                 )
             ).scalars()
         )
-        lock_org_ids = caller_admin_org_ids | {current_user.organisation_id}
-        locked = await lock_memberships_for_account(session, user_id, organisation_ids=lock_org_ids)
+        locked = await lock_memberships_for_account(session, user_id)
     return locked, caller_admin_org_ids
 
 
@@ -1729,14 +1728,6 @@ async def admin_update_user(
             if target_role_after is None:
                 target_role_after = target_membership.role
 
-            await assert_not_last_admin(
-                session,
-                org_id=current_user.organisation_id,
-                target_account_id=user_id,
-                target_role_after=target_role_after,
-                target_active_after=req.is_active,
-            )
-
             account = await get_account_by_id(session, user_id)
             if account is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
@@ -1761,13 +1752,20 @@ async def admin_update_user(
             if scim_locked and req.is_active is not None and req.is_active != (target_membership.deactivated_at is None):
                 _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
-            # A PUT deactivation tombstones the same membership as the POST
-            # deactivate route, so it must also refuse a member of a
-            # SCIM-managed team in this org. The membership row lock is held
-            # first; the team guard then locks the member's teams in sorted
-            # team-id order (canonical membership -> team order).
+            # Canonical lock order is membership row, then team rows, then the
+            # last-admin advisory lock. A PUT deactivation tombstones the same
+            # membership as the POST deactivate route, so its team guard must
+            # run before assert_not_last_admin.
             if req.is_active is False and target_membership.deactivated_at is None:
                 await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
+
+            await assert_not_last_admin(
+                session,
+                org_id=current_user.organisation_id,
+                target_account_id=user_id,
+                target_role_after=target_role_after,
+                target_active_after=req.is_active,
+            )
 
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.

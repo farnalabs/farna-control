@@ -1946,6 +1946,53 @@ class TestLastAdminGuardErrorMapping:
         deactivate.assert_not_awaited()
         delete_user.assert_not_awaited()
 
+    def test_scim_user_deactivation_locks_memberships_before_last_admin_guard(self, client: TestClient) -> None:
+        calls: list[str] = []
+
+        async def _lock(*_args: object, **_kwargs: object) -> list[object]:
+            calls.append("memberships")
+            return []
+
+        async def _guard(*_args: object, **_kwargs: object) -> None:
+            calls.append("advisory")
+
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.lock_scim_target_memberships", new=_lock),
+            patch("farna.api.routes.scim.assert_not_last_admin", new=_guard),
+            patch("farna.api.routes.scim.scim_deactivate_user", new=AsyncMock(return_value=make_user())),
+            patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=False)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=PATCH_USER_BODY, headers=AUTH_HEADERS)
+
+        assert resp.status_code == 200, resp.text
+        assert calls == ["memberships", "advisory"]
+
+    def test_scim_user_delete_locks_memberships_before_last_admin_guard(self, client: TestClient) -> None:
+        calls: list[str] = []
+
+        async def _lock(*_args: object, **_kwargs: object) -> list[object]:
+            calls.append("memberships")
+            return []
+
+        async def _guard(*_args: object, **_kwargs: object) -> None:
+            calls.append("advisory")
+
+        with (
+            patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+            patch("farna.api.routes.scim._resolve_scim_admin_caller", new=AsyncMock(return_value=USER_ID)),
+            patch("farna.api.routes.scim.lock_scim_target_memberships", new=_lock),
+            patch("farna.api.routes.scim.assert_not_last_admin", new=_guard),
+            patch("farna.api.routes.scim.scim_delete_user_by_id", new=AsyncMock(return_value=True)),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.delete(f"/scim/v2/Users/{USER_ID}", headers=AUTH_HEADERS)
+
+        assert resp.status_code == 204
+        assert calls == ["memberships", "advisory"]
+
 
 class TestNoScimRouteSetsOrgRole:
     """ADR 047: SCIM is exempt via FARNA_CONTROL_SCIM_TOKEN, but no route may set an

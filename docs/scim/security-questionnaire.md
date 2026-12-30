@@ -328,10 +328,13 @@ team cannot be deactivated or removed from the organisation by hand (`PUT
 /api/v1/admin/users/{user_id}/deactivate`, or `DELETE
 /api/v1/admin/orgs/{org_id}/members/{account_id}`; `409` team-membership
 detail). System-admin and break-glass accounts are exempt from those
-team-membership guards: where a permitted deactivation or removal runs, it
-preserves their SCIM-managed team memberships and removes their other team
-memberships. Service account decommission still runs but preserves those team
-memberships. SSO sign-in and invitation acceptance cannot reactivate a
+team-membership guards. `POST /api/v1/admin/users/{user_id}/deactivate` and
+`DELETE /api/v1/admin/orgs/{org_id}/members/{account_id}` preserve their
+SCIM-managed team memberships and remove their other team memberships; a
+permitted `PUT /api/v1/admin/users/{user_id}` with `is_active=false` only
+tombstones the org membership and leaves all team memberships unchanged. Service
+account decommission still runs but preserves those team memberships. SSO
+sign-in and invitation acceptance cannot reactivate a
 deactivated SCIM-managed membership, invitation acceptance cannot set a local
 password on a SCIM-managed account, and SSO group mappings do not add members to
 a SCIM-managed team. Team rename, delete and member add/remove mutations (hand
@@ -343,10 +346,11 @@ user membership writes take the membership row lock before checking SCIM state
 or writing, and `account_is_scim_managed_anywhere` locks every membership row
 for the account.
 Locks are acquired in one order: membership rows by ascending organisation id,
-then team rows by ascending team id. SCIM user deactivation and deletion lock
-every membership row for the target in ascending organisation-id order inside
-the bootstrap read before invoking the definer, and SSO group mappings process
-their matched mappings in ascending team-id order. Removal re-checks each team's
+then team rows by ascending team id, then the last-admin advisory lock. SCIM
+user deactivation and deletion, and admin user deactivation, lock every target
+membership row in ascending organisation-id order inside the bootstrap read
+before the last-admin guard and definer, and SSO group mappings process their
+matched mappings in ascending team-id order. Removal re-checks each team's
 `scim_managed` marker while holding that team's `FOR UPDATE` row lock before
 removing the team membership, and rolls back with `409` if the team became
 SCIM-managed (an exempt account instead keeps that SCIM-managed team membership

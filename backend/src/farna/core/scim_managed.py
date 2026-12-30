@@ -105,13 +105,12 @@ async def scim_locked_team_ids_for_account(
 ) -> set[uuid.UUID]:
     """Lock every team *account* belongs to, returning the SCIM-locked team ids.
 
-    System-admin and break-glass accounts are exempt and have no locked team
-    memberships. Locks are taken through :func:`get_team_for_update` in
-    ascending team-id order so concurrent removals and SCIM writes serialise
-    without deadlocking.
+    System-admin and break-glass accounts are exempt and report no locked team
+    memberships, but their team rows are still locked here so every route takes
+    membership, team and last-admin advisory locks in one canonical order.
+    Locks are taken through :func:`get_team_for_update` in ascending team-id
+    order so concurrent removals and SCIM writes serialise without deadlocking.
     """
-    if account_is_scim_exempt(account):
-        return set()
     rows = await session.execute(
         select(TeamMembership.team_id).where(
             TeamMembership.account_id == account.id,
@@ -123,7 +122,7 @@ async def scim_locked_team_ids_for_account(
         team = await get_team_for_update(session, team_id)
         if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
             locked.add(team_id)
-    return locked
+    return set() if account_is_scim_exempt(account) else locked
 
 
 async def account_has_scim_locked_team_membership(
