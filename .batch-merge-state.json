@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
+  "batch_head_sha": "d149855aa500c4ce8c4a7c777550a8dec6038bf9",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -179,12 +179,7 @@
       "title": "fix(FAR-3758): surface swallowed openapi-fetch error responses in frontend call sites"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
       "head_sha": "3939f35659727aeaa2b99efb118655df117cd264",
@@ -197,7 +192,13 @@
       ],
       "number": 4926,
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3678-workspace-core",
       "head_sha": "69446061f8ba3437b52c43833f59edc37f14b662",
@@ -340,6 +341,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T21:06:23Z",
+  "updated_at": "2026-12-30T21:11:52Z",
   "version": 1
 }
