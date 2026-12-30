@@ -1618,6 +1618,16 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
     {
+        # FAR-3441 documented that ``append_message`` persists a transcript row
+        # without running a model turn (``page_context`` belongs only to the
+        # stream route). It needs a real seeded session, so pin its 201
+        # ``AssistantMessageResponse`` wire shape deterministically.
+        "path": "/api/v1/assistant/sessions/{session_id}/messages",
+        "method": "post",
+        "operation_id": "append_message_api_v1_assistant_sessions__session_id__messages_post",
+        "status": "201",
+    },
+    {
         "path": "/api/v1/admin/orgs/{org_id}/license",
         "method": "get",
         "operation_id": "admin_get_org_license_api_v1_admin_orgs__org_id__license_get",
@@ -3643,6 +3653,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/assistant/sessions/{session_id}/stream": {
         "event": "done",
         "data": {"message_id": "00000000-0000-0000-0000-0000000000f1"},
+    },
+    "/api/v1/assistant/sessions/{session_id}/messages": {
+        "id": "00000000-0000-0000-0000-0000000000f2",
+        "session_id": "00000000-0000-0000-0000-0000000000f0",
+        "role": "user",
+        "content": "Persist this transcript message only.",
+        "tool_calls_json": None,
+        "tool_results_json": None,
+        "token_count": 6,
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     # The FERNET_KEY canonicalisation fix changed ``rotate_key``; its 202 body
     # is ``RotateKeyResponse``. A live call would start a real cross-org
