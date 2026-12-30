@@ -17,15 +17,39 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 
 WINDOW_SECONDS = 60
 
 _log = logging.getLogger(__name__)
 
 #: Client backoff (seconds) suggested when the auth rate limiter's Redis is
-#: unreachable and the gate fails CLOSED. Short and bounded so clients do not
-#: hammer a recovering Redis.
-AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER: Final = 5
+#: unreachable and the gate fails CLOSED.
+AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER: Final = 15
+
+AUTH_RATELIMIT_UNAVAILABLE_ERRORS: Final[tuple[type[Exception], ...]] = (
+    RedisConnectionError,
+    RedisTimeoutError,
+    OSError,
+)
+
+_AUTH_RATELIMIT_UNAVAILABLE_TAIL = "the Redis rate-limit store is unreachable. Please try again."
+
+
+def _log_auth_ratelimit_unavailable(operation: str, ip: str, *, level: int = logging.ERROR) -> None:
+    _log.log(
+        level,
+        "auth_ratelimit.unavailable",
+        extra={"dependency": "redis", "operation": operation, "ip": ip},
+        exc_info=True,
+    )
+
+
+def auth_ratelimit_unavailable(detail_prefix: str, ip: str) -> tuple[str, str]:
+    """Log the gate outage and return its 503 detail and Retry-After value."""
+    _log_auth_ratelimit_unavailable("check_login", ip)
+    return f"{detail_prefix}: {_AUTH_RATELIMIT_UNAVAILABLE_TAIL}", str(AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER)
+
 
 _REDIS_SLIDING_WINDOW_SCRIPT = """
 local now = tonumber(ARGV[1])
@@ -199,13 +223,6 @@ class AuthRateLimiter:
     Backoff formula (only applies when failures >= max_attempts):
       tier = floor(failures / max_attempts)
       backoff = min(2^(tier - 1) * 60, 3600) seconds
-
-    Redis-outage asymmetry (deliberate, not an inconsistency): the GATE
-    (``check_login``) is a security control, so an unreachable Redis must DENY
-    — it raises the connection error and the caller maps it to a fail-closed
-    503. The BOOKKEEPING (``record_failure`` / ``record_success``) is an audit
-    nicety, so it fails OPEN with a log — an unavailable counter must never
-    turn a genuine authentication outcome into a 500.
     """
 
     def __init__(
@@ -249,29 +266,17 @@ class AuthRateLimiter:
         return (True, 0)
 
     async def record_failure(self, ip: str) -> None:
-        """Record a failed login attempt for *ip*.
-
-        Best-effort bookkeeping: an unreachable Redis is logged and swallowed so
-        a genuine authentication outcome is never turned into a 500. The GATE
-        (``check_login``) fails CLOSED instead — see the class docstring.
-        """
+        """Record a failed login attempt for *ip*."""
         now = time.time()
         key = f"{self._prefix}{ip}"
         try:
             await self._redis.zadd(key, {f"{now}:{uuid.uuid4().hex}": now})
             await self._redis.expire(key, self._window_s * 2)
-        except RedisConnectionError:
-            _log.warning(
-                "auth_ratelimit.unavailable",
-                extra={"dependency": "redis", "operation": "record_failure"},
-            )
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            _log_auth_ratelimit_unavailable("record_failure", ip, level=logging.WARNING)
 
     async def record_success(self, ip: str) -> None:
-        """Reset all failure counters for *ip* on successful login.
-
-        Best-effort bookkeeping: an unreachable Redis is logged and swallowed
-        (see ``record_failure`` for the deliberate gate/bookkeeping asymmetry).
-        """
+        """Reset all failure counters for *ip* on successful login."""
         key = f"{self._prefix}{ip}"
         lockout_key = f"{self._prefix}lockout:{ip}"
         try:
@@ -279,11 +284,8 @@ class AuthRateLimiter:
             pipe.delete(key)
             pipe.delete(lockout_key)
             await pipe.execute()
-        except RedisConnectionError:
-            _log.warning(
-                "auth_ratelimit.unavailable",
-                extra={"dependency": "redis", "operation": "record_success"},
-            )
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            _log_auth_ratelimit_unavailable("record_success", ip, level=logging.WARNING)
 
     def _compute_backoff(self, count: int) -> int:
         tier = count // max(self._max_attempts, 1)

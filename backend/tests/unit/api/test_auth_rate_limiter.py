@@ -10,8 +10,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware
 from farna.api.routes.auth import router as auth_router
@@ -365,21 +367,14 @@ class TestAuthRateLimitMiddleware:
 
 
 class TestAuthRateLimitRedisUnavailable:
-    """FAR-3748: an unreachable Redis fails CLOSED at the login gate (503)."""
-
+    @pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
     def test_middleware_denies_with_503_and_never_runs_the_handler(
         self,
+        error_type: type[Exception],
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """A ``check_login`` connection failure denies the login with a 503.
-
-        The gate is a security control: the wrapped application must never run
-        when the lockout cannot be evaluated, and the response must name the
-        unavailable dependency via the existing ``service_unavailable`` problem
-        type rather than an opaque 500.
-        """
         mock_limiter = MagicMock(spec=AuthRateLimiter)
-        mock_limiter.check_login = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
+        mock_limiter.check_login = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
         calls: list[str] = []
         app = FastAPI()
 
@@ -401,11 +396,14 @@ class TestAuthRateLimitRedisUnavailable:
 
         assert resp.status_code == 503
         assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
-        assert "Retry-After" in resp.headers
+        assert resp.headers[RETRY_AFTER_HEADER] == "15"
         assert not calls
         unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
         assert len(unavailable) == 1
         assert unavailable[0].dependency == "redis"
+        assert unavailable[0].operation == "check_login"
+        assert unavailable[0].ip == "testclient"
+        assert unavailable[0].exc_info is not None
         mock_limiter.check_login.assert_awaited_once()
 
 
@@ -506,11 +504,6 @@ class TestInviteValidateBudgetIsolation:
         assert "invite_validate_ratelimit.no_redis_url" in caplog.text
 
 
-# ---------------------------------------------------------------------------
-# FAR-3748: Redis-outage behaviour on the real auth routes
-# ---------------------------------------------------------------------------
-
-
 def _route_settings() -> Settings:
     return Settings(
         database_url="postgresql+asyncpg://localhost/test",
@@ -524,7 +517,6 @@ def _route_settings() -> Settings:
 
 @pytest.fixture
 def stub_audit_session(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Stub the audited_system dependency's audit session (no DB in unit tier)."""
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     begin_cm = AsyncMock()
     begin_cm.__aenter__ = AsyncMock(return_value=None)
@@ -570,9 +562,9 @@ def _route_app(session: AsyncMock, settings: Settings) -> FastAPI:
     return app
 
 
-def _unreachable_redis_limiter() -> AuthRateLimiter:
+def _unreachable_redis_limiter(error: Exception | None = None) -> AuthRateLimiter:
     client = make_redis_client(auth=True)
-    down = RedisConnectionError("Error 111. Connection refused.")
+    down = error or RedisConnectionError("Error 111. Connection refused.")
     client.ttl = AsyncMock(side_effect=down)
     client.zadd = AsyncMock(side_effect=down)
     client.pipeline.return_value.execute = AsyncMock(side_effect=down)
@@ -587,7 +579,6 @@ def test_wrong_password_still_401s_when_record_failure_cannot_reach_redis(
     stub_audit_session: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Bookkeeping outage after a wrong password must not become a 500."""
     session = _mock_db_session()
     app = _route_app(session, _route_settings())
     user = MagicMock()
@@ -612,13 +603,14 @@ def test_wrong_password_still_401s_when_record_failure_cannot_reach_redis(
     assert len(unavailable) == 1
     assert unavailable[0].dependency == "redis"
     assert unavailable[0].operation == "record_failure"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
 
 
 def test_correct_password_still_logs_in_when_record_success_cannot_reach_redis(
     stub_audit_session: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """Bookkeeping outage after a correct password must still return the session."""
     session = _mock_db_session()
     app = _route_app(session, _route_settings())
     user = MagicMock()
@@ -653,13 +645,14 @@ def test_correct_password_still_logs_in_when_record_success_cannot_reach_redis(
     assert len(unavailable) == 1
     assert unavailable[0].dependency == "redis"
     assert unavailable[0].operation == "record_success"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
 
 
 def test_accept_invite_denial_still_400s_when_record_failure_cannot_reach_redis(
     stub_audit_session: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The accept-invite denial path keeps its 400 when bookkeeping Redis is down."""
     session = _mock_db_session()
     app = _route_app(session, _route_settings())
     with (
@@ -679,20 +672,61 @@ def test_accept_invite_denial_still_400s_when_record_failure_cannot_reach_redis(
     assert len(unavailable) == 1
     assert unavailable[0].dependency == "redis"
     assert unavailable[0].operation == "record_failure"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
 
 
-def test_accept_invite_validate_gate_denies_with_503_when_check_login_cannot_reach_redis(
+@pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+def test_real_login_route_through_middleware_fails_closed_when_redis_unreachable(
+    error_type: type[Exception],
     stub_audit_session: None,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """The invite probe's own gate fails CLOSED (503) before any token lookup."""
+    session = _mock_db_session()
+    settings = _route_settings()
+    app = _route_app(session, settings)
+    app.add_middleware(
+        AuthRateLimitMiddleware,
+        settings=settings,
+        rate_limiter=_unreachable_redis_limiter(error_type("Redis transport failure")),
+    )
+    lookup = AsyncMock(return_value=None)
+    with (
+        patch("farna.api.routes.auth.get_account_by_email", new=lookup),
+        caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": "testpass"},
+        )
+
+    assert resp.status_code == 503
+    assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
+    assert resp.json()["detail"] == "Authentication is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again."
+    assert resp.headers[RETRY_AFTER_HEADER] == "15"
+    lookup.assert_not_awaited()
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "check_login"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
+
+
+@pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+def test_accept_invite_validate_gate_denies_with_503_when_check_login_cannot_reach_redis(
+    error_type: type[Exception],
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     session = _mock_db_session()
     app = _route_app(session, _route_settings())
     token_lookup = AsyncMock(return_value=None)
     with (
         patch(
             "farna.api.routes.auth.get_invite_validate_rate_limiter",
-            return_value=_unreachable_redis_limiter(),
+            return_value=_unreachable_redis_limiter(error_type("Redis transport failure")),
         ),
         patch("farna.api.routes.auth.get_by_token_hash", new=token_lookup),
         caplog.at_level(logging.INFO, logger="farna.api.routes.auth"),
@@ -701,9 +735,11 @@ def test_accept_invite_validate_gate_denies_with_503_when_check_login_cannot_rea
         resp = client.post("/api/v1/auth/accept-invite/validate", json={"token": "tok"})
 
     assert resp.status_code == 503
-    assert resp.headers.get("Retry-After") == "5"
+    assert resp.headers[RETRY_AFTER_HEADER] == "15"
+    assert resp.json()["detail"] == "Invitation check is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again."
     token_lookup.assert_not_awaited()
     unavailable = _unavailable_records(caplog)
     assert len(unavailable) == 1
     assert unavailable[0].dependency == "redis"
     assert unavailable[0].operation == "check_login"
+    assert unavailable[0].exc_info is not None

@@ -264,28 +264,3 @@ def then_retry_after_min(request: pytest.FixtureRequest, min_value: int) -> None
     resp = request.node.response
     value = int(resp.headers.get("Retry-After", "0"))
     assert value >= min_value, f"Retry-After value {value} is less than {min_value}"
-
-
-def test_login_against_unreachable_redis_returns_503_problem() -> None:
-    """FAR-3748: an unreachable Redis fails CLOSED at the login gate.
-
-    Mirrors the Gherkin scenario "login against an unreachable Redis returns
-    503 with the service_unavailable problem type". It lives in this steps
-    module because the feature file is outside this change's file allowlist.
-    """
-    mock_redis = _make_mock_redis()
-    mock_redis.ttl = AsyncMock(side_effect=RedisConnectionError("Error 111. Connection refused."))
-    limiter = AuthRateLimiterCls(
-        redis_client=mock_redis,
-        max_attempts=10,
-        window_s=60,
-    )
-    app = _build_app(rate_limiter=limiter)
-    with TestClient(app) as client:
-        resp = client.post(
-            "/api/v1/auth/login",
-            headers={"X-Forwarded-For": "192.168.1.1"},
-        )
-    assert resp.status_code == 503
-    assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
-    assert "Retry-After" in resp.headers

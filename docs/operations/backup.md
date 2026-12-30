@@ -96,6 +96,14 @@ The `--data-only` and `--full` modes replace the target database. Stop the
 application and any workers before using either mode, and verify the target
 database URL before confirming the restore.
 
+Restore replaces PostgreSQL data only; Redis is not included in the backup.
+Operator login requires a reachable Redis queue store, so the login rate-limit
+gate (`AuthRateLimitMiddleware` in
+`backend/src/farna/api/middleware/rate_limiter.py`) fails closed with HTTP 503
+and problem type `urn:problem:modulo:service_unavailable` while Redis is
+unreachable. That 503 means the Redis store is missing, not that the restored
+PostgreSQL data is corrupt.
+
 ## Retention Policy
 
 Backups are pruned with `backup-prune.py`:
