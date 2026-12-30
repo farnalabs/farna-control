@@ -55,3 +55,11 @@ ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset(
 NON_ENTRY_PRIMITIVE_TYPES: frozenset[str] = frozenset({"schema", "test_fixture", "integration", "lifecycle_map", "check"})
 
 MAX_COLLECTION_PINS: int = 25
+
+# Provenance the built-in collection bundles carry in ``content_json``'s nested
+# ``trust_header.source``. This value is deliberately FROZEN: it is an
+# operator-editable provenance marker inside a content blob, no product reader
+# consumes it (the authoritative identity is the ``source`` column, which says
+# ``farna_control``), and rewriting stored customer content buys nothing.
+# See the persisted-value migration plan (decision 1: keep).
+BUILTIN_TRUST_SOURCE = "modulo"

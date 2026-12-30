@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from farna.core.library_service._seed_data import BUILTIN_TRUST_SOURCE
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
     AGENT_REPORTED_MAX_KEYS,

@@ -6,7 +6,7 @@ from collections.abc import Callable
 from typing import Any
 
 from farna.connectors.code_source import CodeSourceProvider
-from farna.core.library_service._seed_data import BUILTIN_TRUST_SOURCE
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.deliver_ticket import (
     DEFAULT_MAX_COST_USD,

@@ -19,7 +19,7 @@ from farna.core.continuous_improvement import content as continuous_improvement
 from farna.core.library import branch_fixer
 from farna.core.library import risk_tiered_review as risk_review
 from farna.core.library_service import onboarding_find_fix
-from farna.core.library_service.primitive_types import ENTRY_PRIMITIVE_TYPES
+from farna.core.library_service.primitive_types import BUILTIN_TRUST_SOURCE, ENTRY_PRIMITIVE_TYPES
 from farna.core.licence_gate import content as licence_gate
 from farna.core.triage import DEFAULT_TRIAGE_CONFIDENCE_THRESHOLD
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -66,14 +66,6 @@ BUILTIN_ORG_ID: uuid.UUID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 
 
 _EPOCH = datetime(2024, 1, 1, tzinfo=UTC)
-
-# Provenance the built-in collection bundles carry in ``content_json``'s nested
-# ``trust_header.source``. This value is deliberately FROZEN: it is an
-# operator-editable provenance marker inside a content blob, no product reader
-# consumes it (the authoritative identity is the ``source`` column, which says
-# ``farna_control``), and rewriting stored customer content buys nothing.
-# See the persisted-value migration plan (decision 1: keep).
-BUILTIN_TRUST_SOURCE = "modulo"
 
 
 # Repeated seed/label values (S1192). Pure aliases — the strings are part of
