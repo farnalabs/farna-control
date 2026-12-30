@@ -496,7 +496,7 @@ async def test_ingest_terminal_run_rejects_and_transitions_at_threshold(monkeypa
     assert audits[1]["payload_json"]["reason"] == UNAVAILABLE_REASON_REJECTION_THRESHOLD
 
 
-async def test_ingest_duplicate_collapses_without_writing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_ingest_duplicate_collapses_without_writing() -> None:
     org_id = uuid.uuid4()
     run_id = uuid.uuid4()
     stream = _stream(last_seq=3, unavailable=True)
