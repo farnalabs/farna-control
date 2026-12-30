@@ -600,3 +600,10 @@ class TestEnrichment:
 
         service.assert_awaited_once()
         assert service.await_args.args[2]["environment"] == "staging"
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()

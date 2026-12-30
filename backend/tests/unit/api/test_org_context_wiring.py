@@ -701,3 +701,10 @@ class TestMcpAuthFailureArms:
         assert "mcp.auth.db_unavailable" in sink.messages
         assert sink.orgs == [str(_ORG_MCP)]
         assert request.state.organisation_id == str(_ORG_MCP)
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()

@@ -1012,3 +1012,10 @@ class TestSanitization:
         assert "\x00" not in event.stacktrace
         assert len(event.message) <= 5000
         assert len(event.stacktrace) <= 5000
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()

@@ -582,3 +582,10 @@ class TestAsgiIntegration:
         payload = boom_resp.json()
         assert payload["type"] == "urn:problem:modulo:internal_error"
         assert _get_unhandled_exception_count() == 1
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()

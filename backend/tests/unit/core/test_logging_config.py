@@ -1327,3 +1327,10 @@ class TestUnattributedRecordHelpers:
         assert _status_code_from_record(text_record) == 502
         assert _status_code_from_record(garbage_record) == 0
         assert _status_code_from_record(none_record) == 0
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()
