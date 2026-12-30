@@ -208,8 +208,10 @@ loudly (it never silently passes) – see `run_human_check_set`.
   later one does not suppress that later join. A loop's default-exit path into
   a converging target is waited for: choosing the loop-back branch does not
   mark the exit path skipped, so the target runs once the loop exits rather
-  than mid-loop, and a failing barrier on any iteration stops it. The block
-  check is not evaluated again post-node.
+  than mid-loop, and a failing barrier on any iteration stops it. Once that
+  loop has exited, its completed exit path stays satisfied if the converging
+  target is later revisited by another loop, so the target still re-arms per
+  iteration. The block check is not evaluated again post-node.
 * **Post-node checks** – warn and observation checks attached to a node via the
   `checks` table remain evaluated after the node completes, by
   `CheckEngine.evaluate` in the pipeline executor.

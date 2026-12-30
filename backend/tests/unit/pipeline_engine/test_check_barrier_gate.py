@@ -1762,6 +1762,111 @@ async def test_loop_default_exit_join_failing_barrier_on_sibling_blocks_join_and
     assert "downstream" not in runs
 
 
+def _loop_default_exit_into_looping_join_graph() -> dict[str, Any]:
+    """Loop branch ``a`` exits into a convergence join that itself loops back."""
+    return {
+        "nodes": [
+            {"id": "start", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "start", "target": "a", "type": "normal"},
+            {"source": "start", "target": "b", "type": "normal"},
+            {
+                "source": "a",
+                "target": "a",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "join",
+            },
+            {"source": "b", "target": "join", "type": "normal"},
+            {
+                "source": "join",
+                "target": "join",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "downstream",
+            },
+        ],
+    }
+
+
+def _assert_looping_join_rearmed_after_loop_exit(runs: list[str]) -> None:
+    assert runs.count("a") == 2
+    assert runs.count("b") == 1
+    assert runs.count("join") == 2
+    assert runs.count("downstream") == 1
+    last_a = max(index for index, run in enumerate(runs) if run == "a")
+    join_indexes = [index for index, run in enumerate(runs) if run == "join"]
+    assert min(join_indexes) > last_a
+    assert max(index for index, run in enumerate(runs) if run == "downstream") > max(join_indexes)
+
+
+async def test_loop_default_exit_into_looping_join_passing_barrier_on_loop_rearms_join() -> None:
+    """Critical 1: a loop-revisited join re-arms after a sibling loop's exit."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_default_exit_into_looping_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-exit-looping-join-a-pass")
+    _assert_looping_join_rearmed_after_loop_exit(runs)
+
+
+async def test_loop_default_exit_into_looping_join_passing_barrier_on_sibling_rearms_join() -> None:
+    """Critical 1: a sibling barrier still lets the looping join re-arm after loop exit."""
+    runs: list[str] = []
+    check = _check_def("b")
+    compiled = _compile(
+        _loop_default_exit_into_looping_join_graph(),
+        check_defs={"b": [check]},
+        runs=runs,
+        verdicts={"b": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-exit-looping-join-b-pass")
+    _assert_looping_join_rearmed_after_loop_exit(runs)
+
+
+async def test_loop_default_exit_into_looping_join_failing_barrier_on_final_iteration_blocks_join() -> None:
+    """Critical 1: a failing barrier on the loop's final iteration stops join/downstream."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile_with_call_aware_stub(
+        _loop_default_exit_into_looping_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdict_on_call={("a", 2): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-exit-looping-join-a-fail")
+    assert runs.count("a") == 2
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+async def test_loop_default_exit_into_looping_join_failing_barrier_on_sibling_blocks_join() -> None:
+    """Critical 1: a failing sibling barrier stops the looping join and downstream."""
+    runs: list[str] = []
+    check = _check_def("b")
+    compiled = _compile_with_call_aware_stub(
+        _loop_default_exit_into_looping_join_graph(),
+        check_defs={"b": [check]},
+        runs=runs,
+        verdict_on_call={("b", 1): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-exit-looping-join-b-fail")
+    assert runs.count("b") == 1
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
 def _conditional_switch_loop_graph() -> dict[str, Any]:
     """A loop whose conditional branch switches between ``a`` and ``b`` across iterations."""
     return {
@@ -1931,6 +2036,78 @@ def test_join_activation_ready_requires_incoming_preds() -> None:
     topology = _join_topology()
     ready = _join_activation_ready((), ("trigger",), (), (), topology, ["target", "trigger"], 0)
     assert ready is False
+
+
+def test_join_activation_ready_treats_exited_loop_relay_as_static_completed_path() -> None:
+    topology = _join_topology(
+        relay_owner={"exit_a": "counter_a"},
+        loop_counter_owners=frozenset({"counter_a"}),
+        loop_exit_relays={"exit_a": "target"},
+    )
+    sequence = ["exit_a", "target", "loop_back"]
+    ready = _join_activation_ready(
+        ("exit_a",),
+        ("loop_back",),
+        (),
+        ("exit_a",),
+        topology,
+        sequence,
+        1,
+    )
+    assert ready is True
+
+
+def test_join_activation_ready_requires_fresh_exit_while_loop_counter_active() -> None:
+    topology = _join_topology(
+        relay_owner={"exit_a": "counter_a"},
+        loop_counter_owners=frozenset({"counter_a"}),
+        loop_exit_relays={"exit_a": "target"},
+    )
+    sequence = ["exit_a", "target", "loop_back", "counter_a"]
+    ready = _join_activation_ready(
+        ("exit_a",),
+        ("loop_back",),
+        (),
+        ("exit_a",),
+        topology,
+        sequence,
+        1,
+    )
+    assert ready is False
+
+
+def test_join_activation_ready_accepts_fresh_exit_from_active_loop() -> None:
+    topology = _join_topology(
+        relay_owner={"exit_a": "counter_a"},
+        loop_counter_owners=frozenset({"counter_a"}),
+        loop_exit_relays={"exit_a": "target"},
+    )
+    sequence = ["target", "counter_a", "loop_back", "exit_a"]
+    ready = _join_activation_ready(
+        ("exit_a",),
+        ("loop_back",),
+        (),
+        ("exit_a",),
+        topology,
+        sequence,
+        0,
+    )
+    assert ready is True
+
+
+def test_join_activation_ready_treats_unowned_completed_loop_relay_as_static() -> None:
+    topology = _join_topology()
+    sequence = ["exit_a", "target", "loop_back"]
+    ready = _join_activation_ready(
+        ("exit_a",),
+        ("loop_back",),
+        (),
+        ("exit_a",),
+        topology,
+        sequence,
+        1,
+    )
+    assert ready is True
 
 
 async def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:

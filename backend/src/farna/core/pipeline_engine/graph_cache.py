@@ -585,6 +585,28 @@ def _is_join_ready(incoming_preds: tuple[str, ...], sequence: list[str], topolog
     return any(status == _ROUTE_DONE for status in statuses)
 
 
+def _active_loop_exit_preds(
+    loop_exit_preds: tuple[str, ...],
+    topology: _JoinTopology,
+    sequence: list[str],
+    window_start: int,
+) -> frozenset[str]:
+    """Loop default-exit relays whose owning loop counter ran in this window.
+
+    A loop default-exit relay is a current-iteration predecessor only while its
+    owning loop is active in the window, marked by its counter completing at or
+    after *window_start*. A loop that has already exited is not active in a
+    later window, so its earlier completed exit is a static path rather than a
+    fresh requirement for another loop's re-activation.
+    """
+    active: set[str] = set()
+    for pred in loop_exit_preds:
+        owner = topology.relay_owner.get(pred)
+        if owner is not None and _last_completion_index(sequence, owner) >= window_start:
+            active.add(pred)
+    return frozenset(active)
+
+
 def _pred_ready_after_target(
     pred: str,
     topology: _JoinTopology,
@@ -594,11 +616,12 @@ def _pred_ready_after_target(
 ) -> bool:
     """Check one incoming pred for a re-activation of a loop-revisited target.
 
-    Loop-revisited paths (cyclic paths and loop default-exit relays) are judged
-    only on completions after the target's last completion: an old completion is
-    not this iteration's, while a conditional decision that chose a sibling this
-    iteration leaves the path legitimately inactive. Static paths keep their
-    single completion.
+    Revisited paths (cyclic paths and loop default-exit relays whose loop ran in
+    this window) are judged only on completions after the target's last
+    completion: an old completion is not this iteration's, while a conditional
+    decision that chose a sibling this iteration leaves the path legitimately
+    inactive. Static paths, including a loop exit whose loop already completed,
+    keep their single completion.
     """
     window_start = last_target_index + 1 if pred in revisitable_preds else 0
     status = _window_route_status(pred, sequence, window_start, topology, {}, set())
@@ -618,16 +641,18 @@ def _join_activation_ready(
 
     A loop iteration re-arms the waiter through a loop-back relay, a cyclic
     incoming path, or a loop default-exit relay completing after the target's
-    last completion. Loop-revisited incoming paths are re-evaluated within the
-    window after the target's last completion; static paths stay satisfied from
-    their single completion.
+    last completion. Revisited incoming paths are re-evaluated within the window
+    after the target's last completion, but a loop default-exit relay counts as
+    revisited only when its owning loop counter ran in that window; a completed
+    exit from a loop that already finished stays a satisfied static path.
     """
     triggers = (*loop_back_preds, *cyclic_preds, *loop_exit_preds)
     if not any(_last_completion_index(sequence, pred) > last_target_index for pred in triggers):
         return False
     if not incoming_preds:
         return False
-    revisitable = frozenset(cyclic_preds) | frozenset(loop_exit_preds)
+    window_start = last_target_index + 1
+    revisitable = frozenset(cyclic_preds) | _active_loop_exit_preds(loop_exit_preds, topology, sequence, window_start)
     return all(_pred_ready_after_target(pred, topology, sequence, last_target_index, revisitable) for pred in incoming_preds)
 
 
