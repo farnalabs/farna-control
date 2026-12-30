@@ -1,12 +1,14 @@
 """Per-pipeline lost-run policy vocabulary and decision helpers.
 
 A pipeline author chooses what happens when a run's executor is lost (worker
-shutdown, dead heartbeat, stale-heartbeat sweep, claimed-but-nodeless zombie):
-``fail`` (the default) terminal-fails the run with the truthful worker-loss
-code and detail, while ``requeue`` resets/re-dispatches it for re-execution
-while its ``claim_count`` is within ``lost_run_requeue_limit`` (1..5) and then
-terminal-fails at the bound. Requeueing re-executes a run, so it is only safe
-for idempotent pipelines.
+shutdown, dead heartbeat, stale-heartbeat sweep): ``fail`` (the default)
+terminal-fails the run with the truthful worker-loss code and detail, while
+``requeue`` resets/re-dispatches it for re-execution while its ``claim_count``
+is within ``lost_run_requeue_limit`` (1..5) and then terminal-fails at the
+bound. The claimed-but-nodeless zombie path consults the same policy for
+re-dispatch eligibility, but terminal-fails with ``agent.stall`` (legacy
+``executor_stalled``) rather than ``harness.worker_lost``. Requeueing
+re-executes a run, so it is only safe for idempotent pipelines.
 
 Zero-import leaf module: imported by ``run_admission``, ``cron_helpers``,
 ``worker_handoff``, ``pipeline_execution``, the API schemas, the MCP tools and

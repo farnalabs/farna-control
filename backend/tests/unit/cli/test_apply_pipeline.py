@@ -1491,6 +1491,29 @@ class TestLostRunPolicyPayloads:
         with pytest.raises(ValidationError):
             PipelineEntity.model_validate({"name": "sample", "lost_run_requeue_limit": 6})
 
+    def test_boolean_limit_is_rejected(self) -> None:
+        from pydantic import ValidationError
+
+        from farna.cli.apply.models import PipelineEntity
+
+        for raw in (True, False):
+            with pytest.raises(ValidationError):
+                PipelineEntity.model_validate({"name": "sample", "lost_run_requeue_limit": raw})
+
+    def test_yaml_boolean_limit_fails_to_load(self) -> None:
+        from farna.cli.apply.loader import ApplyLoadError
+
+        with pytest.raises(ApplyLoadError, match="lost_run_requeue_limit"):
+            parse_apply_documents(
+                """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      lost_run_requeue_limit: true
+"""
+            )
+
     @respx.mock
     @pytest.mark.transport_exempt_write_headers
     def test_requeue_policy_is_sent_and_converges(self) -> None:

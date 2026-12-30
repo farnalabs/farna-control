@@ -2158,7 +2158,7 @@ export default {
       "lost_run_policy_fail": "Fail",
       "lost_run_policy_requeue": "Requeue",
       "lost_run_requeue_limit_label": "Requeue limit",
-      "lost_run_policy_help": "What happens when a run's worker is lost (worker shutdown, dead or stale heartbeat, claimed-but-nodeless zombie). Fail terminal-fails the run with the truthful worker-loss code. Requeue re-dispatches it while its claim count is within the requeue limit (1 to 5) and terminal-fails it at the bound. Requeue re-executes the run, so it is only safe for idempotent pipelines.",
+      "lost_run_policy_help": "What happens when a run's worker is lost (worker shutdown, dead or stale heartbeat). Fail terminal-fails the run with the truthful worker-loss code. Requeue re-dispatches it while its claim count is within the requeue limit (1 to 5) and terminal-fails it at the bound. A claimed-but-nodeless zombie follows the same policy for re-dispatch, but terminal-fails as a stalled run. Requeue re-executes the run, so it is only safe for idempotent pipelines.",
       "lost_run_requeue_limit_out_of_range": "The lost-run requeue limit must be a whole number between {min} and {max}.",
       "lost_run_policy_update_failed": "Failed to update the lost-run policy: {error}",
       "lost_run_policy_save": "Save lost-run policy",

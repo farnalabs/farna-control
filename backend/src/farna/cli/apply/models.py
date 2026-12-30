@@ -851,9 +851,11 @@ class PipelineEntity(BaseModel):
         default="fail",
         description=(
             "What happens when a run's worker is lost (worker shutdown, dead/stale "
-            "heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails "
-            "with the truthful worker-loss code; 'requeue' re-dispatches up to "
-            "lost_run_requeue_limit times and then fails. Managed "
+            "heartbeat). 'fail' (default) terminal-fails with the truthful "
+            "worker-loss code; 'requeue' re-dispatches up to "
+            "lost_run_requeue_limit times and then fails. The "
+            "claimed-but-nodeless zombie path consults the same policy for "
+            "re-dispatch, but terminal-fails with agent.stall. Managed "
             "unconditionally with the pipeline default 'fail'; requeue re-executes "
             "the run, so it is only safe for idempotent pipelines."
         ),
@@ -912,9 +914,9 @@ class PipelineEntity(BaseModel):
 
         return normalize_lost_run_policy(value)
 
-    @field_validator("lost_run_requeue_limit")
+    @field_validator("lost_run_requeue_limit", mode="before")
     @classmethod
-    def _validate_lost_run_requeue_limit(cls, value: int) -> int:
+    def _validate_lost_run_requeue_limit(cls, value: Any) -> int:
         from farna.lost_run_policy import normalize_lost_run_requeue_limit
 
         return normalize_lost_run_requeue_limit(value)

@@ -21802,7 +21802,7 @@ export interface components {
             queue_timeout_seconds?: number | null;
             /**
              * Lost Run Policy
-             * @description What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails the run with the truthful worker-loss code and detail; 'requeue' re-dispatches it while claim_count is within lost_run_requeue_limit and then terminal-fails at the bound. Requeue re-executes the run, so it is only safe for idempotent pipelines.
+             * @description What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat). 'fail' (default) terminal-fails the run with the truthful worker-loss code and detail; 'requeue' re-dispatches it while claim_count is within lost_run_requeue_limit and then terminal-fails at the bound. The claimed-but-nodeless zombie path consults the same policy for re-dispatch, but terminal-fails with agent.stall. Requeue re-executes the run, so it is only safe for idempotent pipelines.
              * @default fail
              */
             lost_run_policy: string;
