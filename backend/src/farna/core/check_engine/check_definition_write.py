@@ -187,14 +187,6 @@ def validate_diff_policy_request(
     check_type: str,
     config_json: dict[str, Any] | None,
 ) -> None:
-    """Reject a malformed ``diff_policy`` config with HTTP 422.
-
-    Mirrors the engine's fail-closed parse (``DiffPolicyConfig.from_mapping``)
-    so a bad definition is refused at authoring rather than discovered as an
-    engine error at run time.
-
-    Raises :class:`fastapi.HTTPException` (422) on violation.
-    """
     if check_type != "diff_policy":
         return
     try:

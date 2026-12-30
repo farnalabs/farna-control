@@ -142,6 +142,7 @@ class ChangedSet:
     provenance: str
     source: str
     commit_sha: str | None = None
+    repo: str | None = None
 
     def __post_init__(self) -> None:
         if self.provenance not in CHANGED_SET_PROVENANCE_VALUES:
@@ -156,9 +157,10 @@ class ChangedSet:
         *,
         source: str = "vcs_connector",
         commit_sha: str | None = None,
+        repo: str | None = None,
     ) -> ChangedSet:
         """Build the platform-resolved (``observed``) set."""
-        return cls(files=tuple(files), provenance=PROVENANCE_OBSERVED, source=source, commit_sha=commit_sha)
+        return cls(files=tuple(files), provenance=PROVENANCE_OBSERVED, source=source, commit_sha=commit_sha, repo=repo)
 
     @classmethod
     def reported(cls, files: Sequence[str], *, source: str = "agent_output") -> ChangedSet:
@@ -341,9 +343,24 @@ def evaluate_diff_policy(
     )
 
 
+def _changed_set_key(name: str, scope: str | None) -> str:
+    base = f"{CHANGED_SET_EVIDENCE_PREFIX}{name}"
+    return f"{base}_{scope}" if scope else base
+
+
+def _changed_set_scope(*, check_id: UUID | str | None, node_id: str | None) -> str | None:
+    if check_id is not None:
+        return f"check_{check_id}"
+    if node_id:
+        return f"node_{node_id}"
+    return None
+
+
 def changed_set_evidence_values(
     resolved: ResolvedChangedSet,
     outcome: DiffPolicyOutcome | None = None,
+    *,
+    scope: str | None = None,
 ) -> dict[str, Any]:
     """The Evidence-layer key/value facts describing *resolved* (and *outcome*).
 
@@ -352,19 +369,23 @@ def changed_set_evidence_values(
     the platform saw versus what the agent claimed - never just one collapsed
     list. All keys carry :data:`CHANGED_SET_EVIDENCE_PREFIX`.
     """
+    observed = resolved.observed
     values: dict[str, Any] = {
-        "changed_set_observed": list(resolved.observed.files) if resolved.observed is not None else None,
-        "changed_set_reported": list(resolved.reported.files) if resolved.reported is not None else None,
-        "changed_set_evaluated": list(resolved.evaluated.files),
-        "changed_set_evaluated_provenance": resolved.evaluated_provenance,
-        "changed_set_drift": list(resolved.drift),
+        "observed": list(observed.files) if observed is not None else None,
+        "reported": list(resolved.reported.files) if resolved.reported is not None else None,
+        "evaluated": list(resolved.evaluated.files),
+        "evaluated_provenance": resolved.evaluated_provenance,
+        "drift": list(resolved.drift),
+        "observed_commit_sha": observed.commit_sha if observed is not None else None,
+        "observed_source": observed.source if observed is not None else None,
+        "observed_repo": observed.repo if observed is not None else None,
     }
     if outcome is not None:
-        values["changed_set_policy_passed"] = outcome.passed
-        values["changed_set_policy_risk_inputs"] = list(outcome.risk_inputs)
+        values["policy_passed"] = outcome.passed
+        values["policy_risk_inputs"] = list(outcome.risk_inputs)
     else:
-        values["changed_set_policy_passed"] = None
-    return values
+        values["policy_passed"] = None
+    return {_changed_set_key(name, scope): value for name, value in values.items()}
 
 
 def record_changed_set_evidence(
@@ -375,6 +396,8 @@ def record_changed_set_evidence(
     resolved: ResolvedChangedSet,
     outcome: DiffPolicyOutcome | None = None,
     owner_team_id: UUID | None = None,
+    check_id: UUID | str | None = None,
+    node_id: str | None = None,
 ) -> list[Any]:
     """Append the changed-set facts to the run's Evidence rows.
 
@@ -391,8 +414,9 @@ def record_changed_set_evidence(
     Raises :class:`~farna.core.check_engine.evidence_layer.EvidenceWriteAuthorisationError`
     if a key falls outside the producer's owned namespace.
     """
+    scope = _changed_set_scope(check_id=check_id, node_id=node_id)
     rows: list[Any] = []
-    for key, value in changed_set_evidence_values(resolved, outcome).items():
+    for key, value in changed_set_evidence_values(resolved, outcome, scope=scope).items():
         rows.append(
             append_evidence(
                 db,

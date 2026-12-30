@@ -28,16 +28,24 @@ legacy `llm_judge` row is migrated to `model_judge` by the schema migration.
 changed files. The set it evaluates is resolved on the platform
 (`core/check_engine/changed_sets.py`):
 
-* the **observed** set comes from the organisation's GitHub connector at
-  pinned commit SHAs taken from the run's GitHub payload: the PR's changed set
-  from its merge-base to the pinned head (`compare_files`) when
-  `pull_request.base.sha` is present, or the pinned head commit's own diff
-  (`commit_files`) when it is not. It wins when present;
+* the **observed** set is available only for a run created by an accepted,
+  platform-received GitHub webhook trigger event, verified from the run,
+  trigger and `trigger_events` records; API-supplied `input_payload` is never
+  an observation anchor. It reads the organisation's GitHub connector at the
+  pinned trigger-time commit SHAs from that accepted delivery (including the
+  stored raw payload when trigger payload mapping is configured): the PR's
+  changed set from its merge-base to the pinned head (`compare_files`) when
+  `base.sha` is present, or the pinned head commit's own diff (`commit_files`)
+  when it is not. The pinned head is fixed when the event creates the run, so
+  commits an agent pushes during the run are not in the observed set until a
+  later event. It wins when present;
 * the **reported** set is the agent-emitted `changed_files` on the node output
-  and is the evaluated fallback only when no observed set is available.
+  and is the evaluated fallback when no observed set is available. The trust
+  tier is conditional on the provenance actually evaluated.
 
 The evaluated provenance (`observed` or `reported`), the drift between the two
-sets and the policy outcome are recorded as `changed_set_*` Evidence facts.
+sets, the observed commit SHA/source/repo and the policy outcome are recorded as
+per-check scoped `changed_set_*` Evidence facts.
 A `diff_policy` check with no resolved changed set, or with a malformed config,
 fails closed as an engine error.
 

@@ -412,14 +412,22 @@ async def _persist_check_outcome(
             session.add(check_result_row)
             await session.flush()
             if diff_policy_context is not None:
-                record_changed_set_evidence(
-                    session,
-                    organisation_id=org_id,
-                    run_id=run_id,
-                    resolved=diff_policy_context.resolved,
-                    outcome=diff_policy_outcome,
-                    owner_team_id=diff_policy_context.owner_team_id,
-                )
+                if diff_policy_context.skip_evidence:
+                    _log.warning(
+                        "check_persist_order.changed_set_evidence_skipped",
+                        extra={"check_id": str(check_def.id), "run_id": str(run_id)},
+                    )
+                else:
+                    record_changed_set_evidence(
+                        session,
+                        organisation_id=org_id,
+                        run_id=run_id,
+                        resolved=diff_policy_context.resolved,
+                        outcome=diff_policy_outcome,
+                        owner_team_id=diff_policy_context.owner_team_id,
+                        check_id=check_def.id,
+                        node_id=node_id or check_def.node_id,
+                    )
             # Capture the id for decision-record construction.
             return True, check_result_row.id
     except asyncio.CancelledError:

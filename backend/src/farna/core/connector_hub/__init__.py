@@ -758,14 +758,6 @@ class ConnectorHub:
         return connector
 
     def connector_ids_of_type(self, connector_type: str) -> list[uuid.UUID]:
-        """IDs of initialised connectors whose connector type matches *connector_type*.
-
-        Read-only lookup so a platform-side helper (for example the
-        ``diff_policy`` observed changed-set lookup) can find the
-        organisation's connector of a type without a node binding. Access still
-        goes through :meth:`get`, so air-gap refusal and the per-connector ACL
-        apply unchanged. Empty before initialise.
-        """
         if not self._initialised:
             return []
         target = connector_type.strip().lower()

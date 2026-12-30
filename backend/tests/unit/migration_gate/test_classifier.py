@@ -213,37 +213,117 @@ def test_data_only_with_non_dml_statement_is_rejected(tmp_path: Path) -> None:
     assert "not DML" in violations[0].detail
 
 
-def test_expand_check_annotation_allows_a_not_valid_check_replacement(tmp_path: Path) -> None:
-    path = _write(
+def _expand_migration(
+    tmp_path: Path,
+    *,
+    previous: str | None = "kind IN ('a', 'b')",
+    replacement: str = "kind IN ('a', 'b', 'c')",
+    create_table: str = "t",
+    create_name: str = "ck_t",
+    not_valid: bool = True,
+    validate: tuple[str, str] | None = ("t", "ck_t"),
+    annotation_line: str | None = None,
+    extra_call: str | None = None,
+) -> Path:
+    if annotation_line is None:
+        annotation_line = '# migration-gate: expand-check previous="' + previous + '"' if previous is not None else "# migration-gate: expand-check"
+    not_valid_arg = ", postgresql_not_valid=True" if not_valid else ""
+    lines = [
+        "from alembic import op",
+        "",
+        "def upgrade() -> None:",
+        f"    {annotation_line}",
+        '    op.drop_constraint("ck_t", "t", type_="check")',
+        f'    op.create_check_constraint("{create_name}", "{create_table}", {replacement!r}{not_valid_arg})',
+    ]
+    if extra_call is not None:
+        lines.append(f"    {extra_call}")
+    if validate is not None:
+        table, constraint = validate
+        lines.append(f'    op.execute("ALTER TABLE public.{table} VALIDATE CONSTRAINT {constraint}")  # migration-gate: additive-sql')
+    return _write(tmp_path, "expand_check_case.py", "\n".join(lines) + "\n")
+
+
+def test_expand_check_annotation_allows_a_wider_not_valid_check_with_validate(tmp_path: Path) -> None:
+    path = _expand_migration(tmp_path)
+    assert not gate.classify_file(path)
+
+
+def test_expand_check_accepts_escaped_literal_and_duplicate_old_value(tmp_path: Path) -> None:
+    path = _expand_migration(
         tmp_path,
-        "widen_check.py",
-        """
-from alembic import op
-
-
-def upgrade() -> None:
-    op.drop_constraint("ck_t", "t", type_="check")  # migration-gate: expand-check
-    op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
-""",
+        previous="kind IN ('a''b', 'a''b')",
+        replacement="kind IN ('a''b', 'c')",
     )
     assert not gate.classify_file(path)
 
 
+@pytest.mark.parametrize(
+    ("overrides", "needle"),
+    [
+        ({"replacement": "kind IN ('a')"}, "narrowing"),
+        ({"replacement": "type IN ('a', 'b', 'c')"}, "different column"),
+        ({"replacement": "kind IS NOT NULL"}, "not an IN list"),
+        ({"replacement": "kind IN ('a', 'b', bare)"}, "bare literal"),
+        ({"replacement": "kind IN ('a', 'b', 3)"}, "numeric literal"),
+        ({"replacement": "kind IN ('a', 'b') OR true"}, "trailing predicate"),
+        ({"previous": "kind IS NOT NULL"}, "previous predicate not an IN list"),
+        ({"previous": None}, "missing previous predicate"),
+        ({"validate": None}, "missing VALIDATE CONSTRAINT"),
+        ({"validate": ("t", "ck_other")}, "VALIDATE CONSTRAINT for another name"),
+        ({"validate": ("other", "ck_t")}, "VALIDATE CONSTRAINT for another table"),
+        ({"create_name": "ck_other", "validate": ("t", "ck_other")}, "create CHECK for another name"),
+        ({"create_table": "other", "validate": ("other", "ck_t")}, "create CHECK for another table"),
+    ],
+    ids=[
+        "narrowing-list",
+        "different-column",
+        "non-list-replacement",
+        "bare-literal",
+        "numeric-literal",
+        "trailing-predicate",
+        "non-list-previous",
+        "missing-previous",
+        "missing-validate",
+        "wrong-validate-name",
+        "wrong-validate-table",
+        "wrong-create-name",
+        "wrong-create-table",
+    ],
+)
+def test_expand_check_rejects_unprovable_replacements(
+    tmp_path: Path,
+    overrides: dict[str, object],
+    needle: str,
+) -> None:
+    path = _expand_migration(tmp_path, **overrides)
+    violations = gate.classify_file(path)
+    assert violations
+    assert violations[0].operation == "drop_constraint"
+    assert violations[0].detail.startswith("drop_constraint") or "contraction" in violations[0].detail
+
+
 def test_expand_check_annotation_without_not_valid_recreate_is_rejected(tmp_path: Path) -> None:
+    path = _expand_migration(tmp_path, not_valid=False)
+    violations = gate.classify_file(path)
+    assert [violation.operation for violation in violations] == ["drop_constraint", "create_check_constraint"]
+
+
+def test_annotated_drop_without_create_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
-        "unpaired_check.py",
+        "no_create.py",
         """
 from alembic import op
 
 
 def upgrade() -> None:
-    op.drop_constraint("ck_t", "t", type_="check")  # migration-gate: expand-check
-    op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')")
+    # migration-gate: expand-check previous="kind IN ('a')"
+    op.drop_constraint("ck_t", "t", type_="check")
 """,
     )
     violations = gate.classify_file(path)
-    assert [violation.operation for violation in violations] == ["drop_constraint", "create_check_constraint"]
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
 
 
 def test_unannotated_check_drop_is_rejected(tmp_path: Path) -> None:
@@ -257,6 +337,7 @@ from alembic import op
 def upgrade() -> None:
     op.drop_constraint("ck_t", "t", type_="check")
     op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
+    op.execute("ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")  # migration-gate: additive-sql
 """,
     )
     violations = gate.classify_file(path)
@@ -279,23 +360,54 @@ def upgrade() -> None:
     assert "expand-check is only valid on drop_constraint" in violations[0].detail
 
 
+def test_expand_check_annotation_above_call_is_read(tmp_path: Path) -> None:
+    path = _write(tmp_path, "annotated.py", "x = 1\n# migration-gate: expand-check previous=\"kind IN ('a')\"\n")
+    assert gate._annotation_for(str(path), 2, {}) == "expand-check"
+
+
 def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -> None:
     path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check\n")
     annotated = {"filename": str(path), "lineno": 1}
     create_valid = _op("create_check_constraint", "ck_t", "t", "x IN ('a')", postgresql_not_valid=True)
-    assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid], {})
-    assert gate._is_expand_check_replacement(
-        _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
-        [_op("execute", "SELECT 1"), create_valid],
-        {},
-    )
-    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid], {})
-    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid], {})
+    validate = _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")
+    assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid, validate], {})
+    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid, validate], {})
+    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(
         _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
-        [_op("create_check_constraint", "ck_other", "t", "x IN ('a')", postgresql_not_valid=True)],
+        [_op("create_check_constraint", "ck_other", "t", "x IN ('a')", postgresql_not_valid=True), validate],
         {},
     )
+
+
+def test_expand_check_helper_accepts_validate_after_intervening_non_execute(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "annotated.py",
+        "# migration-gate: expand-check previous=\"kind IN ('a')\"\n",
+    )
+    annotated = {"filename": str(path), "lineno": 1}
+    drop = _op("drop_constraint", "ck_t", "t", type_="check", **annotated)
+    create = _op("create_check_constraint", "ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
+    other = _op("execute", "SELECT 1")
+    validate = _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")
+    assert gate._is_expand_check_replacement(drop, [other, create, validate], {})
+    assert gate._is_expand_check_replacement(drop, [create, other, validate], {})
+
+
+def test_expand_check_predicate_and_validate_parsers_reject_bad_shapes() -> None:
+    assert gate._parse_sql_literal_list("'a', 'b', 'it''s'") == frozenset({"a", "b", "it's"})
+    assert gate._parse_sql_literal_list("") is None
+    assert gate._parse_sql_literal_list("'unterminated") is None
+    assert gate._parse_sql_literal_list("'a' 'b'") is None
+    assert gate._parse_sql_literal_list("'a', bare") is None
+    assert gate._parse_in_list_predicate(None) is None
+    assert gate._parse_in_list_predicate("kind IS NOT NULL") is None
+    assert gate._parse_in_list_predicate("kind IN ()") is None
+    assert gate._validate_constraint_target(_op("create_check_constraint", "ck_t", "t", "x IN ('a')")) is None
+    assert gate._validate_constraint_target(_op("execute", 7)) is None
+    assert gate._validate_constraint_target(_op("execute", "ALTER TABLE public.t VALIDATE ck_t")) is None
+    assert gate._validate_constraint_target(_op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")) == ("t", "ck_t")
 
 
 # ---------------------------------------------------------------------------

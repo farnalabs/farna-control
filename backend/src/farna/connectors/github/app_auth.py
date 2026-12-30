@@ -33,6 +33,8 @@ _GITHUB_QUERY_PERMISSIONS: dict[str, dict[str, str]] = {
     "branches": {"contents": "read"},
     "file": {"contents": "read"},
     "tree": {"contents": "read"},
+    "commit_files": {"contents": "read"},
+    "compare_files": {"contents": "read"},
     "pulls": {"pull_requests": "read"},
     "pull": {"pull_requests": "read"},
     "pr_commits": {"pull_requests": "read"},

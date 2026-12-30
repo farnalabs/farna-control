@@ -1,23 +1,3 @@
-"""Runtime wiring for the ``diff_policy`` check: build the resolved changed set.
-
-The pure resolution and policy evaluation live in
-``farna.core.check_engine.changed_sets``. This module supplies the runtime
-inputs the check loop needs for one ``diff_policy`` check:
-
-* the **reported** set - the agent-emitted ``changed_files`` list on the node's
-  contract output;
-* the **observed** set - the platform's read of changed files from the
-  organisation's GitHub connector at pinned commit SHAs taken from the run's
-  GitHub payload (base-to-head compare when a base SHA is present, otherwise
-  the pinned commit's own diff). A moving branch tip is never used as observed;
-* the Evidence owner - the run's ``owner_team_id``.
-
-Everything is best-effort for OBSERVATION only: a missing hub, connector error
-or truncated response is logged and the check falls back to the reported set
-with its provenance recorded honestly. When neither set is available the
-resolver returns ``None`` and the engine fails the check closed.
-"""
-
 from __future__ import annotations
 
 import logging
@@ -27,7 +7,7 @@ from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from farna.connectors.base import ConnectorQuery
 from farna.core.check_engine.changed_sets import (
@@ -50,24 +30,12 @@ _MAX_OBSERVED_PAGES = 100
 
 @dataclass(frozen=True)
 class DiffPolicyCheckContext:
-    """Runtime inputs for one ``diff_policy`` check.
-
-    ``resolved`` is what the engine evaluates; ``owner_team_id`` is the parent
-    run's team, recorded on the changed-set Evidence rows.
-    """
-
     resolved: ResolvedChangedSet
     owner_team_id: UUID | None = None
+    skip_evidence: bool = False
 
 
 def extract_reported_changed_files(output: Any) -> ChangedSet | None:
-    """Build the ``reported`` changed set from the node output's ``changed_files``.
-
-    Returns ``None`` when the output carries no ``changed_files`` list or the
-    list is malformed (a non-string entry, or a bare string) - a malformed
-    self-report is not silently coerced into an empty changed set. An explicit
-    empty list is a valid (empty) reported set.
-    """
     if not isinstance(output, Mapping):
         return None
     raw = output.get("changed_files")
@@ -133,12 +101,6 @@ def _find_github_target(payload: Any, *, depth: int = 0) -> tuple[str, str | Non
 
 
 def extract_github_observation_target(*payloads: Any) -> tuple[str, str | None, str] | None:
-    """Find the first GitHub ``(repo_full_name, base_sha, head_sha)`` in *payloads*.
-
-    Only the run's recorded GitHub payload is inspected by the runtime caller;
-    node output is never an observation anchor. Both SHAs, when present, must
-    be pinned 40-hex commits, so a branch name is never accepted.
-    """
     for payload in payloads:
         found = _find_github_target(payload)
         if found is not None:
@@ -196,16 +158,6 @@ async def fetch_observed_changed_set(
     hub: Any,
     base_sha: str | None = None,
 ) -> ChangedSet | None:
-    """Read the observed changed set for *repo* at pinned commit SHA(s) from GitHub.
-
-    Uses ``compare_files`` with both pinned SHAs when a base SHA is available,
-    otherwise the pinned commit's own ``commit_files`` diff. Walks the
-    organisation's initialised GitHub connectors through the run's
-    ``ConnectorHub`` (``operation="read"`` enforces the connector ACL and
-    air-gap refusal via :meth:`ConnectorHub.get`). A connector that fails,
-    returns malformed data, or reports a truncated result is logged and
-    skipped; ``None`` means the platform could not observe a trustworthy set.
-    """
     if hub is None:
         _log.info("diff_policy.observed_unavailable_no_connector_hub")
         return None
@@ -240,24 +192,20 @@ async def fetch_observed_changed_set(
         if paths is None:
             _log.warning("diff_policy.observed_set_rejected", extra={"connector_id": str(connector_id), "repo": repo})
             continue
-        return ChangedSet.observed(paths, source="vcs_connector", commit_sha=commit_sha)
+        return ChangedSet.observed(paths, source="vcs_connector", commit_sha=commit_sha, repo=repo)
     return None
 
 
 async def build_diff_policy_check_context(
     *,
     output: Any,
-    input_payload: Any,
+    observation_payload: Any = None,
     owner_team_id: UUID | None,
     hub: Any,
+    skip_evidence: bool = False,
 ) -> DiffPolicyCheckContext | None:
-    """Resolve observed-over-reported for one check and return the context.
-
-    Returns ``None`` when neither a reported nor an observed set is available -
-    the engine fails such a check closed.
-    """
     reported = extract_reported_changed_files(output)
-    target = extract_github_observation_target(input_payload)
+    target = extract_github_observation_target(observation_payload)
     observed: ChangedSet | None = None
     if target is not None:
         repo, base_sha, commit_sha = target
@@ -275,7 +223,70 @@ async def build_diff_policy_check_context(
     except ChangedSetResolutionError as exc:
         _log.warning("diff_policy.changed_set_resolution_failed", extra={"error_type": type(exc).__name__})
         return None
-    return DiffPolicyCheckContext(resolved=resolved, owner_team_id=owner_team_id)
+    return DiffPolicyCheckContext(resolved=resolved, owner_team_id=owner_team_id, skip_evidence=skip_evidence)
+
+
+def _row_field(row: Any, name: str, index: int) -> Any:
+    if hasattr(row, name):
+        return getattr(row, name)
+    try:
+        return row[index]
+    except (IndexError, KeyError, TypeError):
+        return None
+
+
+def _uuid_or_none(value: Any) -> UUID | None:
+    if isinstance(value, UUID):
+        return value
+    if value is None:
+        return None
+    try:
+        return UUID(str(value))
+    except ValueError:
+        return None
+
+
+def _webhook_trigger_origin_matches(row: Any, trigger_id: UUID) -> bool:
+    if _row_field(row, "stored_trigger_type", 3) != "webhook" or _row_field(row, "alert_provider", 4) is not None:
+        return False
+    if _uuid_or_none(_row_field(row, "trigger_id_check", 5)) != trigger_id:
+        return False
+    if _row_field(row, "trigger_stored_trigger_type", 6) != "webhook" or _row_field(row, "trigger_alert_provider", 7) is not None:
+        return False
+    trigger_config = _row_field(row, "trigger_config_json", 8)
+    if isinstance(trigger_config, Mapping):
+        provider = trigger_config.get("tracker_provider")
+        if provider is not None and str(provider).strip().lower() != "github":
+            return False
+    return True
+
+
+def _accepted_trigger_event_matches(row: Any, *, trigger_id: UUID, run_id: UUID) -> bool:
+    if _row_field(row, "trigger_event_id", 9) is None:
+        return False
+    if _uuid_or_none(_row_field(row, "trigger_event_run_id", 10)) != run_id:
+        return False
+    if _uuid_or_none(_row_field(row, "trigger_event_trigger_id", 11)) != trigger_id:
+        return False
+    if _row_field(row, "trigger_event_stored_trigger_type", 12) != "webhook" or _row_field(row, "trigger_event_alert_provider", 13) is not None:
+        return False
+    validation_result = _row_field(row, "trigger_event_validation_result", 14)
+    return isinstance(validation_result, str) and validation_result == "accepted"
+
+
+def _verified_webhook_observation_payload(row: Any, *, run_id: UUID) -> Any:
+    trigger_id = _uuid_or_none(_row_field(row, "trigger_id", 2))
+    if trigger_id is None:
+        return None
+    if not _webhook_trigger_origin_matches(row, trigger_id):
+        return None
+    if not _accepted_trigger_event_matches(row, trigger_id=trigger_id, run_id=run_id):
+        return None
+    raw_payload = _row_field(row, "webhook_raw_payload", 15)
+    if isinstance(raw_payload, Mapping):
+        return raw_payload
+    input_payload = _row_field(row, "input_payload", 0)
+    return input_payload if isinstance(input_payload, Mapping) else None
 
 
 async def _load_run_context(
@@ -283,36 +294,79 @@ async def _load_run_context(
     run_id: UUID | None,
     org_id: UUID | None,
     session_factory: Any,
-) -> tuple[Any, UUID | None]:
+) -> tuple[Any, UUID | None, bool]:
     if run_id is None or org_id is None or session_factory is None:
-        return None, None
+        return None, None, False
     from farna.db.models.run import Run
+    from farna.db.models.trigger import Trigger
+    from farna.db.models.trigger_event import TriggerEvent
+    from farna.db.models.webhook import WebhookPayload
 
     try:
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
-            row = (
-                await session.execute(
-                    select(Run.input_payload, Run.owner_team_id).where(
-                        Run.id == run_id,
-                        Run.organisation_id == org_id,
-                    )
+            statement = (
+                select(
+                    Run.input_payload,
+                    Run.owner_team_id,
+                    Run.trigger_id,
+                    Run.stored_trigger_type,
+                    Run.alert_provider,
+                    Trigger.id.label("trigger_id_check"),
+                    Trigger.stored_trigger_type.label("trigger_stored_trigger_type"),
+                    Trigger.alert_provider.label("trigger_alert_provider"),
+                    Trigger.config_json.label("trigger_config_json"),
+                    TriggerEvent.id.label("trigger_event_id"),
+                    TriggerEvent.run_id.label("trigger_event_run_id"),
+                    TriggerEvent.trigger_id.label("trigger_event_trigger_id"),
+                    TriggerEvent.stored_trigger_type.label("trigger_event_stored_trigger_type"),
+                    TriggerEvent.alert_provider.label("trigger_event_alert_provider"),
+                    TriggerEvent.validation_result.label("trigger_event_validation_result"),
+                    WebhookPayload.raw_payload.label("webhook_raw_payload"),
                 )
-            ).first()
+                .join(Trigger, Trigger.id == Run.trigger_id)
+                .join(
+                    TriggerEvent,
+                    and_(
+                        TriggerEvent.organisation_id == Run.organisation_id,
+                        TriggerEvent.trigger_id == Run.trigger_id,
+                        TriggerEvent.run_id == Run.id,
+                    ),
+                )
+                .outerjoin(
+                    WebhookPayload,
+                    and_(
+                        WebhookPayload.organisation_id == TriggerEvent.organisation_id,
+                        WebhookPayload.trigger_event_id == TriggerEvent.id,
+                    ),
+                )
+                .where(
+                    Run.id == run_id,
+                    Run.organisation_id == org_id,
+                    Run.stored_trigger_type == "webhook",
+                    Run.alert_provider.is_(None),
+                    Trigger.organisation_id == org_id,
+                    Trigger.stored_trigger_type == "webhook",
+                    Trigger.alert_provider.is_(None),
+                    TriggerEvent.organisation_id == org_id,
+                    TriggerEvent.stored_trigger_type == "webhook",
+                    TriggerEvent.alert_provider.is_(None),
+                    TriggerEvent.validation_result == "accepted",
+                )
+                .order_by(TriggerEvent.received_at.desc(), TriggerEvent.id.desc())
+                .limit(1)
+            )
+            row = (await session.execute(statement)).first()
     except Exception as exc:
         _log.warning("diff_policy.run_context_read_failed", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
-        return None, None
+        return None, None, True
     if row is None:
-        return None, None
-    input_payload = row[0] if not hasattr(row, "input_payload") else row.input_payload
-    owner_team_id = row[1] if not hasattr(row, "owner_team_id") else row.owner_team_id
-    if not isinstance(owner_team_id, UUID) and owner_team_id is not None:
-        try:
-            owner_team_id = UUID(str(owner_team_id))
-        except ValueError:
-            owner_team_id = None
-    return input_payload, owner_team_id
+        _log.warning("diff_policy.run_context_missing", extra={"run_id": str(run_id)})
+        return None, None, True
+    owner_team_id = _uuid_or_none(_row_field(row, "owner_team_id", 1))
+    observation_payload = _verified_webhook_observation_payload(row, run_id=run_id)
+    return observation_payload, owner_team_id, False
 
 
 async def resolve_run_diff_policy_changed_set(
@@ -322,13 +376,17 @@ async def resolve_run_diff_policy_changed_set(
     org_id: UUID | None,
     session_factory: Any,
 ) -> DiffPolicyCheckContext | None:
-    """Default production resolver for a run's ``diff_policy`` changed set."""
-    run_input, owner_team_id = await _load_run_context(run_id=run_id, org_id=org_id, session_factory=session_factory)
+    observation_payload, owner_team_id, skip_evidence = await _load_run_context(
+        run_id=run_id,
+        org_id=org_id,
+        session_factory=session_factory,
+    )
     from farna.core.pipeline_engine.decorator import get_connector_hub
 
     return await build_diff_policy_check_context(
         output=output,
-        input_payload=run_input,
+        observation_payload=observation_payload,
         owner_team_id=owner_team_id,
         hub=get_connector_hub(),
+        skip_evidence=skip_evidence,
     )

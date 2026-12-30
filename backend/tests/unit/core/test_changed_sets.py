@@ -104,10 +104,11 @@ def test_risk_patterns_do_not_collapse_to_empty() -> None:
 
 
 def test_observed_factory_sets_provenance_and_sha() -> None:
-    changed = ChangedSet.observed(["src/a.py"], commit_sha="abc123")
+    changed = ChangedSet.observed(["src/a.py"], commit_sha="abc123", repo="acme/repo")
     assert changed.provenance == PROVENANCE_OBSERVED
     assert changed.source == "vcs_connector"
     assert changed.commit_sha == "abc123"
+    assert changed.repo == "acme/repo"
 
 
 def test_reported_factory_sets_provenance() -> None:
@@ -320,7 +321,7 @@ def test_outcome_evaluates_the_observed_set_not_the_reported() -> None:
 
 
 def test_evidence_values_record_both_sets_and_provenance() -> None:
-    observed = ChangedSet.observed(["a.py", "b.py"])
+    observed = ChangedSet.observed(["a.py", "b.py"], commit_sha="abc123", repo="acme/repo")
     reported = ChangedSet.reported(["a.py", "c.py"])
     resolved = resolve_changed_set(observed=observed, reported=reported)
     values = changed_set_evidence_values(resolved)
@@ -329,12 +330,27 @@ def test_evidence_values_record_both_sets_and_provenance() -> None:
     assert values["changed_set_evaluated"] == ["a.py", "b.py"]
     assert values["changed_set_evaluated_provenance"] == PROVENANCE_OBSERVED
     assert values["changed_set_drift"] == ["b.py", "c.py"]
+    assert values["changed_set_observed_commit_sha"] == "abc123"
+    assert values["changed_set_observed_source"] == "vcs_connector"
+    assert values["changed_set_observed_repo"] == "acme/repo"
+
+
+def test_evidence_values_append_optional_check_scope() -> None:
+    resolved = resolve_changed_set(observed=ChangedSet.observed(["a.py"]))
+    values = changed_set_evidence_values(resolved, scope="check_123")
+    assert values["changed_set_observed_check_123"] == ["a.py"]
+    assert values["changed_set_observed_commit_sha_check_123"] is None
+    assert values["changed_set_observed_source_check_123"] == "vcs_connector"
+    assert values["changed_set_observed_repo_check_123"] is None
 
 
 def test_evidence_values_mark_absent_observed_as_none() -> None:
     resolved = resolve_changed_set(reported=ChangedSet.reported(["a.py"]))
     values = changed_set_evidence_values(resolved)
     assert values["changed_set_observed"] is None
+    assert values["changed_set_observed_commit_sha"] is None
+    assert values["changed_set_observed_source"] is None
+    assert values["changed_set_observed_repo"] is None
     assert values["changed_set_evaluated_provenance"] == PROVENANCE_REPORTED
     assert values["changed_set_policy_passed"] is None
 
@@ -349,13 +365,24 @@ def test_evidence_values_include_policy_outcome_when_present() -> None:
 def test_record_changed_set_evidence_appends_authorised_rows() -> None:
     session = _RecordingSession()
     resolved = resolve_changed_set(observed=ChangedSet.observed(["a.py"]))
-    rows = record_changed_set_evidence(session, organisation_id=uuid4(), run_id=uuid4(), resolved=resolved)
+    rows = record_changed_set_evidence(session, organisation_id=uuid4(), run_id=uuid4(), resolved=resolved, check_id="check-1")
     assert len(rows) == len(session.rows)
     assert rows
     for row in rows:
         assert row.key.startswith(CHANGED_SET_EVIDENCE_PREFIX)
+        assert row.key.endswith("_check_check-1")
         assert row.producer_type == "derived"
         assert row.subject_type == "run"
+
+
+def test_record_changed_set_evidence_can_scope_by_node_id() -> None:
+    session = _RecordingSession()
+    resolved = resolve_changed_set(reported=ChangedSet.reported(["a.py"]))
+    rows = record_changed_set_evidence(session, organisation_id=uuid4(), run_id=uuid4(), resolved=resolved, node_id="node-7")
+    assert rows
+    for row in rows:
+        assert row.key.startswith(CHANGED_SET_EVIDENCE_PREFIX)
+        assert row.key.endswith("_node_node-7")
 
 
 def test_derived_producer_is_authorised_for_changed_set_keys() -> None:

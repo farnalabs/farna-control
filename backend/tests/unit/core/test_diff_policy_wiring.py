@@ -14,6 +14,8 @@ from contextlib import asynccontextmanager
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
+import pytest
+
 from farna.connectors.base import ConnectorResult
 from farna.core.pipeline_engine import check_persist_order, diff_policy_wiring
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
@@ -362,7 +364,7 @@ async def test_build_context_prefers_observed_over_reported() -> None:
 
     context = await build_diff_policy_check_context(
         output={"changed_files": ["src/a.py"]},
-        input_payload=_github_payload(),
+        observation_payload=_github_payload(),
         owner_team_id=OWNER,
         hub=hub,
     )
@@ -386,7 +388,7 @@ async def test_build_context_ignores_github_shape_in_agent_output() -> None:
 
     context = await build_diff_policy_check_context(
         output=spoofed_output,
-        input_payload=None,
+        observation_payload=None,
         owner_team_id=OWNER,
         hub=hub,
     )
@@ -401,7 +403,7 @@ async def test_build_context_ignores_github_shape_in_agent_output() -> None:
 async def test_build_context_falls_back_to_reported_without_observed_target() -> None:
     context = await build_diff_policy_check_context(
         output={"changed_files": ["src/a.py"]},
-        input_payload={"note": "no github payload"},
+        observation_payload={"note": "no github payload"},
         owner_team_id=OWNER,
         hub=None,
     )
@@ -420,7 +422,7 @@ async def test_build_context_ignores_branch_name_as_observation_anchor() -> None
 
     context = await build_diff_policy_check_context(
         output={"changed_files": ["src/a.py"]},
-        input_payload=payload,
+        observation_payload=payload,
         owner_team_id=OWNER,
         hub=hub,
     )
@@ -434,7 +436,7 @@ async def test_build_context_ignores_branch_name_as_observation_anchor() -> None
 async def test_build_context_returns_none_when_no_set_is_available() -> None:
     context = await build_diff_policy_check_context(
         output={"no_changed_files": True},
-        input_payload=None,
+        observation_payload=None,
         owner_team_id=OWNER,
         hub=None,
     )
@@ -450,7 +452,7 @@ async def test_build_context_returns_none_when_resolution_raises(monkeypatch: An
     monkeypatch.setattr(diff_policy_wiring, "resolve_changed_set", _raise)
     context = await build_diff_policy_check_context(
         output={"changed_files": ["src/a.py"]},
-        input_payload=None,
+        observation_payload=None,
         owner_team_id=OWNER,
         hub=None,
     )
@@ -463,9 +465,28 @@ async def test_build_context_returns_none_when_resolution_raises(monkeypatch: An
 
 
 class _Row:
-    def __init__(self, input_payload: Any, owner_team_id: uuid.UUID | None) -> None:
+    def __init__(self, input_payload: Any, owner_team_id: uuid.UUID | None, **fields: Any) -> None:
+        defaults: dict[str, Any] = {
+            "trigger_id": None,
+            "stored_trigger_type": "webhook",
+            "alert_provider": None,
+            "trigger_id_check": fields.get("trigger_id"),
+            "trigger_stored_trigger_type": "webhook",
+            "trigger_alert_provider": None,
+            "trigger_config_json": {},
+            "trigger_event_id": uuid.uuid4() if fields.get("trigger_id") is not None else None,
+            "trigger_event_run_id": None,
+            "trigger_event_trigger_id": fields.get("trigger_id"),
+            "trigger_event_stored_trigger_type": "webhook",
+            "trigger_event_alert_provider": None,
+            "trigger_event_validation_result": "accepted",
+            "webhook_raw_payload": None,
+        }
+        defaults.update(fields)
         self.input_payload = input_payload
         self.owner_team_id = owner_team_id
+        for key, value in defaults.items():
+            setattr(self, key, value)
 
 
 def _session_with_row(row: Any) -> MagicMock:
@@ -491,7 +512,15 @@ def _factory(session: MagicMock) -> Any:
 
 
 async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any) -> None:
-    session = _session_with_row(_Row(_github_payload(), OWNER))
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+    )
+    session = _session_with_row(row)
     monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
     monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
     cid = uuid.uuid4()
@@ -500,7 +529,7 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
     try:
         context = await resolve_run_diff_policy_changed_set(
             output={"changed_files": ["src/a.py"]},
-            run_id=uuid.uuid4(),
+            run_id=run_id,
             org_id=uuid.uuid4(),
             session_factory=_factory(session),
         )
@@ -509,8 +538,120 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
 
     assert context is not None
     assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
     assert context.resolved.evaluated_provenance == "observed"
     assert context.resolved.evaluated.files == ("infra/db.py",)
+    assert context.resolved.observed is not None
+    assert context.resolved.observed.commit_sha == SHA
+    assert context.resolved.observed.repo == "acme/repo"
+    assert connector.queries[0].resource == "compare_files"
+    assert connector.queries[0].filters == {"repo": "acme/repo", "base": BASE_SHA, "head": SHA}
+
+
+async def test_default_resolver_manual_run_with_forged_github_payload_never_queries_connector(monkeypatch: Any) -> None:
+    run_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=uuid.uuid4(),
+        stored_trigger_type="manual",
+        trigger_event_run_id=run_id,
+    )
+    session = _session_with_row(row)
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            session_factory=_factory(session),
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.resolved.observed is None
+    assert context.resolved.evaluated_provenance == "reported"
+    assert context.resolved.evaluated.files == ("src/a.py",)
+    assert not connector.queries
+
+
+async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload(monkeypatch: Any) -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    row = _Row(
+        {"repo": "acme/repo", "sha": SHA},
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+        webhook_raw_payload=_github_payload(),
+    )
+    session = _session_with_row(row)
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            session_factory=_factory(session),
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.resolved.evaluated_provenance == "observed"
+    assert context.resolved.evaluated.files == ("infra/db.py",)
+    assert connector.queries[0].filters == {"repo": "acme/repo", "base": BASE_SHA, "head": SHA}
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        pytest.param({"trigger_id": None}, id="missing-trigger-id"),
+        pytest.param({"stored_trigger_type": "manual"}, id="manual-run"),
+        pytest.param({"alert_provider": "sentry"}, id="alert-run"),
+        pytest.param({"trigger_id_check": uuid.UUID("00000000-0000-0000-0000-000000000001")}, id="trigger-id-mismatch"),
+        pytest.param({"trigger_stored_trigger_type": "manual"}, id="manual-trigger"),
+        pytest.param({"trigger_alert_provider": "sentry"}, id="alert-trigger"),
+        pytest.param({"trigger_config_json": {"tracker_provider": "linear"}}, id="non-github-tracker"),
+        pytest.param({"trigger_event_id": None}, id="missing-event"),
+        pytest.param({"trigger_event_run_id": uuid.UUID("00000000-0000-0000-0000-000000000002")}, id="event-run-mismatch"),
+        pytest.param({"trigger_event_trigger_id": uuid.UUID("00000000-0000-0000-0000-000000000003")}, id="event-trigger-mismatch"),
+        pytest.param({"trigger_event_stored_trigger_type": "manual"}, id="event-type-mismatch"),
+        pytest.param({"trigger_event_alert_provider": "sentry"}, id="event-alert"),
+        pytest.param({"trigger_event_validation_result": "rejected"}, id="event-not-accepted"),
+    ],
+)
+def test_verified_webhook_observation_payload_rejects_untrusted_origin(overrides: dict[str, Any]) -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    fields: dict[str, Any] = {"trigger_id": trigger_id, "trigger_event_run_id": run_id}
+    fields.update(overrides)
+    row = _Row(_github_payload(), OWNER, **fields)
+    assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) is None
+
+
+def test_verified_webhook_observation_payload_requires_mapping_payload() -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    raw_bad = _Row(
+        {"note": "mapped"},
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+        webhook_raw_payload="not-a-mapping",
+    )
+    assert diff_policy_wiring._verified_webhook_observation_payload(raw_bad, run_id=run_id) == {"note": "mapped"}
+    input_bad = _Row("not-a-mapping", OWNER, trigger_id=trigger_id, trigger_event_run_id=run_id)
+    assert diff_policy_wiring._verified_webhook_observation_payload(input_bad, run_id=run_id) is None
 
 
 async def test_default_resolver_without_run_context_falls_back_to_reported() -> None:
@@ -542,6 +683,7 @@ async def test_default_resolver_handles_missing_run_row(monkeypatch: Any) -> Non
         set_connector_hub(None)
     assert context is not None
     assert context.owner_team_id is None
+    assert context.skip_evidence is True
     assert context.resolved.evaluated_provenance == "reported"
 
 
@@ -601,6 +743,7 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails() -> None
     )
     assert context is not None
     assert context.owner_team_id is None
+    assert context.skip_evidence is True
     assert context.resolved.evaluated_provenance == "reported"
 
 
@@ -609,15 +752,15 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails() -> None
 # ---------------------------------------------------------------------------
 
 
-def _diff_policy_def() -> CheckDefDTO:
+def _diff_policy_def(*, name: str = "diff-policy-check", node_id: str | None = None) -> CheckDefDTO:
     return CheckDefDTO(
         id=uuid.uuid4(),
         org_id=uuid.uuid4(),
-        name="diff-policy-check",
+        name=name,
         check_type="diff_policy",
         config={"forbidden": ["infra/**"]},
         failure_behaviour="warn",
-        node_id=str(uuid.uuid4()),
+        node_id=node_id or str(uuid.uuid4()),
     )
 
 
@@ -651,7 +794,7 @@ async def test_check_loop_evaluates_observed_over_reported_and_records_evidence(
     async def _resolver(_check_def: CheckDefDTO, output: Any) -> DiffPolicyCheckContext | None:
         return await build_diff_policy_check_context(
             output=output,
-            input_payload=_github_payload(),
+            observation_payload=_github_payload(),
             owner_team_id=OWNER,
             hub=hub,
         )
@@ -672,14 +815,17 @@ async def test_check_loop_evaluates_observed_over_reported_and_records_evidence(
     assert result.passed is False
     assert "provenance=observed" in result.detail
     evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
-    assert len(evidence_rows) == 7
+    assert len(evidence_rows) == 10
     values = _evidence_map(evidence_rows)
-    assert values["changed_set_observed"] == ["infra/db.py"]
-    assert values["changed_set_reported"] == ["src/a.py"]
-    assert values["changed_set_evaluated"] == ["infra/db.py"]
-    assert values["changed_set_evaluated_provenance"] == "observed"
-    assert values["changed_set_drift"] == ["infra/db.py", "src/a.py"]
-    assert values["changed_set_policy_passed"] is False
+    assert values[f"changed_set_observed_check_{check_def.id}"] == ["infra/db.py"]
+    assert values[f"changed_set_reported_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_check_{check_def.id}"] == ["infra/db.py"]
+    assert values[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "observed"
+    assert values[f"changed_set_drift_check_{check_def.id}"] == ["infra/db.py", "src/a.py"]
+    assert values[f"changed_set_observed_commit_sha_check_{check_def.id}"] == SHA
+    assert values[f"changed_set_observed_source_check_{check_def.id}"] == "vcs_connector"
+    assert values[f"changed_set_observed_repo_check_{check_def.id}"] == "acme/repo"
+    assert values[f"changed_set_policy_passed_check_{check_def.id}"] is False
     assert all(row.owner_team_id == OWNER for row in evidence_rows)
 
 
@@ -691,7 +837,7 @@ async def test_check_loop_falls_back_to_reported_with_reported_provenance(monkey
     async def _resolver(_check_def: CheckDefDTO, output: Any) -> DiffPolicyCheckContext | None:
         return await build_diff_policy_check_context(
             output=output,
-            input_payload=None,
+            observation_payload=None,
             owner_team_id=OWNER,
             hub=None,
         )
@@ -713,9 +859,13 @@ async def test_check_loop_falls_back_to_reported_with_reported_provenance(monkey
     assert "provenance=reported" in result.detail
     evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
     values = _evidence_map(evidence_rows)
-    assert values["changed_set_observed"] is None
-    assert values["changed_set_evaluated_provenance"] == "reported"
-    assert values["changed_set_policy_passed"] is True
+    assert len(evidence_rows) == 10
+    assert values[f"changed_set_observed_check_{check_def.id}"] is None
+    assert values[f"changed_set_observed_commit_sha_check_{check_def.id}"] is None
+    assert values[f"changed_set_observed_source_check_{check_def.id}"] is None
+    assert values[f"changed_set_observed_repo_check_{check_def.id}"] is None
+    assert values[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+    assert values[f"changed_set_policy_passed_check_{check_def.id}"] is True
 
 
 async def test_check_loop_fails_closed_when_no_changed_set_is_available(monkeypatch: Any) -> None:
@@ -753,7 +903,7 @@ async def test_check_loop_uses_the_default_resolver_when_none_is_injected(monkey
     output = {"changed_files": ["src/a.py"]}
     context = await build_diff_policy_check_context(
         output=output,
-        input_payload=None,
+        observation_payload=None,
         owner_team_id=OWNER,
         hub=None,
     )
@@ -782,4 +932,73 @@ async def test_check_loop_uses_the_default_resolver_when_none_is_injected(monkey
         session_factory=session_factory,
     )
     evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
-    assert _evidence_map(evidence_rows)["changed_set_evaluated_provenance"] == "reported"
+    assert _evidence_map(evidence_rows)[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+
+
+async def test_check_loop_scopes_changed_set_evidence_per_check_and_node(monkeypatch: Any) -> None:
+    session = _recording_session()
+    monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
+
+    async def _resolver(_check_def: CheckDefDTO, output: Any) -> DiffPolicyCheckContext | None:
+        return await build_diff_policy_check_context(
+            output=output,
+            observation_payload=None,
+            owner_team_id=OWNER,
+            hub=None,
+        )
+
+    first = _diff_policy_def(name="diff-policy-first", node_id=str(uuid.uuid4()))
+    second = _diff_policy_def(name="diff-policy-second", node_id=str(uuid.uuid4()))
+    run_id = uuid.uuid4()
+    results = await run_checks_persist_before_decide(
+        check_defs=[first, second],
+        resolve_check_target=lambda check_def: {"changed_files": [f"{check_def.name}.py"]},
+        resolve_model_judge=lambda _def: None,
+        run_id=run_id,
+        org_id=first.org_id,
+        session_factory=_factory(session),
+        node_id=first.node_id,
+        resolve_changed_set=_resolver,
+    )
+
+    assert set(results) == {"diff-policy-first", "diff-policy-second"}
+    evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
+    assert len(evidence_rows) == 20
+    values = _evidence_map(evidence_rows)
+    assert values[f"changed_set_reported_check_{first.id}"] == ["diff-policy-first.py"]
+    assert values[f"changed_set_reported_check_{second.id}"] == ["diff-policy-second.py"]
+    assert values[f"changed_set_evaluated_check_{first.id}"] == ["diff-policy-first.py"]
+    assert values[f"changed_set_evaluated_check_{second.id}"] == ["diff-policy-second.py"]
+
+
+async def test_check_loop_skips_changed_set_evidence_when_owner_context_is_unknown(monkeypatch: Any) -> None:
+    session = _recording_session()
+    monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
+    output = {"changed_files": ["src/a.py"]}
+    context = await build_diff_policy_check_context(
+        output=output,
+        observation_payload=None,
+        owner_team_id=None,
+        hub=None,
+        skip_evidence=True,
+    )
+    assert context is not None
+    check_def = _diff_policy_def()
+
+    results = await run_checks_persist_before_decide(
+        check_defs=[check_def],
+        resolve_check_target=lambda _def: output,
+        resolve_model_judge=lambda _def: None,
+        run_id=uuid.uuid4(),
+        org_id=check_def.org_id,
+        session_factory=_factory(session),
+        node_id=check_def.node_id,
+        resolve_changed_set=AsyncMock(return_value=context),
+    )
+
+    assert results["diff-policy-check"].passed is True
+    evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
+    assert not evidence_rows
+    assert any(getattr(row, "check_id", None) == check_def.id for row in session.added_rows)
