@@ -1,29 +1,12 @@
 {
   "attempt": 0,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "87831c49b58964a40e9d819eb5178d7bf02c8a61",
+  "batch_head_sha": "fb38e9754ef6fb85f59d48cb9f19f4f011b2f325",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "conflict_retries": {
-    "1798612896-1b131374::4974": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798612896-1b131374",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 1200s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-30T07:47:02Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 4974,
-      "timed_out": true,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "0526ac0b-dc56-42e4-88b4-d16e1c739dd4",
   "created_at": "2026-12-30T06:41:36Z",
   "dispatched_at": null,
@@ -182,13 +165,7 @@
       ],
       "number": 4973,
       "title": "feat(FAR-2042): judge backend registry and Jev decision-model backing"
-    }
-  ],
-  "options": {
-    "batch_size": 18,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3694-hitl-revision-snapshot",
       "head_sha": "a81b90bd85aa5916b1e912ea0ead536257f3a979",
@@ -201,7 +178,13 @@
       ],
       "number": 4974,
       "title": "fix(FAR-3694): bind HITL approval revision to the run's governance snapshot content"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 18,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3711-migration-gate-index",
       "head_sha": "3d4f34d85f0faefb2f88d9396c0ec7d9342ef527",
@@ -314,6 +297,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T08:05:20Z",
+  "updated_at": "2026-12-30T08:09:54Z",
   "version": 1
 }
