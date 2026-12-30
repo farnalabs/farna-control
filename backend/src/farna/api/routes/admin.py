@@ -1681,6 +1681,94 @@ async def _set_org_membership_role(
     await set_org_membership_role(session, org_id=org_id, account_id=user_id, role=role)
 
 
+async def _prepare_admin_user_update(
+    session: AsyncSession,
+    current_user: TenantPrincipal,
+    user_id: uuid.UUID,
+    req: UpdateUserRequest,
+    settings: Settings,
+) -> tuple[OrgMembership, Account, bool, str]:
+    """Load and validate the target for an admin user update inside its transaction.
+
+    Locks the target membership before any team-row or last-admin advisory
+    guard, then returns the membership, account, SCIM lock state and resulting
+    role.
+    """
+
+    # SECURITY (#1188): verify the target has membership in the caller's org
+    # before allowing any mutation — prevents cross-tenant account interference.
+    target_membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
+    if target_membership is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_MSG_USER_NOT_FOUND_IN_ORGANISATION,
+        )
+
+    target_role_after = req.org_role
+    if target_role_after is None:
+        target_role_after = target_membership.role
+
+    account = await get_account_by_id(session, user_id)
+    if account is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
+
+    if account.is_break_glass:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
+        )
+    _reject_service_account_target(account)
+    _reject_system_admin_target(account, current_user)
+
+    # the org role stays editable; the identity provider owns
+    # the active state. An unchanged value is not a change.
+    scim_locked = await user_is_scim_locked(
+        session,
+        settings,
+        org_id=current_user.organisation_id,
+        account=account,
+        membership=target_membership,
+    )
+    if scim_locked and req.is_active is not None and req.is_active != (target_membership.deactivated_at is None):
+        _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
+
+    # Canonical lock order is membership row, then team rows, then the
+    # last-admin advisory lock. A PUT deactivation tombstones the same
+    # membership as the POST deactivate route, so its team guard must
+    # run before assert_not_last_admin.
+    if req.is_active is False and target_membership.deactivated_at is None:
+        await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
+
+    await assert_not_last_admin(
+        session,
+        org_id=current_user.organisation_id,
+        target_account_id=user_id,
+        target_role_after=target_role_after,
+        target_active_after=req.is_active,
+    )
+
+    return target_membership, account, scim_locked, target_role_after
+
+
+async def _apply_admin_user_update(
+    session: AsyncSession,
+    current_user: TenantPrincipal,
+    user_id: uuid.UUID,
+    req: UpdateUserRequest,
+    target_membership: OrgMembership,
+) -> None:
+    """Apply the requested per-org active-state and role mutations."""
+
+    # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
+    # no-op when its flag is not requested.
+    if req.is_active is False:
+        await _tombstone_org_membership(session, current_user.organisation_id, user_id, target_membership)
+    if req.is_active is True:
+        await _clear_org_membership_tombstone(session, current_user.organisation_id, user_id, target_membership)
+    if req.org_role is not None:
+        await _set_org_membership_role(session, current_user.organisation_id, user_id, req.org_role)
+
+
 @router.put("/users/{user_id}", dependencies=[Depends(audited("user_updated", "user", principal_dep=get_current_tenant_user))])
 @handle_db_errors("admin.admin_update_user")
 async def admin_update_user(
@@ -1714,73 +1802,20 @@ async def admin_update_user(
         # transaction is rolled back, so always use a durable top-level commit.
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
-
-            # SECURITY (#1188): verify the target has membership in the caller's org
-            # before allowing any mutation — prevents cross-tenant account interference.
-            target_membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
-            if target_membership is None:
-                raise HTTPException(
-                    status_code=status.HTTP_404_NOT_FOUND,
-                    detail=_MSG_USER_NOT_FOUND_IN_ORGANISATION,
-                )
-
-            target_role_after = req.org_role
-            if target_role_after is None:
-                target_role_after = target_membership.role
-
-            account = await get_account_by_id(session, user_id)
-            if account is None:
-                raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_USER_NOT_FOUND)
-
-            if account.is_break_glass:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                    detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
-                )
-            _reject_service_account_target(account)
-            _reject_system_admin_target(account, current_user)
-
-            # the org role stays editable; the identity provider owns
-            # the active state. An unchanged value is not a change.
-            scim_locked = await user_is_scim_locked(
+            target_membership, account, scim_locked, target_role_after = await _prepare_admin_user_update(
                 session,
+                current_user,
+                user_id,
+                req,
                 settings,
-                org_id=current_user.organisation_id,
-                account=account,
-                membership=target_membership,
             )
-            if scim_locked and req.is_active is not None and req.is_active != (target_membership.deactivated_at is None):
-                _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
+            await _apply_admin_user_update(session, current_user, user_id, req, target_membership)
 
-            # Canonical lock order is membership row, then team rows, then the
-            # last-admin advisory lock. A PUT deactivation tombstones the same
-            # membership as the POST deactivate route, so its team guard must
-            # run before assert_not_last_admin.
-            if req.is_active is False and target_membership.deactivated_at is None:
-                await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
-
-            await assert_not_last_admin(
-                session,
-                org_id=current_user.organisation_id,
-                target_account_id=user_id,
-                target_role_after=target_role_after,
-                target_active_after=req.is_active,
-            )
-
-            # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
-            # no-op when its flag is not requested.
-            if req.is_active is False:
-                await _tombstone_org_membership(session, current_user.organisation_id, user_id, target_membership)
-            if req.is_active is True:
-                await _clear_org_membership_tombstone(session, current_user.organisation_id, user_id, target_membership)
-            if req.org_role is not None:
-                await _set_org_membership_role(session, current_user.organisation_id, user_id, req.org_role)
-
-            # The membership was loaded before the mutation transaction.  Use
-            # the requested role when present; otherwise its loaded role is
-            # unchanged.  Avoid a post-commit refresh or lookup: the DI session
-            # uses autobegin=False and cannot implicitly begin that read.
-            org_role = req.org_role if req.org_role is not None else target_membership.role
+            # The precomputed target role is the requested role when present;
+            # otherwise the loaded membership role is unchanged.  Avoid a
+            # post-commit refresh or lookup: the DI session uses autobegin=False
+            # and cannot implicitly begin that read.
+            org_role = target_role_after
 
     except LastAdminLockoutError as exc:
         raise HTTPException(
