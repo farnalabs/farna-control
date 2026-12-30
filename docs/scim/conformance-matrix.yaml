@@ -25,7 +25,7 @@ non_goals:
     summary: "No sortBy or sortOrder support; sort.supported is false."
   - id: etag
     row: rfc7644-etag
-    summary: "No ETag or meta.version; etag.supported is false and a non-* If-Match is refused with 412."
+    summary: "No ETag, meta.version or conditional request handling; etag.supported is false."
   - id: me
     row: rfc7644-me
     summary: "No /Me authenticated-subject alias."
@@ -174,7 +174,7 @@ rows:
     requirement: "Sorting query parameters (sortBy, sortOrder)."
     status: not_supported
     tests: []
-    note: "sort.supported is false; a sortBy parameter is refused with 400 invalidValue and sortOrder is not honoured."
+    note: "sort.supported is false; sortBy and sortOrder are not implemented."
 
   - id: rfc7644-pagination
     standard: RFC 7644
@@ -188,7 +188,7 @@ rows:
       - backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted
       - backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions
       - backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count
-    note: "count is capped at 100 (values above are clamped), count=0 is accepted (totals only, no page items), a negative count is treated as 0, a startIndex below 1 is treated as 1, and the default count is 20; totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed."
+    note: "count is bounded 1..100, totalResults is the exact unpaged count, itemsPerPage is the returned page size, and exclusions apply before paging; only SCIM-deleted, service-principal and break-glass rows are excluded, a deactivated-but-visible user stays listed."
 
   - id: rfc7644-attribute-projection
     standard: RFC 7644
@@ -344,7 +344,7 @@ rows:
     requirement: "Resource versioning with ETag and conditional requests."
     status: not_supported
     tests: []
-    note: "etag.supported is false and meta.version is omitted; a non-`*` If-Match is refused with 412 and `If-Match: *` is accepted."
+    note: "No ETag, If-Match or If-None-Match handling; etag.supported is false and meta.version is omitted."
 
   - id: rfc7644-errors
     standard: RFC 7644

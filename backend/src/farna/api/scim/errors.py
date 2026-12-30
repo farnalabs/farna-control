@@ -41,12 +41,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import Receive, Scope, Send
 
 from farna.api.models.problem import ProblemException
-from farna.scim.schema import ERROR_SCHEMA_URN
+from farna.scim.schema import ERROR_SCHEMA_URN, SCIM_PATH_PREFIX
 
 _log = logging.getLogger(__name__)
-
-#: Everything under here is SCIM, not only the versioned ``/scim/v2`` routes.
-SCIM_ROOT_PATH = "/scim"
 
 #: The scope key Starlette's exception middleware publishes its handler map on.
 _EXCEPTION_HANDLERS_SCOPE_KEY = "starlette.exception_handlers"
@@ -79,8 +76,8 @@ _LOCATION_PREFIXES = frozenset({"body", "query", "path"})
 
 
 def is_scim_path(path: str) -> bool:
-    """Whether *path* belongs to the SCIM surface (``/scim`` or ``/scim/...``)."""
-    return path == SCIM_ROOT_PATH or path.startswith(f"{SCIM_ROOT_PATH}/")
+    """Whether *path* belongs to the ``/scim/v2`` surface."""
+    return path == SCIM_PATH_PREFIX or path.startswith(f"{SCIM_PATH_PREFIX}/")
 
 
 class ScimJSONResponse(JSONResponse):

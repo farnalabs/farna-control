@@ -78,9 +78,7 @@ environment plus a restart (there is no runtime-config override). The target org
 must be named explicitly by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and an enabled
 request without it fails closed (there is no first-created-org fallback). Every
 mutation runs under org RLS and is audited fail-closed by a machine-attributed
-`scim`-channel event (ADR 047). Other refused requests are recorded as
-`scim_request_refused` under a per-process rate bound, and SCIM audit events
-carry the request id. The built surface implements the RFC 7643 User,
+`scim`-channel event (ADR 047). The built surface implements the RFC 7643 User,
 Group and enterprise User extension schemas from one immutable registry, serves
 `/Schemas` and `/ResourceTypes` discovery, persists the supported User
 attributes on the org membership, and keeps lifecycle and group member
@@ -107,17 +105,16 @@ resolution strictly org-scoped and truthful.
       <!-- behaviour: scim-provisioning-02 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_service_provider_config_returns_patch_supported, backend/tests/unit/scim/test_scim_provisioning.py::test_capability_document_declares_unsupported_features, backend/tests/unit/scim/test_scim_discovery.py::test_advertises_documentation_uri_and_meta, backend/tests/unit/scim/test_scim_discovery.py::test_uses_a_relative_location_when_public_url_is_unset, backend/tests/unit/scim/test_scim_discovery.py::test_uses_a_configured_public_url_for_absolute_locations, backend/tests/unit/scim/test_scim_discovery.py::test_service_provider_config_resource_types_then_schemas -->
 - [x] `GET /scim/v2/Users` returns a SCIM `ListResponse`
       (`totalResults` / `itemsPerPage` / `startIndex` / `Resources`), paginated
-      by `startIndex` (below 1 means 1) and `count` (default 20, capped at 100,
-      0 or less returns totals only), with an optional
+      by `startIndex` (>= 1) and `count` (1-100, default 20), with an optional
       SCIM `filter`; `GET /scim/v2/Groups` mirrors it for teams. Exclusion of
       SCIM-deleted memberships, service principals and break-glass accounts is
       applied in the same SQL predicate as the count, page and filter BEFORE
       paging, so `totalResults` is the exact count, `itemsPerPage` is the
       number actually returned and the list reports effective `active` (the
       global `accounts.active` flag AND a live membership, never the global ban
-      alone); a deactivated (`active=false`) membership stays listed. `sortBy` is
-      400 `invalidValue` and `If-Match` other than `*` is 412
-      <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_above_max_is_capped, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_totals_only, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
+      alone); a deactivated (`active=false`) membership stays listed. An
+      out-of-range `count` is 400 `invalidValue`
+      <!-- behaviour: scim-provisioning-03 | tests: backend/tests/unit/scim/test_scim_provisioning.py::test_list_users_returns_scim_list_response, backend/tests/unit/scim/test_scim_provisioning.py::test_reports_membership_scoped_active, backend/tests/unit/scim/test_scim_provisioning.py::test_count_exceeds_max_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_count_zero_returns_400_invalid_value, backend/tests/unit/scim/test_scim_provisioning.py::test_second_page_returns_empty, backend/tests/unit/scim/test_scim_provisioning.py::test_groups_filter_no_match, backend/tests/unit/scim/test_scim_lifecycle.py::test_list_users_pagination_totals_and_exclusions_are_truthful, backend/tests/unit/scim/test_scim_lifecycle.py::test_groups_list_pagination_uses_returned_count_and_excludes_deleted, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_list_users_paging_totals_partial_last_page_and_exclusions, backend/tests/integration/scim/test_scim_lifecycle_postgres.py::test_groups_list_paging_excludes_deleted_and_reports_returned_count -->
 - [x] `POST /scim/v2/Users` JIT-provisions a Farna Control user: a brand-new
       account is created with `auth_provider="scim"`, a NULL `password_hash` (a
       password login on a SCIM account is 401 by design) and an org membership

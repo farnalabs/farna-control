@@ -49,6 +49,7 @@ import uuid
 from collections.abc import Generator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urljoin, urlparse
 
 import httpx
 import pytest
@@ -364,8 +365,31 @@ def test_spa_root_and_unknown_client_route_still_serve_the_spa(scim_stack: ScimF
         bare_scim = client.get("/scim")
     _assert_spa_response(root)
     _assert_spa_response(unknown)
-    # FAR-3661: proxied, so the API answers with a SCIM error and not a redirect page.
-    _assert_scim_error(bare_scim, 404, scim_type="noTarget")
+    assert bare_scim.status_code == 308, bare_scim.text
+    redirect_target = bare_scim.headers.get("location")
+    assert redirect_target is not None
+    published_origin = urlparse(scim_stack.base_url)
+    assert redirect_target == "/scim/", f"expected a relative Location, got {redirect_target!r}"
+    resolved_target = urljoin(f"{scim_stack.base_url}/", redirect_target)
+    resolved_url = urlparse(resolved_target)
+    assert resolved_url.scheme == published_origin.scheme
+    assert resolved_url.hostname == published_origin.hostname
+    assert resolved_url.port == published_origin.port
+    assert resolved_url.path == "/scim/"
+    with httpx.Client(base_url=scim_stack.base_url, timeout=_HTTP_TIMEOUT_S, follow_redirects=True) as client:
+        redirected = client.get("/scim")
+        scim_at_target = client.get(urljoin(resolved_target, "/scim/v2/Users"))
+    assert redirected.history, "the bare /scim response must be a redirect"
+    assert redirected.history[0].status_code == 308
+    followed_url = urlparse(str(redirected.url))
+    assert followed_url.scheme == published_origin.scheme
+    assert followed_url.hostname == published_origin.hostname
+    assert followed_url.port == published_origin.port
+    assert followed_url.path == "/scim/"
+    assert _media_type(redirected) != "text/html", redirected.text
+    assert _SPA_MARKER not in redirected.text
+    _assert_scim_error(scim_at_target, 401)
+    assert "SCIM token" in str(scim_at_target.json()["detail"])
 
 
 def test_oversized_scim_request_is_rejected_by_the_proxy(scim_stack: ScimFrontdoorStack) -> None:

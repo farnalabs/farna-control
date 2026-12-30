@@ -39,10 +39,7 @@ evidence alone never passes a criterion.
 Conformance is judged only on a **real self-hosted install** reached through
 **the shipped front door**:
 
-- PostgreSQL 16, 17 or 18 (the supported range; not SQLite, the test-only
-  SQLite backend is not a valid target). The verified target install is
-  PostgreSQL 17.11; per-PR CI runs PostgreSQL 16 and the nightly
-  `.github/workflows/postgres-version-matrix.yml` covers 16, 17 and 18.
+- PostgreSQL 16 (not SQLite; the test-only SQLite backend is not a valid target).
 - `FARNA_CONTROL_SCIM_ENABLED=true` and a configured `FARNA_CONTROL_SCIM_TOKEN`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` naming the target organisation.
 - HTTPS through the shipped reverse proxy (Caddy/nginx), not a direct backend
@@ -92,20 +89,14 @@ shows, in order:
    `ServiceProviderConfig` document.
 2. A user push creates the Okta-assigned user (`POST /scim/v2/Users` returns
    `201`, `active` is `true`).
-3. An Okta profile update is applied: Okta updates a user with `PUT` (it
-   replaces the whole user and does not send `PATCH` for a profile update).
-   `PUT` returns `200`, and a following `GET` shows the updated
-   `userName`/`name`.
+3. An Okta profile update is applied (`PATCH` returns `200`; a following `GET`
+   shows the updated `userName`/`name`).
 4. Okta deactivates the user (`PATCH active=false`, `200`); a following `GET`
    shows `active` `false`.
 5. Okta reactivates the user (`PATCH active=true`, `200`); a following `GET`
    shows `active` `true`.
-6. Okta never sends `DELETE` for a user. Deleting a user in Okta deactivates
-   them instead (a path-less `replace` with `active: false`); the user stays
-   present with `active` `false` and a following `GET` returns `200` showing
-   `active` `false`. The absence of a user `DELETE` is operator-reported in the
-   2026-12-27 Okta recording and confirmed as the contract rule on 2026-12-29.
-   (A group `DELETE` was observed on 2026-12-28 and is expected.)
+6. Okta deletes the user (`DELETE`, `204`); a following `GET` by id returns
+   `404`.
 7. Okta re-pushes the same person (`POST` with the same `externalId`) and the
    request succeeds instead of returning a duplicate conflict.
 
@@ -257,10 +248,7 @@ reversible semantics. An operator ban is never silently lifted by a re-push.
 3. `PATCH active=true` returns the account to `active` `true`, and a login by
    the re-activated user follows the normal SSO path.
 4. After a delete, `POST /Users` with the **same `externalId` and `userName`**
-   succeeds (no permanent `409`), and the identity is usable again. Recreating
-   the user revives the SAME Farna Control user id and account, with its history
-   kept. This is an intended departure from RFC 7644 section 3.6, which expects
-   a deleted resource's id to return `404` from then on.
+   succeeds (no permanent `409`), and the identity is usable again.
 5. If an operator has banned the account (operator-level ban, not a SCIM
    deactivation), the re-push in step 4 does **not** lift the ban. The response
    may be `201` or `200`, but a following `GET` shows `active` `false` (the
@@ -422,13 +410,12 @@ pre/post `GET` pair for one refused mutation.
 4. Repeated authentication failures and requests above the configured rate are
    throttled with `429`, a `Retry-After` header and a SCIM error envelope; a
    normal full cycle never reaches the throttle.
-5. The token is boot-only: rotation is a change to
-   `FARNA_CONTROL_SCIM_TOKEN` followed by a restart of every process. After the
-   restart the new token works and the old token returns `401`. A
-   runtime-configuration override of the token is rejected as boot-only.
+5. Rotation through the runtime-configuration surface takes effect without a
+   restart: the new token works immediately and the old token returns `401`
+   immediately.
 
 **Evidence artefact.** `token-and-rate.json` fixture (including the burst and
-the exchanges before and after the rotation restart) plus `config-check.log` showing the short-token refusal
+the rotation exchange) plus `config-check.log` showing the short-token refusal
 and `rotation.md` recording the two token values as redacted labels
 (`old`, `new`, never the secrets).
 
@@ -468,9 +455,7 @@ a mock.
 1. The fixture provenance records the deployed build SHA, and that SHA equals
    the install's own deployment readout at capture time.
 2. The install's health endpoint returns ready, and the database reports
-   `PostgreSQL 16`, `PostgreSQL 17` or `PostgreSQL 18` (recorded query
-   output); the verified target install is PostgreSQL 17.11. Per-PR CI runs
-   PostgreSQL 16 and the nightly matrix covers 16, 17 and 18.
+   `PostgreSQL 16` (recorded query output).
 3. The Alembic revision is at head, with no pending migration reported at boot.
 4. The request path includes the shipped reverse proxy (HTTPS, expected host),
    not a direct backend port or an in-process client.

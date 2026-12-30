@@ -125,29 +125,19 @@ class TestAuthEdgeCases:
 
 
 class TestPaginationEdgeCases:
-    def test_count_above_max_is_capped(self, client: TestClient) -> None:
-        with (
-            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(return_value=([], 3))) as listing,
-            patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={})),
-            patch("farna.api.routes.scim._load_page_projection", new=AsyncMock(return_value=({}, {}))),
-            patch("farna.api.routes.scim.set_rls_org"),
-        ):
-            resp = client.get("/scim/v2/Users?count=200", headers=AUTH_HEADERS)
-        assert resp.status_code == 200
-        assert resp.json()["totalResults"] == 3
-        assert listing.await_args.kwargs["count"] == 100
+    def test_count_exceeds_max_returns_400_invalid_value(self, client: TestClient) -> None:
+        resp = client.get(
+            "/scim/v2/Users?count=200",
+            headers=AUTH_HEADERS,
+        )
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
-    def test_count_zero_returns_totals_only(self, client: TestClient) -> None:
-        with (
-            patch("farna.api.routes.scim.scim_list_users", new=AsyncMock(return_value=([], 3))) as listing,
-            patch("farna.api.routes.scim.scim_user_active_map", new=AsyncMock(return_value={})),
-            patch("farna.api.routes.scim._load_page_projection", new=AsyncMock(return_value=({}, {}))),
-            patch("farna.api.routes.scim.set_rls_org"),
-        ):
-            resp = client.get("/scim/v2/Users?count=0", headers=AUTH_HEADERS)
-        assert resp.status_code == 200
-        assert resp.json()["totalResults"] == 3
-        assert listing.await_args.kwargs["count"] == 0
+    def test_count_zero_returns_400_invalid_value(self, client: TestClient) -> None:
+        resp = client.get(
+            "/scim/v2/Users?count=0",
+            headers=AUTH_HEADERS,
+        )
+        assert_scim_error(resp, 400, scim_type="invalidValue")
 
     def test_filter_by_email_returns_matching(self, client: TestClient) -> None:
         user_a = make_user(id=uuid.uuid4(), email="alice@example.com", display_name="Alice")

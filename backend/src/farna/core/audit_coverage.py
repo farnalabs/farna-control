@@ -201,9 +201,6 @@ PrincipalResolver = Callable[..., TenantPrincipal | Awaitable[TenantPrincipal]]
 
 _LOG_KEY_PREFIX = "audit_coverage"
 
-#: ``request.state`` flag: :func:`audited` already recorded this failed request.
-AUDIT_ATTEMPT_RECORDED = "audit_attempt_recorded"
-
 
 def _log_key(event_type: str) -> str:
     """Stable log key for an event type's append failures."""
@@ -244,7 +241,6 @@ async def _append_isolated_or_raise(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
-    request_id: str | None,
 ) -> None:
     """Append one audit event in a fresh transaction, letting errors propagate.
 
@@ -270,7 +266,6 @@ async def _append_isolated_or_raise(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
-            request_id=request_id,
         )
 
 
@@ -282,7 +277,6 @@ async def _append_machine_isolated_lenient(
     resource_type: str,
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
-    request_id: str | None,
     log_key: str,
 ) -> None:
     """Fail-open actor-less append for a MACHINE principal.
@@ -304,7 +298,6 @@ async def _append_machine_isolated_lenient(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload_json=payload,
-                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise
@@ -329,7 +322,6 @@ async def _emit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
     fail_closed: bool,
-    request_id: str | None = None,
 ) -> None:
     """Record the event, applying the caller's failure policy.
 
@@ -347,7 +339,6 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
-                request_id=request_id,
             )
         elif _is_machine(principal):
             await _append_machine_isolated_lenient(
@@ -357,7 +348,6 @@ async def _emit(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload=payload,
-                request_id=request_id,
                 log_key=log_key,
             )
         else:
@@ -511,12 +501,6 @@ def _resolve_principal_kind(request: Request, principal: TenantPrincipal) -> str
     return _derive_principal_kind(principal)
 
 
-def _machine_request_id(request: Request) -> str | None:
-    """The request's correlation id, so a machine event can be traced to its request."""
-    value = getattr(request.state, "request_id", None)
-    return value if isinstance(value, str) else None
-
-
 def _coarse_payload(request: Request, outcome: AuditOutcome, principal: TenantPrincipal) -> dict[str, Any]:
     """Default payload: enough to tell what was called and how it finished.
 
@@ -590,7 +574,6 @@ async def append_machine_audit_event(
             resource_type=resource_type,
             resource_id=resource_id,
             payload_json=payload,
-            request_id=_machine_request_id(request),
         )
     except IntegrityError as exc:
         # A constraint failure INSIDE the evidence append is a server fault, not
@@ -598,60 +581,6 @@ async def append_machine_audit_event(
         # SQLAlchemyError so a route's ``except IntegrityError`` (which maps a
         # duplicate resource to 409) does not mislabel a failed audit write.
         raise SQLAlchemyError("SCIM audit evidence append failed") from exc
-
-
-def _request_id_for(request: Request, principal: TenantPrincipal) -> str | None:
-    """The correlation id to record: only a machine principal is traced."""
-    return _machine_request_id(request) if _is_machine(principal) else None
-
-
-def _should_emit_success(request: Request, success_event_inline: bool) -> bool:
-    """Whether the ``audited`` dependency still owns writing the SUCCESS event."""
-    if success_event_inline:
-        return False
-    return getattr(request.state, "audit_no_change", None) is not True
-
-
-async def _emit_audited_failure(
-    session: AsyncSession,
-    principal: TenantPrincipal,
-    event_type: str,
-    resource_type: str,
-    request: Request,
-) -> None:
-    """Record the failed-attempt event, best-effort, and mark it recorded."""
-    await _emit(
-        session=session,
-        principal=principal,
-        event_type=event_type,
-        resource_type=resource_type,
-        resource_id=_resolve_audit_resource(request),
-        payload=_coarse_payload(request, "error", principal),
-        fail_closed=False,
-        request_id=_request_id_for(request, principal),
-    )
-    setattr(request.state, AUDIT_ATTEMPT_RECORDED, True)
-
-
-async def _emit_audited_success(
-    session: AsyncSession,
-    principal: TenantPrincipal,
-    event_type: str,
-    resource_type: str,
-    request: Request,
-    fail_closed: bool,
-) -> None:
-    """Record the SUCCESS event, applying the caller's failure policy."""
-    await _emit(
-        session=session,
-        principal=principal,
-        event_type=event_type,
-        resource_type=resource_type,
-        resource_id=_resolve_audit_resource(request),
-        payload=_coarse_payload(request, "success", principal),
-        fail_closed=fail_closed,
-        request_id=_request_id_for(request, principal),
-    )
 
 
 def audited(
@@ -721,16 +650,35 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            await _emit_audited_failure(session, principal, event_type, resource_type, request)
+            await _emit(
+                session=session,
+                principal=principal,
+                event_type=event_type,
+                resource_type=resource_type,
+                resource_id=_resolve_audit_resource(request),
+                payload=_coarse_payload(request, "error", principal),
+                fail_closed=False,
+            )
             raise
         else:
             # ``audit_no_change`` (see the docstring): the handler marked this
             # a no-op write — skip the SUCCESS event, never the attempt. Strict
             # ``is True`` so only an explicit boolean suppresses (a truthy
-            # non-bool must never silently mute the audit chain). An inline
-            # success event wrote its own inside the mutation transaction.
-            if _should_emit_success(request, success_event_inline):
-                await _emit_audited_success(session, principal, event_type, resource_type, request, fail_closed)
+            # non-bool must never silently mute the audit chain).
+            if success_event_inline:
+                # The handler already wrote the success event inside its own
+                # (now committed) mutation transaction.
+                return
+            if getattr(request.state, "audit_no_change", None) is not True:
+                await _emit(
+                    session=session,
+                    principal=principal,
+                    event_type=event_type,
+                    resource_type=resource_type,
+                    resource_id=_resolve_audit_resource(request),
+                    payload=_coarse_payload(request, "success", principal),
+                    fail_closed=fail_closed,
+                )
 
     return dependency
 
