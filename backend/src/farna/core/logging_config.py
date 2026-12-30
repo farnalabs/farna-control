@@ -68,6 +68,33 @@ def _status_code_from_record(record: logging.LogRecord) -> int:
         return 0
 
 
+def _resolve_unattributed_route(record: logging.LogRecord, request_ctx: RequestContext | None) -> str:
+    declared = getattr(record, "route", None) or getattr(record, "path", None)
+    if isinstance(declared, str) and declared:
+        return declared
+    if request_ctx is not None and request_ctx.path:
+        return request_ctx.path
+    return record.name
+
+
+def _resolve_unattributed_method(record: logging.LogRecord, request_ctx: RequestContext | None) -> str | None:
+    declared = getattr(record, "method", None)
+    if isinstance(declared, str):
+        return declared
+    if request_ctx is not None:
+        return request_ctx.method
+    return None
+
+
+def _resolve_unattributed_status(record: logging.LogRecord, request_ctx: RequestContext | None) -> int:
+    status_code = _status_code_from_record(record)
+    if status_code == 0 and request_ctx is not None and request_ctx.status_code is not None:
+        status_code = request_ctx.status_code
+    if status_code == 0 and record.exc_info:
+        return 500
+    return status_code
+
+
 _log = logging.getLogger(__name__)
 
 _SENSITIVE_KEYS: frozenset[str] = frozenset(
@@ -311,29 +338,12 @@ class ErrorTrackingLogHandler(logging.Handler):
         from farna.db.crud.error_tracking import record_unattributed_error
 
         request_ctx = request_context_var.get()
-        declared_route = getattr(record, "route", None) or getattr(record, "path", None)
-        if isinstance(declared_route, str) and declared_route:
-            route = declared_route
-        elif request_ctx is not None and request_ctx.path:
-            route = request_ctx.path
-        else:
-            route = record.name
-        declared_method = getattr(record, "method", None)
-        if isinstance(declared_method, str):
-            method: str | None = declared_method
-        elif request_ctx is not None:
-            method = request_ctx.method
-        else:
-            method = None
-        status_code = _status_code_from_record(record)
-        if status_code == 0 and request_ctx is not None and request_ctx.status_code is not None:
-            status_code = request_ctx.status_code
-        if status_code == 0 and record.exc_info:
-            status_code = 500
-        error_class = sanitize_error_text(_error_class_from_record(record), limit=255)
-        route = sanitize_error_text(route, limit=512)
+        route = sanitize_error_text(_resolve_unattributed_route(record, request_ctx), limit=512)
+        method = _resolve_unattributed_method(record, request_ctx)
         if method is not None:
             method = sanitize_error_text(method, limit=64)
+        status_code = _resolve_unattributed_status(record, request_ctx)
+        error_class = sanitize_error_text(_error_class_from_record(record), limit=255)
         message = sanitize_error_text(event_data["message"])
         raw_stacktrace = event_data.get("stacktrace")
         stacktrace = None if raw_stacktrace is None else sanitize_error_text(raw_stacktrace)

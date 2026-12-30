@@ -669,31 +669,38 @@ def _iso(value: Any) -> str:
     return str(value)
 
 
+def _event_attr(event: ErrorEvent | None, name: str, default: Any) -> Any:
+    if event is None:
+        return default
+    return getattr(event, name, default)
+
+
 def _serialize_unattributed_error(aggregate: Any, event: ErrorEvent | None) -> dict[str, Any]:
-    context = (event.context_json if event is not None else None) or {}
+    context = _event_attr(event, "context_json", None) or {}
     correlation_id = context.get("correlation_id")
     method = context.get("method")
-    event_attribution = getattr(event, "attribution", None) if event is not None else None
+    event_attribution = _event_attr(event, "attribution", None)
+    event_id = _event_attr(event, "id", None)
     return {
         "id": str(aggregate.id),
-        "event_id": str(event.id) if event is not None else None,
+        "event_id": str(event_id) if event_id is not None else None,
         "attribution": event_attribution if isinstance(event_attribution, str) and event_attribution else "unattributed",
         "route": aggregate.route,
         "method": method if isinstance(method, str) else None,
         "status_code": aggregate.status_code,
         "error_class": aggregate.error_class,
-        "level": event.level if event is not None else "error",
-        "message": event.message if event is not None else "",
-        "stacktrace": event.stacktrace if event is not None else None,
-        "context_json": event.context_json if event is not None else None,
-        "source": event.source if event is not None else None,
-        "environment": event.environment if event is not None else None,
-        "version": event.version if event is not None else None,
+        "level": _event_attr(event, "level", "error"),
+        "message": _event_attr(event, "message", ""),
+        "stacktrace": _event_attr(event, "stacktrace", None),
+        "context_json": _event_attr(event, "context_json", None),
+        "source": _event_attr(event, "source", None),
+        "environment": _event_attr(event, "environment", None),
+        "version": _event_attr(event, "version", None),
         "correlation_id": correlation_id if isinstance(correlation_id, str) else None,
         "occurrence_count": aggregate.occurrence_count,
         "first_seen": _iso(aggregate.first_seen),
         "last_seen": _iso(aggregate.last_seen),
-        "created_at": _iso(event.created_at if event is not None else aggregate.created_at),
+        "created_at": _iso(_event_attr(event, "created_at", aggregate.created_at)),
     }
 
 
