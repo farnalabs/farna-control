@@ -1969,6 +1969,81 @@ async def test_conditional_switch_loop_failing_barrier_on_a_final_iteration_bloc
     assert "downstream" not in runs
 
 
+def _skipped_branch_loop_join_graph() -> dict[str, Any]:
+    """A conditional skips a branch that loops before converging on the join."""
+    return {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "plain", "role": None},
+            {"id": "loopy", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "plain",
+                "type": "conditional",
+                "condition_expression": "route == 'plain'",
+                "default_target": "plain",
+            },
+            {
+                "source": "cond",
+                "target": "loopy",
+                "type": "conditional",
+                "condition_expression": "route == 'loopy'",
+                "default_target": "plain",
+            },
+            {"source": "plain", "target": "join", "type": "normal"},
+            {
+                "source": "loopy",
+                "target": "loopy",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "join",
+            },
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+
+
+async def test_conditional_skipped_branch_with_loop_still_runs_join_and_downstream() -> None:
+    """A skipped conditional branch containing a loop must not leave the join pending."""
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        _skipped_branch_loop_join_graph(),
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN},
+        state_fields={"cond": {"route": "plain"}},
+    )
+    await _run_compiled(compiled, thread_id="conditional-skip-loop-join")
+    assert "plain" in runs
+    assert "loopy" not in runs
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_conditional_chosen_branch_with_loop_still_runs_join_and_downstream() -> None:
+    """The chosen loop branch still iterates to its exit before the join runs."""
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        _skipped_branch_loop_join_graph(),
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN},
+        state_fields={"cond": {"route": "loopy"}},
+    )
+    await _run_compiled(compiled, thread_id="conditional-take-loop-join")
+    assert runs.count("loopy") == 2
+    assert "plain" not in runs
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+    assert runs.index("join") > max(index for index, run in enumerate(runs) if run == "loopy")
+
+
 # ---------------------------------------------------------------------------
 # Join-waiter window tracking helpers
 # ---------------------------------------------------------------------------
@@ -2008,12 +2083,35 @@ def test_completed_sequence_normalises_supported_shapes() -> None:
     assert not _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"})
 
 
-def test_window_route_status_memoises_and_reports_a_cycle_as_pending() -> None:
+def test_window_route_status_memoises_and_reports_an_uninhabited_cycle_as_inactive() -> None:
     memo: dict[str, str] = {}
     topology = _join_topology(status_parents={"a": ("b",), "b": ("a",)})
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
-    assert memo["a"] == _ROUTE_PENDING
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
+    assert memo["a"] == _ROUTE_INACTIVE
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
+
+
+def test_window_route_status_treats_a_loop_back_chain_as_inactive_when_skipped() -> None:
+    topology = _join_topology(
+        status_parents={
+            "loopy": ("relay_branch", "relay_back"),
+            "counter": ("loopy",),
+        },
+        relay_owner={
+            "relay_branch": "cond",
+            "relay_taken": "cond",
+            "relay_back": "counter",
+            "relay_exit": "counter",
+        },
+        relays_by_owner={
+            "cond": ("relay_branch", "relay_taken"),
+            "counter": ("relay_back", "relay_exit"),
+        },
+        loop_counter_owners=frozenset({"counter"}),
+        loop_exit_relays={"relay_exit": "join"},
+    )
+    sequence = ["cond", "relay_taken"]
+    assert _window_route_status("relay_exit", sequence, 0, topology, {}, set()) == _ROUTE_INACTIVE
 
 
 def test_window_route_status_propagates_an_inactive_owner_to_its_relay() -> None:

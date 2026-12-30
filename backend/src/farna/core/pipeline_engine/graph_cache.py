@@ -502,14 +502,17 @@ def _window_route_status(
     counter's default-exit relay stays PENDING until the exit is chosen), and a
     node follows its parents' in-window statuses: PENDING while any parent is
     still active, INACTIVE only when every parent is inactive. A node completed
-    before the window is not treated as done in this iteration.
+    before the window is not treated as done in this iteration. Re-entering a
+    node already on the recursion stack means its parent chain closes back on
+    itself, so a skipped branch containing a loop resolves to INACTIVE rather
+    than staying PENDING.
     """
     if _last_completion_index(sequence, node_id) >= window_start:
         return _ROUTE_DONE
     if node_id in memo:
         return memo[node_id]
     if node_id in visiting:
-        return _ROUTE_PENDING
+        return _ROUTE_INACTIVE
     visiting.add(node_id)
     owner = topology.relay_owner.get(node_id)
     result = _window_relay_status(node_id, owner, sequence, window_start, topology, memo, visiting) if owner is not None else _window_node_status(node_id, sequence, window_start, topology, memo, visiting)
