@@ -166,11 +166,14 @@ The SCIM surface has its own limiter, separate from `/api/v1` and `/api/v1/auth`
 
 - **Request ceiling.** `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` (default `60`)
   per `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` (default `60`) sliding
-  window. A request is keyed by a digest of the presented bearer token, never
-  the raw credential. A request with no bearer credential is keyed by source IP
-  instead. The ceiling is deliberately not also keyed by source IP when a token
-  is presented, because behind the shipped proxy every client shares the proxy
-  address.
+  window. A static bearer token is keyed by a digest of the presented
+  credential, never the raw value; an OAuth access token is keyed by its client
+  id and secret generation (another token for the same secret shares the
+  bucket, a rotation starts a new generation's bucket, and older generations
+  share one `:stale` bucket). A request with no bearer credential is keyed by
+  source IP instead. The ceiling is deliberately not also keyed by source IP
+  when a token is presented, because behind the shipped proxy every client
+  shares the proxy address.
 - **Failed-auth lockout.** `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` (default
   `10`) failed authentications within
   `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` (default `60`) per identity.

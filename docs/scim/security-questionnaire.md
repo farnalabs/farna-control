@@ -179,9 +179,10 @@ Evidence: `backend/src/farna/core/audit_coverage.py`
 **Q: How is the SCIM token handled and protected?**
 
 A: The token is held in the process environment, is never logged, and is
-compared in constant time. The rate limiter keys its bucket by a SHA-256 digest
-of the presented token, never the raw credential, and stores no raw token in a
-cache key or log line. The token is boot-only: a runtime-config override is
+compared in constant time. The rate limiter keys a static bearer token's bucket
+by a SHA-256 digest of the presented credential, never the raw value (an OAuth
+access token is keyed by client id and secret generation instead), and stores no
+raw token in a cache key or log line. The token is boot-only: a runtime-config override is
 rejected, and rotation is an environment change plus a restart, so a stale
 in-memory override cannot resurrect a leaked value. Audit events carry the HTTP
 method, path, outcome and provenance markers, not the token or a raw request
@@ -202,10 +203,13 @@ rotation); `docs/scim/acceptance-contract.md` (AC11 and AC14);
 A: The SCIM surface has its own limiter, separate from the API and auth
 limiters:
 
-- Request ceiling: 60 requests per 60 seconds by default, keyed by a digest of
-  the presented bearer token (or by source IP when no bearer credential is
-  presented). Exceeding it returns `429` with `Retry-After` and the SCIM error
-  envelope (`scimType: tooMany`).
+- Request ceiling: 60 requests per 60 seconds by default. A static bearer token
+  is keyed by a digest of the credential; an OAuth access token is keyed by its
+  client id and secret generation, so another token for the same secret shares
+  the bucket, a rotation starts a new generation's bucket, and older generations
+  share one `:stale` bucket. A request with no bearer credential is keyed by
+  source IP. Exceeding the ceiling returns `429` with `Retry-After` and the SCIM
+  error envelope (`scimType: tooMany`).
 - Failed-auth lockout: 10 failed authentications per 60 seconds per identity
   (presented token and source IP tracked separately), with escalating backoff
   from 60 seconds, doubling per strike and capped at one hour. The strike count

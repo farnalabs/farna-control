@@ -128,8 +128,9 @@ A malformed or unsupported filter returns `400` with `scimType: invalidFilter`.
   per-identity lockout and a `429` with `Retry-After`; a request presenting the
   configured token bypasses the failed-auth lockout but still consumes the
   request ceiling.
-- The default request ceiling is 60 requests per 60 seconds, keyed by the
-  presented token's digest. The front door has its own SCIM rate limit (nginx:
+- The default request ceiling is 60 requests per 60 seconds, keyed by a digest
+  of a static bearer token (an OAuth access token is keyed by client id and
+  secret generation instead). The front door has its own SCIM rate limit (nginx:
   50 requests per second, burst 100; Caddy: 3000 events per minute) and a 2 MB
   body cap, separate from the API.
 - The surface is public through the shipped front door with no mandatory CIDR

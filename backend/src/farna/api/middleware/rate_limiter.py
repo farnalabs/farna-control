@@ -852,9 +852,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     ``/scim``, so the shared bearer was an unthrottled online guessing oracle.
     This middleware adds:
 
-    * a request ceiling per presented bearer token (keyed by a digest of the
-      credential, never the credential), falling back to a per-source-IP bucket
-      only when no bearer credential is presented;
+    * a request ceiling per presented bearer credential (a static bearer token
+      keyed by a digest of the credential, never the credential; an OAuth access
+      token keyed by client id and secret generation), falling back to a
+      per-source-IP bucket only when no bearer credential is presented;
     * a per-identity failed-authentication lockout with escalating backoff;
     * a global failed-attempt ceiling across every identity, which bounds an
       attacker who rotates tokens and source IPs on each guess.
@@ -867,9 +868,11 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
 
     A signature-valid, unexpired OAuth access token counts as a
     valid credential too, and is bucketed by its client id and secret generation
-    rather than by the token, so minting a fresh token never buys a fresh request
-    budget, and a token outliving a rotation cannot spend the new secret's budget.
-    Once a newer generation has been seen, all older ones share one bucket.
+    rather than by the token itself, so minting another token for the same secret
+    generation never buys a fresh request budget. A rotation starts the new
+    generation's bucket, so a token outliving a rotation cannot spend the new
+    secret's budget: once a newer generation has been seen, all older ones share
+    one ``:stale`` bucket.
 
     The token endpoint is throttled on its refusals only (see
     :meth:`_dispatch_token_request`): behind a shared proxy IP, anything that
