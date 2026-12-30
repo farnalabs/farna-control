@@ -237,8 +237,6 @@ async def test_unauthenticated_request_inherits_nothing_and_is_retained_as_unatt
     assert resp.status_code == 200
     assert app.state.seen["in_public"] is None
     assert org_id_var.get() is None
-    # FAR-3752: the pre-auth ERROR is retained as UNATTRIBUTED rather than
-    # dropped, and it never inherits the previous request's organisation.
     assert "orgwiring.public_error" in sink.messages
     assert sink.orgs[1] is None
     assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
@@ -645,7 +643,6 @@ class TestMcpAuthFailureArms:
         assert handled is False
         assert err is not None
         assert err.status_code == 503
-        # FAR-3752: retained as unattributed — never fabricated as a tenant org.
         assert "mcp.auth.db_unavailable" in sink.messages
         assert sink.orgs == [None]
         assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)

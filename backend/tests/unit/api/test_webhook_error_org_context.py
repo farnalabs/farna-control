@@ -222,11 +222,11 @@ async def test_failure_before_the_bootstrap_is_retained_as_unattributed(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A pre-resolution ERROR has no organisation — retained as unattributed, never fabricated.
+    """A pre-resolution ERROR has no organisation and is retained as unattributed.
 
     A JSON-array body fails the object check BEFORE the trigger bootstrap, so
-    there is no org to attribute: FAR-3752 persists it as an unattributed
-    record and never inherits a previous request's organisation.
+    there is no org to attribute; the record is persisted as unattributed and
+    never inherits a previous request's organisation.
     """
     app, seen = _build_app()
 
@@ -239,8 +239,6 @@ async def test_failure_before_the_bootstrap_is_retained_as_unattributed(
         await _drain()
 
     assert resp.status_code == 400
-    # FAR-3752: retained as unattributed — never inherited from a tenant or
-    # fabricated as one.
     assert any("webhooks.receive_webhook" in message for message in sink.messages)
     assert sink.orgs == [None]
     assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)

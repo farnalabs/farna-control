@@ -67,10 +67,10 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # deliberately has no RLS.
         "schema_release",
         "login_lockouts",
-        # unattributed_error_aggregates (FAR-3752) is the instance-global
-        # dedupe counter for pre-auth (unattributed) errors: it carries no
-        # organisation_id, RLS is enabled with no tenant policy so the app role
-        # is denied, and only the system-role system-admin read touches it.
+        # unattributed_error_aggregates is the instance-global dedupe counter
+        # for pre-auth errors. It has no organisation_id, RLS is enabled with
+        # no tenant policy so the app role is denied, and only the system-role
+        # system-admin read touches it.
         "unattributed_error_aggregates",
     }
 )

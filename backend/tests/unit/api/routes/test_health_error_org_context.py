@@ -1,13 +1,11 @@
-"""FAR-1484 / FAR-3752 — the health surface resolves no organisation; its ERROR is retained as unattributed.
+"""Health probes have no organisation and retain errors as unattributed.
 
 ``/healthz`` and ``/healthz/ready`` are DEPLOYMENT-scoped, unauthenticated
 probes (ADR 043): there is no principal and no tenant on them, so the ERROR
 records they emit (the migration-divergence guard's
 ``health._check_migrations divergence check failed``, plus any
-``handle_db_errors`` arm) have no organisation to attribute. Binding
-``org_id_var`` here would mean inventing an org — the verdict for this surface
-is therefore to persist it as an UNATTRIBUTED error event (FAR-3752) —
-never to fabricate a tenant organisation.
+``handle_db_errors`` arm) have no organisation to attribute.
+``ErrorTrackingLogHandler`` persists them as unattributed error events.
 
 This test drives the REAL ``_check_migrations`` with a real failing
 ``check_migration_divergence`` — a real ERROR record — through the REAL
@@ -116,8 +114,6 @@ async def test_divergence_guard_failure_is_retained_as_unattributed(
     assert result.detail is not None
     assert "divergence check could not run" in result.detail
     assert any("health._check_migrations divergence check failed" in record.getMessage() for record in caplog.records)
-    # No organisation is resolvable on a deployment-scoped probe: FAR-3752
-    # retains the ERROR as unattributed (never fabricated as a tenant org).
     assert any("health._check_migrations divergence check failed" in message for message in sink.messages)
     assert sink.orgs == [None]
     assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
