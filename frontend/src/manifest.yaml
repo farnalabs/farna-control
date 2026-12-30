@@ -9103,6 +9103,9 @@ elements:
       - testid: variant-batch-status-badge
         type: element
         dynamic_testid: false
+      - testid: variant-batch-capture-degraded-badge
+        type: element
+        dynamic_testid: false
       - testid: variant-batch-pass-rate
         type: element
         dynamic_testid: false

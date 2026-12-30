@@ -234,6 +234,31 @@ describe('VariantBatchCompareView', () => {
     expect(badges[0].classes()).not.toContain('badge-status-success')
     expect(badges[1].text()).toContain('Complete')
     expect(badges[1].classes()).toContain('badge-status-success')
+    expect(wrapper.find('[data-testid="variant-batch-status"]').text()).toContain('Capture degraded - not complete')
+    expect(wrapper.find('[data-testid="variant-batch-status"]').text()).not.toContain('Complete')
+  })
+
+  it('keeps a failed variant status and adds the capture-degraded badge', async () => {
+    batchMocks.fetchVariantBatch.mockResolvedValue({
+      data: mockBatch({
+        status: 'partial',
+        runs: [
+          run({ run_id: 'r-failed', variant_name: 'a', run_status: 'failed', capture_degraded: true, pass_rate: null, total_cost_usd: null, total_tokens: null, check_results: [], node_outputs: null }),
+        ],
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mount(VariantBatchCompareView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const badge = wrapper.find('[data-testid="variant-batch-status-badge"]')
+    expect(badge.text()).toContain('Failed')
+    expect(badge.classes()).toContain('badge-status-destructive')
+    expect(wrapper.find('[data-testid="variant-batch-capture-degraded-badge"]').text()).toContain('Capture degraded - not complete')
   })
 
   it('renders the warning badge for cancelled and check_failed variants', async () => {

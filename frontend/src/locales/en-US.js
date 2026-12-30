@@ -5523,6 +5523,7 @@ export default {
         "running": "Running",
         "partial": "Partial — some variants incomplete",
         "complete": "Complete",
+        "capture_degraded": "Capture degraded - not complete",
         "failed": "Failed",
         "cancelled": "Cancelled"
       }

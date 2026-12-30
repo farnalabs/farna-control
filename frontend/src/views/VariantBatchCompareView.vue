@@ -17,7 +17,7 @@
                 class="inline-flex items-center gap-1.5"
               >
                 <span class="h-2 w-2 rounded-full" :class="statusDotClass"></span>
-                {{ $t(batchStatusKey) }}
+                {{ batchCaptureDegraded && batch.status === 'complete' ? $t('views.variantBatch.batchStatus.capture_degraded') : $t(batchStatusKey) }}
               </output>
               <span v-if="batch.pipeline_name">{{ batch.pipeline_name }}</span>
               <span class="tabular-nums">{{ batch.runs.length }} {{ $t('views.variantBatch.runs') }}</span>
@@ -81,6 +81,11 @@
                   <span :class="statusBadgeClass(run)" data-testid="variant-batch-status-badge">
                     {{ statusLabel(run) }}
                   </span>
+                  <span
+                    v-if="run.capture_degraded === true && run.run_status !== 'complete'"
+                    class="badge badge-status-warning ml-1"
+                    data-testid="variant-batch-capture-degraded-badge"
+                  >{{ $t('views.variantBatch.status.capture_degraded') }}</span>
                 </td>
                 <td class="table-cell">
                   <span v-if="run.pass_rate !== null" :class="passRateClass(run.pass_rate)" data-testid="variant-batch-pass-rate">
@@ -317,8 +322,10 @@ const batchStatusKey = computed(() => {
   return key
 })
 
+const batchCaptureDegraded = computed(() => batch.value?.runs.some(r => r.capture_degraded === true) ?? false)
+
 const statusDotClass = computed(() => {
-  if (batchComplete.value) return 'bg-success'
+  if (batchComplete.value) return batchCaptureDegraded.value ? 'bg-warning' : 'bg-success'
   if (batchFailed.value) return 'bg-destructive'
   if (batchRunning.value) return 'bg-warning animate-pulse'
   return 'bg-muted-foreground'

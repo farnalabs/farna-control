@@ -70,6 +70,10 @@ def _session(member_of: set[uuid.UUID], membership_reads: list[uuid.UUID]) -> As
             result = MagicMock()
             result.scalar_one_or_none.return_value = _make_snapshot()
             return result
+        if "FROM observation_captures" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         return fallback(stmt, *args, **kwargs)
 
     session.execute.side_effect = _execute
