@@ -71,11 +71,9 @@ def _mock_session_factory() -> MagicMock:
 
 @pytest.fixture(autouse=True)
 def _execution_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    import farna.core.onboarding_jobs.find_and_fix_runtime as runtime
-
     global _EXECUTION_CONTEXT_STUB
     _EXECUTION_CONTEXT_STUB = AsyncMock()
-    monkeypatch.setattr(runtime, "set_rls_execution_context", _EXECUTION_CONTEXT_STUB)
+    monkeypatch.setattr("farna.db.background.apply_background_grant", _EXECUTION_CONTEXT_STUB)
 
 
 class _Begin:
@@ -265,7 +263,6 @@ async def test_resolve_code_source_adapter_uses_local_workspace_and_refuses_miss
     )
     folder = SimpleNamespace(path=str(tmp_path))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
     ):
         adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=session_factory, connector_hub=None)
@@ -276,7 +273,7 @@ async def test_resolve_code_source_adapter_uses_local_workspace_and_refuses_miss
         input_payload={"provider": "local", "workspace": str(tmp_path)},
         policy=policy,
     )
-    with patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()), patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[])), pytest.raises(FindFixError, match="allowlist"):
+    with patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[])), pytest.raises(FindFixError, match="allowlist"):
         await resolve_code_source_adapter(missing_payload_request, org_id=uuid.uuid4(), session_factory=session_factory, connector_hub=None)
 
 
@@ -337,7 +334,6 @@ async def test_resolve_forge_adapter_requires_connector_hub_and_matching_connect
     hub = MagicMock()
     hub.get.side_effect = [ConnectorNotFoundError("missing"), MagicMock()]
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
     ):
@@ -396,7 +392,6 @@ async def test_resolve_agent_invokes_backend_and_parses_json() -> None:
     hub = SimpleNamespace(get=AsyncMock(return_value=backend))
     graph_json = {"nodes": [{"id": "node-1", "agent_id": str(agent_id)}]}
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -448,7 +443,7 @@ async def test_resolve_agent_requires_hub_and_active_backend() -> None:
         async def __aexit__(self, *args: object) -> None:
             return None
 
-    with patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()), pytest.raises(FindFixError, match="no active model backend"):
+    with pytest.raises(FindFixError, match="no active model backend"):
         await resolve_find_fix_agent(
             request,
             org_id=uuid.uuid4(),
@@ -1113,7 +1108,6 @@ async def test_run_job_passes_stored_context_to_non_replay_execution() -> None:
     )
     execute_mock = AsyncMock(return_value=outcome)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
@@ -1214,7 +1208,6 @@ async def test_run_job_preserves_stored_evidence_on_recorded_branch_retry() -> N
     execute_mock = AsyncMock(return_value=outcome)
     agent_resolver = AsyncMock(return_value=AsyncMock(return_value={"found": False, "summary": "none"}))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=_FakeAdapter())),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=_FakeSandbox())),
@@ -1443,7 +1436,6 @@ async def test_resolve_local_adapter_skips_non_matching_folder_and_resolves_sand
             return None
 
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[other, matching])),
     ):
         adapter = await resolve_code_source_adapter(request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
@@ -1482,7 +1474,7 @@ def test_build_find_fix_input_non_list_scope_and_path_values() -> None:
 
 
 def test_extract_json_object_rejects_non_object(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("farna.core.onboarding_jobs.find_and_fix_runtime.json.loads", lambda _text: [1, 2])
+    monkeypatch.setattr("farna.core.onboarding_jobs.agent_reply.json.loads", lambda _text: [1, 2])
     with pytest.raises(FindFixValidationError, match="must be a JSON object"):
         _extract_json_object("{1, 2}")
 
@@ -1533,7 +1525,6 @@ async def test_resolve_agent_falls_back_to_active_backend_with_invalid_graph_nod
     hub = SimpleNamespace(get=AsyncMock(return_value=backend_obj))
     graph_json = {"nodes": ["not-a-mapping", {"id": "n", "agent_id": 42}, {"id": "m", "agent_id": str(uuid.uuid4())}]}
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -1958,7 +1949,6 @@ async def test_resolve_agent_reports_usage_and_cost_from_reply() -> None:
         backend = SimpleNamespace(backend_id=backend_name, invoke=AsyncMock(return_value=reply))
         hub = SimpleNamespace(get=AsyncMock(return_value=backend))
         with (
-            patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -2081,7 +2071,6 @@ async def test_load_find_fix_operation_records_reads_persisted_outputs() -> None
 
     stored = {"node": {"evidence": {"operation_records": [{"key": "k1", "operation": "run.create", "identifier": "run-1"}]}}}
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored)),
     ):
         records = await load_find_fix_operation_records(run_id=str(uuid.uuid4()), org_id=uuid.uuid4(), session_factory=_Factory())
@@ -2247,7 +2236,6 @@ async def test_executor_retry_reuses_persisted_operation_records_without_duplica
     assert Draft202012Validator(onboarding_find_fix.FIND_FIX_INPUT_SCHEMA).is_valid(input_payload)
 
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", new=AsyncMock(side_effect=_read_outputs)),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_code_source_adapter", AsyncMock(return_value=adapter)),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.resolve_find_fix_sandbox", AsyncMock(return_value=sandbox)),
@@ -2510,7 +2498,6 @@ async def test_run_job_replay_preserves_stored_context_hash_and_claims() -> None
             return None
 
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.read_run_outputs", AsyncMock(return_value=stored_outputs)),
     ):
         outcome = await run_find_and_fix_onboarding_job(
@@ -2559,19 +2546,16 @@ async def test_resolve_workspace_root_requires_exact_allowlisted_folder_and_writ
     sub_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(tmp_path / "sub")}, policy=policy)
     exact_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(tmp_path)}, policy=policy)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=False)])),
         pytest.raises(FindFixError, match="allowlist"),
     ):
         await resolve_code_source_adapter(sub_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=True)])),
         pytest.raises(FindFixError, match="read-only"),
     ):
         await resolve_code_source_adapter(exact_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[SimpleNamespace(path=str(tmp_path), read_only=False)])),
     ):
         adapter = await resolve_code_source_adapter(exact_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
@@ -2607,7 +2591,6 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
     request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(original)}, policy=policy)
     folder = SimpleNamespace(path=str(original), read_only=False)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
         pytest.raises(FindFixError, match="workspace_path_changed") as excinfo,
     ):
@@ -2619,7 +2602,6 @@ async def test_resolve_workspace_root_refuses_retargeted_allowlisted_symlink(tmp
     valid_request = build_find_fix_input(run_id="run-1", input_payload={"provider": "local", "workspace": str(valid)}, policy=policy)
     valid_folder = SimpleNamespace(path=str(valid), read_only=False)
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder, valid_folder])),
     ):
         adapter = await resolve_code_source_adapter(valid_request, org_id=uuid.uuid4(), session_factory=_Factory(), connector_hub=None)
@@ -2658,7 +2640,6 @@ async def test_resolve_forge_adapter_refuses_team_private_connector_for_other_te
     hub = MagicMock()
     hub.get.return_value = MagicMock()
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
     ):
@@ -2718,7 +2699,6 @@ async def test_resolve_agent_refuses_team_private_backend_for_other_team() -> No
 
     hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -2851,7 +2831,6 @@ async def test_resolve_agent_marks_org_execution_context() -> None:
 
     hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -2926,7 +2905,6 @@ async def test_resolve_agent_refuses_unusable_or_missing_selected_backend() -> N
     for backend_row in unusable_rows:
         hub = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(invoke=AsyncMock())))
         with (
-            patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
             patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -2944,7 +2922,6 @@ async def test_resolve_agent_refuses_unusable_or_missing_selected_backend() -> N
     healthy_row = SimpleNamespace(status="active", tier="native", credentials_ciphertext=b"x", visibility="org", owner_team_id=None)
     hub = SimpleNamespace(get=AsyncMock(side_effect=BackendNotFoundError(backend_id)))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.Agent", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ModelBackend", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
@@ -2993,7 +2970,6 @@ async def test_resolve_forge_adapter_skips_connector_denied_read() -> None:
     acl = ConnectorACL(visibility="org", allowed_operations=["write"], connector_type_id="github")
     hub = SimpleNamespace(get=MagicMock(return_value=MagicMock()), acl=MagicMock(return_value=acl))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
         pytest.raises(FindFixError) as exc_info,
@@ -3331,7 +3307,6 @@ async def test_resolve_sandbox_rejects_non_repository_workspace(tmp_path: Path) 
             return None
 
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.workspace_allowlist.list_runner_workspace_folders", AsyncMock(return_value=[folder])),
         pytest.raises(FindFixError) as exc_info,
     ):
@@ -3424,7 +3399,6 @@ async def test_resolve_adapter_supports_hub_without_acl() -> None:
 
     hub = SimpleNamespace(get=MagicMock(return_value=MagicMock()))
     with (
-        patch("farna.core.onboarding_jobs.find_and_fix_runtime.set_rls_org", AsyncMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.ConnectorInstance", MagicMock()),
         patch("farna.core.onboarding_jobs.find_and_fix_runtime.select", MagicMock(return_value=MagicMock())),
     ):

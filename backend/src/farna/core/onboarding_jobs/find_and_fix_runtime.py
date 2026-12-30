@@ -4,7 +4,6 @@ import asyncio
 import configparser
 import contextlib
 import hashlib
-import json
 import os
 import re
 import shlex
@@ -18,6 +17,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -35,6 +35,9 @@ from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_find_fix import FIND_FIX_INPUT_SCHEMA, FIND_FIX_PROMPT
 from farna.core.model_backend_hub import BackendDecryptError, BackendNotFoundError, BackendUnavailableError
+from farna.core.onboarding_jobs.agent_reply import GIT_QUIET as _GIT_QUIET
+from farna.core.onboarding_jobs.agent_reply import extract_json_object as _extract_json_object_impl
+from farna.core.onboarding_jobs.agent_reply import response_text as _response_text
 from farna.core.onboarding_jobs.audit import AuditContractError, AuditEvent, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
@@ -72,11 +75,11 @@ from farna.core.runtime_provider.process_sandbox import (
 )
 from farna.core.team_visibility import connector_team_mismatch, model_backend_team_mismatch
 from farna.core.workspace_paths import WorkspacePathValidationError, validate_host_workspace_path, validate_path_within_root
+from farna.db.background import background_session
 from farna.db.crud.run_node_outputs import read_run_outputs
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
-from farna.db.rls import set_rls_execution_context, set_rls_org
 
 _INPUT_SCHEMA_FIELDS = frozenset(FIND_FIX_INPUT_SCHEMA["properties"]) | {"run_id"}
 _CODE_SANDBOX_VIOLATION = "find_fix.sandbox_violation"
@@ -92,7 +95,6 @@ _GIT_QUOTEPATH_OFF = "core.quotepath=false"
 _GITATTRIBUTES = ".gitattributes"
 _GIT_LS_FILES = "ls-files"
 _GIT_REV_PARSE = "rev-parse"
-_GIT_QUIET = "--quiet"
 _GIT_LITERAL_PATHSPECS = "--literal-pathspecs"
 _MSG_TOO_MANY_METADATA = "too many git metadata files to snapshot"
 _MSG_MODEL_BACKEND_UNAVAILABLE = "the selected model backend is unavailable"
@@ -1012,9 +1014,7 @@ async def _resolve_workspace_root(request: FindFixInput, *, org_id: uuid.UUID, s
         raise FindFixError(f"workspace path is invalid ({exc.code})", error_code=_CODE_WORKSPACE_INVALID) from exc
     from farna.core.workspace_allowlist import list_runner_workspace_folders
 
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         folders = await list_runner_workspace_folders(session, org_id)
     for folder in folders:
         stored_path = folder.path
@@ -1061,9 +1061,7 @@ async def resolve_code_source_adapter(
         return _LocalCodeSourceAdapter(root)
     if connector_hub is None:
         raise FindFixError("no connector hub is available for the selected forge", error_code="find_fix.connector_unavailable")
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         rows = (
             (
                 await session.execute(
@@ -1109,37 +1107,7 @@ async def resolve_find_fix_sandbox(request: FindFixInput, *, org_id: uuid.UUID, 
     return sandbox
 
 
-def _response_text(message: Any) -> str:
-    content = getattr(message, "content", message)
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping) and isinstance(item.get("text"), str):
-                parts.append(str(item["text"]))
-        return "".join(parts)
-    return str(content)
-
-
-def _extract_json_object(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        lines = [line for line in cleaned.splitlines() if not line.strip().startswith("```")]
-        cleaned = "\n".join(lines).strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise FindFixValidationError("agent reply did not contain a JSON object")
-    try:
-        parsed = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise FindFixValidationError(f"agent reply was not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise FindFixValidationError("agent reply must be a JSON object")
-    return parsed
+_extract_json_object = partial(_extract_json_object_impl, error_type=FindFixValidationError)
 
 
 def _first_graph_agent_id(graph_json: Mapping[str, Any]) -> uuid.UUID | None:
@@ -1213,9 +1181,7 @@ async def _resolve_backend_id(
     pipeline_owner_team_id: uuid.UUID | None = None,
 ) -> uuid.UUID:
     agent_id = _first_graph_agent_id(graph_json)
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         selected = await _resolve_agent_bound_backend(session, org_id=org_id, agent_id=agent_id, pipeline_owner_team_id=pipeline_owner_team_id) if agent_id is not None else None
         if selected is None:
             selected = await _resolve_fallback_backend(session, org_id=org_id, pipeline_owner_team_id=pipeline_owner_team_id)
@@ -1396,9 +1362,7 @@ async def _load_find_fix_persisted_state(
         parsed_run_id = uuid.UUID(str(run_id))
     except (ValueError, AttributeError, TypeError) as exc:
         raise FindFixError("run_id must be a UUID to load persisted operation records", error_code="find_fix.invalid_run_id") from exc
-    async with session_factory() as session, session.begin():
-        await set_rls_org(session, org_id)
-        await set_rls_execution_context(session)
+    async with background_session(org_id, session_factory=cast("Any", session_factory)) as session:
         outputs = await read_run_outputs(session, run_id=parsed_run_id, organisation_id=org_id)
     return operation_records_from_stored_outputs(outputs), stored_outcome_from_outputs(outputs)
 

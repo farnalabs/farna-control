@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +30,9 @@ from farna.connectors.code_source import (
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_deliver_ticket import LOCAL_CONNECTOR_TYPE
+from farna.core.onboarding_jobs.agent_reply import GIT_QUIET as _GIT_QUIET
+from farna.core.onboarding_jobs.agent_reply import extract_json_object as _extract_json_object_impl
+from farna.core.onboarding_jobs.agent_reply import response_text as _response_text
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
     assert_changed_paths_in_scope,
@@ -71,7 +75,6 @@ from farna.db.models.model_backend import ModelBackend
 _log = logging.getLogger(__name__)
 
 _GIT_TIMEOUT_SECONDS = 60.0
-_GIT_QUIET = "--quiet"
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _MAX_CHECK_COMMANDS = 20
 _MAX_CHECK_COMMAND_LENGTH = 500
@@ -108,37 +111,7 @@ class _LocalCodeSourceAdapter(CodeSourceAdapter):
         self.provider = CodeSourceProvider.LOCAL
 
 
-def _response_text(message: Any) -> str:
-    content = getattr(message, "content", message)
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping) and isinstance(item.get("text"), str):
-                parts.append(str(item["text"]))
-        return "".join(parts)
-    return str(content)
-
-
-def _extract_json_object(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        lines = [line for line in cleaned.splitlines() if not line.strip().startswith("```")]
-        cleaned = "\n".join(lines).strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise DeliverValidationError("agent reply did not contain a JSON object")
-    try:
-        parsed = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise DeliverValidationError(f"agent reply was not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise DeliverValidationError("agent reply must be a JSON object")
-    return parsed
+_extract_json_object = partial(_extract_json_object_impl, error_type=DeliverValidationError)
 
 
 def _apply_policy_payload(input_payload: Mapping[str, Any], policy: OnboardingJobPolicy) -> dict[str, Any]:

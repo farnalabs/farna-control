@@ -201,7 +201,7 @@ def test_response_text_and_json_extraction_variants(monkeypatch: pytest.MonkeyPa
         _extract_json_object("no json here")
     with pytest.raises(DeliverValidationError, match="not valid JSON"):
         _extract_json_object("{not valid}")
-    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.json.loads", lambda _text: [1, 2])
+    monkeypatch.setattr("farna.core.onboarding_jobs.agent_reply.json.loads", lambda _text: [1, 2])
     with pytest.raises(DeliverValidationError, match="must be a JSON object"):
         _extract_json_object('{"a": 1}')
 
