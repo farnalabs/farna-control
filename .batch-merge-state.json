@@ -32,14 +32,14 @@
   "continuation_run_id": "e52eb722-90c6-461a-8341-29b7daae7d71",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T03:54:54Z",
-    "attempt": 6,
+    "at": "2026-12-30T04:27:17Z",
+    "attempt": 7,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
-    "run_id": 52670571208,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 6/6)')",
+    "run_id": 52675234519,
     "status": "fallback",
     "transforms": []
   },
@@ -696,8 +696,26 @@
     }
   ],
   "repair_commit": "6583836f0cea9032655317c970fc41540e1e2cf0",
+  "repair_retries": {
+    "52675234519::job:Validation: backend unit (shard 6/6)": {
+      "agent_returncode": -9,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "",
+        "agent_stdout": ""
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: backend unit (shard 6/6)",
+      "last_failure_at": "2026-12-30T04:36:00Z",
+      "last_reason": "repair_failed_agent_exit",
+      "run_id": 52675234519,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52675234519,
-  "updated_at": "2026-12-30T04:26:36Z",
+  "updated_at": "2026-12-30T04:36:00Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
