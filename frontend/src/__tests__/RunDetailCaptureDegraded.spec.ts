@@ -1,0 +1,48 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+
+vi.mock('vue-router', async () => (await import('./helpers/runDetailViewApi')).vueRouterMock())
+vi.mock('../lib/api/client', async () => (await import('./helpers/runDetailViewApi')).apiClientMock())
+vi.mock('../lib/jwt', async () => (await import('./helpers/runDetailViewApi')).jwtMock())
+
+import { baseRun, mountWith, postMock } from './helpers/runDetailViewHarness'
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  postMock.mockResolvedValue({ data: { run_id: 'test-run-id', status: 'pending' }, error: undefined })
+})
+
+describe('RunDetailView - capture degraded (OBS-07)', () => {
+  it('shows the capture-degraded marker and never labels the record complete', async () => {
+    const wrapper = await mountWith(
+      baseRun({
+        status: 'complete',
+        capture_degraded: true,
+        degraded_capture_count: 2,
+        degraded_capture_classes: ['approval', 'configuration_snapshot'],
+      }),
+      { outputs_json: null },
+    )
+
+    const marker = wrapper.find('[data-testid="run-detail-capture-degraded"]')
+    expect(marker.exists()).toBe(true)
+    expect(marker.text()).toContain('Capture degraded')
+    expect(marker.text()).toContain('not complete')
+    expect(marker.text()).toContain('approval, configuration_snapshot')
+
+    const statusBadge = wrapper.find('[data-testid="run-detail-status-capture-degraded"]')
+    expect(statusBadge.exists()).toBe(true)
+    expect(statusBadge.text()).toBe('Capture degraded')
+    expect(statusBadge.text()).not.toContain('Complete')
+    expect(wrapper.find('[data-testid="run-detail-status-superseded"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-capture-degraded"]').text()).not.toContain('record is complete')
+    wrapper.unmount()
+  })
+
+  it('renders no capture-degraded marker for a clean run', async () => {
+    const wrapper = await mountWith(baseRun({ status: 'complete', capture_degraded: false }), { outputs_json: null })
+
+    expect(wrapper.find('[data-testid="run-detail-capture-degraded"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="run-detail-status-capture-degraded"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+})

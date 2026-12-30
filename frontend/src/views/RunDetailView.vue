@@ -11,7 +11,20 @@
       <!-- Run Header -->
       <PageHeader :title="$t('views.RunDetailView.run_detail')" :subtitle="$t('views.RunDetailView.subtitle')">
         <div class="flex flex-wrap items-center gap-3">
-            <span :class="statusBadgeClass" :title="runStatusDescription(run.status, t, run.error_code)" :aria-label="runStatusDescription(run.status, t, run.error_code)" :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
+            <span
+              v-if="captureDegraded"
+              class="badge badge-status-warning"
+              :title="$t('views.RunDetailView.capture_degraded_status_description')"
+              :aria-label="$t('views.RunDetailView.capture_degraded_status_description')"
+              data-testid="run-detail-status-capture-degraded"
+            >{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
+            <span
+              v-else
+              :class="statusBadgeClass"
+              :title="runStatusDescription(run.status, t, run.error_code)"
+              :aria-label="runStatusDescription(run.status, t, run.error_code)"
+              :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"
+            ><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
             <!-- FAR-1141: run provenance — a dispatched run (part of its work
                  ran outside Modulo) must never read indistinguishably from one
                  Modulo executed itself. Static label, so the visible text is
@@ -58,6 +71,29 @@
         </div>
         </template>
       </PageHeader>
+      <!-- OBS-07: a run whose capture scrub failed is capture-degraded and its
+           record is never presented as complete. The marker survives even when
+           the run execution status itself is 'complete'. -->
+      <Notice
+        v-if="captureDegraded"
+        id="capture-degraded"
+        variant="warning"
+        live="polite"
+        :icon="false"
+        padding="sm"
+        class="mb-4 text-sm"
+        data-testid="run-detail-capture-degraded"
+        :title="$t('views.RunDetailView.capture_degraded_title')"
+        :message="$t('views.RunDetailView.capture_degraded_note')"
+      >
+        <p
+          v-if="degradedCaptureClasses.length > 0"
+          data-testid="run-detail-capture-degraded-classes"
+          class="mt-1 text-xs"
+        >
+          {{ $t('views.RunDetailView.capture_degraded_classes', { classes: degradedCaptureClasses.join(', ') }) }}
+        </p>
+      </Notice>
       <!-- Run-level warnings summary strip: surfaces run-level issues at the
            top of the page so they are visible without scrolling to the
            dedicated detail sections below. -->
@@ -1630,6 +1666,15 @@ function statusBadgeClassFor(status: string | undefined): string {
 }
 
 const statusBadgeClass = computed(() => statusBadgeClassFor(run.value?.status))
+
+// OBS-07: the run's existing capture-degraded state, derived server-side from
+// observation_captures.capture_degraded. A capture-degraded record is never
+// labelled complete, regardless of the execution status.
+const captureDegraded = computed(() => run.value?.capture_degraded === true)
+const degradedCaptureClasses = computed<string[]>(() => {
+  const classes = run.value?.degraded_capture_classes
+  return Array.isArray(classes) ? classes.filter((name): name is string => typeof name === 'string' && name.length > 0) : []
+})
 
 const isTerminal = computed(() => run.value != null && isTerminalStatus(run.value.status))
 

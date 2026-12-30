@@ -320,7 +320,7 @@ async def test_real_release_range_produces_a_manifest_that_verifies_offline(
     # the evidence pack signs — including the frozen binding snapshot (SNAP-02).
     app_factory = async_sessionmaker(db_engine, expire_on_commit=False, autobegin=False)
     with patch.object(audit_route, "_audit_session_factory", return_value=app_factory):
-        extra_files = await audit_route._build_run_record_extra_files(MagicMock(), seeded["org_id"], seeded["run_1"])
+        extra_files, _summary = await audit_route._build_run_record_extra_files(MagicMock(), seeded["org_id"], seeded["run_1"])
     record_bytes = extra_files[RUN_RECORD_FILE]
     assert _RAW_AUTHORIZATION.encode() not in record_bytes
     assert _RAW_API_KEY.encode() not in record_bytes

@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.recovery import (
     GuardrailOverrideRequiredError,
 )
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -698,6 +699,60 @@ def test_get_run_carries_the_read_time_governance_posture(client: TestClient) ->
     assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
     model = runs_module.RunResponse.model_validate(body)
     assert model.governance_posture is not None
+
+
+def test_get_run_surfaces_capture_degraded_marker_and_never_claims_complete(client: TestClient) -> None:
+    """OBS-07: a run with a degraded capture row is marked capture-degraded."""
+    run = _make_run(status="complete")
+    degraded = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("approval", "configuration_snapshot"),
+    )
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capture_degradation", AsyncMock(return_value=degraded)),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capture_degraded"] is True
+    assert body["degraded_capture_count"] == 2
+    assert body["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
+    assert "record_complete" not in body
+    model = runs_module.RunResponse.model_validate(body)
+    assert model.capture_degraded is True
+
+
+def test_get_run_capture_degraded_is_false_for_a_clean_run(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capture_degradation", AsyncMock(return_value=CaptureDegradedSummary())),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capture_degraded"] is False
+    assert body["degraded_capture_count"] == 0
+    assert not body["degraded_capture_classes"]
+
+
+async def test_do_get_capture_degradation_reads_the_existing_marker() -> None:
+    session = MagicMock()
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+    with (
+        patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.summarize_run_capture_degradation", new=AsyncMock(return_value=summary)) as summarize,
+    ):
+        result = await runs_module._do_get_capture_degradation(_factory_for(session), _principal(), _RUN_ID)
+
+    assert result == summary
+    summarize.assert_awaited_once_with(session, run_id=_RUN_ID)
 
 
 def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:

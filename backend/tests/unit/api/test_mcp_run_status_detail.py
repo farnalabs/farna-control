@@ -22,7 +22,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from farna.api.mcp_server import (
     _MCP_INPUT_PAYLOAD_MAX_DEPTH,
@@ -352,3 +352,56 @@ class TestGetRunStatusImplParity(_McpCtx):
         assert loaded is None
         mock_get_run.assert_awaited_once()
         assert mock_get_run.await_args.kwargs["organisation_id"] == ORG_ID
+
+
+def test_base_carries_the_capture_degraded_marker_and_is_not_complete() -> None:
+    from farna.api.mcp_tools.runs import _run_status_base
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    result = _run_status_base(
+        _run_row(status="complete"),
+        capture_degradation=CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        ),
+    )
+
+    assert result["capture_degraded"] is True
+    assert result["degraded_capture_count"] == 1
+    assert result["degraded_capture_classes"] == ["approval"]
+    assert "record_complete" not in result
+    assert result.get("record_complete") is not True
+
+
+def test_base_without_a_summary_never_claims_not_degraded() -> None:
+    from farna.api.mcp_tools.runs import _run_status_base
+
+    result = _run_status_base(_run_row(status="complete"))
+
+    assert result["capture_degraded"] is None
+    assert result["degraded_capture_count"] is None
+    assert result["degraded_capture_classes"] is None
+
+
+async def test_load_capture_degradation_reads_the_existing_marker() -> None:
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    result_mock = AsyncMock()
+    result_mock.all = MagicMock(return_value=[])
+    session = AsyncMock()
+    session.execute = AsyncMock(return_value=result_mock)
+
+    summary = await _load_capture_degradation(session, _RUN_ID)
+
+    assert summary is not None
+    assert summary.capture_degraded is False
+
+
+async def test_load_capture_degradation_returns_none_when_the_read_fails() -> None:
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    session = AsyncMock()
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+
+    assert await _load_capture_degradation(session, _RUN_ID) is None

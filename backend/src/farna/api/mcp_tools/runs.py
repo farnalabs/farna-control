@@ -103,7 +103,7 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)  # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
     return {
         "id": str(r.id),
         "pipeline_id": str(r.pipeline_id),
@@ -410,7 +410,7 @@ async def trigger_pipeline(
         # structured validation error (never a generic tool failure). Caught at the
         # tool level so the enclosing _session transaction rolls back the snapshot.
         _log.warning("trigger_pipeline refused — environment profile binding invalid code=%s", exc.error_code)
-        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}  # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
@@ -483,7 +483,26 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
     )
 
 
-def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None) -> dict[str, Any]:
+async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> Any:
+    """Best-effort read of the run's existing capture-degraded state (OBS-07).
+
+    A failed read marks the capture state unknown (``None``), never a confident
+    ``False`` that would present the record as complete.
+    """
+    from farna.db.crud.observation_capture import summarize_run_capture_degradation
+
+    try:
+        return await summarize_run_capture_degradation(s, run_id=run_id)
+    except Exception:
+        _log.warning("mcp.get_run_status.capture_degraded_read_failed", extra={"run_id": str(run_id)}, exc_info=True)
+        return None
+
+
+def _run_status_base(
+    run: Run,
+    governance_posture: dict[str, Any] | None = None,
+    capture_degradation: Any | None = None,
+) -> dict[str, Any]:
     # FAR-1862: share the REST serialiser's defensive coercions rather than a
     # second copy (a MagicMock column value must degrade to None, never fail
     # the response).
@@ -516,6 +535,12 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         "dispatch_phase": _str_or_none(getattr(run, "dispatch_phase", None)),
         "claim_count": _int_or_none(getattr(run, "claim_count", None)),
         "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
+        # OBS-07: the run's existing capture-degraded state, derived from
+        # observation_captures.capture_degraded; ``None`` means the read could
+        # not be completed (never a confident not-degraded claim).
+        "capture_degraded": (capture_degradation.capture_degraded if capture_degradation is not None else None),
+        "degraded_capture_count": (capture_degradation.degraded_capture_count if capture_degradation is not None else None),
+        "degraded_capture_classes": (list(capture_degradation.degraded_capture_classes) if capture_degradation is not None else None),
     }
     if run.started_at:
         result["started_at"] = run.started_at.isoformat()
@@ -707,7 +732,8 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         # detail is requested (the base response never touches the blobs).
         blobs = await read_run_blobs(s, run_id=rid, organisation_id=org_id) if detail else None
         governance_posture = await _load_governance_posture(s, run, org_id)
-    result = _run_status_base(run, governance_posture)
+        capture_degradation = await _load_capture_degradation(s, rid)
+    result = _run_status_base(run, governance_posture, capture_degradation)
     if detail and blobs is not None:
         result.update(_run_status_detail(run, blobs))
     return result

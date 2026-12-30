@@ -111,6 +111,7 @@ from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_run_capture_degradation
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     WorkItemRefsRequiredError,
@@ -413,7 +414,7 @@ async def _do_get_otel_endpoint(
     except asyncio.CancelledError:
         raise
     except Exception:
-        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
+        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)  # nosemgrep: python-duplicate-string-literal - existing log keys; the regex span crossed changed code
         return ""
 
 
@@ -506,6 +507,23 @@ async def _do_get_capability_deltas(
             exc_info=True,
         )
         return None
+
+
+async def _do_get_capture_degradation(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> CaptureDegradedSummary:
+    """Load the run's capture-degraded state for the run record (OBS-07).
+
+    Derives the marker from the existing ``observation_captures.capture_degraded``
+    rows (OBS-03) rather than a parallel run column. The read fails hard: a
+    transport error must surface through the route error contract instead of
+    inventing a not-degraded value that would present the record as complete.
+    """
+    async with factory() as session, session.begin():
+        await set_rls_org(session, principal.organisation_id)
+        return await summarize_run_capture_degradation(session, run_id=run_id)
 
 
 async def _do_get_run_outputs(
@@ -1443,6 +1461,13 @@ class RunResponse(BaseModel):
     # coverage reports that gap instead of claiming full coverage. None only
     # when the field was never supplied (absence is never collapsed to []).
     not_proven: list[str] | None = None
+    # OBS-07: the run's existing capture-degraded state, derived from stored
+    # observation_captures.capture_degraded rows (OBS-03). True when at least
+    # one capture row failed its scrub check and was replaced with a tombstone;
+    # a capture-degraded run record is never presented as complete.
+    capture_degraded: bool | None = None
+    degraded_capture_count: int | None = None
+    degraded_capture_classes: list[str] | None = None
     # FAR-147: the agent's self-reported verdict ("failed") found in the run's
     # node outputs, or None. Read-only exposure for dashboards and consumers;
     # it reports what an agent claimed and makes no statement about the run's
@@ -1733,6 +1758,7 @@ def _build_run_response(
     telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
     historical_read: bool = False,
+    capture_degradation: CaptureDegradedSummary | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1744,6 +1770,7 @@ def _build_run_response(
     immutable snapshot rows (SNAP-02); it is never derived from live config.
     """
     ctx = ctx or _RunDisplayContext()
+    resolved_capture_degradation = capture_degradation or CaptureDegradedSummary()
     token_consumption = _resolve_token_consumption(run)
     trace_id, trace_url = _resolve_trace_display(run, ctx.otlp_endpoint)
 
@@ -1808,6 +1835,9 @@ def _build_run_response(
         guardrail_summary=_guardrail_summary_from_run(run),
         seam_coverage=_seam_coverage_from_run(run),
         not_proven=build_run_not_proven(run),
+        capture_degraded=resolved_capture_degradation.capture_degraded,
+        degraded_capture_count=resolved_capture_degradation.degraded_capture_count,
+        degraded_capture_classes=list(resolved_capture_degradation.degraded_capture_classes),
         trigger_actor=ctx.trigger_actor,
         trigger_type=getattr(run, "trigger_type", None),
         # FAR-1141 / ADR-042: run execution provenance, composed from the ONE
@@ -2066,11 +2096,11 @@ async def trigger_run(
     "/{run_id}/rerun",
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        404: {"description": "Not Found"},
-        409: {"description": "Conflict"},
-        500: {"description": "Internal Server Error"},
-        501: {"description": "Not Implemented"},
-        503: {"description": "Service Unavailable"},
+        404: {"description": "Not Found"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI description; the regex span crossed changed code
+        409: {"description": "Conflict"},  # nosemgrep: python-duplicate-string-literal
+        500: {"description": "Internal Server Error"},  # nosemgrep: python-duplicate-string-literal
+        501: {"description": "Not Implemented"},  # nosemgrep: python-duplicate-string-literal
+        503: {"description": "Service Unavailable"},  # nosemgrep: python-duplicate-string-literal
     },
     dependencies=[Depends(audited("run_rerun_triggered", "run", principal_dep=get_current_tenant_user_or_api_key))],
 )
@@ -2277,6 +2307,7 @@ async def get_run_status(
         trigger_actor, capacity, child_runs = await _run_with_retry(lambda: _do_get_run_observability(factory, principal, run))
         workspace_inputs = await _run_with_retry(lambda: _do_get_workspace_inputs(factory, principal, run_id))
         capability_deltas = await _run_with_retry(lambda: _do_get_capability_deltas(factory, principal, run_id))
+        capture_degradation = await _run_with_retry(lambda: _do_get_capture_degradation(factory, principal, run_id))
         deadline_triage = await _run_with_retry(
             lambda: _do_get_deadline_triage(
                 factory,
@@ -2348,6 +2379,7 @@ async def get_run_status(
         telemetry=telemetry,
         binding_snapshot=binding_snapshot,
         historical_read=True,
+        capture_degradation=capture_degradation,
     )
 
 

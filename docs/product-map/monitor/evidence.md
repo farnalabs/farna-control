@@ -16,6 +16,7 @@ code:
   - backend/src/farna/core/evidence_pack/redaction.py
   - backend/src/farna/core/evidence_pack/excluded_fields.py
   - backend/src/farna/core/evidence_pack/verify.py
+  - backend/src/farna/core/evidence_pack/run_record.py
   - backend/src/farna/core/redaction_vocabulary.py
   - backend/src/farna/cli/evidence.py
   - backend/src/farna/api/routes/audit.py
@@ -38,6 +39,9 @@ unit-tests:
   - backend/tests/unit/core/evidence_pack/test_evidence_pack_credential_scrub.py
   - backend/tests/unit/core/evidence_pack/test_evidence_pack_redaction.py
   - backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py
+  - backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py
+  - backend/tests/unit/core/evidence_pack/test_run_record_route_helper.py
+  - backend/tests/unit/api/test_audit_evidence_pack_route.py
   - backend/tests/unit/api/test_audit_evidence_pack_redaction_route.py
   - backend/tests/unit/scripts/test_verify_evidence_pack_parity.py
   - backend/tests/integration/test_evidence_pack_redaction_e2e.py
@@ -192,6 +196,17 @@ compatibility alias to the same view.
       beyond the manifest. The standalone verifier implements the same checks
       and output.
       <!-- behaviour: evidence-13 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_valid_pack_verifies_offline_with_the_published_key, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_tampered_pack_fails_offline_verification, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_manifest_enumerates_redacted_and_excluded_fields, backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_verifier_surfaces_the_redaction_note_and_completeness_boundary, backend/tests/unit/scripts/test_verify_evidence_pack_parity.py::test_standalone_verifier_matches_platform, backend/tests/integration/test_evidence_pack_redaction_e2e.py::test_redacted_pack_verifies_offline_and_hides_secrets -->
+- [x] OBS-07 capture-degraded evidence pack: a run whose scrub failed is marked
+      `capture_degraded` in the signed `run-record.json` and the signed manifest
+      (`capture_degraded` plus a degraded note stating the record is not
+      complete), a redacted pack's signed `exclusion_manifest` additionally
+      notes `capture_degraded`, the degraded capture count and affected classes
+      with a `degraded_note` while keeping the base completeness-boundary
+      `note` unchanged, and the offline verifier surfaces those fields with
+      no surface presenting a `record_complete: true` claim. The marker is
+      derived from the existing `observation_captures.capture_degraded` state,
+      never a parallel column
+      <!-- behaviour: evidence-14 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complete, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_capture_degraded_record_carries_the_marker_and_never_claims_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_default_pack_marks_the_run_record_capture_degraded_and_never_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest -->
 - [x] OBS-06 Beta absence guard: no raw observation or capture store exists in
       Beta. The architecture gate detects declared raw-store names/tables from
       the shared forbidden-field and sensitive-output redaction vocabularies

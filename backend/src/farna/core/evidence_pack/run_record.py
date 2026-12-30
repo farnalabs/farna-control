@@ -25,7 +25,7 @@ and cannot re-introduce the ``isinstance(str)`` coercion FAR-1566 removed.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -108,6 +108,9 @@ def build_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    degraded_capture_count: int = 0,
+    degraded_capture_classes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
@@ -128,6 +131,13 @@ def build_run_record(
     binding or configuration row — including its snapshot-level identity and
     per-field provenance (SNAP-05). It is included only when the run has a
     minted snapshot; a legacy run with none keeps the historical record shape.
+
+    ``capture_degraded`` is the run's existing capture-degraded state (OBS-03:
+    a scrub failure wrote a tombstone and marked the capture row degraded).
+    When true the record carries the ``capture_degraded`` marker plus the
+    degraded capture count and affected allowlisted classes, so an offline
+    reader can see the run record is not complete. It is omitted for an
+    ordinary record so the historical signed bytes stay unchanged.
     """
     record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
@@ -163,6 +173,10 @@ def build_run_record(
     }
     if agent_provenance is not None:
         record["agent_provenance"] = dict(agent_provenance)
+    if capture_degraded:
+        record["capture_degraded"] = True
+        record["degraded_capture_count"] = int(degraded_capture_count)
+        record["degraded_capture_classes"] = sorted(set(degraded_capture_classes))
     scrubbed, _changed = scrub_run_record_credentials(record)
     rendered_snapshot = _json_or_none(binding_snapshot)
     if rendered_snapshot is not None:
@@ -175,6 +189,9 @@ def encode_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    degraded_capture_count: int = 0,
+    degraded_capture_classes: Sequence[str] = (),
 ) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
@@ -182,4 +199,13 @@ def encode_run_record(
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot))
+    return canonical_json_bytes(
+        build_run_record(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            capture_degraded=capture_degraded,
+            degraded_capture_count=degraded_capture_count,
+            degraded_capture_classes=degraded_capture_classes,
+        )
+    )

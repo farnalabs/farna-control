@@ -27,6 +27,7 @@ from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import verify_evidence_pack
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.mcp.scope_validator import TOOL_SCOPE_REQUIREMENTS
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext
 
 _RUN_ID = "00000000-0000-0000-0000-0000000000c1"
@@ -430,7 +431,7 @@ class TestExportEvidencePackEndToEnd(_AdminContext):
             patch("farna.api.routes.audit._audit_session_factory", return_value=MagicMock()),
             patch(
                 "farna.api.routes.audit._build_run_record_extra_files",
-                new=AsyncMock(return_value={RUN_RECORD_FILE: _RUN_RECORD_BYTES}),
+                new=AsyncMock(return_value=({RUN_RECORD_FILE: _RUN_RECORD_BYTES}, CaptureDegradedSummary())),
             ),
             patch("farna.api.routes.audit.stream_export_chain", side_effect=lambda **_: _stream(events)),
             patch("farna.core.evidence_pack.signing.get_settings", lambda: namespace),

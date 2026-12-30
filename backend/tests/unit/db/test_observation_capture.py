@@ -23,7 +23,14 @@ from farna.capture.contract import (
 )
 from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
 from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
-from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload, list_observation_captures
+from farna.db.crud.observation_capture import (
+    CaptureDegradedSummary,
+    capture_record,
+    configuration_snapshot_payload,
+    list_observation_captures,
+    summarize_capture_degradation_for_runs,
+    summarize_run_capture_degradation,
+)
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -517,6 +524,42 @@ async def test_scrub_failure_writes_tombstone_and_marks_capture_degraded(
     assert "decision" not in row.payload
     assert _SEEDED_CREDENTIAL not in _serialized(row.payload)
     assert _SEEDED_CREDENTIAL not in _serialized([item.payload for item in all_rows])
+
+
+async def test_summarize_run_capture_degradation_reads_existing_degraded_rows(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """OBS-07: the run-level marker is derived from existing capture rows only."""
+    run = await _ready_run(session)
+    clean = await summarize_run_capture_degradation(session, run_id=run.id)
+    assert clean == CaptureDegradedSummary()
+    assert clean.capture_degraded is False
+
+    def failing_scrub(payload: Mapping[str, Any]) -> dict[str, Any]:
+        raise CaptureScrubError("injected scrub failure")
+
+    monkeypatch.setattr(capture_crud, "scrub_capture_payload", failing_scrub)
+    for record_class in ("policy_decision", "approval"):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class=record_class,
+            payload={"approval_id": record_class, "decision": "approved"},
+        )
+    await session.flush()
+
+    summary = await summarize_run_capture_degradation(session, run_id=run.id)
+    assert summary.capture_degraded is True
+    assert summary.degraded_capture_count == 2
+    assert summary.degraded_capture_classes == ("approval", "policy_decision")
+
+    other_run_id = uuid.uuid4()
+    by_run = await summarize_capture_degradation_for_runs(session, run_ids=(run.id, other_run_id))
+    assert by_run[run.id] == summary
+    assert other_run_id not in by_run
+    empty = await summarize_capture_degradation_for_runs(session, run_ids=())
+    assert not empty
 
 
 async def test_create_run_scrubs_credential_from_stored_input_payload(session: AsyncSession) -> None:

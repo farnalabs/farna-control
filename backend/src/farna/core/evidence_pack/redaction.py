@@ -50,6 +50,8 @@ from farna.core.redaction_vocabulary import PACK_STRUCTURAL_REDACTED_KEYS
 from farna.credential_redaction import scrub_credentials
 
 __all__ = [
+    "CAPTURE_DEGRADED_EXCLUSION_NOTE",
+    "EXCLUSION_MANIFEST_NOTE",
     "PACK_EXCLUDED_FIELDS",
     "PACK_REDACTION_CLASSES",
     "PACK_STRUCTURAL_REDACTED_KEYS",
@@ -64,6 +66,16 @@ __all__ = [
 #: deterministically: this is an explicit export transformation chosen by the
 #: admin, not a role-derived decision.
 PACK_REDACTION_CLASSES: tuple[str, ...] = ("internal_metadata", "sensitive_output")
+
+#: The signed completeness-boundary note every exclusion manifest carries. The
+#: verifier requires this exact text, so it is shared here rather than retyped.
+EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
+
+#: The additional note stamped when the signed run record is capture-degraded
+#: (OBS-07). The base completeness-boundary note stays unchanged so the existing
+#: manifest schema and verifier remain valid; this field states the degraded
+#: state plainly so no reader can treat the record as complete.
+CAPTURE_DEGRADED_EXCLUSION_NOTE = "This run record is capture-degraded and is not complete; the affected capture record was replaced with a tombstone."
 
 
 def _resolved_keys(classes: frozenset[str]) -> frozenset[str]:
@@ -255,6 +267,9 @@ def build_exclusion_manifest(
     redacted_fields: set[str],
     excluded_fields: set[str] | frozenset[str] = frozenset(),
     redacted_event_count: int,
+    capture_degraded: bool = False,
+    degraded_capture_count: int = 0,
+    degraded_capture_classes: tuple[str, ...] | list[str] | set[str] = (),
 ) -> dict[str, Any]:
     """Build the signed inventory of fields omitted or replaced in a pack.
 
@@ -263,11 +278,24 @@ def build_exclusion_manifest(
     exporter deliberately omits, without claiming that the source contained no
     other fields. Keeping the two classes separate lets an offline reader
     distinguish replacement by ``[REDACTED]`` from intentional omission.
+
+    When the run's existing capture-degraded state is true (OBS-07), the
+    manifest additionally notes it with ``capture_degraded``, the degraded
+    capture count and affected classes, and a ``degraded_note`` stating the
+    record is not complete. Those keys are additive and only present for a
+    capture-degraded run; the base shape and ``note`` stay unchanged so the
+    signed manifest schema and offline verifiers remain compatible.
     """
-    return {
+    manifest: dict[str, Any] = {
         "version": "1",
         "redacted_fields": sorted(redacted_fields),
         "excluded_fields": sorted(excluded_fields),
         "redacted_event_count": int(redacted_event_count),
-        "note": "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest.",
+        "note": EXCLUSION_MANIFEST_NOTE,
     }
+    if capture_degraded:
+        manifest["capture_degraded"] = True
+        manifest["degraded_capture_count"] = int(degraded_capture_count)
+        manifest["degraded_capture_classes"] = sorted(set(degraded_capture_classes))
+        manifest["degraded_note"] = CAPTURE_DEGRADED_EXCLUSION_NOTE
+    return manifest
