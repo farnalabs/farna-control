@@ -271,6 +271,26 @@ def test_builtin_scenarios_record_their_lifecycle_steps(scenario_name: str, expe
     assert expected_step in names
 
 
+def test_okta_scenario_uses_real_okta_shapes_and_never_deletes_a_user() -> None:
+    transport, _ = _transport(200, json.dumps({"id": RESOURCE_ID}))
+    session = CaptureSession(
+        base_url="https://install.example.test",
+        token=TOKEN,
+        transport=transport,
+        suffix="abc123",
+    )
+    SCENARIOS["okta-full-cycle"].run(session)
+    transactions = session.transactions
+    names = [transaction["name"] for transaction in transactions]
+    put_updates = [transaction for transaction in transactions if transaction["name"] == "users.put.update-name"]
+    assert len(put_updates) == 1
+    assert put_updates[0]["request"]["method"] == "PUT"
+    assert "users.repost-same-external-id" in names
+    assert "users.patch.final-deactivate" in names
+    assert not any(name.startswith("users.delete") for name in names)
+    assert not any(transaction["request"] is not None and transaction["request"]["method"] == "DELETE" and transaction["request"]["path"].startswith("/scim/v2/Users") for transaction in transactions)
+
+
 def test_scenarios_command_lists_the_builtin_scenarios(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["scenarios"]) == 0
     output = capsys.readouterr().out
