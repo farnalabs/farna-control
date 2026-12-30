@@ -322,7 +322,8 @@ const batchStatusKey = computed(() => {
   return key
 })
 
-const batchCaptureDegraded = computed(() => batch.value?.runs.some(r => r.capture_degraded === true) ?? false)
+// Evaluated only inside the `v-if="batch"` block, so batch is loaded when this runs.
+const batchCaptureDegraded = computed(() => (batch.value as VariantBatchDetail).runs.some(r => r.capture_degraded === true))
 
 const statusDotClass = computed(() => {
   if (batchComplete.value) return batchCaptureDegraded.value ? 'bg-warning' : 'bg-success'
