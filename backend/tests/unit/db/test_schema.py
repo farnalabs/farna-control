@@ -192,6 +192,8 @@ def test_initial_schema_contains_required_tables() -> None:
         "assistant_skills",
         "run_attempts",
         "run_binding_snapshots",
+        "run_budget_reservations",
+        "daily_budget_reservations",
         "run_daily_facts",
         "run_events",
         "run_evidence",

@@ -1524,6 +1524,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
     with (
         patch("farna.api.routes.runs._do_get_run", return_value=run),
@@ -1543,6 +1544,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
 
 
