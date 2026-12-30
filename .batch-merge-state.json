@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "ebb530649e0320284a9d9ba7235be4cb738c43f9",
+  "batch_head_sha": "a20a4607f3edff2c309e91abe3a0f2164b742a25",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -427,13 +427,7 @@
       ],
       "number": 4957,
       "title": "feat(FAR-1694): in-loop and policy-gate escalate outcomes"
-    }
-  ],
-  "options": {
-    "batch_size": 28,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3682-workspace-copy",
       "head_sha": "8d7818c3880a6fb7bbec31ea8a72bd2fc75db218",
@@ -447,7 +441,13 @@
       ],
       "number": 4959,
       "title": "fix(FAR-3682): rename workspace copy to instance rules and run directory"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 28,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3369-mediated-egress",
       "head_sha": "d327747cfe87cc14fb6f0254ad9a3a9f3ed70b6b",
@@ -491,6 +491,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T00:45:22Z",
+  "updated_at": "2026-12-30T00:52:06Z",
   "version": 1
 }
