@@ -6,7 +6,7 @@ an organisation's cascade erasure works); no UPDATE, so a recorded refusal or a
 stored pack cannot be rewritten by the application.
 
 Revision ID: 0412_release_evidence_records
-Revises: 0411_account_sso_provider_key
+Revises: 0412_assistant_context_sources_personal_unique
 Create Date: 2026-12-28
 """
 
@@ -17,7 +17,7 @@ from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision: str = "0412_release_evidence_records"
-down_revision: str | None = "0411_account_sso_provider_key"
+down_revision: str | None = "0412_assistant_context_sources_personal_unique"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
