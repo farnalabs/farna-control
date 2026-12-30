@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "677c38a5e7a68f8e47cbffcd174b049b38e0e870",
+  "batch_head_sha": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -508,7 +508,51 @@
       "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: db/crud/scim_oauth.py"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:lock_inventory",
+      "group_total": 2,
+      "partial": false,
+      "sha": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb"
+    }
+  ],
+  "repair_commit": "3965f5f87b256492c93ff4c0d2e7072d512ce0fb",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "lock_inventory"
+        ],
+        "key": "preflight:lock_inventory",
+        "kind": "preflight",
+        "paths": [
+          "db/crud/scim_oauth.py"
+        ]
+      },
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0412_assistant_context_sources_personal_unique.py",
+          "backend/src/farna/db/migrations/versions/0412_release_evidence_records.py",
+          "backend/src/farna/db/migrations/versions/0412_run_budget_reservations.py",
+          "backend/src/farna/db/migrations/versions/0412_scim_oauth_clients.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:lock_inventory"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-30T01:07:37Z",
+  "updated_at": "2026-12-30T01:12:51Z",
   "version": 1
 }
