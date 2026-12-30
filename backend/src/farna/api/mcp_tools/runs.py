@@ -1142,6 +1142,19 @@ async def resource_pipeline_runs(pipeline_id: str) -> str:
     return f"Runs for pipeline {pipeline.name} ({result.total} total):\n" + "\n".join(lines)
 
 
+def _format_capture_status_and_note(capture_degradation: CaptureDegradedSummary | None) -> tuple[str, str | None]:
+    """Return the status-line suffix and optional degraded note for a run resource."""
+    if capture_degradation is None:
+        return " (capture state unknown; record completeness not verified)", None
+    if not capture_degradation.capture_degraded:
+        return "", None
+    note = f"Capture degraded: yes - this run record is capture-degraded and is not complete ({capture_degradation.degraded_capture_count} degraded capture record(s)"
+    classes = ", ".join(capture_degradation.degraded_capture_classes)
+    if classes:
+        note += f"; classes: {classes}"
+    return " (capture-degraded; record is not complete)", note + ")."
+
+
 @mcp.resource("modulo://runs/{run_id}")
 async def resource_run(run_id: str) -> str:
     if not await validate_current_auth():
@@ -1168,25 +1181,16 @@ async def resource_run(run_id: str) -> str:
         own_cost = Decimal(str(run.total_cost_usd)) if run.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
         aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
         capture_degradation = await _load_capture_degradation(s, rid)
-    capture_degraded = capture_degradation is not None and capture_degradation.capture_degraded
-    status_line = f"Status: {run.status}"
-    if capture_degradation is None:
-        status_line += " (capture state unknown; record completeness not verified)"
-    elif capture_degraded:
-        status_line += " (capture-degraded; record is not complete)"
+    capture_suffix, capture_note = _format_capture_status_and_note(capture_degradation)
     parts = [
         f"Run: {run.id}",
         f"Pipeline: {run.pipeline_id}",
-        status_line,
+        f"Status: {run.status}{capture_suffix}",
         f"Trigger: {run.trigger_type}",
         f"Created: {run.created_at.isoformat()}",
     ]
-    if capture_degradation is not None and capture_degradation.capture_degraded:
-        note = f"Capture degraded: yes - this run record is capture-degraded and is not complete ({capture_degradation.degraded_capture_count} degraded capture record(s)"
-        classes = ", ".join(capture_degradation.degraded_capture_classes)
-        if classes:
-            note += f"; classes: {classes}"
-        parts.append(note + ").")
+    if capture_note is not None:
+        parts.append(capture_note)
     if run.error_code:
         parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:
