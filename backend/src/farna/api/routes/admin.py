@@ -2046,6 +2046,20 @@ async def admin_deactivate_user(
                     detail="Break-glass accounts cannot be deactivated via the admin API",
                 )
 
+            # Non-locking authorisation precheck: an org admin naming an
+            # arbitrary account UUID must not lock that account's memberships in
+            # other organisations before the caller's org membership is checked.
+            precheck_membership = await get_membership_by_account_and_org(
+                session,
+                user_id,
+                current_user.organisation_id,
+            )
+            if precheck_membership is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=_MSG_USER_NOT_FOUND_IN_ORGANISATION,
+                )
+
             # Canonical lock order: target memberships (ascending organisation
             # id) before any team row; the helper also owns this lock set for
             # the cross-org SCIM guard below.

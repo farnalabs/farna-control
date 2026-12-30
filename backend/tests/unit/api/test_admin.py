@@ -289,6 +289,10 @@ class TestUserDeactivateAuthorization:
                 AsyncMock(return_value=_fake_offboarding_account()),
             ),
             patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                AsyncMock(return_value=fake_membership),
+            ),
+            patch(
                 "farna.api.routes.admin.get_membership_for_update",
                 AsyncMock(return_value=fake_membership),
             ),
@@ -321,6 +325,10 @@ class TestUserDeactivateAuthorization:
             patch(
                 "farna.api.routes.admin.get_account_by_id",
                 AsyncMock(return_value=_fake_offboarding_account(active=True)),
+            ),
+            patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                AsyncMock(return_value=fake_membership),
             ),
             patch(
                 "farna.api.routes.admin.get_membership_for_update",
@@ -410,6 +418,10 @@ class TestServiceAccountTargetRejectedOnUserAdminSurface:
             patch(
                 "farna.api.routes.admin.get_account_by_id",
                 AsyncMock(return_value=self._service_target()),
+            ),
+            patch(
+                "farna.api.routes.admin.get_membership_by_account_and_org",
+                AsyncMock(return_value=MagicMock()),
             ),
             patch(
                 "farna.api.routes.admin.get_membership_for_update",

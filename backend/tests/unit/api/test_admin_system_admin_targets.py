@@ -81,6 +81,7 @@ def test_org_admin_cannot_modify_system_admin(client: TestClient, method: str, p
         patch(f"{_MODULE}.set_rls_user_context"),
         patch(f"{_MODULE}.assert_not_last_admin", new=AsyncMock()),
         patch(f"{_MODULE}.get_account_by_id", new=AsyncMock(return_value=account)),
+        patch(f"{_MODULE}.get_membership_by_account_and_org", new=AsyncMock(return_value=MagicMock())),
         patch(f"{_MODULE}.get_membership_for_update", new=AsyncMock(return_value=MagicMock())),
         patch(f"{_MODULE}._tombstone_org_membership", new=AsyncMock()) as tombstone,
         patch(f"{_MODULE}._set_org_membership_role", new=AsyncMock()) as set_role,
