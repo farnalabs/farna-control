@@ -113,6 +113,7 @@ from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.run_teardown import revoke_run_credentials_in_session
 from farna.core.secret_patterns import mask_secret_values_in_text
+from farna.core.trace_refs import load_trace_refs, trace_ref_contract
 from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
@@ -593,6 +594,28 @@ async def _do_get_run_telemetry(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.telemetry_unavailable",
+            extra={_RUN_ID_FIELD: str(run_id)},
+            exc_info=True,
+        )
+        return None
+
+
+async def _do_get_trace_refs(
+    factory: async_sessionmaker[AsyncSession],
+    principal: TenantPrincipal,
+    run_id: uuid.UUID,
+) -> list["TraceRefResponse"] | None:
+    try:
+        async with factory() as session, session.begin():
+            await set_rls_org(session, principal.organisation_id)
+            await set_rls_credential_scope_for_principal(session, principal)
+            rows = await load_trace_refs(session, run_id=run_id, organisation_id=principal.organisation_id)
+        return [TraceRefResponse(**trace_ref_contract(row)) for row in rows]
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "runs.trace_refs_unavailable",
             extra={_RUN_ID_FIELD: str(run_id)},
             exc_info=True,
         )
@@ -1396,6 +1419,25 @@ class BindingSnapshotResponse(BaseModel):
     slots: list[BindingSnapshotSlotResponse]
 
 
+class TraceRefResponse(BaseModel):
+    """One node attempt's pointer to its external trace."""
+
+    provider: str
+    node_id: str
+    attempt: int
+    host: str | None = None
+    project_id: str | None = None
+    run_tag: str
+    node_tag: str
+    attempt_tag: str
+    session_id: str | None = None
+    link: str | None = None
+    link_kind: str | None = None
+    status: str
+    provenance: dict[str, str]
+    confirmed_at: datetime | None = None
+
+
 class RunResponse(BaseModel):
     run_id: uuid.UUID
     status: str
@@ -1437,6 +1479,7 @@ class RunResponse(BaseModel):
     # run's trace. Only populated on the detail endpoint when the org has an
     # otlp_endpoint configured — always None on list/trigger responses.
     trace_url: str | None = None
+    trace_refs: list[TraceRefResponse] | None = None
     node_token_usage: dict[str, Any] | None = None
     # Cost breakdown — component snapshots (amounts as strings). NULL for
     # pre-migration runs; amounts ride the breakdown serializer which owns the
@@ -1794,6 +1837,7 @@ def _build_run_response(
     telemetry: dict[str, Any] | None = None,
     binding_snapshot: dict[str, Any] | None = None,
     historical_read: bool = False,
+    trace_refs: list[TraceRefResponse] | None = None,
 ) -> RunResponse:
     """Build a RunResponse from a Run ORM entity, populating derived fields.
 
@@ -1866,6 +1910,7 @@ def _build_run_response(
         token_consumption=token_consumption,
         trace_id=trace_id,
         trace_url=trace_url,
+        trace_refs=trace_refs,
         node_token_usage=_serialize_node_token_usage(run.node_token_usage),
         cost_breakdown=run.cost_breakdown,
         child_runs_cost_usd=child_runs_cost_usd,
@@ -2404,6 +2449,7 @@ async def get_run_status(
         )
         # FAR-147: load outputs_json for legacy agent verdict extraction
         outputs_json = await _run_with_retry(lambda: _do_get_run_outputs(factory, principal, run_id))
+        trace_refs = await _run_with_retry(lambda: _do_get_trace_refs(factory, principal, run_id))
         telemetry: dict[str, Any] | None = None
         if _snapshot_has_agent_pins(_attached_snapshot(run)):
             telemetry = await _run_with_retry(lambda: _do_get_run_telemetry(factory, principal, run_id))
@@ -2462,6 +2508,7 @@ async def get_run_status(
         telemetry=telemetry,
         binding_snapshot=binding_snapshot,
         historical_read=True,
+        trace_refs=trace_refs,
     )
 
 
