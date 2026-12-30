@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.core.library_service._seed_data import BUILTIN_TRUST_SOURCE
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
     AGENT_REPORTED_MAX_KEYS,
@@ -123,7 +124,7 @@ FIND_FIX_INPUT_SCHEMA: dict[str, Any] = {
 
 _OBSERVED_OBJECT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "description": "Facts observed by Modulo from the code source, workspace and runner, never agent claims.",
+    "description": "Facts observed by Farna Control from the code source, workspace and runner, never agent claims.",
     "required": ["provider"],
     "additionalProperties": False,
     "properties": {
@@ -402,7 +403,7 @@ FIND_FIX_COLLECTION: dict[str, Any] = {
     "version": "1.0.0",
     "author": AUTHOR,
     "tags": ["library_collection", JOB_NAME, "bug", "onboarding", "quick-start"],
-    "trust_header": {"source": "modulo", "verified": True},
+    "trust_header": {"source": BUILTIN_TRUST_SOURCE, "verified": True},
     "manifest_pins": [
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},
