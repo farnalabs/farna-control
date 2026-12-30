@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342",
+  "batch_head_sha": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -31,6 +31,154 @@
   ],
   "continuation_run_id": "868c59a4-0093-4291-9a25-fa235a19208e",
   "created_at": "2026-12-29T23:04:32Z",
+  "deterministic_repair": {
+    "at": "2026-12-30T01:17:07Z",
+    "attempt": 1,
+    "attempted_transforms": [
+      "ruff"
+    ],
+    "changed_paths": [],
+    "commands": [
+      {
+        "args": [
+          "ruff",
+          "--version"
+        ],
+        "detail": "ruff: not found",
+        "returncode": 127,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "python3",
+          "-m",
+          "ruff",
+          "--version"
+        ],
+        "detail": "/usr/local/bin/python3: No module named ruff",
+        "returncode": 1,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "--version"
+        ],
+        "detail": "uvx 0.12.21 (x86_64-unknown-linux-gnu)",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "--version"
+        ],
+        "detail": "ruff 0.15.18\nDownloading ruff (11.0MiB)\n Downloaded ruff\nInstalled 1 package in 1ms",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "check",
+          "--fix",
+          ".vulture_whitelist.py",
+          "backend/src/farna/api/db_error_handling.py",
+          "backend/src/farna/api/dependencies.py",
+          "backend/src/farna/api/main.py",
+          "backend/src/farna/api/mcp_server.py",
+          "backend/src/farna/api/mcp_tools/checks.py",
+          "backend/src/farna/api/mcp_tools/library.py",
+          "backend/src/farna/api/mcp_tools/pipelines.py",
+          "backend/src/farna/api/mcp_tools/runs.py",
+          "backend/src/farna/api/middleware/csrf.py",
+          "backend/src/farna/api/middleware/rate_limiter.py",
+          "backend/src/farna/api/middleware/sensitive_mask.py",
+          "backend/src/farna/api/routes/activity_reports.py",
+          "backend/src/farna/api/routes/admin_scim_clients.py",
+          "backend/src/farna/api/routes/admin_scim_sync.py",
+          "backend/src/farna/api/routes/agents.py",
+          "backend/src/farna/api/routes/air_gap.py",
+          "backend/src/farna/api/routes/analytics.py",
+          "backend/src/farna/api/routes/checks.py",
+          "backend/src/farna/api/routes/compliance.py",
+          "backend/src/farna/api/routes/composite_templates.py",
+          "backend/src/farna/api/routes/connectors.py",
+          "backend/src/farna/api/routes/egress_broker.py",
+          "backend/src/farna/api/routes/environment_profiles.py",
+          "backend/src/farna/api/routes/evidence.py",
+          "backend/src/farna/api/routes/feedback.py",
+          "backend/src/farna/api/routes/onboarding.py",
+          "backend/src/farna/api/routes/pipelines.py",
+          "backend/src/farna/api/routes/runners.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/api/routes/schemas.py",
+          "backend/src/farna/api/routes/scim.py",
+          "backend/src/farna/api/routes/scim_oauth.py",
+          "backend/src/farna/api/routes/slack.py",
+          "backend/src/farna/api/routes/triggers.py",
+          "backend/src/farna/api/routes/variant_batches.py"
+        ],
+        "detail": "All checks passed!\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      },
+      {
+        "args": [
+          "uvx",
+          "ruff@0.15.18",
+          "format",
+          ".vulture_whitelist.py",
+          "backend/src/farna/api/db_error_handling.py",
+          "backend/src/farna/api/dependencies.py",
+          "backend/src/farna/api/main.py",
+          "backend/src/farna/api/mcp_server.py",
+          "backend/src/farna/api/mcp_tools/checks.py",
+          "backend/src/farna/api/mcp_tools/library.py",
+          "backend/src/farna/api/mcp_tools/pipelines.py",
+          "backend/src/farna/api/mcp_tools/runs.py",
+          "backend/src/farna/api/middleware/csrf.py",
+          "backend/src/farna/api/middleware/rate_limiter.py",
+          "backend/src/farna/api/middleware/sensitive_mask.py",
+          "backend/src/farna/api/routes/activity_reports.py",
+          "backend/src/farna/api/routes/admin_scim_clients.py",
+          "backend/src/farna/api/routes/admin_scim_sync.py",
+          "backend/src/farna/api/routes/agents.py",
+          "backend/src/farna/api/routes/air_gap.py",
+          "backend/src/farna/api/routes/analytics.py",
+          "backend/src/farna/api/routes/checks.py",
+          "backend/src/farna/api/routes/compliance.py",
+          "backend/src/farna/api/routes/composite_templates.py",
+          "backend/src/farna/api/routes/connectors.py",
+          "backend/src/farna/api/routes/egress_broker.py",
+          "backend/src/farna/api/routes/environment_profiles.py",
+          "backend/src/farna/api/routes/evidence.py",
+          "backend/src/farna/api/routes/feedback.py",
+          "backend/src/farna/api/routes/onboarding.py",
+          "backend/src/farna/api/routes/pipelines.py",
+          "backend/src/farna/api/routes/runners.py",
+          "backend/src/farna/api/routes/runs.py",
+          "backend/src/farna/api/routes/schemas.py",
+          "backend/src/farna/api/routes/scim.py",
+          "backend/src/farna/api/routes/scim_oauth.py",
+          "backend/src/farna/api/routes/slack.py",
+          "backend/src/farna/api/routes/triggers.py",
+          "backend/src/farna/api/routes/variant_batches.py",
+          "backend/src/farna/api/routes/variants.py"
+        ],
+        "detail": "374 files left unchanged\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+        "returncode": 0,
+        "timed_out": false
+      }
+    ],
+    "outcome": "unchanged",
+    "reason": "deterministic transforms produced no changes",
+    "run_id": 52652779606,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2026-12-30T01:14:24Z",
   "excluded": [
     {
@@ -539,11 +687,36 @@
       "group_total": 2,
       "partial": false,
       "sha": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend lint",
+      "group_total": 1,
+      "partial": false,
+      "sha": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9"
     }
   ],
-  "repair_commit": "fcfb29e91b41c720d2dcd710f9d8d0cd46728342",
+  "repair_commit": "4a234d1eb71f811ccd8d1b4ffc76851eb1a3a1e9",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "job:Validation: backend lint",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend lint"
+    ],
+    "run_id": 52652779606
+  },
   "run_id": 52652779606,
-  "updated_at": "2026-12-30T01:16:19Z",
+  "updated_at": "2026-12-30T01:20:28Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
