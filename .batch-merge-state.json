@@ -1,5 +1,5 @@
 {
-  "attempt": 6,
+  "attempt": 7,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "7d84a08a99606ea1248fdd1ea8f969c0da4f0dc1",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "386b1203-c41b-4171-add1-9adc5f4440ba",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T14:05:41Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T13:42:19Z",
+  "dispatched_at": "2026-12-30T14:27:29Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -98,57 +97,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T14:05:01Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163306889660,
-      "name": "Validation: frontend unit (shard 2/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163306889734,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163306889824,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163318033797,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 6,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163306889660,
-        "name": "Validation: frontend unit (shard 2/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163306889734,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163306889824,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163318033797,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52762189340
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -355,13 +303,14 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
     52745482537,
     52746465851,
-    52752361161
+    52752361161,
+    52762189340
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -610,43 +559,8 @@
     }
   ],
   "repair_commit": "7d84a08a99606ea1248fdd1ea8f969c0da4f0dc1",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 2/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 2/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: frontend unit (shard 2/2)",
-      "job:Validation: frontend unit parity (4 workers)"
-    ],
-    "run_id": 52762189340
-  },
-  "run_id": 52762189340,
-  "updated_at": "2026-12-30T14:27:26Z",
-  "validation_conclusion": "failure",
+  "run_id": 52769950183,
+  "updated_at": "2026-12-30T14:28:00Z",
   "validation_pr_number": 4992,
   "version": 1
 }
