@@ -3437,7 +3437,7 @@ export default {
       "breadcrumb": "Breadcrumb",
       "pipeline_label": "Pipeline:",
       "run_id_label": "Run ID:",
-      "queue_priority_badge": "Priority: {band}",
+      "queue_priority_label": "Queue priority",
       "total_label": "Total:",
       "final_output": "Final Output",
       "no_node_data": "No node data available for this run.",

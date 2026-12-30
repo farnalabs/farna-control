@@ -31,7 +31,7 @@ import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineE
 
 const PRIORITY_INPUT = '[data-testid="pipeline-editor-queue-priority"]'
 const PRIORITY_BAND = '[data-testid="pipeline-editor-queue-priority-band"]'
-const SAVE_ERROR = '[data-testid="pipeline-editor-save-error"]'
+const SAVE_ERROR = '[data-testid="pipeline-editor-queue-priority-error"]'
 
 function defaultPipeline(): Record<string, unknown> {
   return {
