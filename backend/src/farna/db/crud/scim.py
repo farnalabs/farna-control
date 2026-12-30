@@ -1019,11 +1019,16 @@ async def _touch_group(session: AsyncSession, team_id: uuid.UUID) -> None:
     Membership rows live in their own table, so adding or removing one never
     fires the team row's ``onupdate``. The refresh leaves the already-loaded
     Group readable when the response is built after commit.
+
+    The timestamp is computed in Python (UTC) rather than with SQL
+    ``CURRENT_TIMESTAMP``: on Postgres that is transaction-start time, so a
+    concurrent membership change could write an older timestamp over a newer
+    one, and SQLite's clock has one-second resolution.
     """
     team = await get_team(session, team_id)
     if team is None:
         return
-    team.updated_at = func.current_timestamp()
+    team.updated_at = datetime.now(UTC)
     await session.flush()
     await session.refresh(team)
 
