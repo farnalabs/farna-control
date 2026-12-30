@@ -59,12 +59,6 @@ interface CapabilityState {
   ensureLoaded: () => Promise<void>
 }
 
-/**
- * One capability read is shared by every assistant surface in the Pinia
- * instance. This keeps the UI-read decision consistent before the first stream
- * (the default is fail-closed false) and avoids a second capabilities request
- * every time the panel mounts.
- */
 export const useAssistantCapabilitiesStore = defineStore('assistant-capabilities', (): CapabilityState => {
   const canChat = ref(false)
   const canReadUi = ref(false)
@@ -166,7 +160,7 @@ export const useAssistantCapabilitiesStore = defineStore('assistant-capabilities
  */
 export function useAssistantCapabilities(options: AssistantCapabilitiesOptions = {}) {
   const store = useAssistantCapabilitiesStore()
-  if (options.autoLoad !== false) void store.load()
+  if (options.autoLoad !== false) void store.ensureLoaded()
   return {
     canChat: toRef(store, 'canChat') as Ref<boolean>,
     canReadUi: toRef(store, 'canReadUi') as Ref<boolean>,

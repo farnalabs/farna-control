@@ -181,9 +181,6 @@ export function useAssistantStream() {
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
     try {
-      // The UI-read decision must settle before the first stream so a ui_read
-      // user's first message carries context and a below-tier user never reads
-      // the DOM. A failure fails closed (no page_context).
       if (!store.uiReadEnabled) {
         const capabilities = useAssistantCapabilities({ autoLoad: false })
         await capabilities.ensureLoaded()

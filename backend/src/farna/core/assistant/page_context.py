@@ -431,20 +431,15 @@ def _delta_block_parts(
     header: str,
     notes: list[str],
     deltas: list[FieldDelta],
-) -> tuple[list[str], bool]:
-    """Build the delta block before any optional visible/typed lines.
-
-    The backend-computed delta is placed before browser summaries. Its line
-    values shrink before entries are dropped, and any drop is explicit.
-    """
+) -> tuple[list[str], int]:
     delta_heading = "Dirty / changed delta (compared with backend-persisted state):" if deltas else ""
     for value_limit in (MAX_VALUE_LENGTH, 160, 48, 12):
         delta_lines = [_delta_line(delta, value_limit) for delta in deltas]
         parts = [part for part in [preamble, header, delta_heading, *delta_lines, *notes] if part]
         if len("\n".join(parts)) <= MAX_PROMPT_CHARS:
-            return parts, False
+            return parts, 0
     delta_lines = [_delta_line(delta, 0) for delta in deltas]
-    return _fit_zero_value_deltas(preamble, header, delta_heading, notes, delta_lines), bool(deltas)
+    return _fit_zero_value_deltas(preamble, header, delta_heading, notes, delta_lines)
 
 
 def _fit_zero_value_deltas(
@@ -453,7 +448,7 @@ def _fit_zero_value_deltas(
     delta_heading: str,
     notes: list[str],
     delta_lines: list[str],
-) -> list[str]:
+) -> tuple[list[str], int]:
     prefix = [part for part in [preamble, header, delta_heading] if part]
     budget = MAX_PROMPT_CHARS - len(_PROMPT_TRUNCATION_SUFFIX) - len("\n".join(notes)) - 100
     kept: list[str] = []
@@ -466,7 +461,7 @@ def _fit_zero_value_deltas(
     parts = [*prefix, *kept, *notes]
     if omitted:
         parts.append(f"[Omitted {omitted} dirty delta entries for prompt budget]")
-    return parts
+    return parts, omitted
 
 
 def _append_entries_within_budget(
@@ -515,7 +510,9 @@ def _render_section(
     omitted += _append_entries_within_budget(parts, "Typed draft values (user_typed; not yet saved):", typed, reserve)
     rendered = "\n".join(parts)
     if delta_omitted or omitted:
-        rendered = f"{rendered}\n[Omitted {omitted} page-context summary entries for prompt budget]{_PROMPT_TRUNCATION_SUFFIX}"
+        if omitted:
+            rendered = f"{rendered}\n[Omitted {omitted} page-context summary entries for prompt budget]"
+        rendered = f"{rendered}{_PROMPT_TRUNCATION_SUFFIX}"
     return _bound_prompt(rendered)
 
 

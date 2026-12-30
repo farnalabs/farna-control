@@ -1618,10 +1618,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "stream_chat_api_v1_assistant_sessions__session_id__stream_post",
     },
     {
-        # FAR-3441 documented that ``append_message`` persists a transcript row
-        # without running a model turn (``page_context`` belongs only to the
-        # stream route). It needs a real seeded session, so pin its 201
-        # ``AssistantMessageResponse`` wire shape deterministically.
         "path": "/api/v1/assistant/sessions/{session_id}/messages",
         "method": "post",
         "operation_id": "append_message_api_v1_assistant_sessions__session_id__messages_post",

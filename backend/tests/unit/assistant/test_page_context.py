@@ -721,10 +721,24 @@ def test_bound_prompt_truncates_long_text() -> None:
 
 
 def test_fit_zero_value_deltas_keeps_fitting_lines_and_reports_omissions() -> None:
-    fitted = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["- one"])
+    fitted, fitted_omitted = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["- one"])
     assert fitted[-1] == "- one"
-    truncated = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["x" * 5000])
+    assert fitted_omitted == 0
+    truncated, truncated_omitted = page_context_module._fit_zero_value_deltas("pre", "head", "dirty", [], ["x" * 5000])
     assert truncated[-1] == "[Omitted 1 dirty delta entries for prompt budget]"
+    assert truncated_omitted == 1
+
+
+def test_delta_block_zero_value_fallback_reports_no_omissions_when_all_lines_fit() -> None:
+    delta = page_context_module.FieldDelta("e", "f", "unavailable", "x" * 20, None, "r")
+    parts, omitted = page_context_module._delta_block_parts(
+        page_context_module._UNTRUSTED_PREAMBLE,
+        "",
+        [],
+        [delta] * 60,
+    )
+    assert omitted == 0
+    assert "[Omitted" not in "\n".join(parts)
 
 
 def test_many_long_dirty_fields_drop_zero_value_delta_lines_for_budget() -> None:

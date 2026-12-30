@@ -439,4 +439,19 @@ describe('assistant capability store sharing', () => {
     expect(capabilities.capabilities.value).toEqual([])
     expect(capabilities.canChat.value).toBe(false)
   })
+
+  it('does not refetch capabilities for a sequential autoLoad caller', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementationOnce(() => Promise.resolve({
+      data: { tier: 'ui_read', enabled: true, capabilities: ['chat', 'ui_read'], ui_read: true, edits: false },
+      error: undefined,
+    }))
+    const first = useAssistantCapabilities()
+    await flushPromises()
+    const second = useAssistantCapabilities()
+    await flushPromises()
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+    expect(first.canReadUi.value).toBe(true)
+    expect(second.canReadUi.value).toBe(true)
+  })
 })

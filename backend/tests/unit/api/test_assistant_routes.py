@@ -871,6 +871,26 @@ def test_build_stream_system_prompt_uses_skill_loader() -> None:
     )
 
 
+def test_load_stream_context_sources_returns_effective_sources() -> None:
+    ctx = _stream_ctx()
+    with patch("farna.api.routes.assistant.AssistantContextSourceService") as service_cls:
+        service = service_cls.return_value
+        service.get_effective_config = AsyncMock(return_value=SimpleNamespace(context_sources={"page_context": "always_on"}))
+        result = asyncio.run(assistant_routes._load_stream_context_sources(ctx))
+    assert result == {"page_context": "always_on"}
+    ctx.db_session.begin_nested.assert_called_once()
+
+
+def test_load_stream_context_sources_isolates_failure_in_savepoint() -> None:
+    ctx = _stream_ctx()
+    with patch("farna.api.routes.assistant.AssistantContextSourceService") as service_cls:
+        service = service_cls.return_value
+        service.get_effective_config = AsyncMock(side_effect=RuntimeError("boom"))
+        result = asyncio.run(assistant_routes._load_stream_context_sources(ctx))
+    assert not result
+    ctx.db_session.begin_nested.assert_called_once()
+
+
 def test_build_stream_system_prompt_skips_page_context_when_mode_not_always_on() -> None:
     ctx = _stream_ctx(req=assistant_routes.StreamRequest(content="hello", provider="openai", model="gpt-4o", api_key="sk", page_context=assistant_routes.AssistantPageContext.model_validate(_frontend_page_context_fixture())))
     loader = MagicMock()

@@ -190,7 +190,7 @@ context-source mode (`always_on`, `tool`, `off`) decides whether the section is 
       every product chat message sent through
       `POST /api/v1/assistant/sessions/{id}/stream` (the messages POST is storage-only and
       accepts no page_context): route, real-router-derived params/entities, browser-observed
-      visible state from rendered headings and safe form controls, user-typed drafts and dirty
+      visible state from rendered headings, user-typed drafts from safe form controls and dirty
       metadata keyed by `(entity, field)`, captured at send time from the live DOM with default
       safe collection plus explicit registry/opt-in attributes, sensitive fields/values
       excluded before truncation, hidden/sensitive controls skipped, and the whole 16 KiB
