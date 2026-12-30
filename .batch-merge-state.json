@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "fa3a3177fa75188e4e4d91512acfd977072fe1ab",
+  "batch_head_sha": "08879efaeb6059055326ebb70b27dec0213113f8",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -10,13 +10,13 @@
   "continuation_run_id": "df47354d-c47c-4126-8f87-a9354cc53636",
   "created_at": "2026-12-30T21:06:03Z",
   "deterministic_repair": {
-    "at": "2026-12-30T22:47:18Z",
+    "at": "2026-12-30T23:08:10Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
     "run_id": 52852546360,
     "status": "fallback",
     "transforms": []
@@ -546,9 +546,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "fa3a3177fa75188e4e4d91512acfd977072fe1ab"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 9,
+      "group_key": "job:Validation: backend unit (shard 1/6)",
+      "group_total": 14,
+      "partial": false,
+      "sha": "08879efaeb6059055326ebb70b27dec0213113f8"
     }
   ],
-  "repair_commit": "fa3a3177fa75188e4e4d91512acfd977072fe1ab",
+  "repair_commit": "08879efaeb6059055326ebb70b27dec0213113f8",
   "repair_progress": {
     "groups": [
       {
@@ -686,68 +695,13 @@
       "file:backend/tests/unit/core/check_engine/test_typed_judge_jev.py",
       "file:tests/architecture/test_brand_consistency.py",
       "file:tests/architecture/test_module_side_effects.py",
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03"
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+      "job:Validation: backend unit (shard 1/6)"
     ],
     "run_id": 52852546360
   },
-  "repair_retries": {
-    "52852546360::job:Validation: backend unit (shard 1/6)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": " in the `pipelines_create_prog` session-error case so the request reaches the DB error path (501) instead of failing the new required-workspace check (422).\\n- Added `\\\"workspaces\\\"` to the expected team-scoped resolver set in `test_team_scope_dependencies.py` (registered by the workspace-core change).\\n- Added the `0412_assistant_context_sources_personal_unique` revision to `BLOCKING_INDEX_ACCEPTANCES` with a rationale, matching the migration-gate declared-acceptance mechanism for justified non-concurrent index builds.\\n\\nConfirmation executed in this environment: the affected tests (81 passed) across the five changed test files with `backend/.venv/bin/python -m pytest`, plus `py_compile`, `ruff check`, `ruff format --check`, and `git diff --check` all passed.\",\"time\":{\"start\":1798671988448,\"end\":1798671989467}}}\n{\"type\":\"step_finish\",\"timestamp\":1798671989519,\"sessionID\":\"ses_d36cd09fbffeINDFLzOdSWq1Ri\",\"part\":{\"id\":\"prt_2c9347ade0015j7I1PAOoqRdyc\",\"reason\":\"stop\",\"messageID\":\"msg_2c9346d65001dcpOvyDECnb5s8\",\"sessionID\":\"ses_d36cd09fbffeINDFLzOdSWq1Ri\",\"type\":\"step-finish\",\"tokens\":{\"total\":69115,\"input\":503,\"output\":255,\"reasoning\":5,\"cache\":{\"write\":0,\"read\":68352}},\"cost\":0}}\n",
-        "quick_gate_failure": "- python_syntax: File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('"
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: backend unit (shard 1/6)",
-      "last_failure_at": "2026-12-30T23:06:29Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/migration_gate/acceptances.py",
-          "backend/tests/unit/api/test_error_handling.py",
-          "backend/tests/unit/auth/test_team_scope_dependencies.py",
-          "backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py",
-          "backend/tests/unit/db/test_seed_boot_first_human.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py\", line 57\n    def run_db[T](factory: Callable[[], Awaitable[T]]) -> T:\n              ^\nSyntaxError: expected '('",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 52852546360,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T23:06:32Z",
+  "updated_at": "2026-12-30T23:15:44Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
