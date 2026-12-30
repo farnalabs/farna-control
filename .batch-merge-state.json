@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
+  "batch_head_sha": "cac7476aa66bf4fcc5ce25be2428f9e68ba58055",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -65,12 +65,7 @@
       "title": "feat(FAR-3735) [partial]: report-only directory membership checks (Okta and Entra)"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 18,
-    "max_batch_size": 100
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
       "head_sha": "3939f35659727aeaa2b99efb118655df117cd264",
@@ -83,7 +78,13 @@
       ],
       "number": 4926,
       "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 18,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3678-workspace-core",
       "head_sha": "aff1466c4c94ba92215386294a8278f197b7942b",
@@ -300,6 +301,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T06:41:52Z",
+  "updated_at": "2026-12-30T06:46:54Z",
   "version": 1
 }
