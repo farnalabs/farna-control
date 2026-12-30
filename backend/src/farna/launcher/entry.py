@@ -1145,8 +1145,8 @@ def _add_egress_mediator_child(
     try:
         if egress_mediation_mode() is EgressMediationMode.UNMEDIATED:
             return
-    except EgressMediationMisconfiguredError as exc:
-        _log.error("entry.egress_mediator_config_invalid error=%s", exc)
+    except EgressMediationMisconfiguredError:
+        _log.exception("entry.egress_mediator_config_invalid")
         return
     gateway = str(getattr(mediated_report, "gateway", "") or "").strip()
     api_port = getattr(launcher_state, "api_port", 0)

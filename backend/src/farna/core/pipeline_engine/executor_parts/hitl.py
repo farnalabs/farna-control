@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
@@ -63,6 +64,14 @@ from farna.core.pipeline_engine.policy_gate_escalation import record_policy_gate
 from farna.db.crud.hitl_review_config import is_escalation_review_id
 
 from .support import _log, _ref, _StreamContext, _StreamState
+
+
+@dataclass(frozen=True, slots=True)
+class _GateSubjectContext:
+    subject: str | None = None
+    parent: dict[str, Any] | None = None
+    leaf_key: str | None = None
+
 
 _POST_NODE_ESCALATION_ACTIONS = ("approved", "deliver_manual", "rejected")
 
@@ -400,9 +409,11 @@ class HitlMixin(_ExecutorHost):
                     required_team_id=required_team_id,
                     completed_node_outputs=completed_node_outputs,
                     condition_result=condition_result,
-                    subject=subject,
-                    subject_parent=subject_parent,
-                    subject_leaf_key=subject_leaf_key,
+                    subject_context=_GateSubjectContext(
+                        subject=subject,
+                        parent=subject_parent,
+                        leaf_key=subject_leaf_key,
+                    ),
                     frozen_gated_check_modes=frozen_gated_check_modes,
                     description=description,
                     escalation=escalation,
@@ -421,9 +432,7 @@ class HitlMixin(_ExecutorHost):
         required_team_id: uuid.UUID | None,
         completed_node_outputs: dict[str, Any] | None,
         condition_result: dict[str, Any] | None,
-        subject: str | None,
-        subject_parent: dict[str, Any] | None,
-        subject_leaf_key: str | None,
+        subject_context: _GateSubjectContext,
         frozen_gated_check_modes: list[dict[str, Any]] | None,
         description: str | None = None,
         escalation: dict[str, Any] | None = None,
@@ -452,9 +461,9 @@ class HitlMixin(_ExecutorHost):
             pipeline_name=pipeline_name,
             completed_node_outputs=completed_node_outputs,
             condition_result=condition_result,
-            subject=subject,
-            subject_parent=subject_parent,
-            subject_leaf_key=subject_leaf_key,
+            subject=subject_context.subject,
+            subject_parent=subject_context.parent,
+            subject_leaf_key=subject_context.leaf_key,
             description=description,
             escalation=escalation,
         )

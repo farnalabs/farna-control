@@ -48,7 +48,7 @@ from farna.core.guardrails.loop_intercept import GUARDRAIL_ESCALATION_CONFIG_KEY
 from farna.core.pipeline_engine import escalation_claims, node_hitl
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import PipelineExecutor
-from farna.core.pipeline_engine.executor_parts.hitl import resolve_post_node_policy_gate_escalation
+from farna.core.pipeline_engine.executor_parts.hitl import _GateSubjectContext, resolve_post_node_policy_gate_escalation
 from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
 from farna.core.pipeline_engine.graph_cache import _pipeline_state_reducer
 from farna.core.pipeline_engine.node_hitl import (
@@ -1083,9 +1083,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=escalation.to_payload(),
             )
@@ -1116,9 +1114,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=escalation.to_payload(),
             )
@@ -1153,9 +1149,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=escalation,
             )
@@ -1187,9 +1181,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=escalation,
             )
@@ -1223,9 +1215,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=None,
             )
@@ -1258,9 +1248,7 @@ class TestGateConfigEscalationStamp:
                     required_team_id=None,
                     completed_node_outputs=None,
                     condition_result=None,
-                    subject=None,
-                    subject_parent=None,
-                    subject_leaf_key=None,
+                    subject_context=_GateSubjectContext(),
                     frozen_gated_check_modes=None,
                     escalation=escalation.to_payload(),
                 )
@@ -1291,9 +1279,7 @@ class TestGateConfigEscalationStamp:
                 required_team_id=None,
                 completed_node_outputs=None,
                 condition_result=None,
-                subject=None,
-                subject_parent=None,
-                subject_leaf_key=None,
+                subject_context=_GateSubjectContext(),
                 frozen_gated_check_modes=None,
                 escalation=None,
             )

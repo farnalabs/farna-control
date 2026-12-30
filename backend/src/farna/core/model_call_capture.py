@@ -90,7 +90,12 @@ class ModelResponseObserver:
             return
         self._absorb(document)
         event_type = str(document.get("type") or "")
-        envelope = document.get("message") if event_type == "message_start" else document.get("response") if event_type.startswith("response.") else None
+        if event_type == "message_start":
+            envelope = document.get("message")
+        elif event_type.startswith("response."):
+            envelope = document.get("response")
+        else:
+            envelope = None
         if isinstance(envelope, dict):
             self._absorb(envelope)
 

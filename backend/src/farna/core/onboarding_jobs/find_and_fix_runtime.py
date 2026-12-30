@@ -38,7 +38,7 @@ from farna.core.model_backend_hub import BackendDecryptError, BackendNotFoundErr
 from farna.core.onboarding_jobs.agent_reply import GIT_QUIET as _GIT_QUIET
 from farna.core.onboarding_jobs.agent_reply import extract_json_object as _extract_json_object_impl
 from farna.core.onboarding_jobs.agent_reply import response_text as _response_text
-from farna.core.onboarding_jobs.audit import AuditContractError, AuditEvent, build_audit_event
+from farna.core.onboarding_jobs.audit import AuditEvent, build_audit_event
 from farna.core.onboarding_jobs.branch_safety import BranchSafetyError, assert_valid_ref_name
 from farna.core.onboarding_jobs.contracts import JobKind, allowed_scopes_for
 from farna.core.onboarding_jobs.find_and_fix import (
@@ -189,7 +189,7 @@ def _git_command_env() -> dict[str, str]:
 
 def _run_git_bounded(args: list[str], *, root: Path, env: dict[str, str], max_bytes: int, timeout_seconds: float) -> tuple[int, bytes, str, bool, bool]:
     try:
-        process = subprocess.Popen(  # noqa: S603 - fixed read-only git argv, git resolved from PATH
+        process = subprocess.Popen(  # noqa: S603  # fixed read-only git argv, git resolved from PATH
             args,
             cwd=str(root),
             env=env,
@@ -308,6 +308,19 @@ class _LocalCodeSourceAdapter:
             raise FindFixError("workspace subfolder does not exist at the selected ref", error_code=_CODE_VALIDATION_FAILED)
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
 
+    @staticmethod
+    def _pruned_walk_dirs(current: Path, dirnames: list[str]) -> list[str]:
+        return [name for name in sorted(dirnames) if name not in _SOURCE_PRUNED_DIRS and not (current / name).is_symlink()]
+
+    def _local_file_entry(self, current: Path, filename: str) -> dict[str, Any] | None:
+        path = current / filename
+        if path.is_symlink() or not path.is_file():
+            return None
+        relative = path.relative_to(self._root).as_posix()
+        if any(part.lower() == ".git" for part in relative.split("/")):
+            return None
+        return {"path": relative}
+
     def _list_files_sync(self, subfolder: str | None, limit: int, ref: str | None = None) -> CodeSourceList:
         if ref is not None:
             subfolder_rel = (subfolder or "").strip()
@@ -318,15 +331,12 @@ class _LocalCodeSourceAdapter:
         items: list[dict[str, Any]] = []
         for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
             current = Path(dirpath)
-            dirnames[:] = [name for name in sorted(dirnames) if name not in _SOURCE_PRUNED_DIRS and not (current / name).is_symlink()]
+            dirnames[:] = self._pruned_walk_dirs(current, dirnames)
             for filename in sorted(filenames):
-                path = current / filename
-                if path.is_symlink() or not path.is_file():
+                entry = self._local_file_entry(current, filename)
+                if entry is None:
                     continue
-                relative = path.relative_to(self._root).as_posix()
-                if any(part.lower() == ".git" for part in relative.split("/")):
-                    continue
-                items.append({"path": relative})
+                items.append(entry)
                 if len(items) >= limit:
                     return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
         return CodeSourceList(provider=CodeSourceProvider.LOCAL, items=items, limit=limit)
@@ -484,6 +494,18 @@ class _LocalGitSandbox:
             return normalized.split(".", 1)[1]
         return None
 
+    def _filter_driver_safety_args(self, parser: configparser.RawConfigParser, section: str, normalized: str, lowered: str) -> list[str]:
+        driver = self._filter_driver_name(normalized, lowered)
+        if driver is None:
+            return []
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", driver):
+            raise FindFixError("repository git config uses an unsupported filter driver name", error_code=_CODE_SANDBOX_VIOLATION)
+        args = ["-c", f"filter.{driver}.required=false"]
+        for option in parser.options(section):
+            if option.lower() in {"clean", "smudge", "process"}:
+                args.extend(["-c", f"filter.{driver}.{option.lower()}="])
+        return args
+
     def _git_config_safety_args(self, parser: configparser.RawConfigParser) -> list[str]:
         args: list[str] = []
         for section in parser.sections():
@@ -493,15 +515,7 @@ class _LocalGitSandbox:
                 raise FindFixError("repository git config includes another config file", error_code=_CODE_SANDBOX_VIOLATION)
             if lowered == "core" and parser.has_option(section, "worktree"):
                 raise FindFixError("repository git config sets core.worktree", error_code=_CODE_SANDBOX_VIOLATION)
-            driver = self._filter_driver_name(normalized, lowered)
-            if driver is None:
-                continue
-            if not re.fullmatch(r"[A-Za-z0-9_-]+", driver):
-                raise FindFixError("repository git config uses an unsupported filter driver name", error_code=_CODE_SANDBOX_VIOLATION)
-            args.extend(["-c", f"filter.{driver}.required=false"])
-            for option in parser.options(section):
-                if option.lower() in {"clean", "smudge", "process"}:
-                    args.extend(["-c", f"filter.{driver}.{option.lower()}="])
+            args.extend(self._filter_driver_safety_args(parser, section, normalized, lowered))
         return args
 
     def _git_safety_args(self) -> list[str]:
@@ -540,27 +554,35 @@ class _LocalGitSandbox:
         except OSError:
             return "unreadable"
 
+    @staticmethod
+    def _validated_tree_subdirs(current: Path, dirnames: list[str]) -> list[str]:
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            candidate = current / name
+            if candidate.is_symlink():
+                raise FindFixError(f"git metadata path must not be a symbolic link: {candidate}", error_code=_CODE_SANDBOX_VIOLATION)
+            kept.append(name)
+        return kept
+
+    @staticmethod
+    def _append_bounded_metadata_file(path: Path, paths: list[Path], counter: list[int]) -> None:
+        if path.is_symlink():
+            raise FindFixError(f"git metadata path must not be a symbolic link: {path}", error_code=_CODE_SANDBOX_VIOLATION)
+        if not path.is_file():
+            return
+        counter[0] += 1
+        if counter[0] > _MAX_METADATA_PATHS:
+            raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
+        paths.append(path)
+
     def _bounded_tree_files(self, root_dir: Path, paths: list[Path], *, counter: list[int]) -> None:
         if root_dir.is_symlink():
             raise FindFixError(f"git metadata path must not be a symbolic link: {root_dir}", error_code=_CODE_SANDBOX_VIOLATION)
         for dirpath, dirnames, filenames in os.walk(root_dir, followlinks=False):
             current = Path(dirpath)
-            kept: list[str] = []
-            for name in sorted(dirnames):
-                if (current / name).is_symlink():
-                    raise FindFixError(f"git metadata path must not be a symbolic link: {current / name}", error_code=_CODE_SANDBOX_VIOLATION)
-                kept.append(name)
-            dirnames[:] = kept
+            dirnames[:] = self._validated_tree_subdirs(current, dirnames)
             for name in sorted(filenames):
-                path = current / name
-                if path.is_symlink():
-                    raise FindFixError(f"git metadata path must not be a symbolic link: {path}", error_code=_CODE_SANDBOX_VIOLATION)
-                if not path.is_file():
-                    continue
-                counter[0] += 1
-                if counter[0] > _MAX_METADATA_PATHS:
-                    raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
-                paths.append(path)
+                self._append_bounded_metadata_file(current / name, paths, counter)
 
     def _snapshot_ignored_file(self, path: Path, hashed_bytes: list[int]) -> str | None:
         try:
@@ -675,6 +697,41 @@ class _LocalGitSandbox:
         if common_dir != git_dir:
             self._add_git_dir_metadata(common_dir, paths, counter, worktree=False)
 
+    @classmethod
+    def _record_pruned_dir_gitattributes(cls, dirpath: str, name: str, paths: list[Path], counter: list[int]) -> None:
+        pruned_dir = Path(dirpath) / name
+        if pruned_dir.is_symlink():
+            return
+        candidate = pruned_dir / _GITATTRIBUTES
+        if candidate.is_symlink():
+            raise FindFixError(f"git metadata path must not be a symbolic link: {candidate}", error_code=_CODE_SANDBOX_VIOLATION)
+        if candidate.is_file():
+            counter[0] += 1
+            if counter[0] > _MAX_METADATA_PATHS:
+                raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
+            paths.append(candidate)
+
+    @classmethod
+    def _pruned_snapshot_dirs(cls, dirpath: str, dirnames: list[str], paths: list[Path], counter: list[int]) -> list[str]:
+        kept: list[str] = []
+        for name in sorted(dirnames):
+            if name.lower() == ".git":
+                continue
+            if name in _SNAPSHOT_PRUNED_DIRS:
+                cls._record_pruned_dir_gitattributes(dirpath, name, paths, counter)
+            else:
+                kept.append(name)
+        return kept
+
+    @classmethod
+    def _record_dir_gitattributes(cls, dirpath: str, filenames: list[str], paths: list[Path], counter: list[int]) -> None:
+        if _GITATTRIBUTES not in filenames:
+            return
+        counter[0] += 1
+        if counter[0] > _MAX_METADATA_PATHS:
+            raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
+        paths.append(Path(dirpath) / _GITATTRIBUTES)
+
     def _git_metadata_snapshot(self) -> dict[str, str | None]:
         paths: list[Path] = [self._root / ".git", self._root / _GITATTRIBUTES]
         counter = [0]
@@ -686,30 +743,8 @@ class _LocalGitSandbox:
             walked += len(dirnames) + len(filenames)
             if walked > _MAX_WORKSPACE_WALK_ENTRIES:
                 raise FindFixError("workspace is too large to snapshot safely", error_code=_CODE_SANDBOX_VIOLATION)
-            kept: list[str] = []
-            for name in sorted(dirnames):
-                if name.lower() == ".git":
-                    continue
-                if name in _SNAPSHOT_PRUNED_DIRS:
-                    pruned_dir = Path(dirpath) / name
-                    if pruned_dir.is_symlink():
-                        continue
-                    candidate = pruned_dir / _GITATTRIBUTES
-                    if candidate.is_symlink():
-                        raise FindFixError(f"git metadata path must not be a symbolic link: {candidate}", error_code=_CODE_SANDBOX_VIOLATION)
-                    if candidate.is_file():
-                        counter[0] += 1
-                        if counter[0] > _MAX_METADATA_PATHS:
-                            raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
-                        paths.append(candidate)
-                else:
-                    kept.append(name)
-            dirnames[:] = kept
-            if _GITATTRIBUTES in filenames:
-                counter[0] += 1
-                if counter[0] > _MAX_METADATA_PATHS:
-                    raise FindFixError(_MSG_TOO_MANY_METADATA, error_code=_CODE_SANDBOX_VIOLATION)
-                paths.append(Path(dirpath) / _GITATTRIBUTES)
+            dirnames[:] = self._pruned_snapshot_dirs(dirpath, dirnames, paths, counter)
+            self._record_dir_gitattributes(dirpath, filenames, paths, counter)
         snapshot: dict[str, str | None] = {}
         for path in paths:
             key = str(path)
@@ -1276,30 +1311,43 @@ async def resolve_find_fix_agent(
     return _run
 
 
+def _operation_record_from_item(item: Any) -> OperationRecord | None:
+    if not isinstance(item, Mapping):
+        return None
+    key = item.get("key")
+    operation = item.get("operation")
+    identifier = item.get("identifier")
+    if not isinstance(key, str) or not key or not isinstance(operation, str) or operation not in OPERATIONS:
+        return None
+    if identifier is not None and not isinstance(identifier, str):
+        return None
+    return OperationRecord(key=key, operation=operation, identifier=identifier)
+
+
+def _operation_records_from_output(output: Any) -> tuple[OperationRecord, ...]:
+    if not isinstance(output, Mapping):
+        return ()
+    evidence = output.get("evidence")
+    if not isinstance(evidence, Mapping):
+        return ()
+    raw_records = evidence.get("operation_records")
+    if isinstance(raw_records, str) or not isinstance(raw_records, Sequence):
+        return ()
+    records: list[OperationRecord] = []
+    for item in raw_records:
+        record = _operation_record_from_item(item)
+        if record is not None:
+            records.append(record)
+    return tuple(records)
+
+
 def operation_records_from_stored_outputs(outputs: Mapping[str, Any] | None) -> tuple[OperationRecord, ...]:
     if not isinstance(outputs, Mapping):
         return ()
     records: dict[str, OperationRecord] = {}
     for output in outputs.values():
-        if not isinstance(output, Mapping):
-            continue
-        evidence = output.get("evidence")
-        if not isinstance(evidence, Mapping):
-            continue
-        raw_records = evidence.get("operation_records")
-        if isinstance(raw_records, str) or not isinstance(raw_records, Sequence):
-            continue
-        for item in raw_records:
-            if not isinstance(item, Mapping):
-                continue
-            key = item.get("key")
-            operation = item.get("operation")
-            identifier = item.get("identifier")
-            if not isinstance(key, str) or not key or not isinstance(operation, str) or operation not in OPERATIONS:
-                continue
-            if identifier is not None and not isinstance(identifier, str):
-                continue
-            records.setdefault(key, OperationRecord(key=key, operation=operation, identifier=identifier))
+        for record in _operation_records_from_output(output):
+            records.setdefault(record.key, record)
     return tuple(records.values())
 
 
@@ -1384,7 +1432,7 @@ def _restored_audit_events(raw_events: Sequence[Mapping[str, Any]]) -> list[Audi
         try:
             timestamp = datetime.fromisoformat(occurred_at)
             restored.append(build_audit_event(event_type, job=job, details=details, occurred_at=timestamp))
-        except (ValueError, AuditContractError):
+        except ValueError:
             continue
     return restored
 
@@ -1403,22 +1451,27 @@ def _merge_stored_audits(current: Sequence[AuditEvent], stored_events: Sequence[
     return tuple(merged)
 
 
+def _merge_replay_pull_request(stored_pr: Any, current_pr: Any) -> dict[str, Any] | None:
+    if not isinstance(stored_pr, Mapping) or not isinstance(current_pr, Mapping):
+        return None
+    merged_pr = dict(stored_pr)
+    id_only_current = current_pr.get("id") is not None and current_pr.get("id") == current_pr.get("number")
+    for key, value in current_pr.items():
+        if value is None and key in merged_pr:
+            continue
+        if id_only_current and key in {"id", "number"} and stored_pr.get(key) is not None:
+            continue
+        merged_pr[key] = value
+    return merged_pr
+
+
 def _merge_replay_observed(current: Mapping[str, Any], stored: Mapping[str, Any]) -> dict[str, Any]:
     if not stored:
         return dict(current)
     merged = dict(current)
     merged.update({key: value for key, value in stored.items() if key != "failure_code"})
-    stored_pr = stored.get("pull_request")
-    current_pr = current.get("pull_request")
-    if isinstance(stored_pr, Mapping) and isinstance(current_pr, Mapping):
-        merged_pr = dict(stored_pr)
-        id_only_current = current_pr.get("id") is not None and current_pr.get("id") == current_pr.get("number")
-        for key, value in current_pr.items():
-            if value is None and key in merged_pr:
-                continue
-            if id_only_current and key in {"id", "number"} and stored_pr.get(key) is not None:
-                continue
-            merged_pr[key] = value
+    merged_pr = _merge_replay_pull_request(stored.get("pull_request"), current.get("pull_request"))
+    if merged_pr is not None:
         merged["pull_request"] = merged_pr
     for key in ("branch", "commit_sha", "existing_branch", "provider", "target", "base_branch"):
         value = current.get(key)
@@ -1577,7 +1630,7 @@ async def run_find_and_fix_onboarding_job(
     stored_proposal = _proposal_from_stored_outcome(stored_outcome) if branch_retry else None
     if stored_proposal is not None:
 
-        async def _stored_agent(_context: FindFixContext) -> FindFixProposal:
+        def _stored_agent(_context: FindFixContext) -> FindFixProposal:
             return stored_proposal
 
         run_agent: Callable[[FindFixContext], Any] = _stored_agent

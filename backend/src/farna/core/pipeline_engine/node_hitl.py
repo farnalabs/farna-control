@@ -1495,6 +1495,134 @@ async def _resolve_pending_gate_node_escalation(
     }
 
 
+async def _resolve_hitl_entry_gate(
+    state: dict[str, Any],
+    *,
+    review_id: str,
+    session_factory: Callable[..., Any] | None,
+    org_id: uuid.UUID | None,
+    hitl_review_config: dict[str, Any],
+) -> tuple[dict[str, str] | None, dict[str, Any] | None]:
+    escalation_result = await _resolve_pending_gate_node_escalation(
+        state,
+        gate_review_id=review_id,
+        session_factory=session_factory,
+        org_id=org_id,
+    )
+    if escalation_result is not None and escalation_result["origin"] == ESCALATION_ORIGIN_HUMAN_GATE:
+        approval = _hitl_review_approve_reject_result(
+            review_id,
+            escalation_result["decision"],
+            False,
+            hitl_review_config.get("reject_disposition"),
+        )
+        return None, {**approval, _STATE_HITL_DECISION_KEY: None}
+    granted_evidence = escalation_result["exemption"] if escalation_result is not None else None
+    return granted_evidence, None
+
+
+async def _handle_hitl_gate_resume(
+    state: dict[str, Any],
+    *,
+    check_definitions: Sequence[CheckDefDTO] | None,
+    session_factory: Callable[..., Any] | None,
+    org_id: uuid.UUID | None,
+    review_id: str,
+) -> None:
+    await _ground_human_gate_evidence(
+        state.get(_STATE_HITL_DECISION_KEY),
+        check_definitions,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=state.get(_STATE_RUN_ID_KEY),
+        review_id=review_id,
+    )
+    rejected_human_escalation = _rejected_human_mode_escalation_dto(
+        state.get(_STATE_HITL_DECISION_KEY),
+        check_definitions,
+    )
+    if rejected_human_escalation is not None:
+        _suspend_gate_node_escalation(
+            state,
+            _human_gate_escalation(
+                rejected_human_escalation,
+                gate_review_id=review_id,
+                run_id=state.get(_STATE_RUN_ID_KEY),
+                decision=state.get(_STATE_HITL_DECISION_KEY),
+            ),
+        )
+
+
+async def _run_hitl_gate_checks(
+    state: dict[str, Any],
+    *,
+    check_definitions: Sequence[CheckDefDTO] | None,
+    node_type_map: dict[str, str] | None,
+    review_id: str,
+    session_factory: Callable[..., Any] | None,
+    org_id: uuid.UUID | None,
+    granted_evidence: dict[str, str] | None,
+) -> dict[str, CheckResult]:
+    approved_escalations = approved_escalations_from_state(state)
+    if granted_evidence is not None:
+        approved_escalations.append(granted_evidence)
+    try:
+        return await _run_gate_checks(
+            state,
+            check_definitions,
+            node_type_map,
+            review_id,
+            session_factory,
+            org_id,
+            approved_escalations=approved_escalations,
+        )
+    except PolicyGateEscalationRequiredError as exc:
+        _suspend_gate_node_escalation(
+            state,
+            build_policy_gate_escalation(
+                exc,
+                run_id=state.get(_STATE_RUN_ID_KEY),
+                stage=ESCALATION_STAGE_GATE_NODE,
+                origin=ESCALATION_ORIGIN_POLICY_GATE,
+            ),
+        )
+        return {}
+
+
+async def _resolve_hitl_autonomy_gate(
+    state: dict[str, Any],
+    *,
+    org_id: uuid.UUID | None,
+    session_factory: Callable[..., Any] | None,
+    review_id: str,
+    human_only: bool,
+) -> tuple[AutonomyResolution, dict[str, Any] | None, str | None]:
+    gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
+        org_id=org_id,
+        session_factory=session_factory,
+        pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
+        run_id=state.get(_STATE_RUN_ID_KEY),
+        decision_point=review_id,
+    )
+    resolution, autonomy_result = _hitl_review_autonomy_result(
+        review_id,
+        state,
+        human_only,
+        earned_live=earned_live,
+        gating_enabled=gating_enabled,
+        unavailable_reason=unavailable_reason,
+    )
+    await _emit_autonomy_clamp_event(
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=state.get(_STATE_RUN_ID_KEY),
+        pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
+        review_id=review_id,
+        resolution=resolution,
+    )
+    return resolution, autonomy_result, unavailable_reason
+
+
 def make_hitl_review_fn(
     hitl_review_config: dict[str, Any],
     *,
@@ -1546,25 +1674,15 @@ def make_hitl_review_fn(
 
     async def _hitl_review(state: dict[str, Any]) -> dict[str, Any]:
         # --- Pending policy-gate escalation resolution FAR-1694 S5 — always first ---
-        escalation_result = await _resolve_pending_gate_node_escalation(
+        granted_evidence, escalation_response = await _resolve_hitl_entry_gate(
             state,
-            gate_review_id=review_id,
+            review_id=review_id,
             session_factory=session_factory,
             org_id=org_id,
+            hitl_review_config=hitl_review_config,
         )
-        if escalation_result is not None and escalation_result["origin"] == ESCALATION_ORIGIN_HUMAN_GATE:
-            # A rejected human-mode escalate gate was routed to a second human
-            # review; approval proceeds as an approved gate, rejection fails
-            # closed inside the resolver. Clear the consumed decision in the
-            # returned state update.
-            approval = _hitl_review_approve_reject_result(
-                review_id,
-                escalation_result["decision"],
-                False,
-                hitl_review_config.get("reject_disposition"),
-            )
-            return {**approval, _STATE_HITL_DECISION_KEY: None}
-        granted_evidence: dict[str, str] | None = escalation_result["exemption"] if escalation_result is not None else None
+        if escalation_response is not None:
+            return escalation_response
 
         def _attach_exemptions(result: dict[str, Any]) -> dict[str, Any]:
             if granted_evidence is None:
@@ -1591,28 +1709,13 @@ def make_hitl_review_fn(
             # decision on an Evidence row (fail-open, after the human's
             # decision has committed). Ordinary automatic-mode gates have no
             # human-governed DTOs and pay only the list scan.
-            await _ground_human_gate_evidence(
-                state.get(_STATE_HITL_DECISION_KEY),
-                check_definitions,
+            await _handle_hitl_gate_resume(
+                state,
+                check_definitions=check_definitions,
                 session_factory=session_factory,
                 org_id=org_id,
-                run_id=state.get(_STATE_RUN_ID_KEY),
                 review_id=review_id,
             )
-            rejected_human_escalation = _rejected_human_mode_escalation_dto(
-                state.get(_STATE_HITL_DECISION_KEY),
-                check_definitions,
-            )
-            if rejected_human_escalation is not None:
-                _suspend_gate_node_escalation(
-                    state,
-                    _human_gate_escalation(
-                        rejected_human_escalation,
-                        gate_review_id=review_id,
-                        run_id=state.get(_STATE_RUN_ID_KEY),
-                        decision=state.get(_STATE_HITL_DECISION_KEY),
-                    ),
-                )
             return _attach_exemptions(resume_result)  # type: ignore[arg-type]
 
         # --- Conditional gate (Section 8.17) — evaluate condition against state. ---
@@ -1626,29 +1729,15 @@ def make_hitl_review_fn(
             return _attach_exemptions(condition_skip)
 
         # --- Check-before-interrupt (Section 8.17) — run node-scoped checks. ---
-        approved_escalations = approved_escalations_from_state(state)
-        if granted_evidence is not None:
-            approved_escalations.append(granted_evidence)
-        try:
-            check_results_by_name = await _run_gate_checks(
-                state,
-                check_definitions,
-                node_type_map,
-                review_id,
-                session_factory,
-                org_id,
-                approved_escalations=approved_escalations,
-            )
-        except PolicyGateEscalationRequiredError as exc:
-            _suspend_gate_node_escalation(
-                state,
-                build_policy_gate_escalation(
-                    exc,
-                    run_id=state.get(_STATE_RUN_ID_KEY),
-                    stage=ESCALATION_STAGE_GATE_NODE,
-                    origin=ESCALATION_ORIGIN_POLICY_GATE,
-                ),
-            )
+        check_results_by_name = await _run_hitl_gate_checks(
+            state,
+            check_definitions=check_definitions,
+            node_type_map=node_type_map,
+            review_id=review_id,
+            session_factory=session_factory,
+            org_id=org_id,
+            granted_evidence=granted_evidence,
+        )
 
         # --- Check-reference condition check (Section 8.17 v1). ---
         check_condition_skip = _hitl_review_check_condition_skip(review_id, check_condition_raw, check_results_by_name)
@@ -1656,30 +1745,14 @@ def make_hitl_review_fn(
             return _attach_exemptions(check_condition_skip)
 
         # --- Autonomy skip/approve. ---
-        gating_enabled, earned_live, unavailable_reason = await _resolve_live_autonomy(
+        resolution, autonomy_result, unavailable_reason = await _resolve_hitl_autonomy_gate(
+            state,
             org_id=org_id,
             session_factory=session_factory,
-            pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
-            run_id=state.get(_STATE_RUN_ID_KEY),
-            decision_point=review_id,
-        )
-        resolution, autonomy_result = _hitl_review_autonomy_result(
-            review_id,
-            state,
-            human_only,
-            earned_live=earned_live,
-            gating_enabled=gating_enabled,
-            unavailable_reason=unavailable_reason,
+            review_id=review_id,
+            human_only=human_only,
         )
         autonomy = resolution.effective
-        await _emit_autonomy_clamp_event(
-            session_factory=session_factory,
-            org_id=org_id,
-            run_id=state.get(_STATE_RUN_ID_KEY),
-            pipeline_id=state.get(_STATE_PIPELINE_ID_KEY),
-            review_id=review_id,
-            resolution=resolution,
-        )
         if autonomy_result is not None:
             # skipped (fully_autonomous) or auto_approved (notify_on_complete):
             # record the effective autonomy granted as evidence (fail-open).

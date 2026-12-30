@@ -536,6 +536,121 @@ def _decide_after_persist(
         )
 
 
+def _skip_check_def(
+    check_def: CheckDefDTO,
+    *,
+    node_id: str | None,
+    run_id: uuid.UUID | None,
+    approved_escalations: Sequence[Any],
+) -> bool:
+    if str(check_def.check_type) == "guardrail":
+        _log.warning(
+            "checks.guardrail_typed_def_skipped_in_check_loop",
+            extra={"check_name": check_def.name, "node_id": node_id},
+        )
+        return True
+    if getattr(check_def, "policy_gate_evaluation_mode", None) == "human":
+        _log.info(
+            "checks.human_governed_check_skipped",
+            extra={
+                "check_name": check_def.name,
+                "check_id": str(check_def.id),
+                "node_id": node_id,
+                "policy_gate_id": str(check_def.policy_gate_id),
+            },
+        )
+        return True
+    if check_def.failure_behaviour != "escalate" or not approved_escalations:
+        return False
+    escalation_node_id = str(check_def.node_id or node_id or "")
+    exemption = find_matching_escalation_exemption(
+        approved_escalations,
+        run_id=run_id,
+        policy_gate_id=check_def.policy_gate_id,
+        check_id=check_def.id,
+        node_id=escalation_node_id,
+    )
+    if exemption is None:
+        return False
+    _log.info(
+        "checks.policy_gate_escalation_exempted",
+        extra={
+            "check_name": check_def.name,
+            "check_id": str(check_def.id),
+            "node_id": escalation_node_id,
+            "policy_gate_id": str(check_def.policy_gate_id),
+            "review_id": exemption.review_id,
+        },
+    )
+    return True
+
+
+async def _compute_check_outcome(
+    check_def: CheckDefDTO,
+    *,
+    engine: CheckEngine,
+    compute_run_id: uuid.UUID,
+    resolve_check_target: Callable[[CheckDefDTO], Any],
+    resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
+    on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
+) -> EngineCheckResult:
+    resolved_judge = resolve_model_judge(check_def)
+    if hasattr(resolved_judge, "ajudge"):
+        return await _compute_check_result_async(
+            check_def,
+            engine=engine,
+            compute_run_id=compute_run_id,
+            resolve_check_target=resolve_check_target,
+            judge=resolved_judge,
+            on_check_result=on_check_result,
+        )
+    return _compute_check_result(
+        check_def,
+        engine=engine,
+        compute_run_id=compute_run_id,
+        resolve_check_target=resolve_check_target,
+        resolve_model_judge=resolve_model_judge,
+        on_check_result=on_check_result,
+        resolved_judge=resolved_judge,
+    )
+
+
+async def _persist_check_result_if_enabled(
+    check_def: CheckDefDTO,
+    check_result: EngineCheckResult,
+    *,
+    can_persist: bool,
+    session_factory: SessionFactory | None,
+    org_id: uuid.UUID | None,
+    run_id: uuid.UUID | None,
+    node_id: str | None,
+) -> tuple[bool, uuid.UUID | None]:
+    if not can_persist:
+        return True, None
+    assert session_factory is not None
+    assert org_id is not None
+    assert run_id is not None
+    persisted, persisted_id = await _persist_check_outcome(
+        check_def,
+        check_result,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        node_id=node_id,
+    )
+    if not persisted:
+        return False, None
+    await _persist_policy_gate_decision(
+        check_def,
+        check_result,
+        persisted_id,
+        session_factory=session_factory,
+        org_id=org_id,
+        run_id=run_id,
+    )
+    return True, persisted_id
+
+
 async def run_checks_persist_before_decide(
     *,
     check_defs: Sequence[CheckDefDTO],
@@ -631,127 +746,30 @@ async def run_checks_persist_before_decide(
     compute_run_id = run_id if run_id is not None else uuid.uuid4()
 
     for check_def in check_defs:
-        # FAR-209 Track B: guardrail-typed defs never enter the check loop —
-        # the check engine raises GuardrailMisroutedError on them (a run
-        # crash). Interception owns them: the input seam (run creation) and
-        # the executor's output seam (_run_output_guardrails). A straggler
-        # here is a wiring defect — log it loud and skip (guardrail defs on
-        # BOTH call sites arrive through _build_check_defs_by_node, which the
-        # chained-Fix upstream split already routes around).
-        if str(check_def.check_type) == "guardrail":
-            _log.warning(
-                "checks.guardrail_typed_def_skipped_in_check_loop",
-                extra={"check_name": check_def.name, "node_id": node_id},
-            )
+        if _skip_check_def(check_def, node_id=node_id, run_id=run_id, approved_escalations=approved_escalations):
             continue
 
-        # FAR-939 chunk 12 (§3.3): an check governed by a HUMAN-mode
-        # PolicyGate is skipped ENTIRELY here — the one skip site both loops
-        # (_run_gate_checks and _run_post_node_checks) honour. No compute, no
-        # CheckResult row, no PolicyGateDecision row, no CheckBlockedError: the
-        # gate's evaluation result is the human's decision at the existing
-        # HITL pause (grounded on an Evidence row on resume). Checks governed
-        # by automatic gates on the same node still run normally below.
-        if getattr(check_def, "policy_gate_evaluation_mode", None) == "human":
-            _log.info(
-                "checks.human_governed_check_skipped",
-                extra={
-                    "check_name": check_def.name,
-                    "check_id": str(check_def.id),
-                    "node_id": node_id,
-                    "policy_gate_id": str(check_def.policy_gate_id),
-                },
-            )
-            continue
-
-        # FAR-1694 S5: a failed, human-approved escalation grants a one-shot
-        # run-scoped capability exemption for this gate + check + node. Skip
-        # the check before compute so an approved escalation is not re-raised
-        # for the same evaluation universe (e.g. the gate-node re-check of a
-        # node whose post-node check already escalated).
-        escalation_node_id = str(check_def.node_id or node_id or "")
-        if check_def.failure_behaviour == "escalate" and approved_escalations:
-            exemption = find_matching_escalation_exemption(
-                approved_escalations,
-                run_id=run_id,
-                policy_gate_id=check_def.policy_gate_id,
-                check_id=check_def.id,
-                node_id=escalation_node_id,
-            )
-            if exemption is not None:
-                _log.info(
-                    "checks.policy_gate_escalation_exempted",
-                    extra={
-                        "check_name": check_def.name,
-                        "check_id": str(check_def.id),
-                        "node_id": escalation_node_id,
-                        "policy_gate_id": str(check_def.policy_gate_id),
-                        "review_id": exemption.review_id,
-                    },
-                )
-                continue
-
-        # --- 1. Compute (never raises CheckBlockedError) ----------------
-        # An async-capable judge is awaited on this loop (ADR 066 D10); a sync
-        # judge keeps the historical path unchanged.
-        resolved_judge = resolve_model_judge(check_def)
-        if hasattr(resolved_judge, "ajudge"):
-            check_result = await _compute_check_result_async(
-                check_def,
-                engine=engine,
-                compute_run_id=compute_run_id,
-                resolve_check_target=resolve_check_target,
-                judge=resolved_judge,
-                on_check_result=on_check_result,
-            )
-        else:
-            check_result = _compute_check_result(
-                check_def,
-                engine=engine,
-                compute_run_id=compute_run_id,
-                resolve_check_target=resolve_check_target,
-                resolve_model_judge=resolve_model_judge,
-                on_check_result=on_check_result,
-                resolved_judge=resolved_judge,
-            )
+        check_result = await _compute_check_outcome(
+            check_def,
+            engine=engine,
+            compute_run_id=compute_run_id,
+            resolve_check_target=resolve_check_target,
+            resolve_model_judge=resolve_model_judge,
+            on_check_result=on_check_result,
+        )
         results[check_def.name] = check_result
 
-        # --- 2. Persist (own transaction, per-check commit) -------------
-        check_result_id: uuid.UUID | None = None
-        if can_persist:
-            assert session_factory is not None
-            assert org_id is not None
-            assert run_id is not None
-            persisted, persisted_id = await _persist_check_outcome(
-                check_def,
-                check_result,
-                session_factory=session_factory,
-                org_id=org_id,
-                run_id=run_id,
-                node_id=node_id,
-            )
-            if not persisted:
-                # Warn fail-open: the persist helper already logged and
-                # recorded the failure — skip decision record + decide.
-                continue
-            check_result_id = persisted_id
-
-            # --- 2.5. Persist decision record (FAR-1102 chunk 4) -------
-            # The helper is a no-op unless a PolicyGate exists for this
-            # check.  The decision is resolved by resolve_policy_gate();
-            # the row is an audit trace persisted with a fail-OPEN
-            # wrapper (opposite of CheckResult's fail-CLOSED for block
-            # gates).
-            await _persist_policy_gate_decision(
-                check_def,
-                check_result,
-                check_result_id,
-                session_factory=session_factory,
-                org_id=org_id,
-                run_id=run_id,
-            )
-
-        # --- 3. Decide (after successful persistence) ------------------
+        persisted, check_result_id = await _persist_check_result_if_enabled(
+            check_def,
+            check_result,
+            can_persist=can_persist,
+            session_factory=session_factory,
+            org_id=org_id,
+            run_id=run_id,
+            node_id=node_id,
+        )
+        if not persisted:
+            continue
         _decide_after_persist(
             check_def,
             check_result,

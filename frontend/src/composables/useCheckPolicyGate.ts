@@ -27,7 +27,7 @@ const POLICY_GATE_ACTION_RANK: Record<PolicyGateAction, number> = {
 }
 
 function isKnownPolicyGateAction(value: string): value is PolicyGateAction {
-  return Object.prototype.hasOwnProperty.call(POLICY_GATE_ACTION_RANK, value)
+  return Object.hasOwn(POLICY_GATE_ACTION_RANK, value)
 }
 
 /** True when moving to *newAction* LOWERS enforcement (mirrors the API rank check). */

@@ -66,7 +66,7 @@ class MediatorLimits:
     overflow_head_seconds: float = 1.0
 
 
-class MediatorRefusal(Exception):  # noqa: N818 - a refusal is an expected answer, not a fault
+class MediatorRefusal(Exception):  # noqa: N818  # a refusal is an expected answer, not a fault
     def __init__(self, status: HTTPStatus, code: str, message: str, *, reason: str = "") -> None:
         super().__init__(code)
         self.status = status

@@ -186,7 +186,7 @@ async def _probe_allow_networks(url: str) -> tuple[str, ...]:
                 asyncio.to_thread(socket.getaddrinfo, host, port, socket.AF_UNSPEC, socket.SOCK_STREAM),
                 timeout=_PROBE_TIMEOUT_SECONDS,
             )
-        except (OSError, TimeoutError):
+        except OSError:
             return ()
         raw_addresses = list(dict.fromkeys(str(info[4][0]) for info in infos))
     else:

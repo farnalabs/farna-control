@@ -360,6 +360,64 @@ class StreamingMixin(_ExecutorHost):
             ctx,
         )
 
+    async def _apply_post_node_checks(
+        self,
+        *,
+        state: _StreamState,
+        ctx: _StreamContext,
+        name: str,
+        output: Any,
+        raw_update: Any,
+    ) -> tuple[Any, _TerminalOutcome | None]:
+        # FAR-305: standalone post-node check path — run any node-scoped checks
+        # for this node against its inner output dict. This is independent of
+        # HITL gates: a plain node (no gate) now gets its node-scoped checks
+        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
+        # propagates and the existing ``except CheckBlockedError`` below
+        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
+        # If this node ALSO feeds a HITL gate with check-before-interrupt,
+        # the checks run twice (once here post-node, once in the gate) —
+        # acceptable for now, the gate's check is a separate node.
+        #
+        # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
+        # here — they are interception-owned, not check-owned. Output-point
+        # ones intercept THIS envelope; anything else would raise
+        # GuardrailMisroutedError inside the check engine and crash the run.
+        if not ctx.check_definitions_by_node:
+            return output, None
+        try:
+            return await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx), None
+        except PolicyGateEscalationRequiredError as exc:
+            terminal = await self._suspend_post_node_policy_gate_escalation(
+                exc,
+                state,
+                ctx,
+                node_name=name,
+                node_output=raw_update if raw_update is not None else output,
+            )
+            return output, terminal
+
+    @staticmethod
+    def _apply_chain_end_markers(
+        *,
+        state: _StreamState,
+        ctx: _StreamContext,
+        name: str,
+        output: Any,
+        stall_reason: Any,
+        agent_failure: Any,
+        session_lost: Any,
+        session_lost_text: str | None,
+    ) -> None:
+        if stall_reason:
+            state.stall_reason = stall_reason
+        if agent_failure:
+            state.agent_failure_reason = agent_failure
+        _ref("_record_connector_failure")(state, ctx, name, output)
+        if session_lost:
+            state.session_lost_reason = session_lost
+            state.session_lost_retained_text = session_lost_text
+
     async def _handle_chain_end_event(
         self,
         *,
@@ -418,39 +476,25 @@ class StreamingMixin(_ExecutorHost):
         # interception rewrites it) — the wrapper's ``no_output_reason`` is the
         # only place the killing provider error (e.g. HTTP 402) survives.
         session_lost_text = _ref("_node_output_sandbox_session_lost_text")(output) if session_lost else None
-        # FAR-305: standalone post-node check path — run any node-scoped checks
-        # for this node against its inner output dict. This is independent of
-        # HITL gates: a plain node (no gate) now gets its node-scoped checks
-        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
-        # propagates and the existing ``except CheckBlockedError`` below
-        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
-        # If this node ALSO feeds a HITL gate with check-before-interrupt,
-        # the checks run twice (once here post-node, once in the gate) —
-        # acceptable for now, the gate's check is a separate node.
-        #
-        # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
-        # here — they are interception-owned, not check-owned. Output-point
-        # ones intercept THIS envelope; anything else would raise
-        # GuardrailMisroutedError inside the check engine and crash the run.
-        if ctx.check_definitions_by_node:
-            try:
-                output = await self._intercept_node_output_and_run_checks(name=name, output=output, ctx=ctx)
-            except PolicyGateEscalationRequiredError as exc:
-                return await self._suspend_post_node_policy_gate_escalation(
-                    exc,
-                    state,
-                    ctx,
-                    node_name=name,
-                    node_output=raw_update if raw_update is not None else output,
-                )
-        if stall_reason:
-            state.stall_reason = stall_reason
-        if agent_failure:
-            state.agent_failure_reason = agent_failure
-        _ref("_record_connector_failure")(state, ctx, name, output)
-        if session_lost:
-            state.session_lost_reason = session_lost
-            state.session_lost_retained_text = session_lost_text
+        output, terminal = await self._apply_post_node_checks(
+            state=state,
+            ctx=ctx,
+            name=name,
+            output=output,
+            raw_update=raw_update,
+        )
+        if terminal is not None:
+            return terminal
+        self._apply_chain_end_markers(
+            state=state,
+            ctx=ctx,
+            name=name,
+            output=output,
+            stall_reason=stall_reason,
+            agent_failure=agent_failure,
+            session_lost=session_lost,
+            session_lost_text=session_lost_text,
+        )
         return None
 
     async def _handle_stream_event(

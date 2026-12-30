@@ -317,7 +317,7 @@ _VALUE_FLAGS = frozenset(
 _GENERATED_ARTIFACT_DIRS = frozenset({"__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".tox", ".nox", ".cache", "htmlcov"})
 _GENERATED_ARTIFACT_NAMES = frozenset({".coverage"})
 _CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]")
-_MARKER_TEXT_RE = re.compile(r"(?i)<\s*/?\s*untrusted-data")
+_MARKER_TEXT_RE = re.compile(r"(?i)<\s*(?:/\s*)?untrusted-data")
 _SAFE_ARG_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]#\-]+$")
 _SAFE_VALUE_RE = re.compile(r"^[A-Za-z0-9_.,:/=+@%\[\]# \-]+$")
 
@@ -762,6 +762,22 @@ def _is_safe_flag_value(value: str) -> bool:
     return bool(value) and bool(_SAFE_VALUE_RE.fullmatch(value)) and not _is_unsafe_argument(value)
 
 
+def _validate_flag_arg(args: Sequence[str], index: int, allowed_flags: frozenset[str], command: str, label: str) -> int:
+    flag, has_value, value = args[index].partition("=")
+    if flag not in allowed_flags:
+        _reject_forbidden_command(command, label)
+    if has_value:
+        if not _is_safe_flag_value(value):
+            _reject_forbidden_command(command, label)
+        return index + 1
+    if flag in _VALUE_FLAGS:
+        next_index = index + 1
+        if next_index >= len(args) or not _is_safe_flag_value(args[next_index]):
+            _reject_forbidden_command(command, label)
+        return next_index + 1
+    return index + 1
+
+
 def _validate_tool_args(tool: str, args: Sequence[str], command: str, label: str) -> None:
     allowed_flags = _TOOL_FLAGS.get(tool, frozenset())
     index = 0
@@ -772,16 +788,7 @@ def _validate_tool_args(tool: str, args: Sequence[str], command: str, label: str
                 _reject_forbidden_command(command, label)
             return
         if arg.startswith("-"):
-            flag, has_value, value = arg.partition("=")
-            if flag not in allowed_flags:
-                _reject_forbidden_command(command, label)
-            if has_value and not _is_safe_flag_value(value):
-                _reject_forbidden_command(command, label)
-            if not has_value and flag in _VALUE_FLAGS:
-                index += 1
-                if index >= len(args) or not _is_safe_flag_value(args[index]):
-                    _reject_forbidden_command(command, label)
-            index += 1
+            index = _validate_flag_arg(args, index, allowed_flags, command, label)
             continue
         if not _is_safe_positional(arg):
             _reject_forbidden_command(command, label)
@@ -1039,6 +1046,25 @@ def _parse_defect(raw: Any) -> DefectReport:
     return DefectReport(summary=summary, file=file_path, line=line, evidence=evidence)
 
 
+def _parse_change_item(item: Any, seen: set[str]) -> tuple[FileChange, int]:
+    if not isinstance(item, Mapping):
+        raise FindFixValidationError("each change must be an object with path and content")
+    unknown = set(item) - _CHANGE_FIELDS
+    if unknown:
+        raise FindFixValidationError(f"change has unknown fields: {sorted(unknown)}")
+    path = _validate_repo_path(item.get("path"), "change.path")
+    if path in seen:
+        raise FindFixValidationError(f"duplicate change path: {path}")
+    content = item.get("content")
+    if not isinstance(content, str):
+        raise FindFixValidationError(f"change content for {path} must be a string")
+    encoded = len(content.encode("utf-8"))
+    if encoded > MAX_FILE_CHANGE_BYTES:
+        raise FindFixValidationError(f"change content for {path} is too large")
+    seen.add(path)
+    return FileChange(path=path, content=content), encoded
+
+
 def _parse_changes(raw: Any) -> tuple[FileChange, ...]:
     if not isinstance(raw, Sequence) or isinstance(raw, str) or not raw:
         raise FindFixValidationError("changes must be a non-empty list")
@@ -1048,25 +1074,11 @@ def _parse_changes(raw: Any) -> tuple[FileChange, ...]:
     seen: set[str] = set()
     total_bytes = 0
     for item in raw:
-        if not isinstance(item, Mapping):
-            raise FindFixValidationError("each change must be an object with path and content")
-        unknown = set(item) - _CHANGE_FIELDS
-        if unknown:
-            raise FindFixValidationError(f"change has unknown fields: {sorted(unknown)}")
-        path = _validate_repo_path(item.get("path"), "change.path")
-        if path in seen:
-            raise FindFixValidationError(f"duplicate change path: {path}")
-        content = item.get("content")
-        if not isinstance(content, str):
-            raise FindFixValidationError(f"change content for {path} must be a string")
-        encoded = len(content.encode("utf-8"))
-        if encoded > MAX_FILE_CHANGE_BYTES:
-            raise FindFixValidationError(f"change content for {path} is too large")
+        change, encoded = _parse_change_item(item, seen)
         total_bytes += encoded
         if total_bytes > MAX_FILE_CHANGE_BYTES * 2:
             raise FindFixValidationError("total change content is too large")
-        seen.add(path)
-        changes.append(FileChange(path=path, content=content))
+        changes.append(change)
     return tuple(changes)
 
 
@@ -1444,6 +1456,34 @@ def _pr_permitted(provider: CodeSourceProvider, request: FindFixInput) -> bool:
     )
 
 
+async def _lookup_page(
+    adapter_list: Callable[..., Awaitable[Any]],
+    *,
+    request: FindFixInput,
+    cursor: str | None,
+    remaining: float,
+) -> Any:
+    try:
+        return await asyncio.wait_for(
+            adapter_list(
+                repository=request.source.repository,
+                owner=request.source.owner,
+                limit=100,
+                cursor=cursor,
+            ),
+            timeout=remaining,
+        )
+    except TimeoutError as exc:
+        raise FindFixError("connector lookup exceeded the lookup time budget", error_code=_CODE_LOOKUP_FAILED) from exc
+
+
+def _next_lookup_cursor(result: Any, seen: set[str]) -> str | None:
+    next_cursor = getattr(result, "next_cursor", None)
+    if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+        return None
+    return next_cursor
+
+
 async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predicate: Callable[[Mapping[str, Any]], bool], request: FindFixInput) -> dict[str, Any] | None:
     cursor: str | None = None
     seen: set[str] = set()
@@ -1456,24 +1496,13 @@ async def _paginate_lookup(adapter_list: Callable[..., Awaitable[Any]], *, predi
         remaining = deadline - loop.time()
         if remaining <= 0:
             raise FindFixError("connector lookup exceeded the lookup time budget", error_code=_CODE_LOOKUP_FAILED)
-        try:
-            result = await asyncio.wait_for(
-                adapter_list(
-                    repository=request.source.repository,
-                    owner=request.source.owner,
-                    limit=100,
-                    cursor=cursor,
-                ),
-                timeout=remaining,
-            )
-        except TimeoutError as exc:
-            raise FindFixError("connector lookup exceeded the lookup time budget", error_code=_CODE_LOOKUP_FAILED) from exc
+        result = await _lookup_page(adapter_list, request=request, cursor=cursor, remaining=remaining)
         pages += 1
         for item in getattr(result, "items", []) or []:
             if isinstance(item, Mapping) and predicate(item):
                 return dict(item)
-        next_cursor = getattr(result, "next_cursor", None)
-        if not isinstance(next_cursor, str) or not next_cursor or next_cursor in seen:
+        next_cursor = _next_lookup_cursor(result, seen)
+        if next_cursor is None:
             return None
         seen.add(next_cursor)
         cursor = next_cursor
@@ -1536,7 +1565,12 @@ def _pr_body(
     test_runs: Sequence[Mapping[str, Any]],
 ) -> str:
     defect = proposal.defect
-    defect_line = f"{defect.file}:{defect.line}" if defect and defect.file and defect.line else (defect.file if defect and defect.file else "not named")
+    if defect and defect.file and defect.line:
+        defect_line = f"{defect.file}:{defect.line}"
+    elif defect and defect.file:
+        defect_line = defect.file
+    else:
+        defect_line = "not named"
     test_lines = "\n".join(_pr_body_run_line(item) for item in test_runs)
     return (
         f"Find and fix: {_sanitise_message(proposal.summary)}\n\n"
@@ -1823,6 +1857,36 @@ def _publish_failure_result(
     )
 
 
+async def _recover_recorded_branch_push(
+    adapter: Any,
+    *,
+    request: FindFixInput,
+    branch: str,
+    changes: Sequence[FileChange],
+    branch_record: OperationRecord,
+    commit_sha: str,
+    keys: dict[str, str],
+    records: Sequence[OperationRecord],
+    observed: dict[str, Any],
+    trail: _AuditTrail,
+    remote_branch: Mapping[str, Any] | None,
+) -> tuple[bool, str, tuple[OperationRecord, ...], str]:
+    recorded_sha = branch_record.identifier or commit_sha
+    if any(change.content for change in changes):
+        remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
+        if not remote_matches:
+            trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+            return False, "recorded_branch_mismatch", tuple(records), recorded_sha
+    elif not recorded_sha or remote_branch is None or str(remote_branch.get("commit_sha") or "") != recorded_sha:
+        trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
+        return False, "recorded_branch_mismatch", tuple(records), recorded_sha
+    trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
+    remote_sha = str((remote_branch or {}).get("commit_sha") or recorded_sha)
+    records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
+    observed["commit_sha"] = remote_sha
+    return True, "", tuple(records), remote_sha
+
+
 async def _recover_branch_push(
     adapter: Any,
     *,
@@ -1838,20 +1902,19 @@ async def _recover_branch_push(
     remote_branch: Mapping[str, Any] | None,
 ) -> tuple[bool, str, tuple[OperationRecord, ...], str] | None:
     if branch_record is not None:
-        recorded_sha = branch_record.identifier or commit_sha
-        if any(change.content for change in changes):
-            remote_matches = remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request)
-            if not remote_matches:
-                trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
-                return False, "recorded_branch_mismatch", tuple(records), recorded_sha
-        elif not recorded_sha or remote_branch is None or str(remote_branch.get("commit_sha") or "") != recorded_sha:
-            trail.add(AuditEventType.RECOVERY, {"recovery_action": "recorded_branch_mismatch", "branch": branch})
-            return False, "recorded_branch_mismatch", tuple(records), recorded_sha
-        trail.add(AuditEventType.RECOVERY, {"recovery_action": "branch_push_already_recorded", "branch": branch})
-        remote_sha = str((remote_branch or {}).get("commit_sha") or recorded_sha)
-        records = _upsert_record(records, key=keys["branch"], operation=_OP_BRANCH_PUSH, identifier=remote_sha)
-        observed["commit_sha"] = remote_sha
-        return True, "", tuple(records), remote_sha
+        return await _recover_recorded_branch_push(
+            adapter,
+            request=request,
+            branch=branch,
+            changes=changes,
+            branch_record=branch_record,
+            commit_sha=commit_sha,
+            keys=keys,
+            records=records,
+            observed=observed,
+            trail=trail,
+            remote_branch=remote_branch,
+        )
     if remote_branch is not None and await _remote_matches_changes(adapter, branch=branch, changes=changes, request=request):
         trail.add(AuditEventType.RECOVERY, {"recovery_action": "existing_branch_matches_change", "branch": branch})
         remote_sha = str(remote_branch.get("commit_sha") or commit_sha)
@@ -2444,6 +2507,13 @@ def _recorded_branch_mismatch_outcome(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _StoredRecordedBranch:
+    changed_files: Sequence[str] | None = None
+    agent_reported: Mapping[str, str] | None = None
+    input_sha256: str | None = None
+
+
 async def _deliver_recorded_branch(
     adapter: Any,
     *,
@@ -2451,7 +2521,6 @@ async def _deliver_recorded_branch(
     proposal: FindFixProposal,
     agent_reported: dict[str, str],
     context: FindFixContext,
-    provider: CodeSourceProvider,
     branch: str,
     keys: dict[str, str],
     records: Sequence[OperationRecord],
@@ -2459,15 +2528,14 @@ async def _deliver_recorded_branch(
     observed: dict[str, Any],
     budget: _BudgetTracker,
     trail: _AuditTrail,
-    stored_changed_files: Sequence[str] | None = None,
-    stored_agent_reported: Mapping[str, str] | None = None,
-    stored_input_sha256: str | None = None,
+    stored: _StoredRecordedBranch | None = None,
 ) -> FindFixOutcome:
+    stored = stored or _StoredRecordedBranch()
     _assert_proposal_paths_in_scope(proposal, request)
-    effective_input_sha256 = stored_input_sha256 or context.input_sha256
+    effective_input_sha256 = stored.input_sha256 or context.input_sha256
     observed["commit_sha"] = branch_record.identifier
     observed["budget"] = budget.snapshot()
-    if not stored_changed_files:
+    if not stored.changed_files:
         return _recorded_branch_mismatch_outcome(
             proposal=proposal,
             branch=branch,
@@ -2477,7 +2545,7 @@ async def _deliver_recorded_branch(
             records=records,
             trail=trail,
         )
-    changed_files = _validate_observed_changed_paths(list(stored_changed_files), request)
+    changed_files = _validate_observed_changed_paths(list(stored.changed_files), request)
     observed["changed_files"] = list(changed_files)
     proposal_paths = tuple(change.path for change in proposal.changes)
     if len(proposal_paths) != len(changed_files) or set(proposal_paths) != set(changed_files):
@@ -2490,9 +2558,9 @@ async def _deliver_recorded_branch(
             records=records,
             trail=trail,
         )
-    stored_claims_normalised = {key: redact_secrets(value) for key, value in (stored_agent_reported or {}).items()}
+    stored_claims_normalised = {key: redact_secrets(value) for key, value in (stored.agent_reported or {}).items()}
     current_claims_normalised = {key: redact_secrets(value) for key, value in _agent_report(proposal).items()}
-    if stored_agent_reported and stored_claims_normalised != current_claims_normalised:
+    if stored.agent_reported and stored_claims_normalised != current_claims_normalised:
         return _recorded_branch_mismatch_outcome(
             proposal=proposal,
             branch=branch,
@@ -2973,7 +3041,6 @@ async def execute_find_and_fix_job(
                 proposal=proposal,
                 agent_reported=agent_reported,
                 context=context,
-                provider=provider,
                 branch=branch,
                 keys=keys,
                 records=current_records,
@@ -2981,9 +3048,11 @@ async def execute_find_and_fix_job(
                 observed=observed,
                 budget=budget,
                 trail=trail,
-                stored_changed_files=stored_changed_files,
-                stored_agent_reported=stored_agent_reported,
-                stored_input_sha256=stored_input_sha256,
+                stored=_StoredRecordedBranch(
+                    changed_files=stored_changed_files,
+                    agent_reported=stored_agent_reported,
+                    input_sha256=stored_input_sha256,
+                ),
             )
         return await _deliver_verified_change(
             adapter,
