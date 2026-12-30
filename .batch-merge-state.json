@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "ce171a60901b9e90de1d714ad498489b020d8c07",
+  "batch_head_sha": "6114925481bca5a3f18754fd19cb67a2cd9bd9e1",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -519,9 +519,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "ce171a60901b9e90de1d714ad498489b020d8c07"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 6,
+      "group_key": "file:tests/architecture/test_brand_consistency.py",
+      "group_total": 14,
+      "partial": false,
+      "sha": "6114925481bca5a3f18754fd19cb67a2cd9bd9e1"
     }
   ],
-  "repair_commit": "ce171a60901b9e90de1d714ad498489b020d8c07",
+  "repair_commit": "6114925481bca5a3f18754fd19cb67a2cd9bd9e1",
   "repair_progress": {
     "groups": [
       {
@@ -656,12 +665,13 @@
       "file:backend/tests/architecture/test_duplicate_validation_predicates.py",
       "file:backend/tests/architecture/test_module_side_effects.py",
       "file:backend/tests/integration/test_rls_policy_gate.py",
-      "file:backend/tests/unit/core/check_engine/test_typed_judge_jev.py"
+      "file:backend/tests/unit/core/check_engine/test_typed_judge_jev.py",
+      "file:tests/architecture/test_brand_consistency.py"
     ],
     "run_id": 52852546360
   },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T22:59:40Z",
+  "updated_at": "2026-12-30T23:01:17Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
