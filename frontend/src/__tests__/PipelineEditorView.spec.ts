@@ -1972,7 +1972,7 @@ describe('PipelineEditorView — run dialog', () => {
     ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
       data: undefined,
       error: {
-        type: 'urn:problem:modulo:conflict',
+        type: 'about:blank',
         title: 'Conflict',
         status: 409,
         detail,
@@ -2009,7 +2009,7 @@ describe('PipelineEditorView — run dialog', () => {
     ;(api.POST as ReturnType<typeof vi.fn>).mockImplementationOnce(() => Promise.resolve({
       data: undefined,
       error: {
-        type: 'urn:problem:modulo:validation_error',
+        type: 'about:blank',
         title: 'Validation Error',
         status: 422,
         detail: { field: 'not a string' },
