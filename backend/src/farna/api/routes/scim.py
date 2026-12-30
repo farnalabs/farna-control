@@ -2752,6 +2752,9 @@ async def replace_group(
                     team_id=group.id,
                     user_id=member_id,
                 )
+            # Membership changes advance the group's updated_at directly, so
+            # refresh the identity map before rendering meta.lastModified.
+            await session.refresh(group)
             await append_machine_audit_event(
                 session,
                 request=request,
@@ -2876,6 +2879,10 @@ async def patch_group(
                 req.Operations,
                 resource_id=group_id,
             )
+            # A membership change advances the group's updated_at directly (the
+            # membership rows are a separate table), so refresh the identity map
+            # before rendering meta.lastModified.
+            await session.refresh(group)
             base_url = _get_base_url(settings)
             members = await _build_group_member_refs(session, group, base_url)
             await append_machine_audit_event(

@@ -1081,9 +1081,11 @@ a manager value is stored, and a resolved `displayName` only when the manager is
 an organisation member with a display name of its own (not merely the userName
 fallback); `manager.$ref` is also accepted on write).
 Group attributes: `displayName`, `members` (`value`, `$ref`, `type`),
-`externalId` and `meta`. Group member references must be live human users in the
-target organisation (never break-glass or service accounts); a new team
-membership is created with the role `viewer`.
+`externalId` and `meta`. A group's `meta.lastModified` advances when its
+`displayName` changes and when a member is added or removed. Group member
+references must be live human users in the target organisation (never
+break-glass or service accounts); a new team membership is created with the role
+`viewer`.
 
 ### SCIM non-goals and supported-subset boundary
 

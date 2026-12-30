@@ -351,7 +351,8 @@ Group attributes:
 - `displayName` (required, server-unique within the organisation).
 - `members`: `value` (required), `$ref` and `type` are returned; `display` is
   accepted on writes but neither stored nor returned.
-- `externalId` and `meta`.
+- `externalId` and `meta`. A group's `meta.lastModified` advances when its
+  `displayName` changes and when a member is added or removed.
 
 ### `externalId` idempotency
 
