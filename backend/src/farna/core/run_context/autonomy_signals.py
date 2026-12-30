@@ -926,6 +926,69 @@ def _demotion_payload(
     return snapshot
 
 
+async def _apply_enforced_demotion(
+    session: Any,
+    report: PipelineSignalReport,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    dialect: str,
+    evaluated_at: datetime,
+) -> PipelineSignalReport | None:
+    from farna.core.audit_logger import append_audit_event
+    from farna.db.crud.pipeline import set_earned_autonomy_level
+
+    proposed = report.proposed_level
+    if proposed is None or proposed == report.current_level:
+        return report
+    triggering_identities = _triggering_incident_identities(report)
+    covered_identities: set[str] = set()
+    prior_coverage = await _latest_demotion_coverage(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        dialect=dialect,
+    )
+    if prior_coverage is not None:
+        prior_policy_hash, prior_covered = prior_coverage
+        if prior_policy_hash == report.policy_hash:
+            covered_identities = set(prior_covered)
+            if set(triggering_identities).issubset(covered_identities):
+                return report
+    covered_identities.update(triggering_identities)
+    covered_tuple = tuple(sorted(covered_identities))
+    fingerprint = _evidence_fingerprint(report)
+    updated = await set_earned_autonomy_level(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        level=proposed,
+    )
+    if updated is None:
+        return None
+    cooldown_until = evaluated_at + timedelta(days=report.policy.cooldown_days)
+    payload = _demotion_payload(
+        report,
+        fingerprint=fingerprint,
+        triggering_incident_identities=triggering_identities,
+        covered_incident_identities=covered_tuple,
+        demoted_at=evaluated_at,
+        cooldown_until=cooldown_until,
+    )
+    report = replace(report, demotion_applied=True)
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=AUTONOMY_DEMOTED,
+        actor_user_id=None,
+        resource_type=_RESOURCE_PIPELINE,
+        resource_id=pipeline_id,
+        payload_json=payload,
+        request_id=None,
+    )
+    return report
+
+
 async def evaluate_pipeline_in_session(
     session: Any,
     *,
@@ -946,7 +1009,7 @@ async def evaluate_pipeline_in_session(
     """
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
-    from farna.db.crud.pipeline import get_pipeline_for_update, set_earned_autonomy_level
+    from farna.db.crud.pipeline import get_pipeline_for_update
     from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
     evaluated_at = _aware_utc(now)
@@ -1000,57 +1063,14 @@ async def evaluate_pipeline_in_session(
     )
 
     if gating_enabled and decision == DECISION_DEMOTION:
-        proposed = report.proposed_level
-        if proposed is None or proposed == report.current_level:
-            # Already at the manual_approval floor: nothing to lower.
-            return report
-        triggering_identities = _triggering_incident_identities(report)
-        covered_identities: set[str] = set()
-        prior_coverage = await _latest_demotion_coverage(
+        return await _apply_enforced_demotion(
             session,
+            report,
             org_id=org_id,
             pipeline_id=pipeline_id,
             dialect=dialect,
+            evaluated_at=evaluated_at,
         )
-        if prior_coverage is not None:
-            prior_policy_hash, prior_covered = prior_coverage
-            if prior_policy_hash == report.policy_hash:
-                covered_identities = set(prior_covered)
-                if set(triggering_identities).issubset(covered_identities):
-                    # Every current triggering incident is already covered by
-                    # the prior demotion under this policy — never double-demote.
-                    return report
-        covered_identities.update(triggering_identities)
-        covered_tuple = tuple(sorted(covered_identities))
-        fingerprint = _evidence_fingerprint(report)
-        updated = await set_earned_autonomy_level(
-            session,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            level=proposed,
-        )
-        if updated is None:
-            return None
-        report = replace(report, demotion_applied=True)
-        cooldown_until = evaluated_at + timedelta(days=policy.cooldown_days)
-        await append_audit_event(
-            session,
-            org_id=org_id,
-            event_type=AUTONOMY_DEMOTED,
-            actor_user_id=None,
-            resource_type=_RESOURCE_PIPELINE,
-            resource_id=pipeline_id,
-            payload_json=_demotion_payload(
-                report,
-                fingerprint=fingerprint,
-                triggering_incident_identities=triggering_identities,
-                covered_incident_identities=covered_tuple,
-                demoted_at=evaluated_at,
-                cooldown_until=cooldown_until,
-            ),
-            request_id=None,
-        )
-        return report
 
     event_type = report.event_type
     if event_type is not None:
@@ -1247,6 +1267,22 @@ async def _list_active_pipelines(session: Any) -> list[tuple[uuid.UUID, uuid.UUI
     return [(row[0], row[1]) for row in rows]
 
 
+def _sweep_outcome_key(report: PipelineSignalReport | None) -> str:
+    if report is None:
+        return "skipped"
+    if report.decision == DECISION_DEMOTION:
+        if getattr(report, "demotion_applied", False):
+            return "demoted"
+        if getattr(report, "mode", MODE_SHADOW) == MODE_ENFORCED:
+            return "demotion_skipped"
+        return "demotion_shadowed"
+    if report.decision == DECISION_PROMOTION:
+        return "promotion_shadowed"
+    if report.decision == DECISION_INSUFFICIENT:
+        return "insufficient_evidence"
+    return "no_action"
+
+
 async def sweep_autonomy_shadow_evaluations(
     session_factory: Callable[[], Any],
     *,
@@ -1290,22 +1326,7 @@ async def sweep_autonomy_shadow_evaluations(
                 extra={"org_id": str(org_id), "pipeline_id": str(pipeline_id)},
             )
             continue
-        if report is None:
-            stats["skipped"] += 1
-            continue
-        if report.decision == DECISION_DEMOTION:
-            if getattr(report, "demotion_applied", False):
-                stats["demoted"] += 1
-            elif getattr(report, "mode", MODE_SHADOW) == MODE_ENFORCED:
-                stats["demotion_skipped"] += 1
-            else:
-                stats["demotion_shadowed"] += 1
-        elif report.decision == DECISION_PROMOTION:
-            stats["promotion_shadowed"] += 1
-        elif report.decision == DECISION_INSUFFICIENT:
-            stats["insufficient_evidence"] += 1
-        else:
-            stats["no_action"] += 1
+        stats[_sweep_outcome_key(report)] += 1
     return stats
 
 
