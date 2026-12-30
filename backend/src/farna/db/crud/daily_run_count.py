@@ -414,11 +414,21 @@ async def reserve_run_budget(
     team_limit = await _read_limit(session, model=Team, entity_id=team_id) if team_id is not None else None
     if org_limit is None and team_limit is None:
         return None
-    # Serialize with terminal spend recording (check_and_record_spend takes the
-    # same organisation-row lock before reading/writing the daily ledger), so a
-    # concurrent terminalisation cannot commit spend between this admission's
-    # ledger read and its commit.
-    await session.execute(select(Organisation.id).where(Organisation.id == org_id).with_for_update())
+    # Serialize with terminal spend recording on the per-org cost-state
+    # advisory lock (check_and_record_spend takes the same lock before
+    # reading/writing the daily ledger), so a concurrent terminalisation cannot
+    # commit spend between this admission's ledger read and its commit. The
+    # organisations row is NOT locked: that reintroduced the FAR-1624/FAR-1833
+    # org-row lock cycle against concurrent finalisations and org-row writers.
+    from farna.core.runner_capacity import lock_org_cost_state
+
+    await lock_org_cost_state(session, org_id)
+    # Re-read under the lock so a concurrent limit change cannot slip between
+    # the limit read and the reservation check.
+    org_limit = await _read_limit(session, model=Organisation, entity_id=org_id)
+    team_limit = await _read_limit(session, model=Team, entity_id=team_id) if team_id is not None else None
+    if org_limit is None and team_limit is None:
+        return None
     day_start = budget_day_start(now)
     run_date = day_start.date()
     estimate, tolerance = resolve_budget_reservation_config()

@@ -331,10 +331,12 @@ async def _check_org_daily_limit(
     run_id: uuid.UUID | None,
 ) -> bool:
     """True when the org-level daily limit would be exceeded (NULL = no limit)."""
-    # The FOR UPDATE on the organisation row serializes this check-and-record
-    # against reserve_run_budget, which takes the same lock so the reservation
-    # guard sees committed terminal spend (and vice versa).
-    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id).with_for_update())
+    # The org row is read WITHOUT a row lock: the serialisation against
+    # reserve_run_budget is the per-org cost-state advisory lock taken by
+    # check_and_record_spend (and already held by the finalize ceiling gate).
+    # A FOR UPDATE here would reintroduce the FAR-1624/FAR-1833 org-row lock
+    # cycle against concurrent finalisations and org-row writers.
+    org_limit_result = await session.execute(select(Organisation.daily_spend_limit).where(Organisation.id == org_id))
     org_limit = org_limit_result.scalar_one_or_none()
     if org_limit is None:
         return False
@@ -453,6 +455,14 @@ async def check_and_record_spend(
     if run_date is None:
         run_date = datetime.now(UTC).date()
     day_start = created_at_day_start()
+    # Serialise the daily-ledger check-and-record against admission-time budget
+    # reservations (reserve_run_budget) on the per-org cost-state advisory lock
+    # instead of an organisations-row lock: no org-row lock means no FOR KEY
+    # SHARE -> row-lock upgrade deadlock with concurrent finalisations, and no
+    # serialisation behind an uncommitted UPDATE organisations.
+    from farna.core.runner_capacity import lock_org_cost_state
+
+    await lock_org_cost_state(session, org_id)
 
     # --- check BOTH limits BEFORE writing either spend row (§4.6) ---
     refuse_org = await _check_org_daily_limit(
