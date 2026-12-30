@@ -1,8 +1,9 @@
-"""Migration 0413 (unattributed pre-auth errors) shape and metadata-safety tests (FAR-3752)."""
+"""Shape and metadata-safety tests for migration 0413."""
 
 from __future__ import annotations
 
 import importlib.util
+import sqlite3
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -47,7 +48,7 @@ def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     assert script_directory().get_revision(migration.down_revision) is not None
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
-    assert migration.__doc__
+    assert migration._TABLE == "error_events"
 
 
 def test_error_event_model_matches_the_additive_schema() -> None:
@@ -61,13 +62,27 @@ def test_error_event_model_matches_the_additive_schema() -> None:
     assert ATTRIBUTION_ORGANISATION in str(attribution_check.sqltext)
     assert ATTRIBUTION_UNATTRIBUTED in str(attribution_check.sqltext)
     consistent = _check_constraint(table, "ck_error_events_attribution_consistent")
-    assert "organisation_id IS NULL" in str(consistent.sqltext)
+    assert "organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed'" in str(consistent.sqltext)
+    assert "organisation_id IS NOT NULL" in str(consistent.sqltext)
+    assert "attribution IS NULL OR attribution = 'organisation'" in str(consistent.sqltext)
 
     index = next(i for i in table.indexes if i.name == migration._INDEX_NAME)
     assert [column.name for column in index.columns] == ["created_at"]
-    assert index.dialect_options["postgresql"]["where"].text == migration.UNATTRIBUTED_EVENT_PREDICATE
-    assert index.dialect_options["sqlite"]["where"].text == migration.UNATTRIBUTED_EVENT_PREDICATE
-    assert migration.UNATTRIBUTED_EVENT_PREDICATE == UNATTRIBUTED_EVENT_PREDICATE
+    assert index.dialect_options["postgresql"]["where"].text == UNATTRIBUTED_EVENT_PREDICATE
+    assert index.dialect_options["sqlite"]["where"].text == UNATTRIBUTED_EVENT_PREDICATE
+
+
+def test_attribution_consistency_check_accepts_and_rejects_shapes() -> None:
+    consistent = _check_constraint(ErrorEvent.__table__, "ck_error_events_attribution_consistent")
+    connection = sqlite3.connect(":memory:")
+    connection.execute(f"CREATE TABLE error_events (organisation_id TEXT, attribution TEXT, CHECK ({consistent.sqltext}))")
+
+    for organisation_id, attribution in ((None, ATTRIBUTION_UNATTRIBUTED), ("org-1", ATTRIBUTION_ORGANISATION), ("org-1", None)):
+        connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution))
+
+    for organisation_id, attribution in ((None, None), (None, ATTRIBUTION_ORGANISATION), ("org-1", ATTRIBUTION_UNATTRIBUTED)):
+        with pytest.raises(sqlite3.IntegrityError):
+            connection.execute("INSERT INTO error_events (organisation_id, attribution) VALUES (?, ?)", (organisation_id, attribution))
 
 
 def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
@@ -92,8 +107,12 @@ def test_upgrade_statements_are_metadata_only_and_idempotent() -> None:
     assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CHECK_SQL
     assert "NOT VALID" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "organisation_id IS NOT NULL" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "attribution IS NULL OR attribution = 'organisation'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "VALIDATE CONSTRAINT ck_error_events_attribution_consistent" in migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert migration._CREATE_INDEX_SQL.startswith("CREATE INDEX IF NOT EXISTS ix_error_events_unattributed_created_at")
-    assert migration._CREATE_INDEX_SQL.endswith(f"WHERE {migration.UNATTRIBUTED_EVENT_PREDICATE}")
+    assert migration._CREATE_INDEX_SQL.endswith(f"WHERE {UNATTRIBUTED_EVENT_PREDICATE}")
     assert migration._ENABLE_AGGREGATE_RLS_SQL == "ALTER TABLE public.unattributed_error_aggregates ENABLE ROW LEVEL SECURITY"
 
 
@@ -115,11 +134,16 @@ def test_upgrade_creates_table_only_when_absent(monkeypatch: pytest.MonkeyPatch)
     assert created == [migration._AGGREGATE_TABLE]
     assert migration._DROP_ORG_NOT_NULL_SQL in executed
     assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed
+    assert migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL in executed
+    assert executed.index(migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL) < executed.index(migration._VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL)
     assert migration._CREATE_INDEX_SQL in executed
     for statement in executed:
-        assert "ALTER COLUMN" not in statement or "DROP NOT NULL" in statement or "SET NOT NULL" not in statement
-        assert " TYPE " not in statement.upper()
-        assert "UPDATE " not in statement.upper()
+        upper = statement.upper()
+        assert " TYPE " not in upper
+        assert "UPDATE " not in upper
+        assert "SET NOT NULL" not in upper
+        if "ALTER COLUMN" in upper:
+            assert statement == migration._DROP_ORG_NOT_NULL_SQL
 
 
 def test_upgrade_is_idempotent_when_aggregate_table_already_exists(monkeypatch: pytest.MonkeyPatch) -> None:

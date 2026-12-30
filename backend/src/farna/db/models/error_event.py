@@ -24,7 +24,7 @@ class ErrorEvent(OrgScoped):
             name="ck_error_events_attribution",
         ),
         CheckConstraint(
-            "attribution IS NULL OR ((attribution = 'unattributed' AND organisation_id IS NULL) OR (attribution = 'organisation' AND organisation_id IS NOT NULL))",
+            "(organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))",
             name="ck_error_events_attribution_consistent",
         ),
         Index("ix_error_events_org_fingerprint_created_at", "organisation_id", "fingerprint", "created_at"),
@@ -36,7 +36,7 @@ class ErrorEvent(OrgScoped):
         ),
     )
 
-    organisation_id: Mapped[uuid.UUID | None] = mapped_column(  # type: ignore[assignment]  # base declares non-null; CHECK ties NULL to attribution
+    organisation_id: Mapped[uuid.UUID | None] = mapped_column(  # type: ignore[assignment]
         Uuid(),
         ForeignKey("organisations.id", ondelete="CASCADE"),
         nullable=True,

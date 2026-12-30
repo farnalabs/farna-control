@@ -1,39 +1,4 @@
-"""Unattributed (pre-auth) error events: nullable organisation + attribution marker.
-
-Pre-auth failures (login, refresh, SSO/SAML, invite accept, first-run setup,
-demo) have no organisation context. ``error_events.organisation_id`` is NOT
-NULL, so :class:`farna.core.logging_config.ErrorTrackingLogHandler` dropped
-every one of them. This migration makes the absence of an organisation an
-EXPLICIT, queryable fact rather than a dropped record or a borrowed sentinel:
-
-* ``error_events.organisation_id`` becomes nullable (catalog-only
-  ``DROP NOT NULL`` — metadata-only, no table rewrite, idempotent);
-* a nullable ``error_events.attribution`` column records ``'organisation'`` or
-  ``'unattributed'`` (metadata-only ``ADD COLUMN IF NOT EXISTS``, no rewrite);
-* a NOT VALID consistency CHECK ties the marker to the organisation column so a
-  row can never be both org-attributed and organisation-less;
-* a partial index on the exact unattributed read predicate
-  (``attribution = 'unattributed' AND organisation_id IS NULL``) supports the
-  system-admin unattributed read;
-* ``unattributed_error_aggregates`` holds the bounded dedupe counters (one row
-  per normalised ``dedupe_key``) with ``occurrence_count`` and ``first_seen`` /
-  ``last_seen`` so internet noise cannot fill the table. It is
-  instance-global (no ``organisation_id``, no tenant RLS policy) and is only
-  written/read with the system (BYPASSRLS) role; RLS is ENABLED with no policy
-  so the tenant app role is denied every row (fail closed). One aggregate row
-  is kept per normalised dedupe key and a hard cap bounds the table; the error
-  event is created once per distinct key.
-
-Metadata safety
-----------------
-Column and constraint changes on the already-populated ``error_events`` table
-are additive/metadata-only and idempotent: no ``ALTER COLUMN TYPE``, no table
-rewrite, no backfill. ``ADD COLUMN IF NOT EXISTS`` and ``DROP NOT NULL`` are
-catalog updates; the CHECK constraints are added ``NOT VALID`` (enforced for new
-rows without scanning existing ones). The partial index is created non-concurrently
-and therefore takes a SHARE lock on the table for its build. Downgrade disables
-the append-only delete trigger only for its own data-loss delete and restores it
-in a finally block.
+"""Add unattributed error events and the unattributed error aggregate table.
 
 Revision ID: 0413_unattributed_preauth_errors
 Revises: 0412_scim_oauth_clients
@@ -54,12 +19,9 @@ _TABLE = "error_events"
 _AGGREGATE_TABLE = "unattributed_error_aggregates"
 _INDEX_NAME = "ix_error_events_unattributed_created_at"
 
-#: The one predicate shared by the ORM model index and the read path.
-UNATTRIBUTED_EVENT_PREDICATE = "attribution = 'unattributed' AND organisation_id IS NULL"
-
 _ADD_ATTRIBUTION_COLUMN_SQL = "ALTER TABLE public.error_events ADD COLUMN IF NOT EXISTS attribution character varying(20)"
 _DROP_ORG_NOT_NULL_SQL = "ALTER TABLE public.error_events ALTER COLUMN organisation_id DROP NOT NULL"
-_CREATE_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON public.error_events USING btree (created_at) WHERE {UNATTRIBUTED_EVENT_PREDICATE}"
+_CREATE_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON public.error_events USING btree (created_at) WHERE attribution = 'unattributed' AND organisation_id IS NULL"
 
 _ADD_ATTRIBUTION_CHECK_SQL = """
 DO $$
@@ -87,13 +49,14 @@ BEGIN
         ALTER TABLE public.error_events
             ADD CONSTRAINT ck_error_events_attribution_consistent
             CHECK (
-                attribution IS NULL OR
-                ((attribution = 'unattributed' AND organisation_id IS NULL) OR
-                 (attribution = 'organisation' AND organisation_id IS NOT NULL))
+                (organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR
+                (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))
             ) NOT VALID;
     END IF;
 END $$;
 """
+
+_VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution_consistent"
 
 _OWNER_IF_ROLE_EXISTS = """
 DO $$
@@ -125,7 +88,6 @@ _ENABLE_ERROR_EVENTS_DELETE_TRIGGER_SQL = "ALTER TABLE public.error_events ENABL
 
 
 def _is_postgres() -> bool:
-    """RLS / Postgres catalog DDL is PostgreSQL-only; SQLite tests use metadata."""
     return op.get_bind().dialect.name == "postgresql"
 
 
@@ -138,7 +100,6 @@ def upgrade() -> None:
     if not _is_postgres():
         return
 
-    # error_events: additive, metadata-only, idempotent.
     # migration-gate: additive-sql
     op.execute(_DROP_ORG_NOT_NULL_SQL)
     # migration-gate: additive-sql
@@ -147,6 +108,8 @@ def upgrade() -> None:
     op.execute(_ADD_ATTRIBUTION_CHECK_SQL)
     # migration-gate: additive-sql
     op.execute(_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL)
+    # migration-gate: additive-sql
+    op.execute(_VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL)
     # migration-gate: additive-sql
     op.execute(_CREATE_INDEX_SQL)
 
@@ -174,8 +137,6 @@ def upgrade() -> None:
 
     # migration-gate: additive-sql
     op.execute(_OWNER_IF_ROLE_EXISTS.replace("__TABLE__", _AGGREGATE_TABLE))
-    # Only the system (BYPASSRLS) role needs access; RLS enabled with no policy
-    # denies the tenant app role every row (fail closed).
     for role in ("farna_control_system",):
         # migration-gate: additive-sql
         op.execute(_GRANT_IF_ROLE_EXISTS.replace("__ROLE__", role).replace("__TABLE__", _AGGREGATE_TABLE))
@@ -184,12 +145,6 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
-    """Reverse the additive schema.
-
-    DATA LOSS: unattributed (``organisation_id IS NULL``) rows cannot satisfy the
-    restored organisation trigger and must be deleted before ``SET NOT NULL``.
-    The downgrade removes them explicitly rather than failing on the constraint.
-    """
     if not _is_postgres():
         return
 
