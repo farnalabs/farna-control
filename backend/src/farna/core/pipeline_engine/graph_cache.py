@@ -378,6 +378,8 @@ class _CompileTrace:
     relay_owner: dict[str, str] = dataclasses.field(default_factory=dict)
     relays_by_owner: dict[str, list[str]] = dataclasses.field(default_factory=dict)
     loop_back_edges: set[tuple[str, str]] = dataclasses.field(default_factory=set)
+    loop_counter_owners: set[str] = dataclasses.field(default_factory=set)
+    loop_exit_relays: dict[str, str] = dataclasses.field(default_factory=dict)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -385,6 +387,8 @@ class _JoinTopology:
     status_parents: dict[str, tuple[str, ...]]
     relay_owner: dict[str, str]
     relays_by_owner: dict[str, tuple[str, ...]]
+    loop_counter_owners: frozenset[str]
+    loop_exit_relays: dict[str, str]
 
 
 def _wrap_node_completion(node_id: str, node_fn: Any) -> Any:
@@ -483,14 +487,24 @@ def _router_config_targets(router_config: dict[str, Any]) -> list[str]:
     return targets
 
 
-def _route_status(
+def _window_route_status(
     node_id: str,
-    completed: set[str],
+    sequence: list[str],
+    window_start: int,
     topology: _JoinTopology,
     memo: dict[str, str],
     visiting: set[str],
 ) -> str:
-    if node_id in completed:
+    """Route status of *node_id* over the completion window from *window_start*.
+
+    DONE when the node completed inside the window. Otherwise a relay follows
+    its owner's in-window decision (a chosen sibling makes it INACTIVE; a loop
+    counter's default-exit relay stays PENDING until the exit is chosen), and a
+    node follows its parents' in-window statuses: PENDING while any parent is
+    still active, INACTIVE only when every parent is inactive. A node completed
+    before the window is not treated as done in this iteration.
+    """
+    if _last_completion_index(sequence, node_id) >= window_start:
         return _ROUTE_DONE
     if node_id in memo:
         return memo[node_id]
@@ -498,23 +512,53 @@ def _route_status(
         return _ROUTE_PENDING
     visiting.add(node_id)
     owner = topology.relay_owner.get(node_id)
-    if owner is not None:
-        owner_status = _route_status(owner, completed, topology, memo, visiting)
-        if owner_status != _ROUTE_DONE:
-            result = owner_status
-        else:
-            siblings = topology.relays_by_owner.get(owner, ())
-            result = _ROUTE_INACTIVE if any(sibling != node_id and sibling in completed for sibling in siblings) else _ROUTE_PENDING
-    else:
-        parents = topology.status_parents.get(node_id, ())
-        if not parents:
-            result = _ROUTE_PENDING
-        else:
-            statuses = [_route_status(parent, completed, topology, memo, visiting) for parent in parents]
-            result = _ROUTE_PENDING if any(status in (_ROUTE_DONE, _ROUTE_PENDING) for status in statuses) else _ROUTE_INACTIVE
+    result = _window_relay_status(node_id, owner, sequence, window_start, topology, memo, visiting) if owner is not None else _window_node_status(node_id, sequence, window_start, topology, memo, visiting)
     visiting.discard(node_id)
     memo[node_id] = result
     return result
+
+
+def _window_relay_status(
+    relay_id: str,
+    owner: str,
+    sequence: list[str],
+    window_start: int,
+    topology: _JoinTopology,
+    memo: dict[str, str],
+    visiting: set[str],
+) -> str:
+    owner_status = _window_route_status(owner, sequence, window_start, topology, memo, visiting)
+    if owner_status == _ROUTE_INACTIVE:
+        return _ROUTE_INACTIVE
+    if owner_status != _ROUTE_DONE:
+        return _ROUTE_PENDING
+    if owner in topology.loop_counter_owners and relay_id in topology.loop_exit_relays:
+        # A loop counter chooses the loop-back relay on every continuing
+        # iteration; that choice does not retire the default-exit relay, which
+        # stays pending until the counter actually chooses the exit.
+        return _ROUTE_PENDING
+    siblings = topology.relays_by_owner.get(owner, ())
+    chosen_sibling = any(sibling != relay_id and _last_completion_index(sequence, sibling) >= window_start for sibling in siblings)
+    return _ROUTE_INACTIVE if chosen_sibling else _ROUTE_PENDING
+
+
+def _window_node_status(
+    node_id: str,
+    sequence: list[str],
+    window_start: int,
+    topology: _JoinTopology,
+    memo: dict[str, str],
+    visiting: set[str],
+) -> str:
+    parents = topology.status_parents.get(node_id, ())
+    if not parents:
+        # A root completed in an earlier iteration is not re-activated this
+        # window; a root that never completed is still pending.
+        return _ROUTE_INACTIVE if _last_completion_index(sequence, node_id) >= 0 else _ROUTE_PENDING
+    statuses = [_window_route_status(parent, sequence, window_start, topology, memo, visiting) for parent in parents]
+    if any(status != _ROUTE_INACTIVE for status in statuses):
+        return _ROUTE_PENDING
+    return _ROUTE_INACTIVE
 
 
 def _completed_sequence(state: dict[str, Any]) -> list[str]:
@@ -533,73 +577,58 @@ def _last_completion_index(sequence: list[str], node_id: str) -> int:
     return -1
 
 
-def _is_join_ready(incoming_preds: tuple[str, ...], completed: set[str], topology: _JoinTopology) -> bool:
+def _is_join_ready(incoming_preds: tuple[str, ...], sequence: list[str], topology: _JoinTopology) -> bool:
     memo: dict[str, str] = {}
-    statuses = [_route_status(pred, completed, topology, memo, set()) for pred in incoming_preds]
+    statuses = [_window_route_status(pred, sequence, 0, topology, memo, set()) for pred in incoming_preds]
     if any(status == _ROUTE_PENDING for status in statuses):
         return False
     return any(status == _ROUTE_DONE for status in statuses)
 
 
-def _relay_skipped_after_target(
-    pred: str,
-    sequence: list[str],
-    last_target_index: int,
-    topology: _JoinTopology,
-) -> bool:
-    """True when *pred* is a conditional relay whose router chose a sibling this iteration."""
-    owner = topology.relay_owner.get(pred)
-    if owner is None:
-        return False
-    if _last_completion_index(sequence, owner) <= last_target_index:
-        return False
-    siblings = topology.relays_by_owner.get(owner, ())
-    return any(sibling != pred and _last_completion_index(sequence, sibling) > last_target_index for sibling in siblings)
-
-
 def _pred_ready_after_target(
     pred: str,
-    completed: set[str],
     topology: _JoinTopology,
     sequence: list[str],
     last_target_index: int,
-    cyclic_preds: frozenset[str],
+    revisitable_preds: frozenset[str],
 ) -> bool:
-    status = _route_status(pred, completed, topology, {}, set())
-    if status == _ROUTE_PENDING:
-        return False
-    if status == _ROUTE_INACTIVE:
-        return True
-    if pred not in cyclic_preds:
-        return True
-    if _last_completion_index(sequence, pred) > last_target_index:
-        return True
-    return _relay_skipped_after_target(pred, sequence, last_target_index, topology)
+    """Check one incoming pred for a re-activation of a loop-revisited target.
+
+    Loop-revisited paths (cyclic paths and loop default-exit relays) are judged
+    only on completions after the target's last completion: an old completion is
+    not this iteration's, while a conditional decision that chose a sibling this
+    iteration leaves the path legitimately inactive. Static paths keep their
+    single completion.
+    """
+    window_start = last_target_index + 1 if pred in revisitable_preds else 0
+    status = _window_route_status(pred, sequence, window_start, topology, {}, set())
+    return status != _ROUTE_PENDING
 
 
 def _join_activation_ready(
     incoming_preds: tuple[str, ...],
     loop_back_preds: tuple[str, ...],
     cyclic_preds: tuple[str, ...],
-    completed: set[str],
+    loop_exit_preds: tuple[str, ...],
     topology: _JoinTopology,
     sequence: list[str],
     last_target_index: int,
 ) -> bool:
     """Check whether a revisited target has a fresh completed activation to dispatch.
 
-    A loop iteration re-arms the waiter through a loop-back relay or a cyclic
-    incoming path completing after the target's last completion. Static incoming
-    paths stay satisfied from their single completion; cyclic paths must complete
-    again (or be skipped by a fresh conditional choice) for the new iteration.
+    A loop iteration re-arms the waiter through a loop-back relay, a cyclic
+    incoming path, or a loop default-exit relay completing after the target's
+    last completion. Loop-revisited incoming paths are re-evaluated within the
+    window after the target's last completion; static paths stay satisfied from
+    their single completion.
     """
-    cyclic_set = frozenset(cyclic_preds)
-    triggers = (*loop_back_preds, *cyclic_preds)
+    triggers = (*loop_back_preds, *cyclic_preds, *loop_exit_preds)
     if not any(_last_completion_index(sequence, pred) > last_target_index for pred in triggers):
         return False
     if not incoming_preds:
         return False
-    return all(_pred_ready_after_target(pred, completed, topology, sequence, last_target_index, cyclic_set) for pred in incoming_preds)
+    revisitable = frozenset(cyclic_preds) | frozenset(loop_exit_preds)
+    return all(_pred_ready_after_target(pred, topology, sequence, last_target_index, revisitable) for pred in incoming_preds)
 
 
 def _make_join_wait_fn(
@@ -608,6 +637,7 @@ def _make_join_wait_fn(
     incoming_preds: tuple[str, ...],
     loop_back_preds: tuple[str, ...],
     cyclic_preds: tuple[str, ...],
+    loop_exit_preds: tuple[str, ...],
     topology: _JoinTopology,
 ) -> Any:
     """Return the barrier-aware join coordinator node function.
@@ -616,29 +646,31 @@ def _make_join_wait_fn(
     resolves). On the first activation it dispatches *target* once every
     incoming route is done or legitimately inactive and at least one is done, so
     a barrier-delayed path is waited for and a skipped conditional branch never
-    deadlocks it. A target revisited by a loop re-arms on a fresh loop-back or
-    cyclic-path completion after the target's previous completion, so each
-    iteration dispatches once without suppressing later iterations.
+    deadlocks it; a loop counter's default-exit relay stays pending until the
+    loop exits rather than being retired by the loop-back choice. A target
+    revisited by a loop re-arms on a fresh loop-back, cyclic or loop-exit relay
+    completion after the target's previous completion, evaluating loop-revisited
+    paths only in that new window so each iteration dispatches once without
+    suppressing later iterations.
     """
     dispatched_key = f"__join_wait_dispatched_{wait_id}"
     signal_key = f"__join_wait_signal_{wait_id}"
 
     async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
         sequence = _completed_sequence(state)
-        completed = set(sequence)
         target_completions = sequence.count(target)
         raw_dispatched = state.get(dispatched_key)
         dispatch_count = raw_dispatched if isinstance(raw_dispatched, int) else 0
         if dispatch_count > target_completions:
             return {signal_key: False}
         ready = (
-            _is_join_ready(incoming_preds, completed, topology)
+            _is_join_ready(incoming_preds, sequence, topology)
             if target_completions == 0
             else _join_activation_ready(
                 incoming_preds,
                 loop_back_preds,
                 cyclic_preds,
-                completed,
+                loop_exit_preds,
                 topology,
                 sequence,
                 _last_completion_index(sequence, target),
@@ -719,7 +751,8 @@ def _join_waiter_preds(
     descendants: set[str],
     full_adjacency: dict[str, list[str]],
     loop_back_edges: set[tuple[str, str]],
-) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
+    loop_exit_relays: dict[str, str],
+) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...]] | None:
     loop_back_preds = tuple(pred for pred in preds if (pred, target) in loop_back_edges)
     acyclic_preds = tuple(pred for pred in preds if (pred, target) not in loop_back_edges)
     if len(acyclic_preds) < 2:
@@ -727,7 +760,8 @@ def _join_waiter_preds(
     if not any(pred in descendants for pred in acyclic_preds):
         return None
     cyclic_preds = tuple(pred for pred in acyclic_preds if _is_on_cycle(pred, full_adjacency))
-    return acyclic_preds, loop_back_preds, cyclic_preds
+    loop_exit_preds = tuple(pred for pred in acyclic_preds if loop_exit_relays.get(pred) == target)
+    return acyclic_preds, loop_back_preds, cyclic_preds, loop_exit_preds
 
 
 def _install_join_waiters(
@@ -760,13 +794,15 @@ def _install_join_waiters(
         status_parents=parents_dedup,
         relay_owner=dict(trace.relay_owner),
         relays_by_owner={owner: tuple(relays) for owner, relays in trace.relays_by_owner.items()},
+        loop_counter_owners=frozenset(trace.loop_counter_owners),
+        loop_exit_relays=dict(trace.loop_exit_relays),
     )
     waiters: dict[str, tuple[str, tuple[str, ...]]] = {}
     for target, preds in parents_dedup.items():
-        waiter_preds = _join_waiter_preds(target, preds, descendants, full_adjacency, trace.loop_back_edges)
+        waiter_preds = _join_waiter_preds(target, preds, descendants, full_adjacency, trace.loop_back_edges, trace.loop_exit_relays)
         if waiter_preds is None:
             continue
-        acyclic_preds, loop_back_preds, cyclic_preds = waiter_preds
+        acyclic_preds, loop_back_preds, cyclic_preds, loop_exit_preds = waiter_preds
         wait_id = f"__join_wait_{target}"
         signal_key = f"__join_wait_signal_{wait_id}"
         wait_fn = _make_join_wait_fn(
@@ -775,6 +811,7 @@ def _install_join_waiters(
             acyclic_preds,
             loop_back_preds,
             cyclic_preds,
+            loop_exit_preds,
             topology,
         )
         _add_node_with_trace(graph, wait_id, wait_fn, trace)
@@ -1723,9 +1760,13 @@ def _add_loop_edges(
         )
         _install_router(graph, counter_id, counter_router, [target, default_target_str], target_ids, trace)
         if trace is not None:
+            trace.loop_counter_owners.add(counter_id)
             for relay_id in trace.relays_by_owner.get(counter_id, ()):
-                if trace.relay_targets.get(relay_id) == target:
+                relay_target = trace.relay_targets.get(relay_id)
+                if relay_target == target:
                     trace.loop_back_edges.add((relay_id, target))
+                elif relay_target is not None:
+                    trace.loop_exit_relays[relay_id] = relay_target
         target_ids.add(target)
         target_ids.add(default_target_str)
 

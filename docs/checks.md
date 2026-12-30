@@ -203,8 +203,13 @@ loudly (it never silently passes) – see `run_human_check_set`.
   barrier cannot let a join start early. Loop back-edges are not part of that
   single-run wait: a loop target or looping join re-enters through its loop
   counter, and a barrier-affected join revisited by a loop re-arms for each
-  iteration rather than suppressing later ones. The block check is not
-  evaluated again post-node.
+  iteration rather than suppressing later ones. Each iteration re-evaluates its
+  own paths, so a conditional branch taken in one iteration and skipped in a
+  later one does not suppress that later join. A loop's default-exit path into
+  a converging target is waited for: choosing the loop-back branch does not
+  mark the exit path skipped, so the target runs once the loop exits rather
+  than mid-loop, and a failing barrier on any iteration stops it. The block
+  check is not evaluated again post-node.
 * **Post-node checks** – warn and observation checks attached to a node via the
   `checks` table remain evaluated after the node completes, by
   `CheckEngine.evaluate` in the pipeline executor.

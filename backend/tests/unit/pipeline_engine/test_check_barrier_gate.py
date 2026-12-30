@@ -107,6 +107,62 @@ def _compile(
     return compiled
 
 
+def _stub_call_aware_factory(
+    runs: list[str],
+    verdict_on_call: dict[tuple[str, int], str],
+    routes_by_call: dict[int, str] | None = None,
+) -> Any:
+    """Return a stub whose per-node verdict (and cond route) follows the call number."""
+    routes = routes_by_call or {}
+    counts: dict[str, int] = {}
+
+    def _factory(node_def: dict[str, Any], **_kwargs: Any) -> Any:
+        node_id = str(node_def["id"])
+
+        async def _fn(_state: dict[str, Any]) -> dict[str, Any]:
+            runs.append(node_id)
+            counts[node_id] = counts.get(node_id, 0) + 1
+            verdict = verdict_on_call.get((node_id, counts[node_id]), PASSING_PATTERN)
+            update: dict[str, Any] = {
+                "output": {"verdict": verdict},
+                "artifacts": [
+                    {
+                        "node_id": node_id,
+                        "status": "completed",
+                        "output": {"verdict": verdict},
+                    }
+                ],
+            }
+            if node_id == "cond":
+                update["route"] = routes.get(counts[node_id], "a")
+            return update
+
+        _fn.__name__ = node_id
+        return _fn
+
+    return _factory
+
+
+def _compile_with_call_aware_stub(
+    graph_json: dict[str, Any],
+    *,
+    check_defs: dict[str, list[CheckDefDTO]],
+    runs: list[str],
+    verdict_on_call: dict[tuple[str, int], str] | None = None,
+    routes_by_call: dict[int, str] | None = None,
+) -> Any:
+    with patch(
+        "farna.core.pipeline_engine.graph_cache.make_node_fn",
+        new=_stub_call_aware_factory(runs, verdict_on_call or {}, routes_by_call),
+    ):
+        compiled = build_graph_from_json(
+            copy.deepcopy(graph_json),
+            check_definitions_by_node=check_defs,
+        )
+    compiled.checkpointer = InMemorySaver()
+    return compiled
+
+
 def _graph_edges(compiled: Any) -> set[tuple[str, str]]:
     return {(edge.source, edge.target) for edge in compiled.get_graph().edges}
 
@@ -1586,6 +1642,211 @@ async def test_loop_back_to_checked_node_failing_barrier_stops_the_loop() -> Non
         await _run_compiled(compiled, thread_id="loop-back-to-a-fail")
     assert "a" in runs
     assert "join" not in runs
+    assert "downstream" not in runs
+
+
+def _loop_default_exit_join_graph() -> dict[str, Any]:
+    """Loop branch ``a`` exits through its default target ``join`` beside branch ``b``."""
+    return {
+        "nodes": [
+            {"id": "source", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "source", "target": "a", "type": "normal"},
+            {"source": "source", "target": "b", "type": "normal"},
+            {
+                "source": "a",
+                "target": "a",
+                "type": "loop",
+                "max_iterations": 3,
+                "default_target": "join",
+            },
+            {"source": "b", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+
+
+def _assert_join_after_last_iteration(runs: list[str], loop_node: str) -> None:
+    last_iteration = max(index for index, run in enumerate(runs) if run == loop_node)
+    assert runs.index("join") > last_iteration
+    assert runs.index("downstream") > runs.index("join")
+
+
+async def test_loop_default_exit_join_passing_barrier_on_loop_node_runs_join_once_after_exit() -> None:
+    """Critical 1: a loop default-exit join waits for the loop to exit."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile(
+        _loop_default_exit_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdicts={"a": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-default-exit-a-pass")
+    assert runs.count("a") == 3
+    assert runs.count("b") == 1
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+    _assert_join_after_last_iteration(runs, "a")
+
+
+async def test_loop_default_exit_join_passing_barrier_on_sibling_runs_join_once_after_exit() -> None:
+    """Critical 1: a barrier on the sibling branch still waits for the loop exit."""
+    runs: list[str] = []
+    check = _check_def("b")
+    compiled = _compile(
+        _loop_default_exit_join_graph(),
+        check_defs={"b": [check]},
+        runs=runs,
+        verdicts={"b": PASSING_PATTERN},
+    )
+    await _run_compiled(compiled, thread_id="loop-default-exit-b-pass")
+    assert runs.count("a") == 3
+    assert runs.count("b") == 1
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+    _assert_join_after_last_iteration(runs, "a")
+
+
+async def test_loop_default_exit_join_failing_barrier_on_loop_node_blocks_join_and_downstream() -> None:
+    """Critical 1: a failing barrier on the final loop iteration stops join and downstream."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile_with_call_aware_stub(
+        _loop_default_exit_join_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        verdict_on_call={("a", 3): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-default-exit-a-fail")
+    assert runs.count("a") == 3
+    assert runs.count("b") == 1
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+async def test_loop_default_exit_join_failing_barrier_on_sibling_blocks_join_and_downstream() -> None:
+    """Critical 1: a failing barrier on the sibling branch stops join and downstream."""
+    runs: list[str] = []
+    check = _check_def("b")
+    compiled = _compile_with_call_aware_stub(
+        _loop_default_exit_join_graph(),
+        check_defs={"b": [check]},
+        runs=runs,
+        verdict_on_call={("b", 1): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="loop-default-exit-b-fail")
+    assert "b" in runs
+    assert "join" not in runs
+    assert "downstream" not in runs
+
+
+def _conditional_switch_loop_graph() -> dict[str, Any]:
+    """A loop whose conditional branch switches between ``a`` and ``b`` across iterations."""
+    return {
+        "nodes": [
+            {"id": "start", "role": None},
+            {"id": "cond", "role": None},
+            {"id": "a", "role": None},
+            {"id": "b", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {"source": "start", "target": "cond", "type": "normal"},
+            {
+                "source": "cond",
+                "target": "a",
+                "type": "conditional",
+                "condition_expression": "route == 'a'",
+                "default_target": "a",
+            },
+            {
+                "source": "cond",
+                "target": "b",
+                "type": "conditional",
+                "condition_expression": "route == 'b'",
+                "default_target": "b",
+            },
+            {"source": "a", "target": "join", "type": "normal"},
+            {"source": "b", "target": "join", "type": "normal"},
+            {
+                "source": "join",
+                "target": "cond",
+                "type": "loop",
+                "max_iterations": 3,
+                "default_target": "downstream",
+            },
+        ],
+    }
+
+
+async def test_conditional_switch_loop_join_runs_each_iteration_with_barrier_on_a() -> None:
+    """Critical 2: a branch switched off after iteration 1 does not truncate the loop."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile_with_call_aware_stub(
+        _conditional_switch_loop_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        routes_by_call={1: "a", 2: "b", 3: "b"},
+    )
+    await _run_compiled(compiled, thread_id="conditional-switch-loop-a-pass")
+    assert runs == ["start", "cond", "a", "join", "cond", "b", "join", "cond", "b", "join", "downstream"]
+
+
+async def test_conditional_switch_loop_join_runs_each_iteration_with_barrier_on_cond() -> None:
+    """Critical 2: a barrier on the condition node still joins every iteration."""
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile_with_call_aware_stub(
+        _conditional_switch_loop_graph(),
+        check_defs={"cond": [check]},
+        runs=runs,
+        routes_by_call={1: "a", 2: "b", 3: "b"},
+    )
+    await _run_compiled(compiled, thread_id="conditional-switch-loop-cond-pass")
+    assert runs == ["start", "cond", "a", "join", "cond", "b", "join", "cond", "b", "join", "downstream"]
+
+
+async def test_conditional_switch_loop_failing_barrier_on_cond_final_iteration_blocks_join_and_downstream() -> None:
+    """Critical 2: a failing cond barrier on the final iteration blocks join and downstream."""
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile_with_call_aware_stub(
+        _conditional_switch_loop_graph(),
+        check_defs={"cond": [check]},
+        runs=runs,
+        routes_by_call={1: "a", 2: "b", 3: "b"},
+        verdict_on_call={("cond", 3): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="conditional-switch-loop-cond-fail")
+    assert runs == ["start", "cond", "a", "join", "cond", "b", "join", "cond"]
+    assert "downstream" not in runs
+
+
+async def test_conditional_switch_loop_failing_barrier_on_a_final_iteration_blocks_join_and_downstream() -> None:
+    """Critical 2: a failing branch barrier on the final iteration blocks join and downstream."""
+    runs: list[str] = []
+    check = _check_def("a")
+    compiled = _compile_with_call_aware_stub(
+        _conditional_switch_loop_graph(),
+        check_defs={"a": [check]},
+        runs=runs,
+        routes_by_call={1: "a", 2: "b", 3: "a"},
+        verdict_on_call={("a", 2): FAILING_VERDICT},
+    )
+    with pytest.raises(CheckBlockedError):
+        await _run_compiled(compiled, thread_id="conditional-switch-loop-a-fail")
+    assert runs == ["start", "cond", "a", "join", "cond", "b", "join", "cond", "a"]
     assert "downstream" not in runs
 
 
