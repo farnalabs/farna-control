@@ -33,6 +33,7 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
     expect(statusBadge.exists()).toBe(true)
     expect(statusBadge.text()).toBe('Capture degraded')
     expect(statusBadge.text()).not.toContain('Complete')
+    expect(wrapper.find('.badge-status-success').exists()).toBe(false)
     expect(wrapper.find('[data-testid="run-detail-status-superseded"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="run-detail-capture-degraded"]').text()).not.toContain('record is complete')
     wrapper.unmount()
@@ -60,6 +61,19 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
     const failedBadge = wrapper.find('.badge-status-destructive')
     expect(failedBadge.exists()).toBe(true)
     expect(failedBadge.text()).toContain('failed')
+    expect(wrapper.find('[data-testid="run-detail-status-capture-degraded"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps a cancelled status badge visible beside the capture-degraded badge', async () => {
+    const wrapper = await mountWith(
+      baseRun({ status: 'cancelled', capture_degraded: true }),
+      { outputs_json: null },
+    )
+
+    const statusBadge = wrapper.find('.badge-status-warning')
+    expect(statusBadge.exists()).toBe(true)
+    expect(statusBadge.text()).toContain('cancelled')
     expect(wrapper.find('[data-testid="run-detail-status-capture-degraded"]').exists()).toBe(true)
     wrapper.unmount()
   })

@@ -495,7 +495,12 @@ async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> CaptureDegrade
     if not isinstance(s, AsyncSession):
         return None
     try:
-        return await summarize_run_capture_degradation(s, run_id=run_id)
+        async with s.begin_nested():
+            return await summarize_run_capture_degradation(s, run_id=run_id)
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
     except Exception:
         _log.warning("mcp.get_run_status.capture_degraded_read_failed", extra={"run_id": str(run_id)}, exc_info=True)
         return None
@@ -506,7 +511,12 @@ async def _load_capture_degradations(s: Any, run_ids: list[uuid.UUID]) -> dict[u
     if not isinstance(s, AsyncSession) or not run_ids:
         return {}
     try:
-        return await summarize_capture_degradation_for_runs(s, run_ids=run_ids)
+        async with s.begin_nested():
+            return await summarize_capture_degradation_for_runs(s, run_ids=run_ids)
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
     except Exception:
         _log.warning("mcp.pipeline_runs.capture_degraded_read_failed", exc_info=True)
         return {}

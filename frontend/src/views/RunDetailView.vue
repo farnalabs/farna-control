@@ -78,7 +78,6 @@
         v-if="captureDegraded"
         id="capture-degraded"
         variant="warning"
-        live="polite"
         :icon="false"
         padding="sm"
         class="mb-4 text-sm"

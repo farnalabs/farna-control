@@ -2568,6 +2568,8 @@ export default {
       "status_rejected": "Rejected",
       "status_superseded": "Superseded by a newer version",
       "status_queue_expired": "Expired while queued",
+      "capture_degraded_status_label": "Capture degraded",
+      "capture_degraded_status_description": "The capture record failed the scrub check and is degraded; this run record is not complete.",
       "trigger_manual": "Manual",
       "trigger_webhook": "Webhook",
       "trigger_cron": "Cron",

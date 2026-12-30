@@ -385,6 +385,13 @@ def test_base_without_a_summary_never_claims_not_degraded() -> None:
     assert result["degraded_capture_classes"] is None
 
 
+def _nested_transaction() -> MagicMock:
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=None)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
 async def test_load_capture_degradation_reads_the_existing_marker() -> None:
     from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -393,12 +400,14 @@ async def test_load_capture_degradation_reads_the_existing_marker() -> None:
     result_mock = MagicMock()
     result_mock.all = MagicMock(return_value=[])
     session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
     session.execute = AsyncMock(return_value=result_mock)
 
     summary = await _load_capture_degradation(session, _RUN_ID)
 
     assert summary is not None
     assert summary.capture_degraded is False
+    session.begin_nested.assert_called_once()
 
 
 async def test_load_capture_degradation_returns_none_when_the_read_fails() -> None:
@@ -407,6 +416,7 @@ async def test_load_capture_degradation_returns_none_when_the_read_fails() -> No
     from farna.api.mcp_tools.runs import _load_capture_degradation
 
     session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
     session.execute = AsyncMock(side_effect=RuntimeError("db down"))
 
     assert await _load_capture_degradation(session, _RUN_ID) is None
@@ -416,6 +426,23 @@ async def test_load_capture_degradation_skips_a_non_session_double() -> None:
     from farna.api.mcp_tools.runs import _load_capture_degradation
 
     assert await _load_capture_degradation(AsyncMock(), _RUN_ID) is None
+
+
+async def test_load_capture_degradation_failed_query_leaves_transaction_usable() -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            assert await _load_capture_degradation(session, _RUN_ID) is None
+            result = await session.execute(text("SELECT 1"))
+            assert result.scalar_one() == 1
+    finally:
+        await engine.dispose()
 
 
 def test_format_run_line_marks_capture_degraded_rows_not_complete() -> None:
@@ -447,6 +474,7 @@ async def test_load_capture_degradations_reads_page_summaries() -> None:
     from farna.db.crud.observation_capture import CaptureDegradedSummary
 
     session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
     summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
     with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(return_value={_RUN_ID: summary})):
         result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
@@ -462,9 +490,11 @@ async def test_load_capture_degradations_returns_empty_on_read_failure() -> None
     from farna.api.mcp_tools import runs as mcp_runs
 
     session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
     with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=RuntimeError("db down"))):
         result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
     assert not result
+    session.begin_nested.assert_called_once()
 
 
 async def test_load_capture_degradations_skips_a_non_session_double() -> None:
