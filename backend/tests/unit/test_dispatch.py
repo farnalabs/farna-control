@@ -1387,6 +1387,7 @@ class TestRecordDispatched:
         session.execute.assert_awaited_once()
         stmt, params = session.execute.await_args.args
         assert "dispatched_at=now()" in str(stmt)
+        assert "error_code IN ('org_capacity_limited', 'pipeline_capacity')" in str(stmt)
         assert params["rid"] == run_id
 
 

@@ -361,7 +361,6 @@ async def _higher_priority_queue_ahead(
             queued.id != run_id,
             queued.status == "pending",
             queued.error_code.in_(CAPACITY_MARKERS),
-            queued.dispatched_at.is_(None),
             queued.cancellation_requested.is_(False),
             better_key,
             queued_pipeline.deleted_at.is_(None),
@@ -493,7 +492,7 @@ async def _record_dispatched(session: AsyncSession, run_id: uuid.UUID) -> None:
 
     await set_mutation_row_lock_timeout(session)
     await session.execute(
-        text("UPDATE runs SET dispatched_at=now() WHERE id=:rid"),
+        text("UPDATE runs SET dispatched_at=now(), error_detail = CASE WHEN error_code IN ('org_capacity_limited', 'pipeline_capacity') THEN NULL ELSE error_detail END, error_code = CASE WHEN error_code IN ('org_capacity_limited', 'pipeline_capacity') THEN NULL ELSE error_code END WHERE id=:rid"),
         {"rid": run_id},
     )
 
