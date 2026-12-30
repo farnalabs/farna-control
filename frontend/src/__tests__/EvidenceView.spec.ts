@@ -141,6 +141,44 @@ describe('EvidenceView', () => {
     expect((wrapper.find('[data-testid="evidence-run-id"]').element as HTMLInputElement).value).toBe('run-recent-1')
   })
 
+  it('labels a capture-degraded recent run as not complete', async () => {
+    mockFetchRuns.mockResolvedValue({
+      items: [
+        {
+          run_id: 'run-degraded',
+          pipeline_id: 'pipe-1',
+          pipeline_name: 'Compliance Pipeline',
+          status: 'complete',
+          capture_degraded: true,
+        },
+        {
+          run_id: 'run-degraded-failed',
+          pipeline_id: 'pipe-1',
+          pipeline_name: 'Compliance Pipeline',
+          status: 'failed',
+          capture_degraded: true,
+        },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 50,
+      next_cursor: null,
+      has_more: false,
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    const labels = recentRunOptions(wrapper).map((option) => option.label)
+    const degraded = labels.find((label) => label.endsWith('run-degraded'))
+    expect(degraded).toBeDefined()
+    expect(degraded).toContain('capture-degraded - not complete')
+    expect(degraded).not.toContain('· complete ·')
+    const failed = labels.find((label) => label.includes('run-degraded-failed'))
+    expect(failed).toContain('failed (capture-degraded - not complete)')
+    wrapper.unmount()
+  })
+
   it('filters recent runs by search query', async () => {
     mockFetchRuns.mockResolvedValue({
       items: [

@@ -325,7 +325,9 @@ const statusDotClass = computed(() => {
 })
 
 function statusBadgeClass(run: VariantBatchRun): string {
-  if (run.run_status === 'complete') return 'badge badge-status-success capitalize'
+  if (run.run_status === 'complete') {
+    return run.capture_degraded === true ? 'badge badge-status-warning capitalize' : 'badge badge-status-success capitalize'
+  }
   if (run.run_status === 'failed' || run.run_status === 'stalled' || run.run_status === 'budget_exceeded') {
     return 'badge badge-status-destructive capitalize'
   }
@@ -335,6 +337,9 @@ function statusBadgeClass(run: VariantBatchRun): string {
 }
 
 function statusLabel(run: VariantBatchRun): string {
+  if (run.capture_degraded === true && run.run_status === 'complete') {
+    return t('views.variantBatch.status.capture_degraded')
+  }
   const key = `views.variantBatch.status.${run.run_status}`
   const translated = t(key)
   return translated === key ? run.run_status : translated

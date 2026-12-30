@@ -97,6 +97,28 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
     mixed.unmount()
   })
 
+  it('marks a capture-degraded complete child run and suppresses its plain complete badge', async () => {
+    const wrapper = await mountWith(
+      baseRun({
+        status: 'complete',
+        capture_degraded: false,
+        child_runs: [
+          { run_id: 'child-degraded', run_number: 3, status: 'complete', pipeline_name: 'Child', capture_degraded: true },
+          { run_id: 'child-clean', run_number: 4, status: 'complete', pipeline_name: 'Child', capture_degraded: false },
+        ],
+      }),
+      { outputs_json: null },
+    )
+
+    const childRows = wrapper.find('[data-testid="run-detail-child-runs"]').findAll('div.flex.flex-wrap.items-center.gap-2.text-xs')
+    expect(childRows).toHaveLength(2)
+    expect(childRows[0].text()).toContain('Capture degraded')
+    expect(childRows[0].text()).not.toContain('complete')
+    expect(childRows[1].text()).toContain('complete')
+    expect(childRows[1].text()).not.toContain('Capture degraded')
+    wrapper.unmount()
+  })
+
   it('renders no capture-degraded marker for a clean run', async () => {
     const wrapper = await mountWith(baseRun({ status: 'complete', capture_degraded: false }), { outputs_json: null })
 

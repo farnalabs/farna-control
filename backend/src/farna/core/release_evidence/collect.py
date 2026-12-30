@@ -300,6 +300,9 @@ async def collect_release_records(
                     )
                 ),
                 matched_refs=refs,
+                capture_degraded=capture_degradation.capture_degraded,
+                degraded_capture_count=capture_degradation.degraded_capture_count,
+                degraded_capture_classes=capture_degradation.degraded_capture_classes,
             )
         )
     runs = tuple(run_references)

@@ -103,6 +103,7 @@ export default {
       "no_recent_runs": "No recent runs are available.",
       "unknown_pipeline": "Unknown pipeline",
       "unknown_time": "Unknown time",
+      "capture_degraded_run_label": "capture-degraded - not complete",
       "manual_run_id": "Run ID (manual)",
       "run_id": "Run ID",
       "run_id_placeholder": "Paste a run ID",
@@ -5514,7 +5515,8 @@ export default {
         "cancelled": "Cancelled",
         "check_failed": "Check Failed",
         "stalled": "Stalled",
-        "budget_exceeded": "Budget Exceeded"
+        "budget_exceeded": "Budget Exceeded",
+        "capture_degraded": "Capture degraded - not complete"
       },
       "batchStatus": {
         "pending": "Pending",

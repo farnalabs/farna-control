@@ -272,6 +272,33 @@ def test_rerun_completed_and_failed_sources_return_202(client: TestClient, sourc
     assert "queue" not in dispatch.await_args.kwargs
 
 
+def test_rerun_response_carries_capture_degraded_marker(client: TestClient) -> None:
+    source_run = _make_source_run(status="complete")
+    rerun = _make_rerun_run()
+    summary = runs_module.CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=1,
+        degraded_capture_classes=("configuration_snapshot",),
+    )
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=source_run),
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch("farna.api.services.run_application.create_run", return_value=rerun),
+        patch("farna.api.routes.runs.summarize_run_capture_degradation", new=AsyncMock(return_value=summary)),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.set_rls_user_context"),
+        patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
+    ):
+        resp = client.post(f"/api/v1/runs/{_SOURCE_RUN_ID}/rerun", json={})
+
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["capture_degraded"] is True
+    assert body["degraded_capture_count"] == 1
+    assert body["degraded_capture_classes"] == ["configuration_snapshot"]
+
+
 def test_rerun_pins_source_snapshot_and_copies_payload(client: TestClient) -> None:
     source_payload = {"k": "v", "nested": {"a": 1}}
     source_run = _make_source_run(input_payload=source_payload)

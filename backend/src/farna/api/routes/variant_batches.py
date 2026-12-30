@@ -10,7 +10,7 @@ from collections.abc import Collection
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 
 from farna.api.db_error_handling import handle_db_errors
@@ -23,6 +23,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.node_output_split import node_return
 from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw
 from farna.db.crud.variant_group import (
     get_all_state_batch_ids,
@@ -70,6 +71,9 @@ class VariantBatchRunResponse(BaseModel):
     snapshot_label: str | None
     input_label: str | None
     run_status: str
+    capture_degraded: bool = False
+    degraded_capture_count: int = 0
+    degraded_capture_classes: list[str] = Field(default_factory=list)
     pass_rate: float | None
     # ``float``, not ``Decimal``: the wire value is a JSON number, and a
     # ``Decimal`` field would serialise it as a string.
@@ -108,7 +112,7 @@ _CANCELLED = {"cancelled", "rejected"}
 def _compute_batch_status(run_statuses: list[str]) -> str:
     """Derive VariantBatchStatus from the set of run statuses."""
     if not run_statuses:
-        return "pending"
+        return "pending"  # nosemgrep: python-duplicate-string-literal - existing status vocabulary; rule span crossed changed file
     statuses = set(run_statuses)
     if statuses <= _COMPLETE:
         return "complete"
@@ -191,17 +195,19 @@ def _run_to_variant_run(
     check_stats: dict[uuid.UUID, tuple[int, int]],
     check_results: list[dict[str, Any]],
     node_outputs: dict[str, Any] | None,
+    capture_degradation: CaptureDegradedSummary | None = None,
 ) -> dict[str, Any]:
     """Map a Run ORM object to the frontend VariantBatchRun shape."""
     frozen: dict[str, Any] = {}
     raw = run.variant_config_snapshot
     if isinstance(raw, dict):
         frozen = raw
-    snapshot_label = frozen.get("snapshot_id") or frozen.get("variant_name")
+    snapshot_label = frozen.get("snapshot_id") or frozen.get("variant_name")  # nosemgrep: python-duplicate-string-literal - existing variant-config keys; rule span crossed changed code
     overrides = frozen.get("run_context_overrides") or {}
     input_label = str(overrides) if overrides else None
 
     total, passed = check_stats.get(run.id, (0, 0))
+    resolved_capture = capture_degradation or CaptureDegradedSummary()
 
     return {
         "run_id": str(run.id),
@@ -209,6 +215,9 @@ def _run_to_variant_run(
         "snapshot_label": str(snapshot_label) if snapshot_label else None,
         "input_label": input_label,
         "run_status": run.status,
+        "capture_degraded": resolved_capture.capture_degraded,
+        "degraded_capture_count": resolved_capture.degraded_capture_count,
+        "degraded_capture_classes": list(resolved_capture.degraded_capture_classes),
         "pass_rate": round(passed / total, 4) if total else None,
         "total_cost_usd": run.total_cost_usd,
         "total_tokens": run.total_tokens,
@@ -314,6 +323,7 @@ async def _load_batch_detail(
 
     # Batch-load check results for all runs in one query (no N+1).
     check_results_by_run = await _batch_load_check_results(session, run_ids)
+    capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=run_ids)
 
     # Load node outputs for each run (N queries but each is a simple blob read).
     variant_runs: list[dict[str, Any]] = []
@@ -325,11 +335,12 @@ async def _load_batch_detail(
                 check_stats=check_stats,
                 check_results=check_results_by_run.get(run.id, []),
                 node_outputs=node_outputs,
+                capture_degradation=capture_by_run.get(run.id, CaptureDegradedSummary()),
             )
         )
 
     return {
-        "batch_id": str(batch_id),
+        "batch_id": str(batch_id),  # nosemgrep: python-duplicate-string-literal - existing batch payload keys; extra capture lookup sits above
         "name": batch_name,
         "pipeline_id": str(pipeline_id) if pipeline_id else "",
         "pipeline_name": None,

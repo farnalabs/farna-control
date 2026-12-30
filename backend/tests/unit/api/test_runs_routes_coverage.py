@@ -935,8 +935,33 @@ async def test_resolve_child_runs_builds_child_entries() -> None:
             "run_number": 7,
             "status": "complete",
             "pipeline_name": "Child Pipeline",
+            "capture_degraded": False,
+            "degraded_capture_count": 0,
+            "degraded_capture_classes": [],
         }
     ]
+
+
+async def test_resolve_child_runs_marks_a_degraded_child() -> None:
+    session = _make_session()
+    child = MagicMock()
+    child.id = uuid.uuid4()
+    child.run_number = 7
+    child.status = "complete"
+    result = MagicMock()
+    result.all = MagicMock(return_value=[(child, "Child Pipeline")])
+    session.execute = AsyncMock(return_value=result)
+    run = _make_run()
+    summary = runs_module.CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=1,
+        degraded_capture_classes=("approval",),
+    )
+    with patch.object(runs_module, "summarize_capture_degradation_for_runs", AsyncMock(return_value={child.id: summary})):
+        children = await runs_module._resolve_child_runs(session, run)
+    assert children[0]["capture_degraded"] is True
+    assert children[0]["degraded_capture_count"] == 1
+    assert children[0]["degraded_capture_classes"] == ["approval"]
 
 
 async def test_load_account_and_trigger_labels() -> None:

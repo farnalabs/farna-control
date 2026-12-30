@@ -814,14 +814,20 @@ async def _resolve_capacity(session: AsyncSession, org_id: uuid.UUID, run: Run) 
 async def _resolve_child_runs(session: AsyncSession, run: Run) -> list[dict[str, Any]]:
     """Resolve the direct child runs of a run (parent_run_id == run.id)."""
     child_result = await session.execute(select(Run, Pipeline.name).join(Pipeline, Run.pipeline_id == Pipeline.id).where(Run.parent_run_id == run.id).order_by(Run.created_at))
+    rows = child_result.all()
+    capture_by_child = await summarize_capture_degradation_for_runs(session, run_ids=[child_run.id for child_run, _ in rows]) if rows else {}
     children = []
-    for child_run, pipeline_name in child_result.all():
+    for child_run, pipeline_name in rows:
+        capture_degradation = capture_by_child.get(child_run.id, CaptureDegradedSummary())
         children.append(
             {
                 "run_id": str(child_run.id),
                 "run_number": child_run.run_number,
                 "status": child_run.status,
                 "pipeline_name": pipeline_name,
+                "capture_degraded": capture_degradation.capture_degraded,
+                "degraded_capture_count": capture_degradation.degraded_capture_count,
+                "degraded_capture_classes": list(capture_degradation.degraded_capture_classes),
             }
         )
     return children
@@ -1786,7 +1792,7 @@ def _build_run_response(
     immutable snapshot rows (SNAP-02); it is never derived from live config.
     """
     ctx = ctx or _RunDisplayContext()
-    resolved_capture_degradation = capture_degradation or CaptureDegradedSummary()
+    resolved_capture_degradation = capture_degradation
     token_consumption = _resolve_token_consumption(run)
     trace_id, trace_url = _resolve_trace_display(run, ctx.otlp_endpoint)
 
@@ -1851,9 +1857,9 @@ def _build_run_response(
         guardrail_summary=_guardrail_summary_from_run(run),
         seam_coverage=_seam_coverage_from_run(run),
         not_proven=build_run_not_proven(run),
-        capture_degraded=resolved_capture_degradation.capture_degraded,
-        degraded_capture_count=resolved_capture_degradation.degraded_capture_count,
-        degraded_capture_classes=list(resolved_capture_degradation.degraded_capture_classes),
+        capture_degraded=resolved_capture_degradation.capture_degraded if resolved_capture_degradation is not None else None,
+        degraded_capture_count=resolved_capture_degradation.degraded_capture_count if resolved_capture_degradation is not None else None,
+        degraded_capture_classes=list(resolved_capture_degradation.degraded_capture_classes) if resolved_capture_degradation is not None else None,
         trigger_actor=ctx.trigger_actor,
         trigger_type=getattr(run, "trigger_type", None),
         # FAR-1141 / ADR-042: run execution provenance, composed from the ONE
@@ -2017,7 +2023,11 @@ async def trigger_run(
             # autobegin disabled, so a load outside a transaction would raise.
             # gate_fired reads through the run_node_outputs repo reader in the
             # SAME transaction (FAR-583).
-            run_response = _build_run_response(run, gate_fired=await _run_gate_fired(session, run))
+            run_response = _build_run_response(
+                run,
+                gate_fired=await _run_gate_fired(session, run),
+                capture_degradation=await summarize_run_capture_degradation(session, run_id=run_id),
+            )
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RUN)
         raise HTTPException(
@@ -2160,7 +2170,11 @@ async def trigger_rerun(
             # autobegin rationale as the manual trigger path); gate_fired
             # reads through the run_node_outputs repo reader in the SAME
             # transaction (FAR-583).
-            run_response = _build_run_response(run, gate_fired=await _run_gate_fired(session, run))
+            run_response = _build_run_response(
+                run,
+                gate_fired=await _run_gate_fired(session, run),
+                capture_degradation=await summarize_run_capture_degradation(session, run_id=run_id_new),
+            )
     except IntegrityError:
         _log.exception(_CODE_RUNS_TRIGGER_RERUN)
         raise HTTPException(

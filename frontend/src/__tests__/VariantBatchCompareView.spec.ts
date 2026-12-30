@@ -209,6 +209,33 @@ describe('VariantBatchCompareView', () => {
     expect(badges[2].classes()).not.toContain('badge-status-info')
   })
 
+  it('labels a capture-degraded complete variant as capture degraded, not success', async () => {
+    batchMocks.fetchVariantBatch.mockResolvedValue({
+      data: mockBatch({
+        runs: [
+          run({ run_id: 'r-degraded', variant_name: 'a', run_status: 'complete', capture_degraded: true, pass_rate: 100 }),
+          run({ run_id: 'r-clean', variant_name: 'b', run_status: 'complete', capture_degraded: false, pass_rate: 100 }),
+        ],
+      }),
+      error: undefined,
+    })
+
+    const wrapper = mount(VariantBatchCompareView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const badges = wrapper.findAll('[data-testid="variant-batch-status-badge"]')
+    expect(badges).toHaveLength(2)
+    expect(badges[0].text()).toContain('Capture degraded - not complete')
+    expect(badges[0].text()).not.toContain('Complete')
+    expect(badges[0].classes()).toContain('badge-status-warning')
+    expect(badges[0].classes()).not.toContain('badge-status-success')
+    expect(badges[1].text()).toContain('Complete')
+    expect(badges[1].classes()).toContain('badge-status-success')
+  })
+
   it('renders the warning badge for cancelled and check_failed variants', async () => {
     batchMocks.fetchVariantBatch.mockResolvedValue({
       data: mockBatch({

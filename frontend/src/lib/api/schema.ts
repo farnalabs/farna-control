@@ -28032,6 +28032,18 @@ export interface components {
             input_label: string | null;
             /** Run Status */
             run_status: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
             /** Pass Rate */
             pass_rate: number | null;
             /** Total Cost Usd */

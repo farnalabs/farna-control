@@ -11,6 +11,7 @@ from farna.api.routes.variant_batches import (
     _compute_batch_status,
     _run_to_variant_run,
 )
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 
 # Re-export for type-checked mocks in list_batches tests
 from farna.db.crud.variant_group import (  # noqa: F401
@@ -185,6 +186,24 @@ class TestRunToVariantRun:
         assert ntu["planner"]["input_tokens"] == 150
         assert ntu["planner"]["total_tokens"] == 600
         assert ntu["coder"]["total_tokens"] == 4400
+
+    def test_maps_capture_degraded_summary(self) -> None:
+        run = _make_run(status="complete")
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=2,
+            degraded_capture_classes=("approval",),
+        )
+        result = _run_to_variant_run(
+            run,
+            check_stats={},
+            check_results=[],
+            node_outputs=None,
+            capture_degradation=summary,
+        )
+        assert result["capture_degraded"] is True
+        assert result["degraded_capture_count"] == 2
+        assert result["degraded_capture_classes"] == ["approval"]
 
     def test_maps_node_token_usage_none_when_not_available(self) -> None:
         run = _make_run(status="pending", node_token_usage=None)

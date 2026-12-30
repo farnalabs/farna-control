@@ -276,7 +276,7 @@
             >
               {{ child.run_number != null ? `#${child.run_number}` : shortId(child.run_id) }}
             </router-link>
-            <span :class="childRunBadgeClass(child.status)" class="capitalize">{{ child.status || '—' }}</span>
+            <span v-if="child.capture_degraded !== true || child.status !== 'complete'" :class="childRunBadgeClass(child.status)" class="capitalize">{{ child.status || '—' }}</span><span v-if="child.capture_degraded === true" class="badge badge-status-warning" :title="$t('views.RunDetailView.capture_degraded_status_description')">{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
             <span v-if="child.pipeline_name" class="text-muted-foreground">{{ child.pipeline_name }}</span>
           </div>
         </div>
@@ -1131,7 +1131,7 @@ type RunResponse = components['schemas']['RunResponse'] & {
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
 interface ChildRunRef {
-  run_id: string
+  run_id: string; capture_degraded?: boolean | null
   run_number?: number | null
   status?: string
   pipeline_name?: string | null

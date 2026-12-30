@@ -207,7 +207,13 @@ const loadError = ref<string | null>(null)
 function runLabel(run: RunListItem): string {
   const pipeline = run.pipeline_name ?? t('views.EvidenceView.unknown_pipeline')
   const created = run.created_at ? new Date(run.created_at).toLocaleString() : t('views.EvidenceView.unknown_time')
-  return `${pipeline} · ${run.status} · ${created} · ${run.run_id}`
+  const degradedLabel = t('views.EvidenceView.capture_degraded_run_label')
+  const status = run.capture_degraded !== true
+    ? run.status
+    : run.status === 'complete'
+      ? degradedLabel
+      : `${run.status} (${degradedLabel})`
+  return `${pipeline} · ${status} · ${created} · ${run.run_id}`
 }
 
 // AppSelect option list for the recent-run picker. The empty entry mirrors the

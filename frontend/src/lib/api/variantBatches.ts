@@ -58,6 +58,9 @@ export interface VariantBatchRun {
   /** Human description of the run_context_overrides diff for this variant. */
   input_label: string | null
   run_status: VariantRunStatus
+  capture_degraded?: boolean
+  degraded_capture_count?: number
+  degraded_capture_classes?: string[]
   pass_rate: number | null
   total_cost_usd: number | null
   total_tokens: number | null

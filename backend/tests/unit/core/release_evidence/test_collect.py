@@ -477,3 +477,7 @@ async def test_record_sha256_includes_the_capture_degraded_marker(engine: AsyncE
     ref = next(item for item in records.runs if item.run_id == str(_RUN_1))
     assert ref.record_sha256 == expected
     assert ref.record_sha256 != sha256_hex(encode_run_record(run))
+    assert ref.capture_degraded is True
+    assert ref.degraded_capture_count == 1
+    assert ref.degraded_capture_classes == ("approval",)
+    assert ref.to_json()["capture_degraded"] is True

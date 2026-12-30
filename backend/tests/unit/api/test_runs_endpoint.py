@@ -363,6 +363,31 @@ def test_trigger_run_returns_202(client: TestClient) -> None:
     assert set_org.await_args_list[0].args[1] == _ORG_ID
 
 
+def test_trigger_run_response_carries_capture_degraded_marker(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+    run = _make_run()
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("configuration_snapshot",))
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch("farna.api.services.run_application.create_run", return_value=run),
+        patch("farna.api.routes.runs.summarize_run_capture_degradation", new=AsyncMock(return_value=summary)),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
+    ):
+        resp = client.post("/api/v1/runs", json={"pipeline_id": str(_PIPELINE_ID)})
+
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["capture_degraded"] is True
+    assert body["degraded_capture_count"] == 1
+    assert body["degraded_capture_classes"] == ["configuration_snapshot"]
+
+
 def test_trigger_run_body_includes_thread_id(client: TestClient) -> None:
     pipeline = _make_pipeline()
     run = _make_run()
