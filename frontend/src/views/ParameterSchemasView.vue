@@ -778,6 +778,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
@@ -1210,11 +1211,8 @@ const schemaOptions = computed(() => [
 
 async function loadPickers() {
   try {
-    const [mbResp, schResp] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-    ])
-    if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
+    const [backends, schResp] = await Promise.all([fetchAllModelBackends(), api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } })])
+    modelBackends.value = backends as ModelBackendItem[]
     if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
   } catch (e: unknown) {
     console.warn('Failed to load picker data', e)

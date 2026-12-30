@@ -940,6 +940,7 @@ import Select from '../components/shared/AppSelect.vue'
 import CheckList from '../components/check/CheckList.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import {
   MAX_CHOICE_OPTIONS,
   MAX_SCORE_LEVELS,
@@ -1378,15 +1379,7 @@ function migrateLegacyConfig(): void {
 async function loadModelBackends(): Promise<void> {
   modelBackendsError.value = null
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (error) {
-      modelBackends.value = []
-      modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
-      return
-    }
-    modelBackends.value = (data?.items ?? []) as ModelBackendItem[]
+    modelBackends.value = (await fetchAllModelBackends()) as ModelBackendItem[]
   } catch {
     modelBackends.value = []
     modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
