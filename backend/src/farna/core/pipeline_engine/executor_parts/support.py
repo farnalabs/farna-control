@@ -411,6 +411,10 @@ class _StreamContext:
     # None so existing constructors/tests keep working; the stream driver
     # always sets it, and the post-node escalation path fails closed without it.
     checkpoint_post_node: Callable[[str, dict[str, Any]], Awaitable[None]] | None = None
+    # Node ids whose block checks are owned by a compiled HITL gate or check
+    # barrier (ADR 078). The post-node path must not evaluate their block
+    # checks a second time.
+    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
 
 
 class _CapacitySnapshot(NamedTuple):
@@ -484,6 +488,7 @@ class _ResumeStreamRequest:
     check_defs_by_node: dict[str, list[CheckDefDTO]]
     node_type_map: dict[str, str]
     model_backend_hub: ModelBackendHub | None
+    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

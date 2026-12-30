@@ -184,11 +184,27 @@ loudly (it never silently passes) – see `run_human_check_set`.
 
 ## Where checks run
 
-* **Post-node checks** – attached to a node via the `checks` table;
-  executed by `CheckEngine.evaluate` in the pipeline executor.
+* **Blocking check barrier** – a node-scoped check with `failure_behaviour:
+  block` is evaluated inside the graph, before its successors can start. When
+  the node has no HITL gate, graph compilation inserts an automated
+  check-barrier gate node between the node and its successors; when the node
+  already has a HITL gate, that gate evaluates the block check. The barrier is
+  check-only and never interrupts: it raises `CheckBlockedError` on failure in
+  every autonomy level (including `fully_autonomous`) and otherwise lets
+  successors proceed with no human decision. A block check is evaluated once,
+  in the barrier or gate, and is not evaluated again post-node.
+* **Post-node checks** – warn and observation checks attached to a node via the
+  `checks` table remain evaluated after the node completes, by
+  `CheckEngine.evaluate` in the pipeline executor.
 * **HITL gate checks** – evaluated before an interrupt; see
   `pipeline_engine/node_runner.py`.
 * **Feedback checks** – ad-hoc checks via `CheckEngine.standalone_evaluate`.
+
+What a blocking gate guarantees: it stops every node downstream of it (its
+successors and everything reachable only through them) from starting, and the
+run ends `check_failed` with `check.blocked`. It does not quiesce concurrent
+sibling branches that are already running, does not undo side effects already
+issued by any node, and does not affect other runs or pipelines.
 
 `model_judge` checks require a resolved judge callable (a *different* model backend
 than the one under test, where possible). `human_set` checks require no model –

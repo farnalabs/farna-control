@@ -1623,6 +1623,44 @@ async def _resolve_hitl_autonomy_gate(
     return resolution, autonomy_result, unavailable_reason
 
 
+def make_check_barrier_fn(
+    source_node_id: str,
+    *,
+    check_definitions: Sequence[CheckDefDTO] | None = None,
+    session_factory: Callable[..., Any] | None = None,
+    org_id: uuid.UUID | None = None,
+    node_type_map: dict[str, str] | None = None,
+    barrier_id: str | None = None,
+) -> Any:
+    """Return an automated check-only barrier node function (ADR 078, FAR-3701).
+
+    The barrier is compiled between a source node that carries a node-scoped
+    ``failure_behaviour='block'`` check and that node's successors (when the
+    node has no HITL gate of its own). It has no human, no review row and no
+    autonomy decision: it runs the block checks through the same
+    ``_run_gate_checks`` persistence/decide path a HITL gate uses, raises
+    ``CheckBlockedError`` on failure in every autonomy level (including
+    ``fully_autonomous``), and otherwise returns an empty update so successors
+    proceed normally. Warn/observation checks are not run here.
+    """
+    gate_id = barrier_id or f"check_barrier_{source_node_id}"
+    block_definitions: list[CheckDefDTO] = [dto for dto in (check_definitions or ()) if getattr(dto, "failure_behaviour", None) == "block"]
+
+    async def _check_barrier(state: dict[str, Any]) -> dict[str, Any]:
+        await _run_gate_checks(
+            state,
+            block_definitions,
+            node_type_map,
+            gate_id,
+            session_factory,
+            org_id,
+        )
+        return {}
+
+    _check_barrier.__name__ = f"check_barrier_{source_node_id}"
+    return _check_barrier
+
+
 def make_hitl_review_fn(
     hitl_review_config: dict[str, Any],
     *,
