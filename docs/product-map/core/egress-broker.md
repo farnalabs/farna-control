@@ -18,7 +18,8 @@ unit-tests:
   - backend/tests/unit/core/pipeline_engine/test_runner_binding_env_injection.py
   - backend/tests/integration/test_egress_broker_base_cell.py
   - backend/tests/integration/test_key_lifecycle_snapshot.py
-bdd: []
+bdd:
+  - backend/tests/bdd/features/security/egress_broker.feature
 depends-on: []
 status: partial
 ---
@@ -71,5 +72,16 @@ credential.
       <!-- behaviour: egress-broker-04 | tests: -->
 
 ## QA History
+
+- 2026-12-29: **Improve Architecture product-map walk** - closed the BDD
+  coverage gap (`bdd: []`): added
+  `backend/tests/bdd/features/security/egress_broker.feature` with executing
+  step definitions in `backend/tests/bdd/steps/test_egress_broker_bdd.py`. The scenarios
+  drive the real broker mint/verify/deny ledger (run/audience/expiry/tamper
+  denials), host-side credential sealing, the container credential guard
+  (environment name and secret-value findings, mounted files), the OpenCode
+  egress config routing and foreign-apiKey guard, and the HTTP proxy route
+  (minted-token redemption with host credential injection and wrong-run
+  denial). No product code changed.
 
 - 2026-12-22: Added the KEYS-04 key-state gate before broker token minting: every async dispatch seam validates the run's live key state (revoked key / revoked owner state / revoked grant state) and denies minting before any token is issued. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs (never a `ScriptFailedError` or retryable `sandbox.no_output_json`). Added unit and real-Postgres integration proofs (including the denied token-minting negative case and historical snapshot invariance).
