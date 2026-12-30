@@ -1,7 +1,7 @@
 {
   "attempt": 8,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "076927bb6c1de10271b3b9bd23364d656d611494",
+  "batch_head_sha": "9617103a636de93421a5c9ee0e068f57ddf8eba5",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -32,14 +32,14 @@
   "continuation_run_id": "7c6b08ce-864a-4d7c-9202-7cb859414603",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T04:37:56Z",
-    "attempt": 7,
+    "at": "2026-12-30T05:17:24Z",
+    "attempt": 8,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 6/6)')",
-    "run_id": 52675234519,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: sonarcloud')",
+    "run_id": 52681180982,
     "status": "fallback",
     "transforms": []
   },
@@ -703,11 +703,36 @@
       "group_total": 1,
       "partial": false,
       "sha": "076927bb6c1de10271b3b9bd23364d656d611494"
+    },
+    {
+      "attempt": 8,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 1,
+      "partial": false,
+      "sha": "9617103a636de93421a5c9ee0e068f57ddf8eba5"
     }
   ],
-  "repair_commit": "076927bb6c1de10271b3b9bd23364d656d611494",
+  "repair_commit": "9617103a636de93421a5c9ee0e068f57ddf8eba5",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: sonarcloud"
+        ],
+        "key": "job:Validation: sonarcloud",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: sonarcloud"
+    ],
+    "run_id": 52681180982
+  },
   "run_id": 52681180982,
-  "updated_at": "2026-12-30T05:16:39Z",
+  "updated_at": "2026-12-30T05:31:57Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
