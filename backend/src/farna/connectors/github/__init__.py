@@ -1622,7 +1622,10 @@ class GitHubConnector(ConnectorBase):
             sha = entry.get("sha")
             if not isinstance(sha, str) or not sha:
                 raise ValueError(f"GitHub {resource} tree entry has no sha")
-            paths[path] = sha
+            mode = entry.get("mode")
+            if not isinstance(mode, str) or not mode:
+                raise ValueError(f"GitHub {resource} tree entry has no mode")
+            paths[path] = f"{mode}:{sha}"
         return paths, tree_body.get("truncated") is True, tree_r
 
     async def _query_compare_files(self, q: ConnectorQuery) -> ConnectorResult:

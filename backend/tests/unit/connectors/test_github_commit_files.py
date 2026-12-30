@@ -175,16 +175,16 @@ def _mock_compare_trees(
 async def test_compare_files_returns_merge_base_to_head_changed_paths(connector: GitHubConnector) -> None:
     merge_base_entries = [
         {"path": "src", "type": "tree", "sha": "1" * 40},
-        {"path": "src/same.py", "type": "blob", "sha": "2" * 40},
-        {"path": "src/changed.py", "type": "blob", "sha": "3" * 40},
-        {"path": "src/removed.py", "type": "blob", "sha": "4" * 40},
+        {"path": "src/same.py", "mode": "100644", "type": "blob", "sha": "2" * 40},
+        {"path": "src/changed.py", "mode": "100644", "type": "blob", "sha": "3" * 40},
+        {"path": "src/removed.py", "mode": "100644", "type": "blob", "sha": "4" * 40},
     ]
     head_entries = [
         {"path": "src", "type": "tree", "sha": "5" * 40},
-        {"path": "src/same.py", "type": "blob", "sha": "2" * 40},
-        {"path": "src/changed.py", "type": "blob", "sha": "6" * 40},
-        {"path": "src/added.py", "type": "blob", "sha": "7" * 40},
-        {"path": "vendor/sub", "type": "commit", "sha": "8" * 40},
+        {"path": "src/same.py", "mode": "100644", "type": "blob", "sha": "2" * 40},
+        {"path": "src/changed.py", "mode": "100644", "type": "blob", "sha": "6" * 40},
+        {"path": "src/added.py", "mode": "100644", "type": "blob", "sha": "7" * 40},
+        {"path": "vendor/sub", "mode": "160000", "type": "commit", "sha": "8" * 40},
     ]
     _mock_compare_trees(merge_base_entries=merge_base_entries, head_entries=head_entries)
 
@@ -221,12 +221,12 @@ async def test_compare_files_ignores_base_tip_changes_outside_the_pr(connector: 
         return_value=httpx.Response(200, json={"tree": {"sha": HEAD_TREE}}),
     )
     respx.get(f"https://api.github.com/repos/acme/repo/git/trees/{MERGE_BASE_TREE}").mock(
-        return_value=httpx.Response(200, json={"tree": [{"path": "src/a.py", "type": "blob", "sha": "1" * 40}]}),
+        return_value=httpx.Response(200, json={"tree": [{"path": "src/a.py", "mode": "100644", "type": "blob", "sha": "1" * 40}]}),
     )
     respx.get(f"https://api.github.com/repos/acme/repo/git/trees/{HEAD_TREE}").mock(
         return_value=httpx.Response(
             200,
-            json={"tree": [{"path": "src/a.py", "type": "blob", "sha": "2" * 40}]},
+            json={"tree": [{"path": "src/a.py", "mode": "100644", "type": "blob", "sha": "2" * 40}]},
         ),
     )
 
@@ -375,6 +375,7 @@ async def test_compare_files_rejects_commit_without_valid_tree_sha(
         (["not-an-entry"], "tree entry is not an object"),
         ([{"path": "src/a.py", "type": "weird", "sha": "1" * 40}], "tree entry has unknown type"),
         ([{"path": "src/a.py", "type": "blob", "sha": ""}], "tree entry has no sha"),
+        ([{"path": "src/a.py", "type": "blob", "sha": "1" * 40}], "tree entry has no mode"),
     ],
 )
 async def test_compare_files_rejects_malformed_tree_entries(
@@ -388,3 +389,28 @@ async def test_compare_files_rejects_malformed_tree_entries(
         await connector.query(
             ConnectorQuery(resource="compare_files", filters={"repo": "acme/repo", "base": BASE_SHA, "head": SHA}),
         )
+
+
+@respx.mock
+async def test_compare_files_detects_mode_only_change(connector: GitHubConnector) -> None:
+    merge_base_entries = [{"path": "scripts/tool.sh", "mode": "100644", "type": "blob", "sha": "1" * 40}]
+    head_entries = [{"path": "scripts/tool.sh", "mode": "100755", "type": "blob", "sha": "1" * 40}]
+    _mock_compare_trees(merge_base_entries=merge_base_entries, head_entries=head_entries)
+
+    result = await connector.query(
+        ConnectorQuery(resource="compare_files", filters={"repo": "acme/repo", "base": BASE_SHA, "head": SHA}),
+    )
+
+    assert [record["path"] for record in result.records] == ["scripts/tool.sh"]
+
+
+@respx.mock
+async def test_query_result_without_extra_metadata_keeps_only_rate_limit(connector: GitHubConnector) -> None:
+    respx.get("https://api.github.com/repos/acme/repo/pulls/1").mock(
+        return_value=httpx.Response(200, json={"number": 1}),
+    )
+
+    result = await connector.query(ConnectorQuery(resource="pull", filters={"repo": "acme/repo", "pull_number": "1"}))
+
+    assert result.records == [{"number": 1}]
+    assert set(result.metadata or {}) == {"rate_limit"}

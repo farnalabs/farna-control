@@ -119,6 +119,13 @@ def _paths_from_commit_file_records(records: Any) -> list[str] | None:
         if not isinstance(path, str) or not path.strip():
             return None
         paths.append(path)
+        previous_path = record.get("previous_path")
+        if previous_path is None:
+            continue
+        if not isinstance(previous_path, str):
+            return None
+        if previous_path.strip():
+            paths.append(previous_path)
     return paths
 
 

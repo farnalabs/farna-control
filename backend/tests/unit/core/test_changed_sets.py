@@ -240,6 +240,12 @@ def test_config_rejects_non_string_glob_entry() -> None:
         DiffPolicyConfig.from_mapping({"forbidden": ["ok/**", 7]})
 
 
+@pytest.mark.parametrize("unknown_key", ["forbiden", "denys", "allowlist"])
+def test_config_rejects_unknown_keys(unknown_key: str) -> None:
+    with pytest.raises(DiffPolicyConfigError, match="unknown key"):
+        DiffPolicyConfig.from_mapping({unknown_key: ["**"]})
+
+
 # ---------------------------------------------------------------------------
 # DiffPolicy evaluation
 # ---------------------------------------------------------------------------
@@ -383,6 +389,14 @@ def test_record_changed_set_evidence_can_scope_by_node_id() -> None:
     for row in rows:
         assert row.key.startswith(CHANGED_SET_EVIDENCE_PREFIX)
         assert row.key.endswith("_node_node-7")
+
+
+def test_record_changed_set_evidence_without_scope_writes_unscoped_keys() -> None:
+    session = _RecordingSession()
+    resolved = resolve_changed_set(reported=ChangedSet.reported(["a.py"]))
+    rows = record_changed_set_evidence(session, organisation_id=uuid4(), run_id=uuid4(), resolved=resolved)
+    assert rows
+    assert any(row.key == "changed_set_evaluated" for row in rows)
 
 
 def test_derived_producer_is_authorised_for_changed_set_keys() -> None:

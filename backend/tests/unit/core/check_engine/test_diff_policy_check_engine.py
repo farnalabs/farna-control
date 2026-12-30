@@ -150,6 +150,17 @@ class TestDiffPolicyFailsClosed:
         assert result.score is None
         assert "malformed" in result.detail
 
+    def test_unknown_config_key_fails_closed_as_error(self) -> None:
+        result = CheckEngine().evaluate_result(
+            {},
+            _def({"forbiden": ["infra/**"]}),
+            changed_set=_resolved_observed("src/a.py"),
+        )
+        assert result.passed is False
+        assert result.outcome is JudgeOutcome.ERROR
+        assert result.score is None
+        assert "unknown key" in result.detail
+
     def test_block_behaviour_raises_when_policy_fails(self) -> None:
         with pytest.raises(CheckBlockedError):
             CheckEngine().evaluate(
@@ -186,6 +197,16 @@ class TestDiffPolicyWriteValidation:
             validate_diff_policy_request(check_type="diff_policy", config_json={"deny": "**/*.secret"})
         assert exc_info.value.status_code == 422
         assert "diff_policy" in str(exc_info.value.detail)
+
+    def test_unknown_diff_policy_config_key_is_rejected_with_422(self) -> None:
+        from fastapi import HTTPException
+
+        from farna.core.check_engine.check_definition_write import validate_diff_policy_request
+
+        with pytest.raises(HTTPException) as exc_info:
+            validate_diff_policy_request(check_type="diff_policy", config_json={"forbiden": ["infra/**"]})
+        assert exc_info.value.status_code == 422
+        assert "unknown key" in str(exc_info.value.detail)
 
     def test_other_check_types_are_not_validated_as_diff_policy(self) -> None:
         from farna.core.check_engine.check_definition_write import validate_diff_policy_request

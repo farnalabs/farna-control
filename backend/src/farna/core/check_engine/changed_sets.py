@@ -262,6 +262,10 @@ class DiffPolicyConfig:
         Raises :class:`DiffPolicyConfigError` on any malformed value so a bad
         definition fails closed instead of silently checking nothing.
         """
+        allowed_keys = {"allow", "deny", "forbidden", "flag_agent_config", "agent_config_is_violation"}
+        unknown_keys = sorted(str(key) for key in config if key not in allowed_keys)
+        if unknown_keys:
+            raise DiffPolicyConfigError(f"diff_policy config has unknown key(s): {', '.join(unknown_keys)}")
 
         def _globs(key: str) -> tuple[str, ...]:
             raw = config.get(key, ())

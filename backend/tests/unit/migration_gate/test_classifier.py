@@ -397,6 +397,24 @@ def test_expand_check_helper_accepts_validate_after_intervening_non_execute(tmp_
     assert gate._is_expand_check_replacement(drop, [create, other, validate], {})
 
 
+def test_expand_check_helper_returns_false_when_constraint_identity_is_incomplete(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "annotated.py",
+        "# migration-gate: expand-check previous=\"kind IN ('a')\"\n",
+    )
+    annotated = {"filename": str(path), "lineno": 1}
+    drop_without_table = _op("drop_constraint", "ck_t", type_="check", **annotated)
+    create = _op("create_check_constraint", "ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
+    validate = _op("execute", "ALTER TABLE t VALIDATE CONSTRAINT ck_t")
+    assert not gate._is_expand_check_replacement(drop_without_table, [create, validate], {})
+
+
+def test_normalize_identifier_strips_quotes_and_unescapes() -> None:
+    assert gate._normalize_identifier(' "Mixed""Name" ') == 'mixed"name'
+    assert gate._normalize_identifier("Plain") == "plain"
+
+
 def test_expand_check_predicate_and_validate_parsers_reject_bad_shapes() -> None:
     assert gate._parse_sql_literal_list("'a', 'b', 'it''s'") == frozenset({"a", "b", "it's"})
     assert gate._parse_sql_literal_list("") is None

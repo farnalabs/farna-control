@@ -223,6 +223,36 @@ async def test_fetch_observed_changed_set_returns_observed_set_with_commit_sha()
     assert hub.requested_operations == ["read"]
 
 
+async def test_fetch_observed_changed_set_includes_rename_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "src/x.py", "previous_path": "infra/x.py"}]))
+    hub = _FakeHub({cid: connector})
+
+    observed = await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub)
+
+    assert observed is not None
+    assert observed.files == ("src/x.py", "infra/x.py")
+
+
+async def test_fetch_observed_changed_set_ignores_blank_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "src/a.py", "previous_path": "   "}]))
+    hub = _FakeHub({cid: connector})
+
+    observed = await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub)
+
+    assert observed is not None
+    assert observed.files == ("src/a.py",)
+
+
+async def test_fetch_observed_changed_set_rejects_non_string_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "src/a.py", "previous_path": 7}]))
+    hub = _FakeHub({cid: connector})
+
+    assert await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub) is None
+
+
 async def test_fetch_observed_changed_set_uses_pinned_compare_when_base_sha_present() -> None:
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "src/a.py"}, {"path": "src/b.py"}]))
@@ -770,6 +800,19 @@ def test_verified_webhook_observation_payload_requires_mapping_payload() -> None
     assert diff_policy_wiring._verified_webhook_observation_payload(input_bad, run_id=run_id) is None
 
 
+def test_verified_webhook_observation_payload_accepts_non_mapping_trigger_config() -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+        trigger_config_json="not-a-mapping",
+    )
+    assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) == _github_payload()
+
+
 async def test_default_resolver_without_run_context_falls_back_to_reported() -> None:
     set_connector_hub(None)
     context = await resolve_run_diff_policy_changed_set(
@@ -900,6 +943,52 @@ async def test_default_resolver_real_db_manual_run_keeps_owner_and_reported_fall
     assert "diff_policy.run_context_read_failed" not in messages
 
 
+async def test_webhook_anchor_row_real_db_returns_accepted_payload_ignoring_rejected_and_non_webhook_rows(
+    seeded_webhook_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID],
+) -> None:
+    factory, run_id, org_id = seeded_webhook_run_db
+
+    async with factory() as session, session.begin():
+        row = await diff_policy_wiring._load_webhook_anchor_row(session, run_id=run_id, org_id=org_id)
+
+    assert row is not None
+    assert row.trigger_event_validation_result == "accepted"
+    assert row.trigger_event_stored_trigger_type == "webhook"
+    assert row.webhook_raw_payload == _github_payload()
+
+
+async def test_default_resolver_real_db_webhook_uses_accepted_platform_payload(
+    seeded_webhook_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    factory, run_id, org_id = seeded_webhook_run_db
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=factory,
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.observed is not None
+    assert context.resolved.evaluated_provenance == "observed"
+    assert context.resolved.evaluated.files == ("infra/db.py",)
+    assert connector.queries[0].resource == "compare_files"
+    assert connector.queries[0].filters == {"repo": "acme/repo", "base": BASE_SHA, "head": SHA}
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+    assert "diff_policy.run_context_read_failed" not in messages
+
+
 # ---------------------------------------------------------------------------
 # Check-loop wiring: evaluation + Evidence persistence
 # ---------------------------------------------------------------------------
@@ -988,6 +1077,134 @@ async def seeded_manual_run_db() -> AsyncIterator[tuple[async_sessionmaker[Async
                 langgraph_thread_id=f"thread-{run_id}",
                 input_payload=_github_payload(),
             )
+        )
+        await session.flush()
+    try:
+        yield maker, run_id, org_id
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def seeded_webhook_run_db() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID]]:
+    from datetime import UTC, datetime, timedelta
+
+    from farna.db.models.base import Base
+    from farna.db.models.run import Run
+    from farna.db.models.trigger import Trigger
+    from farna.db.models.trigger_event import TriggerEvent
+    from farna.db.models.webhook import WebhookPayload
+
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=_sqlite_diff_policy_tables()))
+        await connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    accepted_event_id = uuid.uuid4()
+    rejected_event_id = uuid.uuid4()
+    manual_event_id = uuid.uuid4()
+    base_time = datetime(2026, 1, 1, tzinfo=UTC)
+    async with maker() as session, session.begin():
+        session.add(
+            Trigger(
+                id=trigger_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                owner_team_id=OWNER,
+                name="webhook-trigger",
+                stored_trigger_type="webhook",
+                config_json={},
+                account_id=uuid.uuid4(),
+            )
+        )
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_type="webhook",
+                trigger_id=trigger_id,
+                status="running",
+                run_number=1,
+                owner_team_id=OWNER,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                input_payload={"note": "mapped fallback"},
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                TriggerEvent(
+                    id=accepted_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    run_id=run_id,
+                    stored_trigger_type="webhook",
+                    raw_payload_hash="b" * 64,
+                    received_at=base_time,
+                    validation_result="accepted",
+                ),
+                TriggerEvent(
+                    id=rejected_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    run_id=run_id,
+                    stored_trigger_type="webhook",
+                    raw_payload_hash="c" * 64,
+                    received_at=base_time + timedelta(minutes=1),
+                    validation_result="validation_failed",
+                ),
+                TriggerEvent(
+                    id=manual_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    run_id=run_id,
+                    stored_trigger_type="manual",
+                    raw_payload_hash="d" * 64,
+                    received_at=base_time + timedelta(minutes=2),
+                    validation_result="accepted",
+                ),
+            ]
+        )
+        await session.flush()
+        session.add_all(
+            [
+                WebhookPayload(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    trigger_event_id=accepted_event_id,
+                    raw_body=b"{}",
+                    raw_payload=_github_payload(),
+                    expires_at=base_time + timedelta(days=1),
+                ),
+                WebhookPayload(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    trigger_event_id=rejected_event_id,
+                    raw_body=b"{}",
+                    raw_payload={
+                        "repository": {"full_name": "rejected/repo"},
+                        "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": SHA}},
+                    },
+                    expires_at=base_time + timedelta(days=1),
+                ),
+                WebhookPayload(
+                    id=uuid.uuid4(),
+                    organisation_id=org_id,
+                    trigger_event_id=manual_event_id,
+                    raw_body=b"{}",
+                    raw_payload={
+                        "repository": {"full_name": "manual/repo"},
+                        "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": SHA}},
+                    },
+                    expires_at=base_time + timedelta(days=1),
+                ),
+            ]
         )
         await session.flush()
     try:
