@@ -1511,8 +1511,9 @@ async def autonomy_shadow_sweep(_ctx: dict[str, Any]) -> dict[str, Any]:
     Computes the four autonomy-gating signals per pipeline (each gated on the
     default-off ``autonomy_gating`` flag inside the evaluator). With the flag on
     a tripped demotion rule ENFORCES a one-step demotion (idempotent for
-    unchanged evidence, ``pipeline.autonomy_demoted`` audit event, owner
-    notification); promotion remains a shadow proposal. With the flag off
+    incidents already covered by the latest automatic demotion,
+    ``pipeline.autonomy_demoted`` audit event, owner notification); promotion
+    remains a shadow proposal. With the flag off
     nothing is evaluated. Runs the cross-org sweep on the system session
     factory; one pipeline's failure never aborts the tick. ``unique=True`` on
     the cron keeps multi-replica HA from double-sweeping a slot.
@@ -3622,8 +3623,9 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         # autonomy_shadow_sweep: hourly (ADR 062 S2/S3) — per-pipeline
         # evaluation of the four autonomy-gating signals (rolling-window
         # evidence; enforced automatic demotion behind the default-off
-        # autonomy_gating flag, idempotent for unchanged evidence; promotion
-        # stays shadow-only). One pipeline's failure never aborts the tick,
+        # autonomy_gating flag, idempotent for incidents already covered by a
+        # prior demotion; promotion stays shadow-only). One pipeline's failure
+        # never aborts the tick,
         # and the evaluator is gated on the default-off autonomy_gating flag
         # per org. unique=True so overlapping multi-machine ticks cannot
         # double-apply a demotion for the same slot.

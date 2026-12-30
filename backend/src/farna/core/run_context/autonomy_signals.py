@@ -13,24 +13,29 @@ and, under the ``autonomy_gating`` flag, enforces automatic demotion (S3):
   next gate — it never aborts a run.
 * **Promotion stays shadow-only** until S4: a promotion decision appends
   ``pipeline.autonomy_promotion_shadowed`` and changes no state.
-* **Idempotency**: the same triggering incidents must not double-demote. Each
-  automatic demotion records an evidence fingerprint over the pipeline id, the
-  policy hash, the decision, the triggering signals and their incident
-  identities (budget-exhausted feedback ids, current-window drifting run ids,
-  or escape run ids with their trigger categories), excluding raw window
-  counts/sample sizes, non-triggering signals, the moving window timestamps
-  and the current/proposed level. An evaluation whose fingerprint matches the
-  latest automatic demotion event emits nothing and writes no state. Aging
-  clean or non-triggering evidence out of the rolling window and an unrelated
-  gate decision on a non-triggering signal cannot re-arm the guard; genuinely
-  newer triggering evidence (a new incident, or a new trigger category on an
-  existing escape run) changes the fingerprint and can demote again.
+* **Idempotency**: incidents already covered by the latest automatic demotion
+  for the same pipeline, policy hash and decision must not double-demote. Each
+  automatic demotion records the current triggering incident identities
+  (namespaced per signal: budget-exhausted feedback ids, current-window
+  drifting run ids, or escape run ids with their trigger categories) and a
+  monotonic ``covered_incident_identities`` set (the union of every identity
+  covered by prior automatic demotions under the same policy hash). An
+  evaluation suppresses the demotion — no state change, no audit event, no
+  notification — when every current triggering identity is already covered,
+  regardless of rolling-window attrition, set shrinkage or partial signal
+  retreat. Any new triggering identity (a new incident, or a new trigger
+  category on an existing escape run) demotes again and extends the covered
+  set; a policy-hash change starts a fresh covered set so the new policy can
+  re-evaluate. The audit payload also carries an ``evidence_fingerprint`` for
+  evidence identity (what evidence was seen), but it is not the idempotency
+  guard.
 * **Concurrency**: evaluation takes a ``SELECT ... FOR UPDATE`` lock on the
-  pipeline row before reading the earned level or the latest fingerprint, so
-  two concurrent evaluations for the same triggering incidents serialise and the second
-  observes the first's committed demotion and skips. The evaluation transaction
-  is bounded with ``set_mutation_row_lock_timeout`` before the lock so a
-  contended pipeline row raises SQLSTATE 55P03 instead of waiting indefinitely.
+  pipeline row before reading the earned level or the latest covered incident
+  set, so two concurrent evaluations for the same triggering incidents
+  serialise and the second observes the first's committed demotion and skips.
+  The evaluation transaction is bounded with
+  ``set_mutation_row_lock_timeout`` before the lock so a contended pipeline
+  row raises SQLSTATE 55P03 instead of waiting indefinitely.
 * **Flag OFF** leaves behaviour unchanged: the entry point skips evaluation
   entirely (no state change, no events, no notifications).
 
@@ -208,7 +213,7 @@ class SignalCounts:
     by construction. ``incident_identities`` maps each demotion signal to the
     sorted identity of its triggering incidents (budget-exhausted feedback
     ids, current-window drifting run ids, or ``run-id:category`` escape
-    strings) so the idempotency fingerprint tracks incidents rather than
+    strings) so the idempotency guard tracks incidents rather than
     rolling-window counts.
     """
 
@@ -771,20 +776,33 @@ def _proposed_level(decision: str, current: AutonomyLevel, ceiling: AutonomyLeve
     return None
 
 
+def _triggering_incident_identities(report: PipelineSignalReport) -> tuple[str, ...]:
+    """Deterministic namespaced identities of the current triggering incidents.
+
+    Each identity is prefixed with its triggering signal name so identities
+    from different signals cannot collide, and only the signals that currently
+    triggered the decision contribute. Sorted for a stable persisted order.
+    """
+    identities: set[str] = set()
+    for name in sorted(report.triggering_signals):
+        for identity in report.incident_identities.get(name, ()):
+            identities.add(f"{name}:{identity}")
+    return tuple(sorted(identities))
+
+
 def _evidence_fingerprint(report: PipelineSignalReport) -> str:
-    """Stable fingerprint of the triggering incidents behind a decision.
+    """Stable evidence-identity fingerprint for the audit payload/notification.
 
     Depends ONLY on the pipeline id, the policy hash, the decision, the
     triggering signals and the incident identities of those triggering signals
     (budget-exhausted feedback ids, current-window drifting run ids, or escape
     run ids plus trigger category). Raw window counts, sample sizes, the moving
-    window timestamps and non-triggering signals are excluded, so clean or
-    non-triggering attrition and an unrelated gate decision cannot re-arm the
-    idempotency guard for the same triggering incidents, while a new incident
-    (or a new trigger category on an existing escape run) changes the
-    fingerprint. When a triggering signal carries no incident identity
-    (synthetic unit reports), falls back to that signal's evidence payload so
-    differing evidence still fingerprints differently.
+    window timestamps and non-triggering signals are excluded. This records
+    WHAT evidence was seen; it is NOT the idempotency guard (the guard is the
+    monotonic covered-incident set, so window attrition that shrinks the
+    triggering set never re-arms a demotion). When a triggering signal carries
+    no incident identity (synthetic unit reports), falls back to that signal's
+    evidence payload so differing evidence still fingerprints differently.
     """
     triggering = list(report.triggering_signals)
     incident_identities: dict[str, list[str]] = {}
@@ -809,14 +827,22 @@ def _evidence_fingerprint(report: PipelineSignalReport) -> str:
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
 
-async def _latest_demotion_fingerprint(
+async def _latest_demotion_coverage(
     session: Any,
     *,
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     dialect: str,
-) -> str | None:
-    """The evidence fingerprint of the latest AUTOMATIC demotion, if any."""
+) -> tuple[object, set[str]] | None:
+    """Policy hash + covered incident identities of the latest AUTOMATIC demotion.
+
+    Queries the latest ``pipeline.autonomy_demoted`` event carrying an
+    ``evidence_fingerprint`` (manual demotions do not), then reads its policy
+    hash and monotonic covered incident set. Falls back to the event's
+    ``triggering_incident_identities`` when ``covered_incident_identities`` is
+    absent (pre-coverage payloads). Returns None when no automatic demotion
+    exists.
+    """
     stmt = (
         sa.select(AuditEvent.payload_json)
         .where(
@@ -830,10 +856,14 @@ async def _latest_demotion_fingerprint(
         .limit(1)
     )
     payload = (await session.execute(stmt)).scalar_one_or_none()
-    if isinstance(payload, dict):
-        fingerprint = payload.get("evidence_fingerprint")
-        return fingerprint if isinstance(fingerprint, str) else None
-    return None
+    if not isinstance(payload, dict):
+        return None
+    policy_hash = payload.get("policy_hash")
+    covered_raw = payload.get("covered_incident_identities")
+    if not isinstance(covered_raw, list):
+        covered_raw = payload.get("triggering_incident_identities")
+    covered = {item for item in covered_raw if isinstance(item, str)} if isinstance(covered_raw, list) else set()
+    return policy_hash, covered
 
 
 def _event_payload(report: PipelineSignalReport, event_type: str) -> dict[str, Any]:
@@ -854,15 +884,18 @@ def _demotion_payload(
     report: PipelineSignalReport,
     *,
     fingerprint: str,
+    triggering_incident_identities: tuple[str, ...],
+    covered_incident_identities: tuple[str, ...],
     demoted_at: datetime,
     cooldown_until: datetime,
 ) -> dict[str, Any]:
     """Full evidence + decision payload for an enforced automatic demotion.
 
     Carries the complete evidence snapshot (signals/values/counts/window/sample
-    size/policy hash), previous/new level, triggering signals, decision
-    metadata, and the S4 cooldown fields (``demoted_at``, ``cooldown_days``,
-    ``cooldown_until``).
+    size/policy hash), previous/new level, triggering signals, the current
+    triggering incident identities and the monotonic covered incident set
+    (the idempotency guard's persisted state), decision metadata, and the S4
+    cooldown fields (``demoted_at``, ``cooldown_days``, ``cooldown_until``).
     """
     from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
 
@@ -874,6 +907,8 @@ def _demotion_payload(
     snapshot["demoted_at"] = demoted_at.isoformat()
     snapshot["cooldown_until"] = cooldown_until.isoformat()
     snapshot["evidence_fingerprint"] = fingerprint
+    snapshot["triggering_incident_identities"] = list(triggering_incident_identities)
+    snapshot["covered_incident_identities"] = list(covered_incident_identities)
     snapshot["decision_metadata"] = {
         "mode": MODE_ENFORCED,
         "triggering_signals": list(report.triggering_signals),
@@ -883,6 +918,8 @@ def _demotion_payload(
         "cooldown_days": report.policy.cooldown_days,
         "cooldown_until": cooldown_until.isoformat(),
         "evidence_fingerprint": fingerprint,
+        "triggering_incident_identities": list(triggering_incident_identities),
+        "covered_incident_identities": list(covered_incident_identities),
     }
     snapshot["actor"] = SYSTEM_ACTOR
     snapshot["summary"] = f"Autonomy demoted for pipeline {short_id(report.pipeline_id) or 'unknown'} ({report.current_level} -> {report.proposed_level}; {', '.join(report.triggering_signals) or 'no trigger'}; policy {report.policy_hash[:12]})"
@@ -903,8 +940,9 @@ async def evaluate_pipeline_in_session(
     keeps shadow behaviour: demotion and promotion decisions append their
     shadow events and change no state. ``gating_enabled=True`` (the flag-gated
     entry point) enforces a demotion decision: lower ``earned_autonomy_level``
-    one step and append ``pipeline.autonomy_demoted`` (idempotently for the
-    same triggering incidents); promotion stays a shadow proposal.
+    one step and append ``pipeline.autonomy_demoted`` (idempotently for
+    incidents already covered by the latest automatic demotion); promotion
+    stays a shadow proposal.
     """
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
@@ -920,8 +958,8 @@ async def evaluate_pipeline_in_session(
     await set_mutation_row_lock_timeout(session)
     # Serialise per pipeline: the row lock is held until the caller commits,
     # so a concurrent evaluation waits here, then re-reads the earned level and
-    # the latest demotion fingerprint under the lock and skips unchanged
-    # evidence rather than double-applying a demotion.
+    # the latest demotion's covered incident set under the lock and skips
+    # already-covered incidents rather than double-applying a demotion.
     pipeline = await get_pipeline_for_update(session, pipeline_id, organisation_id=org_id)
     if pipeline is None:
         return None
@@ -966,10 +1004,25 @@ async def evaluate_pipeline_in_session(
         if proposed is None or proposed == report.current_level:
             # Already at the manual_approval floor: nothing to lower.
             return report
+        triggering_identities = _triggering_incident_identities(report)
+        covered_identities: set[str] = set()
+        prior_coverage = await _latest_demotion_coverage(
+            session,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            dialect=dialect,
+        )
+        if prior_coverage is not None:
+            prior_policy_hash, prior_covered = prior_coverage
+            if prior_policy_hash == report.policy_hash:
+                covered_identities = set(prior_covered)
+                if set(triggering_identities).issubset(covered_identities):
+                    # Every current triggering incident is already covered by
+                    # the prior demotion under this policy — never double-demote.
+                    return report
+        covered_identities.update(triggering_identities)
+        covered_tuple = tuple(sorted(covered_identities))
         fingerprint = _evidence_fingerprint(report)
-        if await _latest_demotion_fingerprint(session, org_id=org_id, pipeline_id=pipeline_id, dialect=dialect) == fingerprint:
-            # Same evidence already caused a demotion — never double-demote.
-            return report
         updated = await set_earned_autonomy_level(
             session,
             org_id=org_id,
@@ -990,6 +1043,8 @@ async def evaluate_pipeline_in_session(
             payload_json=_demotion_payload(
                 report,
                 fingerprint=fingerprint,
+                triggering_incident_identities=triggering_identities,
+                covered_incident_identities=covered_tuple,
                 demoted_at=evaluated_at,
                 cooldown_until=cooldown_until,
             ),
@@ -1202,9 +1257,9 @@ async def sweep_autonomy_shadow_evaluations(
     """Periodic evaluation across every active org's pipelines.
 
     Under ``autonomy_gating`` a tripped demotion is enforced and counted as
-    ``demoted``; a demotion skipped for the same triggering incidents (or at the floor)
-    counts as ``demotion_skipped``. One pipeline's failure never aborts the
-    sweep (per-pipeline isolation).
+    ``demoted``; a demotion skipped for incidents already covered by the prior
+    demotion (or at the floor) counts as ``demotion_skipped``. One pipeline's
+    failure never aborts the sweep (per-pipeline isolation).
     """
     stats = {
         "pipelines": 0,

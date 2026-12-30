@@ -85,21 +85,23 @@ telemetry emits gate-outcome events for observability.
       appends `pipeline.autonomy_demoted` with the full evidence snapshot and
       notifies the pipeline's reliability owner (user-targeted in-app
       notification) with owner-team webhook routing and an org-wide fallback
-      when no reliability owner is assigned. The evidence fingerprint depends
-      on the pipeline id, policy hash, decision, triggering signals and the
-      incident identity of each triggering signal (budget-exhausted feedback
-      ids, current-window drifting run ids, escape run ids plus trigger
-      category) rather than raw window counts or sample sizes, so the same
-      triggering incidents do not double-demote when clean or non-triggering
-      evidence ages out of the rolling window or an unrelated human-gate
-      decision changes a non-triggering signal, while genuinely newer
-      triggering evidence (a new incident or a new category on an existing
-      escape run) demotes again.
+      when no reliability owner is assigned. Each automatic demotion records
+      the current triggering incident identities (namespaced per signal:
+      budget-exhausted feedback ids, current-window drifting run ids, escape
+      run ids plus trigger category) and a monotonic covered incident-identity
+      set (the union with prior covered identities for the same policy hash),
+      so incidents already covered by the last demotion never cause another
+      demotion regardless of rolling-window attrition, set shrinkage or
+      partial signal retreat, while genuinely newer triggering evidence (a new
+      incident or a new category on an existing escape run) demotes again and
+      extends the covered set. A policy-hash change starts a fresh covered
+      set, and the audit payload also carries an evidence fingerprint for
+      evidence identity rather than as the idempotency guard.
       Concurrent evaluations serialize on the pipeline row lock, and a
       promotion decision remains shadow-only (`pipeline.autonomy_promotion_shadowed`)
       with no state change. The evaluator runs after run terminalization
       (failure isolated) and via an hourly system sweep.
-      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_demotes_one_step_with_full_evidence_and_notifies_reliability_owner, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_clean_bypassed_run_window_attrition_does_not_rearm_fingerprint, backend/tests/integration/test_autonomy_signals_integration.py::test_clean_bypassed_run_window_attrition_does_not_double_demote, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_falls_back_to_owner_team_when_reliability_owner_absent, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_non_triggering_human_gate_change_does_not_rearm_fingerprint, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_new_evidence_after_demotion_demotes_again, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/notifier/test_autonomy_demoted_event.py::test_mapper_targets_reliability_owner_when_supplied, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility, backend/tests/integration/test_autonomy_signals_integration.py::test_concurrent_evaluations_for_same_evidence_demote_once, backend/tests/integration/test_autonomy_signals_integration.py::test_flag_off_leaves_state_events_and_gate_unchanged -->
+      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_demotes_one_step_with_full_evidence_and_notifies_reliability_owner, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_clean_bypassed_run_window_attrition_does_not_rearm_fingerprint, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_escape_incident_window_attrition_does_not_double_demote, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_persistent_violation_incident_attrition_does_not_double_demote, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_evasion_incident_attrition_does_not_double_demote, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_multi_signal_evidence_retreat_keeps_remaining_signal_suppressed, backend/tests/integration/test_autonomy_signals_integration.py::test_clean_bypassed_run_window_attrition_does_not_double_demote, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_incident_window_attrition_does_not_double_demote, backend/tests/integration/test_autonomy_signals_integration.py::test_persistent_violation_incident_attrition_does_not_double_demote, backend/tests/integration/test_autonomy_signals_integration.py::test_evasion_incident_attrition_does_not_double_demote, backend/tests/integration/test_autonomy_signals_integration.py::test_multi_signal_evidence_retreat_does_not_double_demote, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_falls_back_to_owner_team_when_reliability_owner_absent, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_non_triggering_human_gate_change_does_not_rearm_fingerprint, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_new_evidence_after_demotion_demotes_again, backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/notifier/test_autonomy_demoted_event.py::test_mapper_targets_reliability_owner_when_supplied, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility, backend/tests/integration/test_autonomy_signals_integration.py::test_concurrent_evaluations_for_same_evidence_demote_once, backend/tests/integration/test_autonomy_signals_integration.py::test_flag_off_leaves_state_events_and_gate_unchanged -->
 
 ## Known Gaps
 

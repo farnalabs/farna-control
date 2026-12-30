@@ -279,12 +279,16 @@ async def _insert_run(
     run_number: int,
     created_at: datetime,
     error_code: str | None = None,
+    guardrail_summary: dict[str, object] | None = None,
 ) -> uuid.UUID:
     run_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, status, input_hash, langgraph_thread_id, run_number, created_at, error_code) VALUES (:id, :oid, :pid, :sid, 'manual', 'complete', :hash, :thread, :rnum, :created, :err)",
+                "INSERT INTO runs (id, organisation_id, pipeline_id, snapshot_id, trigger_type, status, "
+                "input_hash, langgraph_thread_id, run_number, created_at, error_code, guardrail_summary_json) "
+                "VALUES (:id, :oid, :pid, :sid, 'manual', 'complete', :hash, :thread, :rnum, :created, "
+                ":err, CAST(:guardrail AS jsonb))",
             ),
             {
                 "id": str(run_id),
@@ -296,6 +300,7 @@ async def _insert_run(
                 "rnum": run_number,
                 "created": created_at,
                 "err": error_code,
+                "guardrail": json.dumps(guardrail_summary) if guardrail_summary is not None else None,
             },
         )
     return run_id
@@ -341,6 +346,8 @@ async def _insert_feedback(
     account_id: uuid.UUID,
     created_at: datetime,
     correction_run_id: uuid.UUID | None = None,
+    handler: str = "human",
+    status: str = "escalated",
 ) -> uuid.UUID:
     record_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
@@ -350,7 +357,7 @@ async def _insert_feedback(
                 "rejection_reason, rejected_output, producing_node_id, feedback_status, "
                 "feedback_handler_type, correction_run_id, created_at) "
                 "VALUES (:id, :oid, :rid, 'gate-1', :aid, 'rejected output', '{}'::json, "
-                ":nid, 'escalated', 'human', :cid, :created)",
+                ":nid, :status, :handler, :cid, :created)",
             ),
             {
                 "id": str(record_id),
@@ -358,11 +365,36 @@ async def _insert_feedback(
                 "rid": str(run_id),
                 "aid": str(account_id),
                 "nid": str(uuid.uuid4()),
+                "status": status,
+                "handler": handler,
                 "cid": str(correction_run_id) if correction_run_id else None,
                 "created": created_at,
             },
         )
     return record_id
+
+
+async def _insert_escalation(
+    db_engine: AsyncEngine,
+    *,
+    org_id: uuid.UUID,
+    record_id: uuid.UUID,
+    verdict: str,
+    created_at: datetime,
+) -> None:
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO audit_events (id, organisation_id, event_type, resource_type, resource_id, payload_json, created_at) VALUES (:id, :oid, 'guardrail.correction_escalated', 'feedback', :rid, CAST(:payload AS jsonb), :created)",
+            ),
+            {
+                "id": str(uuid.uuid4()),
+                "oid": str(org_id),
+                "rid": str(record_id),
+                "payload": json.dumps({"verdict": verdict}),
+                "created": created_at,
+            },
+        )
 
 
 @pytest.mark.asyncio
@@ -453,6 +485,10 @@ async def test_escape_join_and_audit_api_visibility(db_engine: AsyncEngine, app_
     assert payload["demoted_at"] == now.isoformat()
     assert payload["evidence_fingerprint"]
     assert payload["decision_metadata"]["evidence_fingerprint"] == payload["evidence_fingerprint"]
+    assert payload["triggering_incident_identities"]
+    assert payload["covered_incident_identities"] == payload["triggering_incident_identities"]
+    assert payload["decision_metadata"]["triggering_incident_identities"] == payload["triggering_incident_identities"]
+    assert payload["decision_metadata"]["covered_incident_identities"] == payload["triggering_incident_identities"]
 
     # No shadow demotion event in enforced mode; the owner notification fired.
     shadow_resp = await integration_client.get(
@@ -617,6 +653,239 @@ async def test_clean_bypassed_run_window_attrition_does_not_double_demote(db_eng
     assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 3
     assert second.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 3
     assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+    assert second.demotion_applied is False
+    assert len(notifier.calls) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_escape_incident_window_attrition_does_not_double_demote(db_engine: AsyncEngine, app_engine: AsyncEngine) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    snapshot_id = seeded["snapshot_id"]
+    user_id = seeded["user_id"]
+
+    # R1 escapes but ages out within a day; R2 escapes and remains; R3 is a
+    # recent clean bypassed run so the remaining escape rate still trips.
+    old_stamp = now - timedelta(days=6, hours=12)
+    r1 = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=1, created_at=old_stamp)
+    await _insert_gate_event(db_engine, org_id=org_id, pipeline_id=pipeline_id, run_id=r1, gate_outcome="skipped", created_at=old_stamp)
+    await _insert_feedback(db_engine, org_id=org_id, run_id=r1, account_id=user_id, created_at=old_stamp + timedelta(minutes=30))
+    recent_stamp = now - timedelta(days=1)
+    r2 = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=2, created_at=recent_stamp)
+    await _insert_gate_event(db_engine, org_id=org_id, pipeline_id=pipeline_id, run_id=r2, gate_outcome="skipped", created_at=recent_stamp)
+    await _insert_feedback(db_engine, org_id=org_id, run_id=r2, account_id=user_id, created_at=recent_stamp + timedelta(minutes=30))
+    r3 = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=3, created_at=recent_stamp)
+    await _insert_gate_event(db_engine, org_id=org_id, pipeline_id=pipeline_id, run_id=r3, gate_outcome="skipped", created_at=recent_stamp)
+
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    first = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
+    assert first is not None
+    assert first.demotion_applied is True
+    assert first.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 3
+    assert first.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 2
+    assert len(notifier.calls) == 1
+
+    second = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now + timedelta(days=1), notifier=notifier)
+    assert second is not None
+    assert second.decision == sig.DECISION_DEMOTION
+    assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+    assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 2
+    assert second.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 1
+    assert second.incident_identities[sig.SIGNAL_ESCAPES] == (f"{r2}:feedback",)
+    assert second.demotion_applied is False
+    assert len(notifier.calls) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_persistent_violation_incident_attrition_does_not_double_demote(db_engine: AsyncEngine, app_engine: AsyncEngine) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    snapshot_id = seeded["snapshot_id"]
+    user_id = seeded["user_id"]
+
+    old_stamp = now - timedelta(days=6, hours=12)
+    old_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=1, created_at=old_stamp)
+    old_feedback = await _insert_feedback(
+        db_engine,
+        org_id=org_id,
+        run_id=old_run,
+        account_id=user_id,
+        created_at=old_stamp,
+        handler="ai_correction",
+        status="escalated",
+    )
+    await _insert_escalation(db_engine, org_id=org_id, record_id=old_feedback, verdict="budget_exhausted", created_at=old_stamp)
+    recent_stamp = now - timedelta(days=1)
+    recent_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=2, created_at=recent_stamp)
+    recent_feedback = await _insert_feedback(
+        db_engine,
+        org_id=org_id,
+        run_id=recent_run,
+        account_id=user_id,
+        created_at=recent_stamp,
+        handler="ai_correction",
+        status="escalated",
+    )
+    await _insert_escalation(db_engine, org_id=org_id, record_id=recent_feedback, verdict="budget_exhausted", created_at=recent_stamp)
+    # A recent clean correction keeps the sample at the minimum after attrition.
+    clean_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=3, created_at=recent_stamp)
+    await _insert_feedback(
+        db_engine,
+        org_id=org_id,
+        run_id=clean_run,
+        account_id=user_id,
+        created_at=recent_stamp,
+        handler="ai_correction",
+        status="resolved",
+    )
+
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    first = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
+    assert first is not None
+    assert first.demotion_applied is True
+    assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["budget_exhausted"] == 2
+    assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 3
+    assert len(first.incident_identities[sig.SIGNAL_PERSISTENT_VIOLATIONS]) == 2
+    assert len(notifier.calls) == 1
+
+    second = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now + timedelta(days=1), notifier=notifier)
+    assert second is not None
+    assert second.decision == sig.DECISION_DEMOTION
+    assert second.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS]
+    assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["budget_exhausted"] == 1
+    assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 2
+    assert second.incident_identities[sig.SIGNAL_PERSISTENT_VIOLATIONS] == (str(recent_feedback),)
+    assert second.demotion_applied is False
+    assert len(notifier.calls) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_evasion_incident_attrition_does_not_double_demote(db_engine: AsyncEngine, app_engine: AsyncEngine) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    snapshot_id = seeded["snapshot_id"]
+    summary = {"bound": 10, "errored": 0, "unexpected_skips": 1}
+
+    older = await _insert_run(
+        db_engine,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot_id,
+        run_number=1,
+        created_at=now - timedelta(days=6, hours=12),
+        guardrail_summary=summary,
+    )
+    recent_1 = await _insert_run(
+        db_engine,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot_id,
+        run_number=2,
+        created_at=now - timedelta(days=1),
+        guardrail_summary=summary,
+    )
+    recent_2 = await _insert_run(
+        db_engine,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot_id,
+        run_number=3,
+        created_at=now - timedelta(days=2),
+        guardrail_summary=summary,
+    )
+
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    first = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
+    assert first is not None
+    assert first.demotion_applied is True
+    assert first.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+    assert first.incident_identities[sig.SIGNAL_EVASION_DRIFT] == tuple(sorted((str(older), str(recent_1), str(recent_2))))
+    assert len(notifier.calls) == 1
+
+    second = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now + timedelta(days=1), notifier=notifier)
+    assert second is not None
+    assert second.decision == sig.DECISION_DEMOTION
+    assert second.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+    assert second.incident_identities[sig.SIGNAL_EVASION_DRIFT] == tuple(sorted((str(recent_1), str(recent_2))))
+    assert second.demotion_applied is False
+    assert len(notifier.calls) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+
+
+@pytest.mark.asyncio
+async def test_multi_signal_evidence_retreat_does_not_double_demote(db_engine: AsyncEngine, app_engine: AsyncEngine) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    snapshot_id = seeded["snapshot_id"]
+    user_id = seeded["user_id"]
+
+    # Escapes stay in-window for both evaluations (one escape of two bypassed).
+    recent_stamp = now - timedelta(days=1)
+    escape_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=1, created_at=recent_stamp)
+    await _insert_gate_event(db_engine, org_id=org_id, pipeline_id=pipeline_id, run_id=escape_run, gate_outcome="skipped", created_at=recent_stamp)
+    await _insert_feedback(db_engine, org_id=org_id, run_id=escape_run, account_id=user_id, created_at=recent_stamp + timedelta(minutes=30))
+    clean_bypassed = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=2, created_at=recent_stamp)
+    await _insert_gate_event(db_engine, org_id=org_id, pipeline_id=pipeline_id, run_id=clean_bypassed, gate_outcome="skipped", created_at=recent_stamp)
+
+    # Persistent evidence triggers at now but ages out entirely by the next day.
+    old_stamp = now - timedelta(days=6, hours=12)
+    persistent_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=3, created_at=old_stamp)
+    persistent_feedback = await _insert_feedback(
+        db_engine,
+        org_id=org_id,
+        run_id=persistent_run,
+        account_id=user_id,
+        created_at=old_stamp,
+        handler="ai_correction",
+        status="escalated",
+    )
+    await _insert_escalation(db_engine, org_id=org_id, record_id=persistent_feedback, verdict="budget_exhausted", created_at=old_stamp)
+    clean_correction_run = await _insert_run(db_engine, org_id=org_id, pipeline_id=pipeline_id, snapshot_id=snapshot_id, run_number=4, created_at=recent_stamp)
+    await _insert_feedback(
+        db_engine,
+        org_id=org_id,
+        run_id=clean_correction_run,
+        account_id=user_id,
+        created_at=recent_stamp,
+        handler="ai_correction",
+        status="resolved",
+    )
+
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    first = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
+    assert first is not None
+    assert first.demotion_applied is True
+    assert first.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS, sig.SIGNAL_ESCAPES]
+    assert len(notifier.calls) == 1
+
+    second = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now + timedelta(days=1), notifier=notifier)
+    assert second is not None
+    assert second.decision == sig.DECISION_DEMOTION
+    assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+    assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].rule_fired is False
     assert second.demotion_applied is False
     assert len(notifier.calls) == 1
     earned, _updated = await _pipeline_state(db_engine, pipeline_id)
