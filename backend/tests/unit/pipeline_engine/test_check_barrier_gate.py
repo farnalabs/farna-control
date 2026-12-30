@@ -1899,8 +1899,8 @@ def test_completed_sequence_normalises_supported_shapes() -> None:
     assert _completed_sequence({_COMPLETED_NODES_KEY: ["a", "b"]}) == ["a", "b"]
     assert _completed_sequence({_COMPLETED_NODES_KEY: ("a",)}) == ["a"]
     assert _completed_sequence({_COMPLETED_NODES_KEY: {"a"}}) == ["a"]
-    assert _completed_sequence({}) == []
-    assert _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"}) == []
+    assert not _completed_sequence({})
+    assert not _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"})
 
 
 def test_window_route_status_memoises_and_reports_a_cycle_as_pending() -> None:
