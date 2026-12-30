@@ -415,6 +415,7 @@ class TestHandlerPerEventAuth:
         assert "Child runs count: 0" in result
         assert "Aggregate cost: $0.000000" in result
         assert "Total cost:" not in result
+        assert "capture state unknown" in result
         mock_get_child_run_rollup.assert_awaited_once()
         mock_get_run.assert_awaited_once()
 

@@ -481,11 +481,13 @@ async def test_load_capture_degradations_reads_page_summaries() -> None:
     session.begin_nested = MagicMock(return_value=_nested_transaction())
     summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
     with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(return_value={_RUN_ID: summary})):
-        result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+        result, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
     assert result[_RUN_ID] == summary
+    assert read_failed is False
 
-    empty = await mcp_runs._load_capture_degradations(session, [])
+    empty, empty_failed = await mcp_runs._load_capture_degradations(session, [])
     assert not empty
+    assert empty_failed is False
 
 
 async def test_load_capture_degradations_returns_empty_on_read_failure() -> None:
@@ -496,16 +498,18 @@ async def test_load_capture_degradations_returns_empty_on_read_failure() -> None
     session = AsyncMock(spec=AsyncSession)
     session.begin_nested = MagicMock(return_value=_nested_transaction())
     with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=RuntimeError("db down"))):
-        result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+        result, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
     assert not result
+    assert read_failed is True
     session.begin_nested.assert_called_once()
 
 
 async def test_load_capture_degradations_skips_a_non_session_double() -> None:
     from farna.api.mcp_tools import runs as mcp_runs
 
-    skipped = await mcp_runs._load_capture_degradations(AsyncMock(), [_RUN_ID])
+    skipped, read_failed = await mcp_runs._load_capture_degradations(AsyncMock(), [_RUN_ID])
     assert not skipped
+    assert read_failed is True
 
 
 @pytest.mark.parametrize("exc_type", [asyncio.CancelledError, ProgrammingError])
@@ -538,3 +542,54 @@ async def test_load_capture_degradations_reraises_control_and_programming_errors
         pytest.raises(exc_type),
     ):
         await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+
+
+def test_format_run_line_marks_unknown_capture_state_when_the_read_failed() -> None:
+    from farna.api.mcp_tools.runs import _format_run_line
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000022"),
+        status="complete",
+        trigger_type="manual",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        total_tokens=3,
+        total_cost_usd=None,
+    )
+
+    line = _format_run_line(row, {}, None, None, True)
+
+    assert "capture_state=unknown" in line
+    assert "record completeness not verified" in line
+
+
+def test_mcp_run_item_carries_capture_degradation_and_unknown_state() -> None:
+    from farna.api.mcp_tools.runs import _mcp_run_item
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000023"),
+        pipeline_id=uuid.uuid4(),
+        status="complete",
+        trigger_type="manual",
+        execution_origin=None,
+        run_number=1,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        started_at=None,
+        completed_at=None,
+        error_code=None,
+        error_detail=None,
+        total_cost_usd=None,
+    )
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+
+    degraded = _mcp_run_item(row, {}, summary)
+    clean = _mcp_run_item(row, {})
+    unknown = _mcp_run_item(row, {}, None, True)
+
+    assert degraded["capture_degraded"] is True
+    assert degraded["degraded_capture_classes"] == ["approval"]
+    assert degraded["capture_state_unknown"] is False
+    assert clean["capture_degraded"] is False
+    assert clean["capture_state_unknown"] is False
+    assert unknown["capture_degraded"] is None
+    assert unknown["capture_state_unknown"] is True

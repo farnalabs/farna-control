@@ -98,6 +98,7 @@
             <div class="flex flex-wrap items-center gap-1">
               <span
                 v-if="!((row as RunListItem).capture_degraded === true && value === 'complete')"
+                :data-testid="`runs-list-status-${row.run_id}`"
                 :class="runStatusBadgeClass(value as string)"
                 class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize"
                 :title="runStatusDescription(value as string, t, (row as RunListItem).error_code)"

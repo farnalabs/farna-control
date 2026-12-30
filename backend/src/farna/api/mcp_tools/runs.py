@@ -100,7 +100,12 @@ from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 
-def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
+def _mcp_run_item(
+    r: Any,
+    child_rollup: dict[Any, tuple[Any, int]],
+    capture_degradation: CaptureDegradedSummary | None = None,
+    capture_read_failed: bool = False,
+) -> dict[str, Any]:
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
@@ -126,6 +131,23 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
         "child_runs_cost_usd": float(child_cost),
         "child_runs_count": child_count,
         "aggregate_cost_usd": float(_quantize_mcp_cost_rollup(own_cost + child_cost)),
+        # OBS-07: capture-degraded marker (None means the supplemental read
+        # failed, never a confident clean claim).
+        **(
+            {
+                "capture_degraded": None,
+                "degraded_capture_count": None,
+                "degraded_capture_classes": None,
+                "capture_state_unknown": True,
+            }
+            if capture_read_failed
+            else {
+                "capture_degraded": (capture_degradation.capture_degraded if capture_degradation is not None else False),
+                "degraded_capture_count": (capture_degradation.degraded_capture_count if capture_degradation is not None else 0),
+                "degraded_capture_classes": (list(capture_degradation.degraded_capture_classes) if capture_degradation is not None else []),
+                "capture_state_unknown": False,
+            }
+        ),
     }
 
 
@@ -194,7 +216,8 @@ async def _list_runs_impl(
         # page, joined in Python — never a per-row aggregate (avoids N+1).
         run_ids = [r.id for r in result.items]
         child_rollup = await get_child_run_rollup(s, run_ids) if run_ids else {}
-    items = [_mcp_run_item(r, child_rollup) for r in result.items]
+        capture_degradations, capture_read_failed = await _load_capture_degradations(s, run_ids)
+    items = [_mcp_run_item(r, child_rollup, capture_degradations.get(r.id), capture_read_failed) for r in result.items]
     return {
         "items": items,
         "total": result.total,
@@ -508,20 +531,25 @@ async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> CaptureDegrade
         return None
 
 
-async def _load_capture_degradations(s: Any, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, CaptureDegradedSummary]:
-    """Best-effort page read of capture-degraded summaries for MCP resource lines."""
-    if not isinstance(s, AsyncSession) or not run_ids:
-        return {}
+async def _load_capture_degradations(
+    s: Any,
+    run_ids: list[uuid.UUID],
+) -> tuple[dict[uuid.UUID, CaptureDegradedSummary], bool]:
+    """Best-effort page read of capture summaries plus a read-failed flag."""
+    if not run_ids:
+        return {}, False
+    if not isinstance(s, AsyncSession):
+        return {}, True
     try:
         async with s.begin_nested():
-            return await summarize_capture_degradation_for_runs(s, run_ids=run_ids)
+            return await summarize_capture_degradation_for_runs(s, run_ids=run_ids), False
     except asyncio.CancelledError:
         raise
     except ProgrammingError:
         raise
     except Exception:
         _log.warning("mcp.pipeline_runs.capture_degraded_read_failed", exc_info=True)
-        return {}
+        return {}, True
 
 
 def _run_status_base(
@@ -1037,6 +1065,7 @@ def _format_run_line(
     child_rollups: dict[Any, tuple[Any, int]],
     cost_breakdown: Any,
     capture_degradation: CaptureDegradedSummary | None = None,
+    capture_read_failed: bool = False,
 ) -> str:
     """Render a single run row as a text line for MCP resources.
 
@@ -1051,7 +1080,9 @@ def _format_run_line(
     own_cost = Decimal(str(r.total_cost_usd)) if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
     aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
     line = f"- Run {r.id} | status={r.status} | trigger={r.trigger_type} | created={r.created_at.isoformat()} | tokens={r.total_tokens or 0} | cost=${r.total_cost_usd or 0} | child_count={child_count} | child_cost=${child_cost} | aggregate_cost=${aggregate_cost}"
-    if capture_degradation is not None and capture_degradation.capture_degraded:
+    if capture_read_failed:
+        line += " | capture_state=unknown (record completeness not verified)"
+    elif capture_degradation is not None and capture_degradation.capture_degraded:
         line += " | capture_degraded=yes (record is not complete)"
     if cost_breakdown is not None:
         breakdown = _sanitize_cost_breakdown(cost_breakdown)
@@ -1093,12 +1124,21 @@ async def resource_pipeline_runs(pipeline_id: str) -> str:
         # ``MissingGreenlet`` under asyncio even here with the session open.
         # ONE query for the whole page (no N+1).
         cost_breakdowns = await get_run_cost_breakdowns(s, run_ids) if run_ids else {}
-        capture_degradations = await _load_capture_degradations(s, run_ids)
+        capture_degradations, capture_read_failed = await _load_capture_degradations(s, run_ids)
 
     if not result.items:
         return f"Pipeline '{pipeline.name}' has no runs."
 
-    lines = [_format_run_line(r, child_rollups, cost_breakdowns.get(r.id), capture_degradations.get(r.id)) for r in result.items]
+    lines = [
+        _format_run_line(
+            r,
+            child_rollups,
+            cost_breakdowns.get(r.id),
+            capture_degradations.get(r.id),
+            capture_read_failed,
+        )
+        for r in result.items
+    ]
     return f"Runs for pipeline {pipeline.name} ({result.total} total):\n" + "\n".join(lines)
 
 
@@ -1130,7 +1170,9 @@ async def resource_run(run_id: str) -> str:
         capture_degradation = await _load_capture_degradation(s, rid)
     capture_degraded = capture_degradation is not None and capture_degradation.capture_degraded
     status_line = f"Status: {run.status}"
-    if capture_degraded:
+    if capture_degradation is None:
+        status_line += " (capture state unknown; record completeness not verified)"
+    elif capture_degraded:
         status_line += " (capture-degraded; record is not complete)"
     parts = [
         f"Run: {run.id}",

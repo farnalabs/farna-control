@@ -303,6 +303,8 @@ describe('RunsListView', () => {
     const degraded = wrapper.find('[data-testid="runs-list-status-capture-degraded-cd-complete"]')
     expect(degraded.exists()).toBe(true)
     expect(degraded.text()).toContain('Capture degraded')
+    expect(wrapper.find('[data-testid="runs-list-status-cd-complete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="runs-list-status-clean-complete"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="runs-list-status-capture-degraded-clean-complete"]').exists()).toBe(false)
     wrapper.unmount()
   })
