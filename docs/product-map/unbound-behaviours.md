@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 944 of 1148 ticked behaviours (567 node, 150 feature, 227 module strength).
+Bound today: 950 of 1153 ticked behaviours (573 node, 150 feature, 227 module strength).
 Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -113,8 +113,6 @@ Derived status: `partial`
 Derived status: `partial`
 
 - `guardrails-01` - A guardrail is bound as a `Check` with `check_type="guardrail"`;
-  - why: behaviour text names no test; only code paths (or nothing) are cited
-- `guardrails-02` - Four actions with distinct semantics: `observe` computes + validates +
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `guardrails-03` - The interception pass runs at run-creation BEFORE `input_payload` is
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -295,7 +293,7 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-02` - Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
+- `evals-03` - Each check carries an internal-only `failure_behaviour` (`warn` |
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-05` - The `/checks` list shows every check in the organisation in one table
   - why: behaviour text cites a test artefact that does not resolve to a proving test
@@ -303,7 +301,7 @@ Derived status: `partial`
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-07` - Check definitions are org-scoped CRUD whose permissions come from the
   - why: behaviour text names no test; only code paths (or nothing) are cited
-- `evals-08` - Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, `gate.enforcement.raise` explicitly
+- `evals-08` - Policy-gate permissions are separate from check-definition permissions: `gate.create` and `gate.edit` are operator-or-admin, the enforced action rank is `warn <
   - why: behaviour text names no test; only code paths (or nothing) are cited
 - `evals-11` - Results are queryable per run (`GET /api/v1/runs/{run_id}/checks`) and
   - why: behaviour text names no test; only code paths (or nothing) are cited
@@ -579,7 +577,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 567  Feature: 150  Module (weak): 227
+Node: 573  Feature: 150  Module (weak): 227
 
 ### Weak (module-only) bindings
 

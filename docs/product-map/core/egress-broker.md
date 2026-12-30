@@ -4,24 +4,33 @@ prd: 7.7
 adr: []
 code:
   - backend/src/farna/core/egress_broker.py
+  - backend/src/farna/core/egress_mediation.py
+  - backend/src/farna/core/egress_mediator.py
+  - backend/src/farna/core/model_call_capture.py
   - backend/src/farna/api/routes/egress_broker.py
   - backend/src/farna/core/egress_metrics.py
+  - backend/src/farna/core/pipeline_engine/egress.py
   - backend/src/farna/core/pipeline_engine/node_sandbox_commands.py
   - backend/src/farna/core/pipeline_engine/node_runner.py
+  - backend/src/farna/core/pipeline_engine/sandbox_mode.py
   - backend/src/farna/core/bundled_runner/runner_dispatch.py
   - backend/src/farna/core/runtime_provider/docker.py
   - backend/src/farna/core/runtime_provider/k8s.py
 unit-tests:
   - backend/tests/unit/api/test_egress_broker_proxy.py
   - backend/tests/unit/core/test_egress_broker.py
+  - backend/tests/unit/core/test_egress_mediation.py
+  - backend/tests/unit/core/test_egress_mediator.py
+  - backend/tests/unit/core/test_model_call_capture.py
   - backend/tests/unit/core/test_egress_metrics.py
   - backend/tests/unit/core/pipeline_engine/test_runner_binding_env_injection.py
   - backend/tests/integration/test_egress_broker_base_cell.py
+  - backend/tests/integration/test_egress_broker_mediation.py
   - backend/tests/integration/test_key_lifecycle_snapshot.py
 bdd:
   - backend/tests/bdd/features/security/egress_broker.feature
 depends-on: []
-status: partial
+status: covered
 ---
 
 # Egress Broker Tokens
@@ -45,6 +54,23 @@ fail-closed with `egress.broker_token_denied` (KEYS-04); a key revoked only by
 the run-teardown seal still allows a recovered run to rotate to a fresh
 credential.
 
+Mediation (EGRESS-02 / EGRESS-04) routes broker-enabled Docker jobs through a
+self-hosted egress mediator by default (`FARNA_CONTROL_EGRESS_MEDIATION=required`).
+Only the Docker tier uses this mediator: E2B enforces node-level selected
+egress in-sandbox with the fail-closed policy script, while Kubernetes and local
+runners refuse `selected`.
+The job attaches only to the internal mediated network, receives proxy variables
+carrying a separate general-egress token, and fails closed before a container is
+created or a token is minted when the mediator is missing or unhealthy
+(`egress.mediator_unavailable`). A custom workspace network or a container with
+another attached network is refused as an unmediated path
+(`egress.workspace_network_unmediated` / `egress.unmediated_path`). The mediator
+authenticates the per-run token, refuses destinations outside the sealed policy
+(`egress.destination_denied`), resolves and pins public addresses, and relays
+the connection. Every proxied model call writes one `model_call_metadata`
+observation-capture record with observed provenance, the served model identity
+and token counts, never prompt or response content.
+
 ## Behaviors
 
 - [x] The job container receives a per-run opaque short-lived audience-bound
@@ -67,9 +93,15 @@ credential.
       propagates the typed `egress.broker_token_denied` denial before any
       script or LLM command runs
       <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_sandbox_command, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command -->
-- [ ] Full model-egress mediation (all endpoints, endpoint profiles and general
-      egress) — deferred to EGRESS-02 / EGRESS-03 / EGRESS-04.
-      <!-- behaviour: egress-broker-04 | tests: -->
+- [x] Broker-enabled Docker job egress is mediated by default (Docker tier
+      only; E2B enforces selected egress in-sandbox, Kubernetes/local refuse it):
+      proxy traffic carries a per-run general-egress token whose sealed policy
+      the mediator enforces, every proxied model call records observed
+      `model_call_metadata` (served model identity and token counts, never
+      prompt or response content), disallowed destinations and unmediated
+      network paths are refused with named codes, and a missing or unhealthy
+      mediator fails closed before a container is created or a token is minted
+      <!-- behaviour: egress-broker-04 | tests: backend/tests/integration/test_egress_broker_mediation.py::test_mediation_model_call_traverses_broker_with_observed_metadata, backend/tests/integration/test_egress_broker_mediation.py::test_model_call_traverses_real_mediator_into_broker_and_postgres, backend/tests/unit/core/test_egress_mediator.py::test_socket_disallowed_destination_is_denied_without_resolving, backend/tests/unit/core/test_egress_mediation.py::test_assert_mediator_available_retries_then_fails_closed, backend/tests/unit/runtime_provider/test_docker_provider.py::test_create_workspace_mediated_refuses_custom_workspace_network -->
 
 ## QA History
 
@@ -84,4 +116,5 @@ credential.
   (minted-token redemption with host credential injection and wrong-run
   denial). No product code changed.
 
+- 2026-12-28: Added default mediated egress for broker-enabled Docker jobs (EGRESS-02 / EGRESS-04): the egress mediator applies sealed destination policies, destination refusals and unmediated-path refusals use named codes, mint and dispatch fail closed when the mediator is absent, and every proxied model call writes observed `model_call_metadata` captures. Added unit and real-Postgres integration proofs.
 - 2026-12-22: Added the KEYS-04 key-state gate before broker token minting: every async dispatch seam validates the run's live key state (revoked key / revoked owner state / revoked grant state) and denies minting before any token is issued. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs (never a `ScriptFailedError` or retryable `sandbox.no_output_json`). Added unit and real-Postgres integration proofs (including the denied token-minting negative case and historical snapshot invariance).

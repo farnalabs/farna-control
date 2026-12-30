@@ -34,6 +34,9 @@ _COMPOSE_FILENAME = "docker-compose.prod.yml"
 _COMPOSE_RESTORE_FILENAME = "compose-restore.sh"
 _COMPOSE_ROLLBACK_FILENAME = "compose-rollback.sh"
 _BUNDLED_OVERLAY_FILENAME = "runner-all-in-one.yml"
+_FARNA_CONTROL_SERVICE = "farna-control"
+_MEDIATED_NETWORK = "farna-runner-mediated"
+_EGRESS_CONTROL_NETWORK = "farna-egress-control"
 
 
 def validate_release_tag(tag: str) -> str:
@@ -94,10 +97,10 @@ def transform_compose_content(content: str, tag: str) -> str:
         raise ValueError("Transformed compose is missing 'postgres' service")
     if "redis" not in services:
         raise ValueError("Transformed compose is missing 'redis' service")
-    if "farna-control" not in services:
+    if _FARNA_CONTROL_SERVICE not in services:
         raise ValueError("Transformed compose is missing 'farna-control' service")
 
-    app_image = services["farna-control"].get("image", "")
+    app_image = services[_FARNA_CONTROL_SERVICE].get("image", "")
     expected_image = f"ghcr.io/farnalabs/farna-control:{valid_tag}"
     if app_image != expected_image:
         raise ValueError(f"Expected application image '{expected_image}', got '{app_image}'")
@@ -112,45 +115,87 @@ def transform_compose_content(content: str, tag: str) -> str:
     return transformed
 
 
+def transform_runner_overlay_content(content: str, tag: str) -> str:
+    valid_tag = validate_release_tag(tag)
+    image_pattern = re.compile(
+        r"(^\s*image:\s*ghcr\.io/farnalabs/farna-control:)[^\r\n]+",
+        re.MULTILINE,
+    )
+    if not image_pattern.search(content):
+        raise ValueError("Could not find a 'ghcr.io/farnalabs/farna-control:...' image in the runner overlay")
+    return image_pattern.sub(rf"\1{valid_tag}", content)
+
+
+def _require(condition: object, message: str) -> None:
+    if not condition:
+        raise ValueError(message)
+
+
+def _require_mediator_image(image: object) -> None:
+    _require(isinstance(image, str) and image.startswith("ghcr.io/farnalabs/farna-control:") and "${" not in image, "Bundled Runner overlay must hard-pin the egress-mediator image")
+
+
+def _require_mediator_network_contract(mediator: dict[str, object], app_service: dict[str, object]) -> None:
+    mediator_nets = mediator.get("networks")
+    _require(isinstance(mediator_nets, list) and all(isinstance(name, str) for name in mediator_nets), "Bundled Runner overlay egress-mediator networks must be a list of names")
+    _require(
+        len(mediator_nets) == 2 and set(mediator_nets) == {_EGRESS_CONTROL_NETWORK, _MEDIATED_NETWORK},
+        "Bundled Runner overlay must attach the egress mediator only to farna-egress-control and farna-runner-mediated",
+    )
+    app_nets = app_service.get("networks")
+    _require(isinstance(app_nets, list) and _EGRESS_CONTROL_NETWORK in app_nets, "Bundled Runner overlay must attach farna-control to farna-egress-control")
+
+
 def validate_runner_overlay(content: str) -> str:
     """Re-parse the Bundled Runner overlay and assert its packaged contract.
 
-    The overlay is shipped verbatim from ``deploy/compose/runner-all-in-one.yml``
-    (it carries the reasoning for the executor posture), so this is a re-parse
-    assertion, not a rewrite. A bundle whose overlay drifted - a published proxy
-    port, a missing app endpoint, an unpinned workspace network name - would
-    still extract cleanly, so fail the package build instead.
+    The overlay carries the reasoning for the executor posture, so packaging
+    rewrites only the hard-pinned image tag. A bundle whose overlay drifted -
+    a published proxy port, a missing app endpoint, an unpinned network name,
+    a missing internal mediated network or mediator - would still extract
+    cleanly, so fail the package build instead.
     """
     data = yaml.safe_load(content)
-    if not isinstance(data, dict):
-        raise ValueError("Bundled Runner overlay did not parse as a YAML mapping")
+    _require(isinstance(data, dict), "Bundled Runner overlay did not parse as a YAML mapping")
 
     services = data.get("services", {})
-    if "docker-socket-proxy" not in services:
-        raise ValueError("Bundled Runner overlay is missing the 'docker-socket-proxy' service")
-    if "farna-control" not in services:
-        raise ValueError("Bundled Runner overlay does not target the packaged 'farna-control' service")
+    _require("docker-socket-proxy" in services, "Bundled Runner overlay is missing the 'docker-socket-proxy' service")
+    _require(_FARNA_CONTROL_SERVICE in services, "Bundled Runner overlay does not target the packaged 'farna-control' service")
+    _require("egress-mediator" in services, "Bundled Runner overlay is missing the 'egress-mediator' service")
 
     proxy = services["docker-socket-proxy"]
-    if proxy.get("ports"):
-        raise ValueError("Bundled Runner overlay publishes a proxy port; the filtered endpoint must stay private")
+    _require(not proxy.get("ports"), "Bundled Runner overlay publishes a proxy port; the filtered endpoint must stay private")
     proxy_env = proxy.get("environment") or {}
-    if proxy_env.get("LOG_LEVEL") != "info":
-        raise ValueError("Bundled Runner overlay must keep the filtered proxy at LOG_LEVEL=info")
+    _require(proxy_env.get("LOG_LEVEL") == "info", "Bundled Runner overlay must keep the filtered proxy at LOG_LEVEL=info")
 
-    app_env = services["farna-control"].get("environment") or {}
+    app_env = services[_FARNA_CONTROL_SERVICE].get("environment") or {}
     expected_endpoint = "tcp://docker-socket-proxy:2375"
-    if app_env.get("FARNA_CONTROL_DOCKER_HOST") != expected_endpoint:
-        raise ValueError(f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
+    _require(app_env.get("FARNA_CONTROL_DOCKER_HOST") == expected_endpoint, f"Bundled Runner overlay must set FARNA_CONTROL_DOCKER_HOST={expected_endpoint} on 'farna-control'")
+    expected_broker = "http://farna-control:80"
+    _require(app_env.get("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER={expected_broker} on 'farna-control'")
+    _require("FARNA_CONTROL_EGRESS_BROKER_URL" not in app_env, "Bundled Runner overlay must not set the provider-global FARNA_CONTROL_EGRESS_BROKER_URL on 'farna-control'")
+
+    mediator = services["egress-mediator"]
+    _require_mediator_image(mediator.get("image"))
+    _require(not mediator.get("ports"), "Bundled Runner overlay must not publish the egress mediator port")
+    _require(mediator.get("restart") == "unless-stopped", "Bundled Runner overlay must restart the egress mediator unless stopped")
+    expected_mediator_argv = ["python", "-m", "farna.core.egress_mediator_entrypoint"]
+    _require(mediator.get("entrypoint") == expected_mediator_argv and not mediator.get("command"), "Bundled Runner overlay must override the egress-mediator entrypoint to derive its token key before running the mediator")
+    mediator_env = mediator.get("environment") or {}
+    _require("FERNET_KEY" in mediator_env and bool(mediator_env.get("FERNET_KEY")), "Bundled Runner overlay must pass the master key only to the mediator entrypoint wrapper for derivation")
+    _require(mediator_env.get("FARNA_CONTROL_EGRESS_BROKER_URL") == expected_broker, f"Bundled Runner overlay must set FARNA_CONTROL_EGRESS_BROKER_URL={expected_broker} on 'egress-mediator'")
+    _require_mediator_network_contract(mediator, services[_FARNA_CONTROL_SERVICE])
 
     networks = data.get("networks") or {}
     pinned = [key for key, value in networks.items() if isinstance(value, dict) and value.get("name") == key]
-    if not pinned:
-        raise ValueError("Bundled Runner overlay must declare its workspace network with an explicit 'name:' pin")
+    mediated_network = networks.get(_MEDIATED_NETWORK) or {}
+    _require(mediated_network.get("internal") is True and mediated_network.get("name") == _MEDIATED_NETWORK, "Bundled Runner overlay must declare farna-runner-mediated as an internal name-pinned network")
+    workspace_networks = [name for name in pinned if name != _MEDIATED_NETWORK]
+    _require(len(workspace_networks) == 1, "Bundled Runner overlay must declare one workspace network and the mediated network with explicit 'name:' pins")
 
-    workspace_networks = {key for key, value in services.items() if any(name in (value.get("networks") or []) for name in pinned)}
-    if not workspace_networks:
-        raise ValueError("Bundled Runner overlay declares a workspace network no service references (compose will not create it)")
+    referenced_networks = {name for service in services.values() for name in (service.get("networks") or [])}
+    missing_networks = [name for name in pinned if name not in referenced_networks]
+    _require(not missing_networks, f"Bundled Runner overlay declares pinned network(s) no service references (compose will not create them): {missing_networks}")
 
     return content
 
@@ -248,10 +293,13 @@ docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml up -d
 The overlay adds a filtered, digest-pinned Docker socket proxy (no published
 ports; the engine socket is mounted read-only) and points the all-in-one
 `farna-control` container - the API and all three SAQ workers (two `runs`
-workers + the system worker) - at it. It also
-declares the dedicated workspace bridge under a fixed engine-side name, so
-workspace containers are provisioned on that network and never join the stack's
-default network.
+workers + the system worker) - at it. It also starts the egress mediator on
+the same release image and creates the internal `farna-runner-mediated`
+network, so mediated jobs reach the outside only through the mediator. The
+dedicated unmediated workspace bridge is declared under a fixed
+engine-side name for explicitly unmediated jobs; neither job network joins the
+stack's default network. The mediator is reachable only on the compose network
+(no published port).
 
 It is off by default: without `-f runner-all-in-one.yml` the stack behaves
 exactly as before. Once enabled, repeat BOTH `-f` flags on every compose
@@ -330,7 +378,7 @@ files:
 ```bash
 previous=v0.3.0
 override="$(mktemp).yml"
-printf 'services:\n  farna-control:\n    image: ghcr.io/farnalabs/farna-control:%s\n' "$previous" > "$override"
+printf 'services:\\n  farna-control:\\n    image: ghcr.io/farnalabs/farna-control:%s\\n  egress-mediator:\\n    image: ghcr.io/farnalabs/farna-control:%s\\n' "$previous" "$previous" > "$override"
 docker compose -f docker-compose.prod.yml -f runner-all-in-one.yml -f "$override" up -d
 ```
 
@@ -535,7 +583,7 @@ def build_compose_release(
         repo_root / "deploy" / "compose" / _BUNDLED_OVERLAY_FILENAME,
         kind="Bundled Runner all-in-one overlay",
     )
-    overlay_content = validate_runner_overlay(overlay_source.read_text(encoding="utf-8"))
+    overlay_content = validate_runner_overlay(transform_runner_overlay_content(overlay_source.read_text(encoding="utf-8"), valid_tag))
 
     # Prepare file bytes map for tarball
     files_to_pack: dict[str, bytes] = {

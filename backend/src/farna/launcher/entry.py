@@ -71,6 +71,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
+    from farna.core.bundled_runner.workspace_network import WorkspaceNetworkReport
     from farna.launcher.supervisor import ProbeOutcome
 
 from farna.launcher import env_safety
@@ -929,7 +930,7 @@ def _run_foreground(
             composed = _compose_and_pin_config(data_dir, launcher_state, secrets)
             supervisor.add(_postgres_child(launcher_state, pgdata, effective_bin_dir, knobs))
             supervisor.add(_redis_child(launcher_state, secrets, effective_bin_dir, data_dir))
-            supervisor.start(start_monitor=True)
+            supervisor.start(start_monitor=False)
 
             _await_health(
                 {
@@ -945,10 +946,9 @@ def _run_foreground(
             _report_database_alignment()
             settings = _build_settings()
             _add_saq_children(supervisor, settings, composed)
-            # FAR-3050: a native install owns its Docker engine, so it must own
-            # the runner workspace network too (compose declares it in the
-            # overlay). Best-effort and idempotent — see the helper.
-            _ensure_runner_workspace_network()
+            mediated_report = _ensure_runner_workspace_network()
+            _add_egress_mediator_child(supervisor, composed, launcher_state, mediated_report)
+            supervisor.start_monitor()
             # Foreground: announce the URL once the API lifespan reports ready.
             # Detached: the grandchild's stdout is the launcher log, so the
             # waiting parent prints instead (see ``_start_detached``).
@@ -1076,24 +1076,119 @@ def _establish_docker_endpoint() -> None:
         _log.debug("entry.docker_endpoint_announce_failed", exc_info=True)
 
 
-def _ensure_runner_workspace_network() -> None:
-    """Ensure the Bundled Runner workspace bridge network exists (FAR-3050).
-
-    Compose installs declare the runner workspace bridge in
-    ``deploy/compose/runner.yml``; a NATIVE launcher install owns the engine
-    directly and nothing created it, so the first ``sandbox_agent`` run against
-    the seeded Bundled Runner profile failed at container create with a
-    ``network not found`` error.
-
-    Idempotent and best-effort by design: the ensure is a no-op when the
-    network already exists (which is what a compose-adjacent install and every
-    later boot see) and it NEVER raises, so a missing or stopped Docker engine
-    cannot stop the launcher booting Postgres, Redis and the API. The outcome is
-    logged here and reported per-check by ``farna-control doctor``.
-    """
-    from farna.core.bundled_runner.workspace_network import ensure_workspace_network_at_boot
+def _ensure_runner_workspace_network() -> WorkspaceNetworkReport:
+    from farna.core.bundled_runner.workspace_network import (
+        ensure_mediated_network_at_boot,
+        ensure_workspace_network_at_boot,
+    )
 
     ensure_workspace_network_at_boot()
+    return ensure_mediated_network_at_boot()
+
+
+_MEDIATOR_ENV_SYSTEM_KEYS = frozenset(
+    {
+        "PATH",
+        "SYSTEMROOT",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "PYTHONIOENCODING",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    }
+)
+
+
+def _host_can_bind_mediator_gateway(gateway: str) -> bool:
+    import socket
+
+    try:
+        family = socket.AF_INET6 if ":" in gateway else socket.AF_INET
+        with socket.socket(family, socket.SOCK_STREAM) as listener:
+            listener.bind((gateway, 0))
+    except OSError:
+        return False
+    return True
+
+
+def _add_egress_mediator_child(
+    supervisor: Any,
+    composed: dict[str, str],
+    launcher_state: Any,
+    mediated_report: WorkspaceNetworkReport | None,
+) -> None:
+    from farna.core.egress_broker import EGRESS_BROKER_URL_DOCKER_ENV, EGRESS_BROKER_URL_ENV, EGRESS_TOKEN_KEY_ENV, EGRESS_TOKEN_KEY_OLD_ENV, derive_egress_token_key
+    from farna.core.egress_mediation import (
+        EGRESS_MEDIATOR_PROBE_URL_ENV,
+        EGRESS_MEDIATOR_URL_ENV,
+        EgressMediationMisconfiguredError,
+        EgressMediationMode,
+        egress_mediation_mode,
+    )
+    from farna.core.egress_mediator import (
+        EGRESS_BROKER_CONNECT_HOST_ENV,
+        EGRESS_MEDIATOR_LISTEN_HOST_ENV,
+        LISTEN_PORT,
+    )
+    from farna.launcher.supervisor import ChildSpec
+
+    if mediated_report is None:
+        return
+    try:
+        if egress_mediation_mode() is EgressMediationMode.UNMEDIATED:
+            return
+    except EgressMediationMisconfiguredError as exc:
+        _log.error("entry.egress_mediator_config_invalid error=%s", exc)
+        return
+    gateway = str(getattr(mediated_report, "gateway", "") or "").strip()
+    api_port = getattr(launcher_state, "api_port", 0)
+    if not getattr(mediated_report, "available", False) or not gateway or not isinstance(api_port, int) or api_port <= 0:
+        _log.error(
+            "entry.egress_mediator_unavailable gateway=%s api_port=%s detail=%s",
+            gateway,
+            api_port,
+            getattr(mediated_report, "detail", ""),
+        )
+        return
+    if not _host_can_bind_mediator_gateway(gateway):
+        _log.error(
+            "entry.egress_mediator_gateway_not_local gateway=%s - the Docker bridge gateway is not bindable on this host; run the mediator as a container attached to the mediated network or use a Docker engine whose bridge gateway is host-local",
+            gateway,
+        )
+        return
+    broker_url = f"http://host.docker.internal:{api_port}"  # NOSONAR S5332 - loopback host gateway to the local broker inside the mediated egress path
+    gateway_host = f"[{gateway}]" if ":" in gateway else gateway
+    mediator_url = f"http://{gateway_host}:{LISTEN_PORT}"  # NOSONAR S5332 - plain HTTP mediator on the internal host-local Docker bridge gateway
+    os.environ[EGRESS_BROKER_URL_DOCKER_ENV] = broker_url
+    os.environ[EGRESS_MEDIATOR_URL_ENV] = mediator_url
+    os.environ[EGRESS_MEDIATOR_PROBE_URL_ENV] = mediator_url
+
+    def _env_builder(base: dict[str, str]) -> dict[str, str]:
+        env = {key: value for key, value in base.items() if key.upper() in _MEDIATOR_ENV_SYSTEM_KEYS}
+        for source, target in (("FERNET_KEY", EGRESS_TOKEN_KEY_ENV), ("FERNET_KEY_OLD", EGRESS_TOKEN_KEY_OLD_ENV)):
+            if composed.get(source):
+                env[target] = derive_egress_token_key(composed[source])
+        env[EGRESS_BROKER_URL_ENV] = broker_url
+        env[EGRESS_BROKER_CONNECT_HOST_ENV] = "127.0.0.1"
+        env[EGRESS_MEDIATOR_LISTEN_HOST_ENV] = gateway
+        return env
+
+    supervisor.add(
+        ChildSpec(
+            name="egress-mediator",
+            argv_builder=lambda: [sys.executable, "-B", "-m", "farna.core.egress_mediator"],
+            env_builder=_env_builder,
+            shutdown_priority=0,
+        )
+    )
 
 
 # ---------------------------------------------------------------------------

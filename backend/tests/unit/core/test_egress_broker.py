@@ -22,6 +22,7 @@ from farna.core.egress_broker import (
     DENIAL_RETENTION_SECONDS,
     DENIAL_WRONG_AUDIENCE,
     DENIAL_WRONG_RUN,
+    EGRESS_AUDIENCE_GENERAL,
     EGRESS_AUDIENCE_MODEL,
     EGRESS_BROKER_AUDIENCE_ENV,
     EGRESS_BROKER_TOKEN_ENV,
@@ -29,12 +30,15 @@ from farna.core.egress_broker import (
     ERROR_CODE_PROVIDER_CREDENTIAL_IN_CONTAINER,
     ERROR_CODE_TOKEN_DENIED,
     MAX_RECORDED_DENIALS,
+    SEALED_EGRESS_OUTBOUND,
+    SEALED_EGRESS_SELECTED,
     EgressBrokerError,
     EgressBrokerUnavailableError,
     EgressTokenBroker,
     EgressTokenDeniedError,
     EgressTokenMintDeniedError,
     ProviderCredentialLeakError,
+    SealedEgressPolicy,
     assert_no_provider_credentials_in_container,
     build_container_egress_env,
     build_egress_broker_proxy_base_url,
@@ -558,6 +562,33 @@ class TestResolveBrokerBaseUrl:
         assert module.resolve_egress_broker_base_url("e2b") == "http://localhost:9000"
         assert module.resolve_egress_broker_base_url("runner_docker") == "http://localhost:9000"
 
+    def test_unmediated_docker_ignores_the_mediated_broker_origin(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_MEDIATION", "unmediated")
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        monkeypatch.setattr(
+            "farna.settings.get_settings",
+            lambda: SimpleNamespace(egress_broker_url="", public_url="https://control.example.com"),
+        )
+        assert module.resolve_egress_broker_base_url("runner_docker") == "https://control.example.com"
+
+    def test_docker_specific_override_does_not_leak_to_other_providers(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from types import SimpleNamespace
+
+        from farna.core import egress_broker as module
+
+        monkeypatch.setenv("FARNA_CONTROL_EGRESS_BROKER_URL_DOCKER", "http://backend:8000")
+        monkeypatch.setattr(
+            "farna.settings.get_settings",
+            lambda: SimpleNamespace(egress_broker_url="", public_url="https://control.example.com"),
+        )
+        assert module.resolve_egress_broker_base_url("runner_docker") == "http://backend:8000"
+        assert module.resolve_egress_broker_base_url("e2b") == "https://control.example.com"
+        assert module.resolve_egress_broker_base_url("kubernetes") == "https://control.example.com"
+
     def test_docker_loopback_public_url_rewrites_to_host_gateway(self, monkeypatch: pytest.MonkeyPatch) -> None:
         from types import SimpleNamespace
 
@@ -936,3 +967,203 @@ async def test_assert_run_broker_token_mintable_allows_when_key_state_is_live() 
 @pytest.mark.asyncio
 async def test_assert_run_broker_token_mintable_without_session_context_is_noop() -> None:
     await assert_run_broker_token_mintable(session_factory=None, org_id=_ORG_ID, run_id=_RUN_ID)
+
+
+# ---------------------------------------------------------------------------
+# FAR-3369: sealed general-egress policy, node claims and signing-key probe
+# ---------------------------------------------------------------------------
+
+
+def _forged_token(broker: EgressTokenBroker, **overrides: Any) -> str:
+    now = _NOW.timestamp()
+    payload: dict[str, Any] = {
+        "v": 1,
+        "jti": "forged-jti",
+        "rid": _RUN_ID,
+        "aud": EGRESS_AUDIENCE_MODEL,
+        "org": _ORG_ID,
+        "hcr": False,
+        "iat": now,
+        "exp": now + 300,
+    }
+    payload.update(overrides)
+    encrypted = broker._fernet().encrypt(json.dumps(payload, sort_keys=True).encode("utf-8"))
+    return "fecb1_" + encrypted.decode("ascii")
+
+
+def test_general_egress_token_round_trips_node_and_sealed_policy() -> None:
+    broker = _broker()
+    policy = SealedEgressPolicy(mode=SEALED_EGRESS_SELECTED, allowlist=("api.example.com:443", "github.com:443"))
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_GENERAL,
+        org_id=_ORG_ID,
+        ttl_seconds=120,
+        node_id="node-7",
+        egress_policy=policy,
+    )
+
+    claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL)
+
+    assert claims.audience == EGRESS_AUDIENCE_GENERAL
+    assert claims.node_id == "node-7"
+    assert claims.egress_policy == policy
+
+
+def test_outbound_sealed_policy_round_trips_without_allowlist() -> None:
+    broker = _broker()
+    policy = SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_GENERAL,
+        org_id=_ORG_ID,
+        ttl_seconds=120,
+        egress_policy=policy,
+    )
+
+    claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL)
+
+    assert claims.egress_policy == policy
+    assert claims.node_id is None
+
+
+def test_token_without_policy_claims_has_none_policy() -> None:
+    broker = _broker()
+    issued = broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL, org_id=_ORG_ID, ttl_seconds=120)
+    claims = broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    assert claims.egress_policy is None
+    assert claims.node_id is None
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"nid": 123},
+        {"nid": ["node"]},
+        {"egr": "not-a-mapping"},
+        {"egr": {"m": "bogus", "a": []}},
+        {"egr": {"m": "selected", "a": []}},
+        {"egr": {"m": "outbound", "a": ["api.example.com:443"]}},
+        {"egr": {"m": "selected", "a": [123]}},
+        {"egr": {"m": "selected"}},
+    ],
+    ids=[
+        "node-id-int",
+        "node-id-list",
+        "policy-not-mapping",
+        "unknown-mode",
+        "selected-empty",
+        "outbound-allowlist",
+        "allowlist-non-string",
+        "allowlist-missing",
+    ],
+)
+def test_malformed_optional_claims_are_denied_as_invalid(overrides: dict[str, Any]) -> None:
+    broker = _broker()
+    token = _forged_token(broker, **overrides)
+    exc = _deny(broker, token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    assert exc.reason == DENIAL_INVALID_TOKEN
+    assert exc.error_code == ERROR_CODE_TOKEN_DENIED
+
+
+def test_valid_forged_policy_claims_are_parsed() -> None:
+    broker = _broker()
+    token = _forged_token(broker, egr={"m": "selected", "a": ["api.example.com:443"]}, nid="node-9")
+    claims = broker.verify_token(token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    assert claims.node_id == "node-9"
+    assert claims.egress_policy == SealedEgressPolicy(mode=SEALED_EGRESS_SELECTED, allowlist=("api.example.com:443",))
+
+
+def test_sealed_egress_policy_refuses_invalid_combinations() -> None:
+    with pytest.raises(ValueError, match="unrecognised sealed egress mode"):
+        SealedEgressPolicy(mode="bogus")
+    with pytest.raises(ValueError, match="needs at least one approved destination"):
+        SealedEgressPolicy(mode=SEALED_EGRESS_SELECTED)
+    with pytest.raises(ValueError, match="cannot carry an allowlist"):
+        SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND, allowlist=("api.example.com:443",))
+
+
+def test_assert_signing_key_available_reports_missing_key() -> None:
+    _broker().assert_signing_key_available()
+    with pytest.raises(EgressBrokerUnavailableError) as exc_info:
+        _broker(signing_key="").assert_signing_key_available()
+    assert exc_info.value.error_code == ERROR_CODE_BROKER_UNAVAILABLE
+
+
+def test_derive_egress_token_key_refuses_unknown_purpose() -> None:
+    with pytest.raises(ValueError, match="unknown egress token key purpose"):
+        egress_broker.derive_egress_token_key("master-key", purpose="unexpected")
+
+
+def test_general_key_env_broker_verifies_general_and_cannot_decrypt_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(
+        egress_broker.EGRESS_TOKEN_KEY_ENV,
+        egress_broker.derive_egress_token_key("master-key", purpose=egress_broker.EGRESS_TOKEN_KEY_PURPOSE_GENERAL),
+    )
+    monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_OLD_ENV, raising=False)
+    env_broker = EgressTokenBroker(clock=lambda: _NOW)
+    issued = env_broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_GENERAL,
+        egress_policy=SealedEgressPolicy(mode=SEALED_EGRESS_OUTBOUND),
+    )
+    with pytest.raises(EgressBrokerUnavailableError):
+        env_broker.mint_token(run_id=_RUN_ID, audience=EGRESS_AUDIENCE_MODEL)
+    monkeypatch.delenv(egress_broker.EGRESS_TOKEN_KEY_ENV, raising=False)
+    with (
+        patch.dict(os.environ, {"FERNET_KEY": "master-key"}, clear=False),
+        patch("farna.settings.get_settings", return_value=SimpleNamespace(fernet_key="master-key", fernet_key_old="")),
+    ):
+        master_broker = EgressTokenBroker(clock=lambda: _NOW)
+        claims = master_broker.verify_token(issued.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL, now=_NOW)
+        model_token = master_broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_MODEL,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        )
+    assert claims.run_id == _RUN_ID
+    exc = _deny(env_broker, model_token.token, run_id=_RUN_ID, audience=EGRESS_AUDIENCE_GENERAL)
+    assert exc.reason == DENIAL_INVALID_TOKEN
+
+
+def test_general_audience_refuses_host_credentials() -> None:
+    broker = _broker()
+    with pytest.raises(ValueError, match="general egress tokens cannot carry host credentials"):
+        broker.mint_token(
+            run_id=_RUN_ID,
+            audience=EGRESS_AUDIENCE_GENERAL,
+            host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        )
+
+
+def test_build_container_egress_env_binds_node_id_claim() -> None:
+    broker = _broker()
+    env = build_container_egress_env(
+        run_id=_RUN_ID,
+        org_id=_ORG_ID,
+        ttl_seconds=300,
+        broker=broker,
+        now=_NOW,
+        node_id="node-5",
+    )
+    claims = broker.verify_token(
+        env[EGRESS_BROKER_TOKEN_ENV],
+        run_id=_RUN_ID,
+        audience=env[EGRESS_BROKER_AUDIENCE_ENV],
+        now=_NOW,
+    )
+    assert claims.node_id == "node-5"
+    env_without_node = build_container_egress_env(
+        run_id=_RUN_ID,
+        org_id=_ORG_ID,
+        ttl_seconds=300,
+        broker=broker,
+        now=_NOW,
+    )
+    claims_without_node = broker.verify_token(
+        env_without_node[EGRESS_BROKER_TOKEN_ENV],
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        now=_NOW,
+    )
+    assert claims_without_node.node_id is None

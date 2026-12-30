@@ -1406,13 +1406,16 @@ async def test_sandbox_egress_invalid_value_is_error():
     graph = {"nodes": [_sandbox_node(egress_policy="allow_all")], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_POLICY_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_POLICY_INVALID")
+    assert issue.node_id == _UUID_A
+    assert "allow_all" in issue.message
+    assert _UUID_A in issue.message
 
 
 async def test_sandbox_egress_selected_with_allowlist_passes():
     """egress_policy='selected' WITH a valid host:port allowlist passes graph
-    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is
-    metadata-only and 'selected' currently denies ALL egress."""
+    validation (FAR-296 Phase 3b-3) — but warns that the allowlist is only
+    applied by the mediated Docker runner."""
     graph = {
         "nodes": [
             _sandbox_node(
@@ -1425,6 +1428,12 @@ async def test_sandbox_egress_selected_with_allowlist_passes():
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert result.is_valid
     assert any(i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY" for i in result.issues)
+    warning = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_SELECTED_METADATA_ONLY")
+    assert warning.node_id == _UUID_A
+    assert _UUID_A in warning.message
+    assert "through the egress mediator on the Docker runner" in warning.message
+    assert "in-sandbox" in warning.message
+    assert "E2B" in warning.message
     assert not any(i.code.startswith("SANDBOX_EGRESS_") and i.severity == "error" for i in result.issues)
 
 
@@ -1443,7 +1452,10 @@ async def test_sandbox_egress_selected_without_allowlist_is_error():
     graph = {"nodes": [_sandbox_node(egress_policy="selected")], "edges": []}
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID")
+    assert issue.node_id == _UUID_A
+    assert _UUID_A in issue.message
+    assert "non-empty" in issue.message
 
 
 async def test_sandbox_egress_allowlist_without_selected_is_error():
@@ -1469,7 +1481,10 @@ async def test_sandbox_egress_invalid_allowlist_entry_is_error():
     }
     result = await GraphValidator().validate_definition(graph, _session_returning([]), guardrail_definitions=[])
     assert not result.is_valid
-    assert any(i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID" for i in result.issues)
+    issue = next(i for i in result.issues if i.code == "SANDBOX_EGRESS_ALLOWLIST_INVALID")
+    assert issue.node_id == _UUID_A
+    assert _UUID_A in issue.message
+    assert "port" in issue.message
 
 
 async def test_sandbox_resource_limits_known_keys_pass():
