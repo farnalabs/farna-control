@@ -151,7 +151,7 @@ async def load_decision_model_credentials(
     from farna.core.secrets_backend import (
         CredentialReferenceError,
         create_secrets_backend,
-        parse_secret_ref,
+        resolve_credential_reference,
     )
     from farna.db.background import background_session
     from farna.settings import get_settings
@@ -176,18 +176,20 @@ async def load_decision_model_credentials(
                 "decision-model judge backend has no credential reference configured",
             )
         try:
-            key = parse_secret_ref(reference)
-        except CredentialReferenceError as exc:
-            raise JudgeExecutionError(
-                JudgeErrorCode.JUDGE_CONFIGURATION,
-                "decision-model judge backend has an invalid credential reference; expected a secretref://<key> vault reference",
-            ) from exc
-        try:
             secrets_backend = create_secrets_backend(
                 fernet_key=get_settings().fernet_key,
                 session=session,
             )
-            api_key = await secrets_backend.get_secret(key)
+            api_key = await resolve_credential_reference(secrets_backend, reference)
+        except CredentialReferenceError as exc:
+            _log.error(
+                "judge.decision_model_credential_unavailable",
+                extra={"judge_backend_id": str(row.id), "exception_type": type(exc).__name__},
+            )
+            raise JudgeExecutionError(
+                JudgeErrorCode.JUDGE_CONFIGURATION,
+                f"decision-model judge backend credential reference could not be resolved ({exc.reason}); no verdict was produced",
+            ) from exc
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -199,11 +201,6 @@ async def load_decision_model_credentials(
                 JudgeErrorCode.JUDGE_CONFIGURATION,
                 "decision-model judge backend credential is missing or unreadable in the vault; no verdict was produced",
             ) from exc
-        if not api_key:
-            raise JudgeExecutionError(
-                JudgeErrorCode.JUDGE_CONFIGURATION,
-                "decision-model judge backend credential resolved to an empty value; no verdict was produced",
-            )
         snapshot = DecisionModelBackendRow(
             id=row.id,
             vendor=vendor,

@@ -196,9 +196,16 @@ def _patch_jev_judge(
 
 
 class _FakeSecretsBackend:
-    def __init__(self, *, value: Any = _SECRET, exc: BaseException | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        value: Any = _SECRET,
+        exc: BaseException | None = None,
+        organisation_scoped: bool = True,
+    ) -> None:
         self.value = value
         self.exc = exc
+        self.organisation_scoped = organisation_scoped
         self.keys: list[str] = []
 
     async def get_secret(self, key: str) -> Any:
@@ -224,8 +231,11 @@ def _patch_background(monkeypatch: pytest.MonkeyPatch, session: Any) -> list[uui
     return seen
 
 
-def _patch_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("farna.settings.get_settings", lambda: SimpleNamespace(fernet_key="fernet-key"))
+def _patch_settings(monkeypatch: pytest.MonkeyPatch, *, multi_org_enabled: bool = False) -> None:
+    monkeypatch.setattr(
+        "farna.settings.get_settings",
+        lambda: SimpleNamespace(fernet_key="fernet-key", multi_org_enabled=multi_org_enabled),
+    )
 
 
 def _patch_secrets(
@@ -434,7 +444,7 @@ class TestLoadDecisionModelCredentials:
             await load_decision_model_credentials(org, {"kind": "decision_model", "vendor": "jev"})
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
-        assert "invalid credential reference" in exc_info.value.detail
+        assert "credential reference could not be resolved" in exc_info.value.detail
 
     async def test_a_missing_vault_key_is_a_configuration_error_without_the_secret(self, session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         org = uuid.uuid4()
@@ -447,7 +457,8 @@ class TestLoadDecisionModelCredentials:
             await load_decision_model_credentials(org, {"kind": "decision_model", "vendor": "jev"})
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
-        assert "missing or unreadable" in exc_info.value.detail
+        assert "credential reference could not be resolved" in exc_info.value.detail
+        assert "not found" in exc_info.value.detail
         assert _SECRET not in exc_info.value.detail
 
     async def test_an_empty_vault_secret_is_a_configuration_error(self, session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -462,6 +473,22 @@ class TestLoadDecisionModelCredentials:
 
         assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
         assert "empty value" in exc_info.value.detail
+
+    async def test_refuses_an_unscoped_backend_when_multi_org_is_enabled(self, session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+        org = uuid.uuid4()
+        await _seed_decision_row(session, org_id=org)
+        _patch_background(monkeypatch, session)
+        _patch_settings(monkeypatch, multi_org_enabled=True)
+        secrets_backend = _FakeSecretsBackend(value=_SECRET, organisation_scoped=False)
+        _patch_secrets(monkeypatch, secrets_backend)
+
+        with pytest.raises(JudgeExecutionError) as exc_info:
+            await load_decision_model_credentials(org, {"kind": "decision_model", "vendor": "jev"})
+
+        assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert "not organisation-scoped" in exc_info.value.detail
+        assert _SECRET not in exc_info.value.detail
+        assert not secrets_backend.keys
 
     async def test_cancellation_while_reading_the_vault_is_not_swallowed(self, session: Any, monkeypatch: pytest.MonkeyPatch) -> None:
         org = uuid.uuid4()
