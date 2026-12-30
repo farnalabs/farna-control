@@ -1577,7 +1577,7 @@ async def _execute_and_terminalise_wizard_run(
 
 @dataclass(frozen=True)
 class ReferenceStackBindings:
-    """Configured tracker and source-host bindings for a wizard run."""
+    """Configured tracker and source-host connections for a wizard run."""
 
     tracker: Any
     source_host: Any
