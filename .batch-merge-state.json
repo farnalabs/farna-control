@@ -98,6 +98,47 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
+  "failed_at": "2026-12-30T15:52:01Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163373254763,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163373254871,
+      "name": "Validation: backend unit (shard 2/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163383492808,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 9,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163373254763,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163373254871,
+        "name": "Validation: backend unit (shard 2/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163383492808,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52781625075
+  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -304,7 +345,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -590,7 +631,8 @@
   ],
   "repair_commit": "a7e71eada30b20c803f961b81736db43a09cd197",
   "run_id": 52781625075,
-  "updated_at": "2026-12-30T15:32:52Z",
+  "updated_at": "2026-12-30T15:52:01Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
 }
