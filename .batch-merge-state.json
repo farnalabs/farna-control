@@ -758,8 +758,26 @@
     ],
     "run_id": 52654726968
   },
+  "repair_retries": {
+    "52654726968::job:Validation: tier1b testcontainers (light)": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "ate SCIM group meta.lastModified on membership changes\\na1e968b02 merge(PR #4965): feat(FAR-3562): find-and-fix bug starter workflow\\ncommit 549794a2875c33a54fa4dd79fcf291fcabfbc2bf\\nAuthor: Farna Batch Merger <bot@farnalabs.com>\\nDate:   Wed Dec 30 02:36:04 2026 +0000\\n\\n    fix: repair batch 1798585471-74911175 validation attempt 3 group 6/7 job:Validation: integration shard 4/4 (completed group)\\n\\n backend/tests/unit/core/test_circular_import.py | 1 +\\n 1 file changed, 1 insertion(+)\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-vfpyg9uh/repo && git log --oneline -12 && git show --stat HEAD | head -40\",\"time\":{\"start\":1798598195208,\"end\":1798598195235}},\"id\":\"prt_2c4ce76800017ut8LEoy7qvcgY\",\"sessionID\":\"ses_d3b31ea18ffefUEMU1GxwziHEa\",\"messageID\":\"msg_2c4ce5ded001LVVta8Ll6bvsYN\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798598195266,\"sessionID\":\"ses_d3b31ea18ffefUEMU1GxwziHEa\",\"part\":{\"id\":\"prt_2c4ce7826001r1ghWYfApZjykn\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c4ce5ded001LVVta8Ll6bvsYN\",\"sessionID\":\"ses_d3b31ea18ffefUEMU1GxwziHEa\",\"type\":\"step-finish\",\"tokens\":{\"total\":59552,\"input\":50190,\"output\":165,\"reasoning\":237,\"cache\":{\"write\":0,\"read\":8960}},\"cost\":0}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: tier1b testcontainers (light)",
+      "last_failure_at": "2026-12-30T02:36:36Z",
+      "last_reason": "repair_failed_agent_timeout",
+      "run_id": 52654726968,
+      "timed_out": true,
+      "timeout_seconds": 28.5
+    }
+  },
   "run_id": 52654726968,
-  "updated_at": "2026-12-30T02:36:06Z",
+  "updated_at": "2026-12-30T02:36:36Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
