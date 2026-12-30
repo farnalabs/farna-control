@@ -136,6 +136,47 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
+  "failed_at": "2026-12-30T03:42:27Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163001670483,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163001670673,
+      "name": "Validation: backend unit (shard 3/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163008732091,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 6,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163001670483,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163001670673,
+        "name": "Validation: backend unit (shard 3/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163008732091,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52670571208
+  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -499,7 +540,7 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52652779606,
     52653672021,
@@ -647,7 +688,8 @@
   ],
   "repair_commit": "79fd1cd89e19b8f7e3add129e2fbb1604d43114d",
   "run_id": 52670571208,
-  "updated_at": "2026-12-30T03:24:19Z",
+  "updated_at": "2026-12-30T03:42:27Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
 }
