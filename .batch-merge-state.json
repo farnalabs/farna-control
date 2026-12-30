@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "2c1eabf5a40e5c1ff71c10c5502555fb66f22b8a",
+  "batch_head_sha": "fa3a3177fa75188e4e4d91512acfd977072fe1ab",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -537,9 +537,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "2c1eabf5a40e5c1ff71c10c5502555fb66f22b8a"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 8,
+      "group_key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+      "group_total": 14,
+      "partial": false,
+      "sha": "fa3a3177fa75188e4e4d91512acfd977072fe1ab"
     }
   ],
-  "repair_commit": "2c1eabf5a40e5c1ff71c10c5502555fb66f22b8a",
+  "repair_commit": "fa3a3177fa75188e4e4d91512acfd977072fe1ab",
   "repair_progress": {
     "groups": [
       {
@@ -676,12 +685,13 @@
       "file:backend/tests/integration/test_rls_policy_gate.py",
       "file:backend/tests/unit/core/check_engine/test_typed_judge_jev.py",
       "file:tests/architecture/test_brand_consistency.py",
-      "file:tests/architecture/test_module_side_effects.py"
+      "file:tests/architecture/test_module_side_effects.py",
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03"
     ],
     "run_id": 52852546360
   },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T23:03:33Z",
+  "updated_at": "2026-12-30T23:04:46Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
