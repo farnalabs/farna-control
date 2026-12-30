@@ -613,8 +613,8 @@ is accepted by declaring the migration revision with a rationale of at least 10
 characters in `backend/src/farna/migration_gate/acceptances.py`; an unlisted
 revision is rejected, and the declaration does not waive contraction checks. The
 accepted plain build passes the pre-deploy gate and is treated as additive for
-the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
-carry a declared acceptance entry.
+the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399, 0408 and
+0413 carry a declared acceptance entry.
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the
