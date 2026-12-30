@@ -13,7 +13,7 @@ import os
 import uuid
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
@@ -95,3 +95,8 @@ async def test_unattributed_record_is_hidden_from_tenant_rls_and_readable_by_sys
         assert system_found[0].id == aggregate.id
     finally:
         await system_engine.dispose()
+        async with db_session.begin():
+            await db_session.execute(text("ALTER TABLE error_events DISABLE TRIGGER error_events_no_delete"))
+            await db_session.execute(delete(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == aggregate.id))
+            await db_session.execute(delete(ErrorEvent).where(ErrorEvent.id == aggregate.event_id))
+            await db_session.execute(text("ALTER TABLE error_events ENABLE TRIGGER error_events_no_delete"))
