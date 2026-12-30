@@ -751,7 +751,7 @@ async def _provision_membership(
     one.
     """
     account = await _upsert_sso_identity(session, settings, email, display_name, identity, org_id)
-    existing = await get_membership_by_account_and_org(session, account.id, org_id)
+    existing = await get_membership_by_account_and_org(session, account.id, org_id, for_update=True)
     if existing is not None and existing.deactivated_at is None:
         return account, existing.role, False
     if existing is not None and (account.is_system_admin or account.is_break_glass):

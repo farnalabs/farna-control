@@ -1222,6 +1222,7 @@ async def _ensure_invite_membership(
         session,
         account.id,
         invitation.organisation_id,
+        for_update=True,
     )
     if membership is None:
         await create_membership(

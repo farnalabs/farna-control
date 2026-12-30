@@ -1090,19 +1090,26 @@ identity provider owns:
   deleting it, and adding or removing a member are refused with `409` (a
   `scim_managed:` detail), and SSO group mappings do not add members to it. Its
   description and its members' team roles stay editable.
-- A member of a SCIM-managed team: `POST
-  /api/v1/admin/users/{user_id}/deactivate` (across every organisation the
-  caller administers) and `DELETE
+- A member of a SCIM-managed team: `PUT /api/v1/admin/users/{user_id}` with
+  `is_active=false`, `POST /api/v1/admin/users/{user_id}/deactivate` (across
+  every organisation the caller administers), and `DELETE
   /api/v1/admin/orgs/{org_id}/members/{account_id}` are refused with `409` (a
   `scim_managed:` team-membership detail). Service account decommission still
   runs and preserves the SCIM-managed team memberships, recording the preserved
   count `team_memberships_preserved_scim_managed` in its audit payload.
 
-Team mutations (including SSO group mappings) take the team row lock before
-checking the lock or writing, and admin user-route membership mutations and SCIM
-user membership writes take the membership row lock, so concurrent SCIM writes
-and hand edits serialise. Removal re-checks the team lock after removing the membership and
-rolls the transaction back with `409` if the team became SCIM-managed.
+Team rename, delete and member add/remove mutations (hand edits and SCIM
+writes) take the team row lock before checking the lock or writing, and SSO
+group mappings take the team row lock before adding a member.
+Existing-membership writes on the hand admin user and system-admin member
+routes, existing-membership invitation acceptance and SSO provisioning, and SCIM
+user membership writes take the membership row lock before checking SCIM state
+or writing, and `account_is_scim_managed_anywhere` locks every membership row
+for the account. Locks are acquired in one order: membership rows by ascending
+organisation id, then team rows by ascending team id. Removal re-checks each
+team's `scim_managed` marker while holding that team's `FOR UPDATE` row lock
+before removing the team membership; if the team became SCIM-managed the
+transaction rolls back with `409`.
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report

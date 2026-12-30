@@ -102,6 +102,7 @@ from farna.db.crud.org_membership import (
     get_membership_for_update,
     has_membership_outside_org,
     list_members_for_org_page,
+    lock_memberships_for_account,
     set_org_membership_role,
 )
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch, update_organisation
@@ -326,34 +327,21 @@ async def _refuse_scim_managed_team_membership(
         _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
 
 
-async def _refuse_cross_org_scim_managed_deactivation(
+async def _lock_deactivation_target_memberships(
     session: AsyncSession,
-    settings: Settings,
     current_user: TenantPrincipal,
     user_id: uuid.UUID,
-    account: Account,
-) -> None:
-    """Refuse an offboarding the definer would apply to a SCIM-locked org.
+) -> tuple[list[OrgMembership], set[uuid.UUID]]:
+    """Lock the target memberships a cross-org deactivation may mutate.
 
-    ``deactivate_break_glass`` tombstones the target's active memberships in
-    every organisation where the caller is a live admin, not only the caller's
-    current organisation. The guard therefore reads the cross-org membership
-    set through the bootstrap grant, checks SCIM-enforced user and team locks
-    there, and locks every target team in ascending team-id order before the
-    definer runs. Organisation RLS is restored to the caller's organisation
-    even when a refusal raises.
+    Canonical lock order for every SCIM/hand membership path is: target
+    membership rows in ascending organisation-id order, then team rows in
+    ascending team-id order. The caller's current organisation is always in
+    the lock set, even when its live membership no longer makes it part of the
+    caller-admin set, so the route can re-read its current membership without
+    taking an out-of-order lock.
     """
     async with bootstrap_read(session):
-        target_memberships = list(
-            (
-                await session.execute(
-                    select(OrgMembership).where(
-                        OrgMembership.account_id == user_id,
-                        OrgMembership.deactivated_at.is_(None),
-                    )
-                )
-            ).scalars()
-        )
         caller_admin_org_ids = set(
             (
                 await session.execute(
@@ -365,7 +353,31 @@ async def _refuse_cross_org_scim_managed_deactivation(
                 )
             ).scalars()
         )
-    relevant = [membership for membership in target_memberships if membership.organisation_id in caller_admin_org_ids]
+        lock_org_ids = caller_admin_org_ids | {current_user.organisation_id}
+        locked = await lock_memberships_for_account(session, user_id, organisation_ids=lock_org_ids)
+    return locked, caller_admin_org_ids
+
+
+async def _refuse_cross_org_scim_managed_deactivation(
+    session: AsyncSession,
+    settings: Settings,
+    current_user: TenantPrincipal,
+    user_id: uuid.UUID,
+    account: Account,
+) -> None:
+    """Refuse an offboarding the definer would apply to a SCIM-locked org.
+
+    ``deactivate_break_glass`` tombstones the target's active memberships in
+    every organisation where the caller is a live admin, not only the caller's
+    current organisation. The guard therefore locks the target memberships in
+    ascending organisation-id order through the bootstrap grant, checks the
+    locked membership state and SCIM-enforced team locks, and locks every
+    target team in ascending team-id order before the definer runs.
+    Organisation RLS is restored to the caller's organisation even when a
+    refusal raises.
+    """
+    locked, caller_admin_org_ids = await _lock_deactivation_target_memberships(session, current_user, user_id)
+    relevant = [membership for membership in locked if membership.organisation_id in caller_admin_org_ids and membership.deactivated_at is None]
     if not relevant:
         return
 
@@ -1746,6 +1758,14 @@ async def admin_update_user(
             if scim_locked and req.is_active is not None and req.is_active != (target_membership.deactivated_at is None):
                 _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
+            # A PUT deactivation tombstones the same membership as the POST
+            # deactivate route, so it must also refuse a member of a
+            # SCIM-managed team in this org. The membership row lock is held
+            # first; the team guard then locks the member's teams in sorted
+            # team-id order (canonical membership -> team order).
+            if req.is_active is False and target_membership.deactivated_at is None:
+                await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, user_id)
+
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.
             if req.is_active is False:
@@ -2022,6 +2042,10 @@ async def admin_deactivate_user(
                     detail="Break-glass accounts cannot be deactivated via the admin API",
                 )
 
+            # Canonical lock order: target memberships (ascending organisation
+            # id) before any team row; the helper also owns this lock set for
+            # the cross-org SCIM guard below.
+            await _lock_deactivation_target_memberships(session, current_user, user_id)
             membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
                 raise HTTPException(
@@ -2246,6 +2270,12 @@ async def admin_reset_password(
                     detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
                 )
 
+            # Lock every membership row for the account in ascending
+            # organisation-id order before taking the current-org lock; doing
+            # it the other way around can cycle with a reset in another org.
+            # The refusal is evaluated after the membership/existing checks so
+            # a non-member still surfaces as 404.
+            scim_managed_anywhere = await account_is_scim_managed_anywhere(session, settings, account)
             # SECURITY (#1186): verify the target is a member of the caller's org
             # before resetting password — prevents cross-tenant credential takeover.
             membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
@@ -2260,7 +2290,7 @@ async def admin_reset_password(
             _reject_service_account_target(account)
             _reject_system_admin_target(account, current_user)
             _reject_shared_account_reset(shared_account, current_user, user_id)
-            if await account_is_scim_managed_anywhere(session, settings, account):
+            if scim_managed_anywhere:
                 _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
             temporary_password = secrets.token_urlsafe(18)[:24]

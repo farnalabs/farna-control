@@ -827,7 +827,7 @@ async def admin_update_org_member(
     try:
         async with session.begin():
             await _load_org_in_org_scope(session, org_id)
-            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id, for_update=True)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
@@ -881,7 +881,7 @@ async def admin_delete_org_member(
     try:
         async with session.begin():
             await _load_org_in_org_scope(session, org_id)
-            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id, for_update=True)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member
@@ -942,7 +942,7 @@ async def admin_restore_org_member(
     try:
         async with session.begin():
             await _load_org_in_org_scope(session, org_id)
-            member = await get_org_member(session, account_id=account_id, org_id=org_id)
+            member = await get_org_member(session, account_id=account_id, org_id=org_id, for_update=True)
             if member is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             membership, account = member

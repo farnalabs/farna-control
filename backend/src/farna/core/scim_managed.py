@@ -28,9 +28,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.feature_flags import resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
+from farna.db.crud.org_membership import lock_memberships_for_account
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.team import get_team_for_update
-from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import bootstrap_read
 from farna.settings import Settings
@@ -124,9 +124,14 @@ async def account_has_scim_locked_team_membership(
 
 
 async def account_is_scim_managed_anywhere(session: AsyncSession, settings: Settings, account: Any) -> bool:
-    """Whether *account* is a SCIM-marked user in any organisation where SCIM is enforced."""
+    """Whether *account* is a SCIM-marked user in any organisation where SCIM is enforced.
+
+    Locks every membership row for the account in ascending organisation-id
+    order inside the scoped bootstrap read so the SCIM marker cannot change
+    between this check and the caller's hand mutation.
+    """
     async with bootstrap_read(session):
-        rows = list((await session.execute(select(OrgMembership).where(OrgMembership.account_id == account.id))).scalars())
+        rows = await lock_memberships_for_account(session, account.id)
     for membership in rows:
         if is_scim_marked_user(account, membership) and await scim_enforced_for_org(session, settings, membership.organisation_id):
             return True
