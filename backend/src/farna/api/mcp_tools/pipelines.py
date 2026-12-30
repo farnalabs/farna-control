@@ -250,9 +250,10 @@ def _validate_create_pipeline_args(
     "supersession (status rejected, error_code queue.expired), never a failure. Omit it, or "
     "pass null (default), to never expire. "
     "Optional lost_run_policy ('fail' default, or 'requeue') chooses what happens when a run's "
-    "worker is lost: 'fail' terminal-fails it with the truthful worker-loss code, 'requeue' "
-    "re-dispatches it up to lost_run_requeue_limit (1-5, default 1) times and then fails. "
-    "Requeue re-executes the run, so it is only safe for idempotent pipelines."
+    "worker is lost: 'fail' terminal-fails it with the truthful worker-loss code (the "
+    "claimed-but-nodeless zombie keeps its agent.stall code, with the worker-loss detail), "
+    "'requeue' re-dispatches it up to lost_run_requeue_limit (1-5, default 1) times and then "
+    "fails. Requeue re-executes the run, so it is only safe for idempotent pipelines."
 )
 @mcp_audited("pipeline_created", "pipeline", fail_closed=False)
 @_RETRY_DB
@@ -1191,9 +1192,10 @@ def _parse_update_pipeline_args(
         "the typed environment_profile_* code. Returns the stored binding. Requires the "
         "pipeline.update permission. Optional lost_run_policy ('fail' | 'requeue') and "
         "lost_run_requeue_limit (1-5) set the per-pipeline lost-run policy: 'fail' "
-        "(the default) terminal-fails a lost run with the truthful worker-loss code, 'requeue' "
-        "re-dispatches up to the limit and then fails. Requeue re-executes the run, so it is "
-        "only safe for idempotent pipelines."
+        "(the default) terminal-fails a lost run with the truthful worker-loss code (the "
+        "claimed-but-nodeless zombie keeps its agent.stall code, with the worker-loss detail), "
+        "'requeue' re-dispatches up to the limit and then fails. Requeue re-executes the run, "
+        "so it is only safe for idempotent pipelines."
     ),
 )
 @mcp_audited("pipeline_environment_profile_updated", "pipeline", fail_closed=False)

@@ -3283,7 +3283,7 @@ def test_update_pipeline_lost_run_policy_round_trip(client: TestClient) -> None:
     pipeline.lost_run_requeue_limit = 2
 
     with (
-        patch("farna.api.routes.pipelines.update_pipeline", return_value=pipeline),
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=pipeline) as update,
         patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=pipeline)),
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
@@ -3296,6 +3296,9 @@ def test_update_pipeline_lost_run_policy_round_trip(client: TestClient) -> None:
     assert resp.status_code == 200
     assert resp.json()["lost_run_policy"] == "requeue"
     assert resp.json()["lost_run_requeue_limit"] == 2
+    forwarded = update.await_args.args[2]
+    assert forwarded["lost_run_policy"] == "requeue"
+    assert forwarded["lost_run_requeue_limit"] == 2
 
 
 def test_update_pipeline_rejects_null_lost_run_policy(client: TestClient) -> None:

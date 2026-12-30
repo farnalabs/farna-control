@@ -21802,7 +21802,7 @@ export interface components {
             queue_timeout_seconds?: number | null;
             /**
              * Lost Run Policy
-             * @description What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails the run with the truthful worker-loss code and detail; 'requeue' re-dispatches it while claim_count is within lost_run_requeue_limit and then terminal-fails at the bound. Requeue re-executes the run, so it is only safe for idempotent pipelines.
+             * @description What happens when a run's worker is lost (worker shutdown, dead/stale heartbeat, claimed-but-nodeless zombie). 'fail' (default) terminal-fails the run with the truthful worker-loss code and detail (the claimed-but-nodeless zombie keeps its agent.stall code, with the worker-loss detail); 'requeue' re-dispatches it while claim_count is within lost_run_requeue_limit and then terminal-fails at the bound. Requeue re-executes the run, so it is only safe for idempotent pipelines.
              * @default fail
              */
             lost_run_policy: string;
@@ -22646,7 +22646,7 @@ export interface components {
             queue_timeout_seconds?: number | null;
             /**
              * Lost Run Policy
-             * @description What happens when a run's worker is lost. 'fail' (default) terminal-fails with the truthful worker-loss code; 'requeue' re-dispatches up to lost_run_requeue_limit and then terminal-fails. Omit to leave unchanged; null is rejected (the field always has a value). Requeue is only safe for idempotent pipelines.
+             * @description What happens when a run's worker is lost. 'fail' (default) terminal-fails with the truthful worker-loss code (the claimed-but-nodeless zombie keeps its agent.stall code, with the worker-loss detail); 'requeue' re-dispatches up to lost_run_requeue_limit and then terminal-fails. Omit to leave unchanged; null is rejected (the field always has a value). Requeue is only safe for idempotent pipelines.
              */
             lost_run_policy?: string | null;
             /**
