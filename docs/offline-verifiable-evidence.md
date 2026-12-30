@@ -316,12 +316,15 @@ verifiers cannot import the ORM, so they carry a static mirror of the same
 inventory and a unit test pins the two equal. The object is inside the signed
 manifest, so editing it breaks the Ed25519 signature.
 
-For a capture-degraded run the signed manifest and exclusion manifest carry
-additional optional fields: `capture_degraded: true`, `degraded_capture_count`,
-`degraded_capture_classes` and `degraded_note` (stating the record is not
-complete). The base `note` stays unchanged so the schema and offline verifiers
-remain compatible; the platform CLI prints a `capture degraded:` line when the
-exclusion manifest notes the state.
+For a capture-degraded run the signed manifest carries `capture_degraded: true`
+and `capture_degraded_note` (stating the record is not complete), while the
+signed `run-record.json` carries `capture_degraded`, `degraded_capture_count`
+and `degraded_capture_classes`. A redacted pack's signed `exclusion_manifest`
+additionally carries `capture_degraded`, `degraded_capture_count`,
+`degraded_capture_classes` and `degraded_note`. The base `note` stays unchanged
+so the schema and offline verifiers remain compatible; the platform offline
+verifier returns the manifest's capture-degraded marker and note on its result
+and prints a `capture degraded:` line in its CLI output when they are present.
 
 Both verifiers (the platform verifier and the single-file standalone verifier)
 validate the manifest signature and file digests, recompute the chain over the

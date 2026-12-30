@@ -418,6 +418,58 @@ class TestHandlerPerEventAuth:
         mock_get_child_run_rollup.assert_awaited_once()
         mock_get_run.assert_awaited_once()
 
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.api.mcp_server.get_run")
+    @patch("farna.db.crud.run.get_child_run_rollup")
+    async def test_resource_run_surfaces_capture_degraded_state(
+        self,
+        mock_get_child_run_rollup: AsyncMock,
+        mock_get_run: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_tools import runs as mcp_runs
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        run_id = uuid.uuid4()
+        run = MagicMock(
+            id=run_id,
+            pipeline_id=uuid.uuid4(),
+            status="complete",
+            trigger_type="manual",
+            error_code=None,
+            total_cost_usd=None,
+            cost_breakdown=None,
+        )
+        run.created_at = MagicMock()
+        run.created_at.isoformat.return_value = "2026-06-20T14:30:00+00:00"
+        mock_get_run.return_value = run
+        mock_get_child_run_rollup.return_value = {}
+        mock_sess = AsyncMock()
+        mock_cm = AsyncMock()
+        mock_cm.__aenter__ = AsyncMock(return_value=mock_sess)
+        mock_cm.__aexit__ = AsyncMock(return_value=False)
+        mock_session.return_value = mock_cm
+
+        with patch.object(
+            mcp_runs,
+            "_load_capture_degradation",
+            new=AsyncMock(
+                return_value=CaptureDegradedSummary(
+                    capture_degraded=True,
+                    degraded_capture_count=1,
+                    degraded_capture_classes=("approval",),
+                )
+            ),
+        ):
+            result = await resource_run(run_id=str(run_id))
+
+        assert "Status: complete (capture-degraded; record is not complete)" in result
+        assert "Capture degraded: yes" in result
+        assert "classes: approval" in result
+        assert "record is not complete" in result
+
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     @patch("farna.api.mcp_server._session")
     async def test_resource_hitl_review_returns_auth_error(

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -385,11 +386,13 @@ def test_base_without_a_summary_never_claims_not_degraded() -> None:
 
 
 async def test_load_capture_degradation_reads_the_existing_marker() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from farna.api.mcp_tools.runs import _load_capture_degradation
 
-    result_mock = AsyncMock()
+    result_mock = MagicMock()
     result_mock.all = MagicMock(return_value=[])
-    session = AsyncMock()
+    session = AsyncMock(spec=AsyncSession)
     session.execute = AsyncMock(return_value=result_mock)
 
     summary = await _load_capture_degradation(session, _RUN_ID)
@@ -399,9 +402,73 @@ async def test_load_capture_degradation_reads_the_existing_marker() -> None:
 
 
 async def test_load_capture_degradation_returns_none_when_the_read_fails() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from farna.api.mcp_tools.runs import _load_capture_degradation
 
-    session = AsyncMock()
+    session = AsyncMock(spec=AsyncSession)
     session.execute = AsyncMock(side_effect=RuntimeError("db down"))
 
     assert await _load_capture_degradation(session, _RUN_ID) is None
+
+
+async def test_load_capture_degradation_skips_a_non_session_double() -> None:
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    assert await _load_capture_degradation(AsyncMock(), _RUN_ID) is None
+
+
+def test_format_run_line_marks_capture_degraded_rows_not_complete() -> None:
+    from farna.api.mcp_tools.runs import _format_run_line
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000021"),
+        status="complete",
+        trigger_type="manual",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        total_tokens=7,
+        total_cost_usd=None,
+    )
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+
+    degraded_line = _format_run_line(row, {}, None, summary)
+    clean_line = _format_run_line(row, {}, None)
+
+    assert "capture_degraded=yes" in degraded_line
+    assert "record is not complete" in degraded_line
+    assert "capture_degraded" not in clean_line
+
+
+async def test_load_capture_degradations_reads_page_summaries() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    session = AsyncMock(spec=AsyncSession)
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+    with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(return_value={_RUN_ID: summary})):
+        result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+    assert result[_RUN_ID] == summary
+
+    empty = await mcp_runs._load_capture_degradations(session, [])
+    assert not empty
+
+
+async def test_load_capture_degradations_returns_empty_on_read_failure() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        result = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+    assert not result
+
+
+async def test_load_capture_degradations_skips_a_non_session_double() -> None:
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    skipped = await mcp_runs._load_capture_degradations(AsyncMock(), [_RUN_ID])
+    assert not skipped

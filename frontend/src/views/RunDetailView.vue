@@ -12,19 +12,19 @@
       <PageHeader :title="$t('views.RunDetailView.run_detail')" :subtitle="$t('views.RunDetailView.subtitle')">
         <div class="flex flex-wrap items-center gap-3">
             <span
+              v-if="!captureDegraded || run.status !== 'complete'"
+              :class="statusBadgeClass"
+              :title="runStatusDescription(run.status, t, run.error_code)"
+              :aria-label="runStatusDescription(run.status, t, run.error_code)"
+              :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"
+            ><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
+            <span
               v-if="captureDegraded"
               class="badge badge-status-warning"
               :title="$t('views.RunDetailView.capture_degraded_status_description')"
               :aria-label="$t('views.RunDetailView.capture_degraded_status_description')"
               data-testid="run-detail-status-capture-degraded"
             >{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
-            <span
-              v-else
-              :class="statusBadgeClass"
-              :title="runStatusDescription(run.status, t, run.error_code)"
-              :aria-label="runStatusDescription(run.status, t, run.error_code)"
-              :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"
-            ><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
             <!-- FAR-1141: run provenance — a dispatched run (part of its work
                  ran outside Modulo) must never read indistinguishably from one
                  Modulo executed itself. Static label, so the visible text is

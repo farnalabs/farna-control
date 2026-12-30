@@ -51,6 +51,38 @@ describe('RunDetailView - capture degraded (OBS-07)', () => {
     wrapper.unmount()
   })
 
+  it('keeps the failure status badge visible for a capture-degraded failed run', async () => {
+    const wrapper = await mountWith(
+      baseRun({ status: 'failed', capture_degraded: true, degraded_capture_classes: ['approval'] }),
+      { outputs_json: null },
+    )
+
+    const failedBadge = wrapper.find('.badge-status-destructive')
+    expect(failedBadge.exists()).toBe(true)
+    expect(failedBadge.text()).toContain('failed')
+    expect(wrapper.find('[data-testid="run-detail-status-capture-degraded"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('handles malformed degraded class payloads without rendering a classes line', async () => {
+    const nonArray = await mountWith(
+      baseRun({ status: 'complete', capture_degraded: true, degraded_capture_classes: 'approval' }),
+      { outputs_json: null },
+    )
+    expect(nonArray.find('[data-testid="run-detail-capture-degraded-classes"]').exists()).toBe(false)
+    nonArray.unmount()
+
+    const mixed = await mountWith(
+      baseRun({ status: 'complete', capture_degraded: true, degraded_capture_classes: ['approval', 7] }),
+      { outputs_json: null },
+    )
+    const classes = mixed.find('[data-testid="run-detail-capture-degraded-classes"]')
+    expect(classes.exists()).toBe(true)
+    expect(classes.text()).toContain('approval')
+    expect(classes.text()).not.toContain('7')
+    mixed.unmount()
+  })
+
   it('renders no capture-degraded marker for a clean run', async () => {
     const wrapper = await mountWith(baseRun({ status: 'complete', capture_degraded: false }), { outputs_json: null })
 

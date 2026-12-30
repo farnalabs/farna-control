@@ -119,11 +119,14 @@ def _format_result(result: OfflineVerificationResult) -> str:
     if result.exclusion_manifest:
         note = result.exclusion_manifest.get("note")
         lines.append(f"  exclusions:   signed manifest present; {note}")
-        if result.exclusion_manifest.get("capture_degraded") is True:
+    exclusion_degraded = result.exclusion_manifest.get("capture_degraded") is True if result.exclusion_manifest else False
+    if result.capture_degraded is True or exclusion_degraded:
+        degraded_note = result.capture_degraded_note
+        if not degraded_note and result.exclusion_manifest:
             degraded_note = result.exclusion_manifest.get("degraded_note")
-            if not isinstance(degraded_note, str) or not degraded_note:
-                degraded_note = "the run record is capture-degraded and is not complete"
-            lines.append(f"  capture degraded: yes - {degraded_note}")
+        if not isinstance(degraded_note, str) or not degraded_note:
+            degraded_note = "the run record is capture-degraded and is not complete"
+        lines.append(f"  capture degraded: yes - {degraded_note}")
     if result.redaction:
         # A hostile or tampered descriptor can carry any value here; a formatter
         # must never traceback on it. Join the rule set only when it is a

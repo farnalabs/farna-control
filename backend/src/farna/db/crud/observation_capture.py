@@ -9,7 +9,6 @@ never persists the unredacted value.
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import logging
 import uuid
@@ -61,6 +60,10 @@ async def summarize_capture_degradation_for_runs(
     Reads only the persisted ``capture_degraded`` flag and ``capture_class`` of
     degraded rows - never the payload store. Runs with no degraded capture row
     are absent from the returned mapping; callers treat absence as not degraded.
+
+    Callers must already have authorised and scoped the run(s) (the
+    ``observation_captures`` table carries no organisation column or RLS
+    policy of its own; the run row and caller's RLS context are the boundary).
     """
     ids = list(dict.fromkeys(run_ids))
     if not ids:
@@ -71,15 +74,9 @@ async def summarize_capture_degradation_for_runs(
             ObservationCapture.capture_degraded.is_(True),
         )
     )
-    rows = result.all()
-    if inspect.isawaitable(rows):
-        close = getattr(rows, "close", None)
-        if callable(close):
-            close()
-        raise TypeError("session.execute did not return a synchronous Result")
     counts: dict[uuid.UUID, int] = {}
     classes: dict[uuid.UUID, set[str]] = {}
-    for row in rows:
+    for row in result.all():
         row_run_id = getattr(row, "run_id", None)
         capture_class = getattr(row, "capture_class", None)
         if not isinstance(row_run_id, uuid.UUID) or not isinstance(capture_class, str):

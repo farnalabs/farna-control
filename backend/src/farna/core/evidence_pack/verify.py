@@ -152,6 +152,11 @@ class OfflineVerificationResult:
     outcome: str
     redaction: Mapping[str, Any] | None = None
     exclusion_manifest: Mapping[str, Any] | None = None
+    # OBS-07: the signed manifest's capture-degraded marker, surfaced after
+    # authorship verifies. ``None`` on a clean pack (or an old pack without
+    # the field) so the serialized result stays byte-identical for it.
+    capture_degraded: bool | None = None
+    capture_degraded_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -170,6 +175,10 @@ class OfflineVerificationResult:
             payload[_LIT_17] = self.redaction
         if self.exclusion_manifest is not None:
             payload[_LIT_5] = self.exclusion_manifest
+        if self.capture_degraded is not None:
+            payload["capture_degraded"] = self.capture_degraded
+        if self.capture_degraded_note is not None:
+            payload["capture_degraded_note"] = self.capture_degraded_note
         return payload
 
 
@@ -269,6 +278,8 @@ def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Of
         outcome=outcome,
         redaction=_redaction_descriptor(manifest) if authorship_ok else None,
         exclusion_manifest=_exclusion_manifest_descriptor(manifest) if authorship_ok else None,
+        capture_degraded=_capture_degraded_descriptor(manifest) if authorship_ok else None,
+        capture_degraded_note=_capture_degraded_note(manifest) if authorship_ok else None,
     )
 
 
@@ -276,6 +287,18 @@ def _exclusion_manifest_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any
     """The signed exclusion inventory, surfaced only after authorship verifies."""
     exclusion = manifest.get(_LIT_5)
     return dict(exclusion) if isinstance(exclusion, Mapping) else None
+
+
+def _capture_degraded_descriptor(manifest: Mapping[str, Any]) -> bool | None:
+    """The signed capture-degraded marker, surfaced after authorship verifies."""
+    value = manifest.get("capture_degraded")
+    return value if isinstance(value, bool) else None
+
+
+def _capture_degraded_note(manifest: Mapping[str, Any]) -> str | None:
+    """The signed degraded note, surfaced after authorship verifies."""
+    value = manifest.get("capture_degraded_note")
+    return value if isinstance(value, str) and value else None
 
 
 def _redaction_descriptor(manifest: Mapping[str, Any]) -> dict[str, Any] | None:

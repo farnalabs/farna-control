@@ -111,7 +111,7 @@ from farna.core.work_item_enrichment import derive_pr_targets, enrich_pr_targets
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.node_observation import observe_node
 from farna.db.crud.observability import get_otel_config
-from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_run_capture_degradation
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs, summarize_run_capture_degradation
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     WorkItemRefsRequiredError,
@@ -884,6 +884,9 @@ class _ListPageContext:
     # which fetches only run_id/node_id/outputs_json) — no N+1 on the list
     # endpoint and no telemetry/marker/artifact blob columns.
     outputs_map: dict[uuid.UUID, dict[str, Any] | None] = field(default_factory=dict)
+    # OBS-07: per-run capture-degraded summary, loaded in ONE query for the
+    # page's run ids so the list item carries the same marker as run detail.
+    capture_degradation: dict[uuid.UUID, CaptureDegradedSummary] = field(default_factory=dict)
 
 
 async def _load_account_labels(session: AsyncSession, runs: list[Run]) -> dict[uuid.UUID, str]:
@@ -1007,6 +1010,11 @@ def _iso_or_none(value: Any) -> str | None:
     return dt.isoformat() if dt is not None else None
 
 
+def _capture_degraded_for(ctx: _ListPageContext, run_id: uuid.UUID) -> CaptureDegradedSummary:
+    """The page-loaded capture-degraded summary for *run_id* (not degraded if absent)."""
+    return ctx.capture_degradation.get(run_id, CaptureDegradedSummary())
+
+
 def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     """Build one runs-list item dict from a Run row + the shared page context."""
     pipeline_name = run.pipeline.name if run.pipeline else None
@@ -1078,6 +1086,11 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
         "capacity": capacity,
         "warnings_count": warnings_count,
+        # OBS-07: the same capture-degraded marker as run detail; derived from
+        # the page-level capture summary, never a per-row query.
+        "capture_degraded": _capture_degraded_for(ctx, run.id).capture_degraded,
+        "degraded_capture_count": _capture_degraded_for(ctx, run.id).degraded_capture_count,
+        "degraded_capture_classes": list(_capture_degraded_for(ctx, run.id).degraded_capture_classes),
         # FAR-147: legacy agent verdict (read-only, does not affect work_intact)
         "legacy_agent_verdict": legacy_agent_verdict,
     }
@@ -1130,6 +1143,7 @@ async def _do_list_runs(
         if run_ids:
             breakdowns = await get_run_cost_breakdowns(session, run_ids)
             warnings_count = {uuid.UUID(str(run_id)): compute_run_warnings_count(breakdown) for run_id, breakdown in breakdowns.items()}
+        capture_degradation = await summarize_capture_degradation_for_runs(session, run_ids=run_ids) if run_ids else {}
 
         # FAR-1838: snapshot version numbers for the whole page, loaded via ONE
         # ``WHERE id IN (...)`` over the page's DISTINCT snapshot ids — never a
@@ -1159,6 +1173,7 @@ async def _do_list_runs(
             warnings_count=warnings_count,
             snapshot_versions=snapshot_versions,
             outputs_map=outputs_map,
+            capture_degradation=capture_degradation,
         )
         items = [_build_list_item(run, ctx) for run in result.items]
     return {

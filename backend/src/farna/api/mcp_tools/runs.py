@@ -91,6 +91,7 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs, summarize_run_capture_degradation
 from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -483,14 +484,16 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
     )
 
 
-async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> Any:
+async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> CaptureDegradedSummary | None:
     """Best-effort read of the run's existing capture-degraded state (OBS-07).
 
     A failed read marks the capture state unknown (``None``), never a confident
-    ``False`` that would present the record as complete.
+    ``False`` that would present the record as complete. A test double that is
+    not an ``AsyncSession`` yields the unknown state rather than driving a fake
+    query.
     """
-    from farna.db.crud.observation_capture import summarize_run_capture_degradation
-
+    if not isinstance(s, AsyncSession):
+        return None
     try:
         return await summarize_run_capture_degradation(s, run_id=run_id)
     except Exception:
@@ -498,10 +501,21 @@ async def _load_capture_degradation(s: Any, run_id: uuid.UUID) -> Any:
         return None
 
 
+async def _load_capture_degradations(s: Any, run_ids: list[uuid.UUID]) -> dict[uuid.UUID, CaptureDegradedSummary]:
+    """Best-effort page read of capture-degraded summaries for MCP resource lines."""
+    if not isinstance(s, AsyncSession) or not run_ids:
+        return {}
+    try:
+        return await summarize_capture_degradation_for_runs(s, run_ids=run_ids)
+    except Exception:
+        _log.warning("mcp.pipeline_runs.capture_degraded_read_failed", exc_info=True)
+        return {}
+
+
 def _run_status_base(
     run: Run,
     governance_posture: dict[str, Any] | None = None,
-    capture_degradation: Any | None = None,
+    capture_degradation: CaptureDegradedSummary | None = None,
 ) -> dict[str, Any]:
     # FAR-1862: share the REST serialiser's defensive coercions rather than a
     # second copy (a MagicMock column value must degrade to None, never fail
@@ -1006,7 +1020,12 @@ async def _cancel_run_impl(run_id: str) -> dict[str, Any]:
     return {"run_id": run_id, "cancellation_requested": True}
 
 
-def _format_run_line(r: Any, child_rollups: dict[Any, tuple[Any, int]], cost_breakdown: Any) -> str:
+def _format_run_line(
+    r: Any,
+    child_rollups: dict[Any, tuple[Any, int]],
+    cost_breakdown: Any,
+    capture_degradation: CaptureDegradedSummary | None = None,
+) -> str:
     """Render a single run row as a text line for MCP resources.
 
     ``cost_breakdown`` is passed in pre-loaded by the caller because it is a
@@ -1020,6 +1039,8 @@ def _format_run_line(r: Any, child_rollups: dict[Any, tuple[Any, int]], cost_bre
     own_cost = Decimal(str(r.total_cost_usd)) if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
     aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
     line = f"- Run {r.id} | status={r.status} | trigger={r.trigger_type} | created={r.created_at.isoformat()} | tokens={r.total_tokens or 0} | cost=${r.total_cost_usd or 0} | child_count={child_count} | child_cost=${child_cost} | aggregate_cost=${aggregate_cost}"
+    if capture_degradation is not None and capture_degradation.capture_degraded:
+        line += " | capture_degraded=yes (record is not complete)"
     if cost_breakdown is not None:
         breakdown = _sanitize_cost_breakdown(cost_breakdown)
         if breakdown:
@@ -1060,11 +1081,12 @@ async def resource_pipeline_runs(pipeline_id: str) -> str:
         # ``MissingGreenlet`` under asyncio even here with the session open.
         # ONE query for the whole page (no N+1).
         cost_breakdowns = await get_run_cost_breakdowns(s, run_ids) if run_ids else {}
+        capture_degradations = await _load_capture_degradations(s, run_ids)
 
     if not result.items:
         return f"Pipeline '{pipeline.name}' has no runs."
 
-    lines = [_format_run_line(r, child_rollups, cost_breakdowns.get(r.id)) for r in result.items]
+    lines = [_format_run_line(r, child_rollups, cost_breakdowns.get(r.id), capture_degradations.get(r.id)) for r in result.items]
     return f"Runs for pipeline {pipeline.name} ({result.total} total):\n" + "\n".join(lines)
 
 
@@ -1093,13 +1115,24 @@ async def resource_run(run_id: str) -> str:
         child_cost, child_count = child_rollups.get(rid, (_MCP_COST_ROLLUP_ZERO, 0))
         own_cost = Decimal(str(run.total_cost_usd)) if run.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
         aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
+        capture_degradation = await _load_capture_degradation(s, rid)
+    capture_degraded = capture_degradation is not None and capture_degradation.capture_degraded
+    status_line = f"Status: {run.status}"
+    if capture_degraded:
+        status_line += " (capture-degraded; record is not complete)"
     parts = [
         f"Run: {run.id}",
         f"Pipeline: {run.pipeline_id}",
-        f"Status: {run.status}",
+        status_line,
         f"Trigger: {run.trigger_type}",
         f"Created: {run.created_at.isoformat()}",
     ]
+    if capture_degradation is not None and capture_degradation.capture_degraded:
+        note = f"Capture degraded: yes - this run record is capture-degraded and is not complete ({capture_degradation.degraded_capture_count} degraded capture record(s)"
+        classes = ", ".join(capture_degradation.degraded_capture_classes)
+        if classes:
+            note += f"; classes: {classes}"
+        parts.append(note + ").")
     if run.error_code:
         parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:

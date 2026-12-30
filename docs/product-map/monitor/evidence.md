@@ -202,8 +202,9 @@ compatibility alias to the same view.
       complete), a redacted pack's signed `exclusion_manifest` additionally
       notes `capture_degraded`, the degraded capture count and affected classes
       with a `degraded_note` while keeping the base completeness-boundary
-      `note` unchanged, and the offline verifier surfaces those fields with
-      no surface presenting a `record_complete: true` claim. The marker is
+      `note` unchanged; the platform offline verifier returns the manifest's
+      capture-degraded marker and note on its result and CLI with no surface
+      presenting a `record_complete: true` claim. The marker is
       derived from the existing `observation_captures.capture_degraded` state,
       never a parallel column
       <!-- behaviour: evidence-14 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complete, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_capture_degraded_record_carries_the_marker_and_never_claims_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_default_pack_marks_the_run_record_capture_degraded_and_never_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest -->

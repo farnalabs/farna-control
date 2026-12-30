@@ -2034,6 +2034,39 @@ def test_get_run_aggregate_zero_when_no_own_or_child_cost(client: TestClient) ->
     assert body["aggregate_cost_usd"] == "0.000000"
 
 
+def test_list_runs_surfaces_capture_degraded_marker(client: TestClient) -> None:
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+    summary = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=1,
+        degraded_capture_classes=("approval",),
+    )
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ),
+        patch("farna.api.routes.runs.get_child_run_rollup", new_callable=AsyncMock, return_value={}),
+        patch("farna.api.routes.runs.get_run_cost_breakdowns", new_callable=AsyncMock, return_value={}),
+        patch(
+            "farna.api.routes.runs.summarize_capture_degradation_for_runs",
+            new_callable=AsyncMock,
+            return_value={run_id: summary},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    item = resp.json()["items"][0]
+    assert item["capture_degraded"] is True
+    assert item["degraded_capture_count"] == 1
+    assert item["degraded_capture_classes"] == ["approval"]
+    assert item.get("record_complete") is not True
+
+
 def test_list_runs_includes_warnings_count(client: TestClient) -> None:
     """FAR: the runs-list item carries a ``warnings_count`` derived from the
     run's cost_breakdown (computed over a single page-level load, not N+1)."""

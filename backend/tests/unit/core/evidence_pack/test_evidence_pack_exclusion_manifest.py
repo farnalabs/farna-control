@@ -189,6 +189,79 @@ def test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complet
     assert "record is complete" not in invocation.output
 
 
+def test_capture_degraded_default_pack_is_surfaced_by_verification() -> None:
+    private_pem, public_pem = generate_keypair()
+    record = canonical_json_bytes(
+        {
+            "record_version": "1",
+            "run_id": _RUN_ID,
+            "status": "complete",
+            "capture_degraded": True,
+            "degraded_capture_count": 1,
+            "degraded_capture_classes": ["approval"],
+        }
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=_linked_events(),
+        extra_files={RUN_RECORD_FILE: record},
+        run_ids=[_RUN_ID],
+        exporter_identity="test-suite",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        capture_degraded=True,
+        capture_degraded_note="This run record is capture-degraded and is not complete.",
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True
+    assert result.capture_degraded is True
+    assert result.capture_degraded_note == "This run record is capture-degraded and is not complete."
+    assert result.to_dict()["capture_degraded"] is True
+    assert result.to_dict()["capture_degraded_note"] == "This run record is capture-degraded and is not complete."
+    assert pack["manifest"].get("record_complete") is not True
+
+
+def test_manifest_capture_degraded_without_note_omits_the_note() -> None:
+    private_pem, _public_pem = generate_keypair()
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=_linked_events(),
+        run_ids=[_RUN_ID],
+        exporter_identity="test-suite",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        capture_degraded=True,
+        scope="run",
+    )
+
+    assert pack["manifest"]["capture_degraded"] is True
+    assert "capture_degraded_note" not in pack["manifest"]
+
+
+def test_cli_prints_the_capture_degraded_fallback_note_when_absent() -> None:
+    from farna.cli.evidence import _format_result
+    from farna.core.evidence_pack.verify import OfflineVerificationResult
+
+    result = OfflineVerificationResult(
+        valid=True,
+        manifest_ok=True,
+        authorship_ok=True,
+        files_ok=True,
+        chain_ok=True,
+        errors=(),
+        outcome=OUTCOME_VERIFIED,
+        exclusion_manifest={"note": _EXPECTED_NOTE, "capture_degraded": True},
+    )
+
+    output = _format_result(result)
+
+    assert "capture degraded: yes" in output
+    assert "not complete" in output
+
+
 def _pack_with_exclusion_manifest(
     private_pem: str,
     *,
