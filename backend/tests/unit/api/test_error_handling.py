@@ -34,6 +34,7 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-000000000010")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000f0")
 _RUN_ID = uuid.UUID("00000000-0000-0000-0000-000000000020")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-000000000030")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-000000000040")
@@ -183,7 +184,15 @@ SESSION_CASES: list[tuple[str, str, str, type, int, dict | None, str | None]] = 
     # Pipelines
     ("pipelines_list_prog", "GET", "/api/v1/pipelines", ProgrammingError, 501, None, "database"),
     ("pipelines_list_sqla", "GET", "/api/v1/pipelines", SQLAlchemyError, 503, None, None),
-    ("pipelines_create_prog", "POST", "/api/v1/pipelines", ProgrammingError, 501, {"name": "Test"}, "database"),
+    (
+        "pipelines_create_prog",
+        "POST",
+        "/api/v1/pipelines",
+        ProgrammingError,
+        501,
+        {"name": "Test", "workspace_id": str(_WORKSPACE_ID)},
+        "database",
+    ),
     ("pipelines_get_prog", "GET", f"/api/v1/pipelines/{_PIPELINE_ID}", ProgrammingError, 501, None, "database"),
     (
         "pipelines_update_prog",
