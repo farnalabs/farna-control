@@ -323,6 +323,24 @@ describe('DirectoryCheckPanel', () => {
     expect(wrapper.find('[data-testid="directory-check-connection-summary"]').text()).toContain('Microsoft Entra')
   })
 
+  it('clears the shown group links when a save changes the provider', async () => {
+    mockPut.mockResolvedValue({ data: entraConnection() })
+    const wrapper = await mountPanel({
+      [CONNECTION_URL]: () => ({ data: oktaConnection() }),
+      [LINKS_URL]: () => ({ data: { items: [{ team_id: 'team-1', group_id: 'group-1' }] } }),
+    })
+    expect(wrapper.findAll('[data-testid="directory-check-link-row"]')).toHaveLength(1)
+
+    await choose(wrapper, 'directory-check-provider', 'entra')
+    await wrapper.find('[data-testid="directory-check-tenant-id"]').setValue('11111111-1111-1111-1111-111111111111')
+    await wrapper.find('[data-testid="directory-check-client-id"]').setValue('client-entra')
+    await wrapper.find('[data-testid="directory-check-credential"]').setValue('s3cret')
+    await submitConnectionForm(wrapper)
+
+    expect(wrapper.find('[data-testid="directory-check-connection-summary"]').text()).toContain('Microsoft Entra')
+    expect(wrapper.find('[data-testid="directory-check-links"]').exists()).toBe(false)
+  })
+
   it('lets an update keep the stored credential and resets an unselected provider', async () => {
     mockPut.mockResolvedValue({ data: entraConnection() })
     const wrapper = await mountPanel({
@@ -738,6 +756,14 @@ describe('DirectoryCheckPanel', () => {
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 5)
     await flushPromises()
     expect(latestCalls).toBe(loadCalls + 40)
+
+    mockGet.mockImplementation((path: string) =>
+      Promise.resolve(path === LATEST_URL ? { data: { run: succeededRun() } } : defaultResponse(path)),
+    )
+    await wrapper.find('[data-testid="directory-check-run-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="directory-check-run-slow"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="directory-check-run-status"]').text()).toBe('Succeeded')
   })
 
   it('shows why a polling request failed and stops', async () => {
@@ -765,6 +791,14 @@ describe('DirectoryCheckPanel', () => {
     await vi.advanceTimersByTimeAsync(POLL_INTERVAL_MS * 2)
     await flushPromises()
     expect(latestCalls).toBe(2)
+
+    mockGet.mockImplementation((path: string) =>
+      Promise.resolve(path === LATEST_URL ? { data: { run: succeededRun() } } : defaultResponse(path)),
+    )
+    await wrapper.find('[data-testid="directory-check-run-retry"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-testid="directory-check-run-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="directory-check-run-status"]').text()).toBe('Succeeded')
   })
 
   it('shows the reason the latest run could not be read while polling', async () => {

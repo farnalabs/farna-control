@@ -335,7 +335,7 @@
         </div>
 
         <div v-if="runError" class="mt-3" data-testid="directory-check-run-error">
-          <ErrorAlert :message="runError" compact />
+          <ErrorAlert :message="runError" :on-retry="retryPoll" retry-test-id="directory-check-run-retry" compact />
         </div>
 
         <div v-if="run" class="mt-4 space-y-2">
@@ -370,6 +370,17 @@
             data-testid="directory-check-run-slow"
           >
             {{ $t('components.DirectoryCheckPanel.still_running') }}
+            <template #actions>
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                data-testid="directory-check-run-retry"
+                @click="retryPoll"
+              >
+                {{ $t('components.ErrorAlert.retry') }}
+              </Button>
+            </template>
           </Notice>
 
           <Notice
@@ -638,8 +649,12 @@ async function saveConnection() {
       connectionError.value = t('components.DirectoryCheckPanel.connection_save_failed')
       return
     }
+    const previousProvider = connection.value?.provider ?? null
     connection.value = res.data
     applyConnectionForm(res.data)
+    if (previousProvider !== null && previousProvider !== res.data.provider) {
+      draftLinks.value = []
+    }
     connectionFlash.value = t('components.DirectoryCheckPanel.connection_saved')
   } catch (err) {
     connectionError.value = formatApiError(err)
@@ -774,6 +789,14 @@ async function pollLatest() {
   } catch (err) {
     runError.value = formatApiError(err)
   }
+}
+
+async function retryPoll() {
+  runError.value = ''
+  pollTimedOut.value = false
+  pollAttempts = 0
+  stopPolling()
+  await pollLatest()
 }
 
 async function startRun() {
