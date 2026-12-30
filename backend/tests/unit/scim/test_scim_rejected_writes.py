@@ -140,8 +140,6 @@ def _fresh_throttle_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def database() -> Generator[_Database, None, None]:
-    # In-memory via StaticPool: no file fsync or cross-connection SQLite lock
-    # can stall a write past the middleware's 5s best-effort record budget.
     engine = create_async_engine(
         "sqlite+aiosqlite://",
         poolclass=StaticPool,
