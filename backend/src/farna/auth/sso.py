@@ -792,6 +792,7 @@ async def apply_group_mappings(
 ) -> None:
     """Apply SSO group-to-team mappings for a JIT-provisioned account."""
     resolved_settings = settings or get_settings()
+    matched: list[tuple[uuid.UUID, str]] = []
     for mapping in group_mappings:
         if not isinstance(mapping, dict):
             _log.warning("sso.non_dict_mapping", extra={"mapping_type": type(mapping).__name__})
@@ -804,8 +805,9 @@ async def apply_group_mappings(
         except (ValueError, KeyError) as exc:
             _log.warning("sso.invalid_team_mapping", extra={"error": str(exc)})
             continue
-        team_role = mapping.get("team_role", "viewer")
+        matched.append((team_id, mapping.get("team_role", "viewer")))
 
+    for team_id, team_role in sorted(matched, key=lambda item: item[0]):
         # SCIM owns a SCIM team's membership; a group mapping never adds to it.
         existing = await get_membership_by_team_and_account(session, team_id, account.id)
         if existing is None:

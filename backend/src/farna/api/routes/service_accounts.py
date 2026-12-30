@@ -536,7 +536,7 @@ async def decommission_service_account_endpoint(
             session,
             settings,
             org_id=principal.organisation_id,
-            account_id=account.id,
+            account=account,
         )
         team_memberships_removed = 0
         team_memberships_preserved_scim_managed = 0

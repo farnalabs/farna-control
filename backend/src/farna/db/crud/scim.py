@@ -76,7 +76,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, get_membership_for_update, reactivate_membership
+from farna.db.crud.org_membership import (
+    create_membership,
+    get_membership_by_account_and_org,
+    get_membership_for_update,
+    lock_memberships_for_account,
+    reactivate_membership,
+)
 from farna.db.crud.team import create_team, delete_team, get_team, get_team_for_update, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
@@ -87,6 +93,7 @@ from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.rls import bootstrap_read
 from farna.scim.schema import UNASSIGNED_DISPLAY_NAME, attribute_is_unassigned, normalize_unassigned_markers
 
 _log = logging.getLogger(__name__)
@@ -783,6 +790,18 @@ async def scim_update_user(
     return account
 
 
+async def _lock_scim_target_memberships(
+    session: AsyncSession,
+    *,
+    user_id: uuid.UUID,
+    org_id: uuid.UUID,
+) -> bool:
+    """Lock every target membership in organisation-id order and check *org_id*."""
+    async with bootstrap_read(session):
+        memberships = await lock_memberships_for_account(session, user_id)
+    return any(membership.organisation_id == org_id for membership in memberships)
+
+
 async def scim_deactivate_user(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -814,8 +833,7 @@ async def scim_deactivate_user(
         return None
     _refuse_if_break_glass(account, "deactivate")
     _refuse_if_system_admin(account, "deactivate")
-    membership = await get_membership_for_update(session, user_id, org_id)
-    if membership is None:
+    if not await _lock_scim_target_memberships(session, user_id=user_id, org_id=org_id):
         return None
     await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
@@ -854,8 +872,7 @@ async def scim_delete_user_by_id(
         return False
     _refuse_if_break_glass(account, "delete")
     _refuse_if_system_admin(account, "delete")
-    membership = await get_membership_for_update(session, user_id, org_id)
-    if membership is None:
+    if not await _lock_scim_target_memberships(session, user_id=user_id, org_id=org_id):
         return False
     # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
     # with the deprovisioning reason before the definer tombstones the account.

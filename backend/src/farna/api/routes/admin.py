@@ -69,6 +69,7 @@ from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
     account_has_scim_locked_team_membership,
+    account_is_scim_exempt,
     account_is_scim_managed_anywhere,
     is_scim_marked_team,
     is_scim_marked_user,
@@ -321,9 +322,11 @@ async def _refuse_scim_managed_team_membership(
     session: AsyncSession,
     settings: Settings,
     org_id: uuid.UUID,
-    account_id: uuid.UUID,
+    account: Account,
 ) -> None:
-    if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account_id=account_id):
+    if account_is_scim_exempt(account):
+        return
+    if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
         _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
 
 
@@ -414,7 +417,7 @@ async def _refuse_cross_org_scim_managed_deactivation(
             org_id = team_org_by_id[team_id]
             await set_rls_org(session, org_id)
             team = await get_team_for_update(session, team_id)
-            if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            if not account_is_scim_exempt(account) and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
                 _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
     finally:
         await set_rls_org(session, current_org_id)
@@ -1764,7 +1767,7 @@ async def admin_update_user(
             # first; the team guard then locks the member's teams in sorted
             # team-id order (canonical membership -> team order).
             if req.is_active is False and target_membership.deactivated_at is None:
-                await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, user_id)
+                await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
 
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.
@@ -1982,9 +1985,12 @@ async def _deactivate_target_membership(
     await session.refresh(account)
 
     team_memberships = await list_team_memberships_for_account(session, user_id)
+    exempt = account_is_scim_exempt(account)
     for tm in sorted(team_memberships, key=lambda membership: membership.team_id):
         team = await get_team_for_update(session, tm.team_id)
         if await team_is_scim_locked(session, settings, org_id=current_user.organisation_id, team=team):
+            if exempt:
+                continue
             _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
         await remove_team_member(session, tm.id)
 
@@ -2060,7 +2066,7 @@ async def admin_deactivate_user(
             _reject_system_admin_target(account, current_user)
             await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
             await _refuse_cross_org_scim_managed_deactivation(session, settings, current_user, user_id, account)
-            await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, user_id)
+            await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
 
             await assert_not_last_admin(
                 session,

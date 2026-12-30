@@ -10,9 +10,10 @@ locks return when SCIM does.
 
 A membership of a SCIM-managed team is also protected from hand removal
 (deactivation / organisation removal) while SCIM is enforced in any
-organisation the caller administers, and a SCIM-managed account cannot have a
-local password set by reset, adoption or invitation acceptance in any
-organisation where SCIM is enforced.
+organisation the caller administers, except that exempt accounts keep their
+SCIM-managed team memberships while their other memberships are removed. A
+SCIM-managed account cannot have a local password set by reset, adoption or
+invitation acceptance in any organisation where SCIM is enforced.
 
 System-admin and break-glass accounts are never locked: SCIM cannot write them.
 There is no override.
@@ -57,9 +58,18 @@ async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_i
     return plan.feature_enabled("scim")
 
 
+def account_is_scim_exempt(account: Any) -> bool:
+    """Whether *account* is exempt from SCIM-managed locks.
+
+    SCIM never writes a system-admin or break-glass account, so locks and
+    ownership markers never apply to one.
+    """
+    return getattr(account, "is_system_admin", False) is True or getattr(account, "is_break_glass", False) is True
+
+
 def is_scim_marked_user(account: Any, membership: Any) -> bool:
     """Whether the membership is SCIM-written and its account is one SCIM can write."""
-    return getattr(membership, "scim_managed", False) is True and getattr(account, "is_system_admin", False) is not True and getattr(account, "is_break_glass", False) is not True
+    return getattr(membership, "scim_managed", False) is True and not account_is_scim_exempt(account)
 
 
 def is_scim_marked_team(team: Any) -> bool:
@@ -91,16 +101,20 @@ async def scim_locked_team_ids_for_account(
     settings: Settings,
     *,
     org_id: uuid.UUID,
-    account_id: uuid.UUID,
+    account: Any,
 ) -> set[uuid.UUID]:
-    """Lock every team *account_id* belongs to, returning the SCIM-locked team ids.
+    """Lock every team *account* belongs to, returning the SCIM-locked team ids.
 
-    Locks are taken through :func:`get_team_for_update` in ascending team-id
-    order so concurrent removals and SCIM writes serialise without deadlocking.
+    System-admin and break-glass accounts are exempt and have no locked team
+    memberships. Locks are taken through :func:`get_team_for_update` in
+    ascending team-id order so concurrent removals and SCIM writes serialise
+    without deadlocking.
     """
+    if account_is_scim_exempt(account):
+        return set()
     rows = await session.execute(
         select(TeamMembership.team_id).where(
-            TeamMembership.account_id == account_id,
+            TeamMembership.account_id == account.id,
             TeamMembership.organisation_id == org_id,
         )
     )
@@ -117,10 +131,14 @@ async def account_has_scim_locked_team_membership(
     settings: Settings,
     *,
     org_id: uuid.UUID,
-    account_id: uuid.UUID,
+    account: Any,
 ) -> bool:
-    """Whether *account_id* is a member of any SCIM-locked team in *org_id*."""
-    return bool(await scim_locked_team_ids_for_account(session, settings, org_id=org_id, account_id=account_id))
+    """Whether *account* is a member of any SCIM-locked team in *org_id*.
+
+    System-admin and break-glass accounts are exempt, matching
+    :func:`is_scim_marked_user`.
+    """
+    return bool(await scim_locked_team_ids_for_account(session, settings, org_id=org_id, account=account))
 
 
 async def account_is_scim_managed_anywhere(session: AsyncSession, settings: Settings, account: Any) -> bool:

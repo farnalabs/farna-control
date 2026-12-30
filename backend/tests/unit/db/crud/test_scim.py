@@ -491,8 +491,11 @@ class TestScimUpdateUser:
 class TestScimDeactivateDelete:
     async def test_deactivate_calls_security_definer_and_refreshes(self, mock_session: AsyncMock) -> None:
         account = _make_account()
+        membership = _make_membership(organisation_id=_ORG_ID)
         with (
             patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)) as get_user,
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[membership])) as lock,
+            patch("farna.db.crud.scim.get_membership_for_update") as old_lock,
         ):
             from farna.db.crud.scim import scim_deactivate_user
 
@@ -503,16 +506,16 @@ class TestScimDeactivateDelete:
                 caller_account_id=_ACCOUNT_ID,
             )
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID)
-        lock_stmt = mock_session.execute.call_args_list[0].args[0]
-        assert lock_stmt._for_update_arg is not None
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
+        old_lock.assert_not_called()
         # KEYS-05: the IdP deprovisioning seam revokes the account's live keys
         # with the account_decommissioned reason before the definer tombstone.
-        key_revoke_stmt = mock_session.execute.call_args_list[1].args[0]
+        key_revoke_stmt = mock_session.execute.call_args_list[0].args[0]
         assert "org_api_keys" in str(key_revoke_stmt)
-        executed_stmt, params = mock_session.execute.call_args_list[2].args
+        executed_stmt, params = mock_session.execute.call_args_list[1].args
         assert params == {"caller": _ACCOUNT_ID, "target": _ACCOUNT_ID}
         assert str(executed_stmt) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
-        update_stmt = mock_session.execute.call_args_list[3].args[0]
+        update_stmt = mock_session.execute.call_args_list[2].args[0]
         assert "scim_deleted_at" in str(update_stmt)
         mock_session.refresh.assert_awaited_once_with(account)
         assert result is account
@@ -529,38 +532,70 @@ class TestScimDeactivateDelete:
         account = _make_account()
         with (
             patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
-            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)) as lock,
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[])) as lock,
         ):
             from farna.db.crud.scim import scim_deactivate_user
 
             result = await scim_deactivate_user(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is None
-        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID, _ORG_ID)
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
+        mock_session.execute.assert_not_awaited()
+
+    async def test_deactivate_returns_none_when_only_another_org_membership_remains(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        other_membership = _make_membership(organisation_id=uuid.uuid4())
+        with (
+            patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[other_membership])) as lock,
+        ):
+            from farna.db.crud.scim import scim_deactivate_user
+
+            result = await scim_deactivate_user(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        assert result is None
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
         mock_session.execute.assert_not_awaited()
 
     async def test_delete_returns_false_when_membership_vanishes_after_lookup(self, mock_session: AsyncMock) -> None:
         account = _make_account()
         with (
             patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
-            patch("farna.db.crud.scim.get_membership_for_update", AsyncMock(return_value=None)) as lock,
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[])) as lock,
         ):
             from farna.db.crud.scim import scim_delete_user_by_id
 
             result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is False
-        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID, _ORG_ID)
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
+        mock_session.execute.assert_not_awaited()
+
+    async def test_delete_returns_false_when_only_another_org_membership_remains(self, mock_session: AsyncMock) -> None:
+        account = _make_account()
+        other_membership = _make_membership(organisation_id=uuid.uuid4())
+        with (
+            patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=account)),
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[other_membership])) as lock,
+        ):
+            from farna.db.crud.scim import scim_delete_user_by_id
+
+            result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
+        assert result is False
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
         mock_session.execute.assert_not_awaited()
 
     async def test_delete_user_tombstones_and_returns_true(self, mock_session: AsyncMock) -> None:
-        with patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=_make_account())) as get_user:
+        membership = _make_membership(organisation_id=_ORG_ID)
+        with (
+            patch("farna.db.crud.scim.scim_get_user", AsyncMock(return_value=_make_account())) as get_user,
+            patch("farna.db.crud.scim.lock_memberships_for_account", AsyncMock(return_value=[membership])) as lock,
+        ):
             from farna.db.crud.scim import scim_delete_user_by_id
 
             result = await scim_delete_user_by_id(mock_session, _ORG_ID, _ACCOUNT_ID, caller_account_id=_ACCOUNT_ID)
         assert result is True
         get_user.assert_awaited_once_with(mock_session, _ORG_ID, _ACCOUNT_ID, include_deleted=True)
-        assert mock_session.execute.await_count == 4
-        lock_call, key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
-        assert lock_call.args[0]._for_update_arg is not None
+        lock.assert_awaited_once_with(mock_session, _ACCOUNT_ID)
+        assert mock_session.execute.await_count == 3
+        key_revoke_call, deactivate_call, delete_marker_call = mock_session.execute.await_args_list
         assert "org_api_keys" in str(key_revoke_call.args[0])
         assert str(deactivate_call.args[0]) == "SELECT public.deactivate_break_glass(:caller, :target, false)"
         assert "scim_deleted_at" in str(delete_marker_call.args[0])

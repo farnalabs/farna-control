@@ -42,6 +42,7 @@ from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
     account_has_scim_locked_team_membership,
+    account_is_scim_exempt,
     account_is_scim_managed_anywhere,
     is_scim_marked_user,
     scim_marks_shown,
@@ -889,7 +890,7 @@ async def admin_delete_org_member(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
             await _refuse_scim_managed_member(session, settings, org_id, account, membership)
-            if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account_id=account_id):
+            if not account_is_scim_exempt(account) and await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account=account):
                 raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
             await assert_not_last_admin(
                 session,
@@ -906,9 +907,12 @@ async def admin_delete_org_member(
                 revocation_reason=REVOCATION_REASON_OPERATOR,
             )
             team_memberships = await list_team_memberships_for_account(session, account_id)
+            exempt = account_is_scim_exempt(account)
             for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
                 team = await get_team_for_update(session, team_membership.team_id)
                 if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+                    if exempt:
+                        continue
                     raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
                 await remove_team_member(session, team_membership.id)
             await session.flush()

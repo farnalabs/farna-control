@@ -211,6 +211,44 @@ async def test_apply_group_mappings_locks_team_and_uses_injected_settings():
     add_member.assert_not_awaited()
 
 
+async def test_apply_group_mappings_sorts_matched_mappings_by_team_id():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    team_low = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    team_high = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    lookup_order: list[uuid.UUID] = []
+    lock_order: list[uuid.UUID] = []
+
+    async def _lookup(_session, team_id, _account_id):
+        lookup_order.append(team_id)
+
+    async def _lock(_session, team_id):
+        lock_order.append(team_id)
+        return SimpleNamespace(scim_managed=False)
+
+    with (
+        patch("farna.auth.sso.get_membership_by_team_and_account", new=_lookup),
+        patch("farna.auth.sso.get_team_for_update", new=_lock),
+        patch("farna.auth.sso.team_is_scim_locked", new=AsyncMock(return_value=False)),
+        patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
+    ):
+        await apply_group_mappings(
+            session,
+            account,
+            org_id,
+            ["team-a"],
+            [
+                {"idp_group": "team-a", "team_id": str(team_high), "team_role": "viewer"},
+                {"idp_group": "team-a", "team_id": str(team_low), "team_role": "operator"},
+            ],
+        )
+
+    assert lookup_order == [team_low, team_high]
+    assert lock_order == [team_low, team_high]
+    assert [call.kwargs["team_id"] for call in add_member.await_args_list] == [team_low, team_high]
+
+
 async def test_apply_group_mappings_updates_existing_role():
     session = AsyncMock()
     account = _account()
