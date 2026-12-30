@@ -174,6 +174,9 @@ def test_merge_diagnose_preserves_context_and_stays_read_only() -> None:
 
 # ---------------------------------------------------------------------------
 # FAR-3672: cut failed-validation runner waste
+# FAR-3779: report every failure in one validation pass. This supersedes the
+# fail-fast and lint-preflight-gate halves of FAR-3672; the brand-consistency
+# scan stays in backend-lint.
 # ---------------------------------------------------------------------------
 
 EXPENSIVE_VALIDATION_JOBS = (
@@ -191,8 +194,8 @@ EXPENSIVE_VALIDATION_JOBS = (
 )
 
 
-def test_validation_shard_matrices_fail_fast() -> None:
-    """A failing shard cancels its in-flight siblings instead of billing them to completion."""
+def test_validation_shard_matrices_report_every_failure_in_one_pass() -> None:
+    """Every shard runs to completion and a unit shard reports all of its failures."""
     validate = _load(MERGE_VALIDATE)
     jobs = validate.get("jobs") or {}
     expected = {
@@ -207,16 +210,24 @@ def test_validation_shard_matrices_fail_fast() -> None:
             violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
             continue
         strategy = job.get("strategy") or {}
-        if strategy.get("fail-fast") is not True:
-            violations.append(f"  merge-validate.yml/{job_name}: strategy.fail-fast is {strategy.get('fail-fast')!r}, expected true so a failing shard cancels its siblings (FAR-3672)")
+        if strategy.get("fail-fast") is True:
+            violations.append(f"  merge-validate.yml/{job_name}: strategy.fail-fast is true, so a failing shard cancels its siblings and hides their failures from the same validation pass (FAR-3779)")
         matrix = strategy.get("matrix") or {}
         if matrix.get("shard") != shards:
             violations.append(f"  merge-validate.yml/{job_name}: shard matrix changed to {matrix.get('shard')!r}, expected {shards!r}")
-    assert not violations, "merge-validate.yml shard matrices no longer fail fast:\n" + "\n".join(violations)
+
+    backend_unit = jobs.get("backend-unit") or {}
+    run = "\n".join(str(step.get("run") or "") for step in _steps(backend_unit))
+    stop_flags = ("-x", "--exitfirst", "--maxfail")
+    tokens = run.split()
+    for flag in stop_flags:
+        if any(token == flag or token.startswith(f"{flag}=") for token in tokens):
+            violations.append(f"  merge-validate.yml/backend-unit: pytest run passes {flag!r}, so a shard stops at its first failure instead of reporting every failure in one pass (FAR-3779)")
+    assert not violations, "merge-validate.yml shard matrices no longer report every failure in one pass:\n" + "\n".join(violations)
 
 
-def test_expensive_validation_jobs_wait_for_the_lint_preflight() -> None:
-    """A cheap backend-lint/brand failure must stop the expensive suites from starting."""
+def test_expensive_validation_jobs_are_not_gated_on_the_lint_preflight() -> None:
+    """A lint failure must not skip the suites: one run reports lint and every suite together."""
     validate = _load(MERGE_VALIDATE)
     jobs = validate.get("jobs") or {}
     violations: list[str] = []
@@ -228,9 +239,9 @@ def test_expensive_validation_jobs_wait_for_the_lint_preflight() -> None:
         needs = job.get("needs") or []
         if isinstance(needs, str):
             needs = [needs]
-        if "backend-lint" not in needs:
-            violations.append(f"  merge-validate.yml/{job_name}: needs does not include backend-lint, so a lint/brand failure still pays for this suite (FAR-3672)")
-    assert not violations, "merge-validate.yml no longer gates its expensive jobs on the lint preflight:\n" + "\n".join(violations)
+        if "backend-lint" in needs:
+            violations.append(f"  merge-validate.yml/{job_name}: needs includes backend-lint, so a lint failure skips this suite and hides its failures from the same validation pass (FAR-3779)")
+    assert not violations, "merge-validate.yml still gates its expensive jobs on the lint preflight:\n" + "\n".join(violations)
 
 
 def test_validation_lint_preflight_runs_the_whole_tree_brand_scan() -> None:
