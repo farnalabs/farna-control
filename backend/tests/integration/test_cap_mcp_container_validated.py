@@ -84,6 +84,21 @@ def mcp_asgi_app() -> Any:
     return app
 
 
+def _mcp_transport_session_manager(app: Any) -> Any:
+    """Return the session manager the app's mounted ``/mcp`` transport serves.
+
+    ``build_mcp_asgi_app()`` constructs a fresh ``StreamableHTTPSessionManager``
+    on every call and replaces the module-level ``mcp.session_manager``, while
+    ``main.app`` keeps the instance captured at import time. Resolve it from
+    the app's own route so a differently-cached ``mcp.session_manager`` (another
+    test module called ``build_mcp_asgi_app()`` earlier in the session) cannot
+    receive the task group instead of the manager serving the requests.
+    """
+    mount = next(route for route in app.routes if getattr(route, "path", None) == "/mcp")
+    transport = next(route for route in mount.routes if getattr(route, "path", None) == "/")
+    return transport.endpoint.session_manager
+
+
 @pytest_asyncio.fixture(scope="module")
 async def mcp_session_manager_task_group(mcp_asgi_app: Any) -> AsyncIterator[None]:
     """Start the MCP session manager the same way production's lifespan does.
@@ -102,9 +117,7 @@ async def mcp_session_manager_task_group(mcp_asgi_app: Any) -> AsyncIterator[Non
     the CALLER's context (``loop.create_task`` with no explicit context), so a
     request's auth contextvars still reach the per-request server task.
     """
-    from farna.api.mcp_server import mcp
-
-    session_manager = mcp.session_manager
+    session_manager = _mcp_transport_session_manager(mcp_asgi_app)
     started = asyncio.Event()
 
     async def _park_task_group() -> None:

@@ -142,6 +142,9 @@ async def test_rls_policies_exist_on_all_org_scoped_tables(
         # org-only (the org-only policy applies to the other seven System Maps
         # tables).
         "system_maps",
+        # ADR 077 / FAR-3678 (0412): workspaces carries visibility/owner_team_id
+        # and is registered with rls_team_isolation (same predicate as pipelines).
+        "workspaces",
     }
 
     async with db_engine.connect() as conn:
@@ -816,6 +819,8 @@ async def test_team_scoped_tables_have_no_org_only_policy(db_engine: AsyncEngine
         "mcp_servers",
         # FAR-2236 (0341): visibility/owner_team_id pair.
         "system_maps",
+        # ADR 077 / FAR-3678 (0412): visibility/owner_team_id pair.
+        "workspaces",
     }
     # Org-only by design: these tables carry ONLY rls_org_isolation and must
     # NOT gain a team/account policy. ``lifecycle_map_stages`` is a derived

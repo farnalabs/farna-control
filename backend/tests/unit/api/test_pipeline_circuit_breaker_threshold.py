@@ -40,7 +40,7 @@ from farna.db.crud.pipeline import (
     update_pipeline,
 )
 from farna.settings import Settings, get_settings
-from tests.unit.api.mock_session import configure_mock_session, configure_rls_preamble
+from tests.unit.api.mock_session import async_context_manager, configure_mock_session, configure_rls_preamble
 
 _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -133,6 +133,10 @@ def _crud_session(pipeline: object | None = None) -> AsyncMock:
     # that is always truthy, so the active-transaction guard would pass
     # vacuously — type the sync contract explicitly.
     session.in_transaction = MagicMock(return_value=True)
+    # FAR-3678: create_pipeline resolves the org's Default workspace inside a
+    # SAVEPOINT (``async with session.begin_nested()``); a bare AsyncMock child
+    # returns a coroutine instead of the async context manager.
+    session.begin_nested = MagicMock(return_value=async_context_manager())
     result = MagicMock()
     result.scalar_one_or_none.return_value = pipeline
     session.execute = AsyncMock(return_value=result)
