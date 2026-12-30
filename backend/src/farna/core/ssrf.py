@@ -117,7 +117,7 @@ import os
 import socket
 import ssl
 import time
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
@@ -890,6 +890,60 @@ def _coerce_pin_ips(value: str | Sequence[str]) -> tuple[str, ...]:
     return tuple(value)
 
 
+async def try_pinned_ip_set(
+    *,
+    host_key: str,
+    ips: tuple[str, ...],
+    port: int,
+    timeout: float | None,  # noqa: ASYNC109 - pinned transport connect contract
+    local_address: str | None,
+    socket_options: Iterable[Any] | None,
+    connect_to_ip: Callable[..., Awaitable[Any]],
+    cursor: dict[str, int],
+    resolved_at: dict[str, float],
+    error_types: tuple[type[Exception], ...],
+    exhausted_message: str,
+) -> Any:
+    """Try each pinned IP round-robin from the cursor, failing over on error.
+
+    Shared by the ``httpx`` and ``httpx2`` pinned network backends so the
+    failover rule lives in one place.
+    """
+    last_exc: Exception | None = None
+    start = cursor.get(host_key, 0)
+    for offset in range(len(ips)):
+        idx = (start + offset) % len(ips)
+        ip = ips[idx]
+        try:
+            stream = await connect_to_ip(ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
+        except error_types as exc:
+            last_exc = exc
+            cursor[host_key] = idx + 1
+            continue
+        cursor[host_key] = idx + 1
+        resolved_at[host_key] = time.time()
+        return stream
+    if last_exc is None:
+        raise RuntimeError(exhausted_message)
+    raise last_exc
+
+
+async def await_request_with_pin_liveness(
+    transport: Any,
+    request: Any,
+    send: Callable[[Any], Awaitable[Any]],
+) -> Any:
+    """Send *request*, then enforce the transport's loudness guard afterwards.
+
+    The guard runs only after a completed request, so a genuine connect/DNS
+    error propagates as itself and is never masked by it. Shared by the
+    ``httpx`` and ``httpx2`` pinned async transports.
+    """
+    response = await send(request)
+    transport._enforce_pin_live()
+    return response
+
+
 class _PinnedAsyncNetworkBackend(httpcore.AnyIOBackend):
     """httpcore async backend that substitutes a pinned IP set at connect time.
 
@@ -983,25 +1037,21 @@ class _PinnedAsyncNetworkBackend(httpcore.AnyIOBackend):
         # error never advanced to the next pinned IP. Catch the two httpcore
         # bases (NetworkError = connect/read/write errors, TimeoutException =
         # all timeouts) so any transport failure advances the failover.
-        last_exc: Exception | None = None
-        start = self._cursor.get(host_key, 0)
-        for offset in range(len(ips)):
-            idx = (start + offset) % len(ips)
-            ip = ips[idx]
-            try:
-                stream = await self._connect_to_ip(ip, port, timeout=timeout, local_address=local_address, socket_options=socket_options)
-            except (httpcore.NetworkError, httpcore.TimeoutException) as exc:
-                last_exc = exc
-                self._cursor[host_key] = idx + 1
-                continue
-            self._cursor[host_key] = idx + 1
-            self._resolved_at[host_key] = time.time()
-            self.connect_calls += 1
-            return stream
-        # Every pinned IP failed to connect; re-raise the last connect error.
-        if last_exc is None:
-            raise RuntimeError("ssrf: round-robin failover exhausted with no recorded exception")
-        raise last_exc
+        stream = await try_pinned_ip_set(
+            host_key=host_key,
+            ips=ips,
+            port=port,
+            timeout=timeout,
+            local_address=local_address,
+            socket_options=socket_options,
+            connect_to_ip=self._connect_to_ip,
+            cursor=self._cursor,
+            resolved_at=self._resolved_at,
+            error_types=(httpcore.NetworkError, httpcore.TimeoutException),
+            exhausted_message="ssrf: round-robin failover exhausted with no recorded exception",
+        )
+        self.connect_calls += 1
+        return stream
 
     async def connect_tcp(
         self,
@@ -1345,13 +1395,7 @@ class PinnedAsyncHTTPTransport(_PinnedTransportMixin, httpx.AsyncHTTPTransport):
         self._pin_proven = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        # Only check the loudness guard after a COMPLETED request (not when the
-        # request raised), so a genuine connect/DNS error surfaces as itself and
-        # never gets masked by the guard. A raising request propagates directly
-        # from ``super().handle_async_request``, which skips the guard for free.
-        response = await super().handle_async_request(request)
-        self._enforce_pin_live()
-        return response
+        return await await_request_with_pin_liveness(self, request, super().handle_async_request)
 
 
 async def pinned_async_transport(

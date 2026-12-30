@@ -95,29 +95,21 @@ def _build_pinned_backend_class(httpcore2: Any, connector_type: str) -> type:
             socket_options: Iterable[Any] | None,
         ) -> Any:
             """Try every pinned address round-robin from the cursor."""
-            last_exc: Exception | None = None
-            start = self._cursor.get(host_key, 0)
-            for offset in range(len(ips)):
-                idx = (start + offset) % len(ips)
-                try:
-                    stream = await self._connect_to_ip(
-                        ips[idx],
-                        port,
-                        timeout=timeout,
-                        local_address=local_address,
-                        socket_options=socket_options,
-                    )
-                except (httpcore2.NetworkError, httpcore2.TimeoutException) as exc:
-                    last_exc = exc
-                    self._cursor[host_key] = idx + 1
-                    continue
-                self._cursor[host_key] = idx + 1
-                self._resolved_at[host_key] = time.time()
-                self.connect_calls += 1
-                return stream
-            if last_exc is None:
-                raise RuntimeError("ssrf_httpx2: round-robin failover exhausted with no recorded exception")
-            raise last_exc
+            stream = await ssrf.try_pinned_ip_set(
+                host_key=host_key,
+                ips=ips,
+                port=port,
+                timeout=timeout,
+                local_address=local_address,
+                socket_options=socket_options,
+                connect_to_ip=self._connect_to_ip,
+                cursor=self._cursor,
+                resolved_at=self._resolved_at,
+                error_types=(httpcore2.NetworkError, httpcore2.TimeoutException),
+                exhausted_message="ssrf_httpx2: round-robin failover exhausted with no recorded exception",
+            )
+            self.connect_calls += 1
+            return stream
 
         async def connect_tcp(
             self,
@@ -185,11 +177,7 @@ def _build_pinned_transport_class(httpx2: Any) -> type:
             self._pin_proven = True
 
         async def handle_async_request(self, request: Any) -> Any:
-            # Check only after a COMPLETED request, so a genuine connect/DNS
-            # error propagates as itself and is never masked by the guard.
-            response = await super().handle_async_request(request)
-            self._enforce_pin_live()
-            return response
+            return await ssrf.await_request_with_pin_liveness(self, request, super().handle_async_request)
 
     return PinnedHttpx2AsyncTransport
 
