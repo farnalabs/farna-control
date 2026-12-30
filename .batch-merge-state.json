@@ -1,7 +1,7 @@
 {
   "attempt": 15,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "3c548da9764e03ab91b50a68aa1fe5656ed980fd",
+  "batch_head_sha": "d32f39d4d1ba55a7bde07ed926f6dde8b171da65",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -433,9 +433,18 @@
       "group_total": 3,
       "partial": false,
       "sha": "3c548da9764e03ab91b50a68aa1fe5656ed980fd"
+    },
+    {
+      "attempt": 15,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "file:backend/tests/unit/db/test_schema.py",
+      "group_total": 3,
+      "partial": false,
+      "sha": "d32f39d4d1ba55a7bde07ed926f6dde8b171da65"
     }
   ],
-  "repair_commit": "3c548da9764e03ab91b50a68aa1fe5656ed980fd",
+  "repair_commit": "d32f39d4d1ba55a7bde07ed926f6dde8b171da65",
   "repair_progress": {
     "groups": [
       {
@@ -470,12 +479,13 @@
       }
     ],
     "groups_done": [
-      "file:backend/tests/unit/auth/test_team_scope_dependencies.py"
+      "file:backend/tests/unit/auth/test_team_scope_dependencies.py",
+      "file:backend/tests/unit/db/test_schema.py"
     ],
     "run_id": 52823531224
   },
   "run_id": 52823531224,
-  "updated_at": "2026-12-30T19:55:16Z",
+  "updated_at": "2026-12-30T19:56:04Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
