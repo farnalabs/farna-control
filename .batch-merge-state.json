@@ -1,5 +1,5 @@
 {
-  "attempt": 4,
+  "attempt": 5,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
   "batch_head_sha": "b931caefe3b699904d84db5eddd79949b561669c",
   "batch_id": "1798612896-1b131374",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "d21cbdb7-7eb7-454c-90ad-0c419f8d1247",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
     "at": "2026-12-30T12:28:48Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T12:06:21Z",
+  "dispatched_at": "2026-12-30T12:42:57Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -98,97 +97,6 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
-  "failed_at": "2026-12-30T12:28:01Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163253458929,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163253458980,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163253459119,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163253459126,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163253459134,
-      "name": "Validation: frontend e2e slices"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163253459290,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163256359602,
-      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163263895339,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 4,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163253458929,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163253458980,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163253459119,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163253459126,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163253459134,
-        "name": "Validation: frontend e2e slices"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163253459290,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163256359602,
-        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163263895339,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52746465851
-  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -395,11 +303,12 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
-    52745482537
+    52745482537,
+    52746465851
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -585,79 +494,8 @@
     }
   ],
   "repair_commit": "b931caefe3b699904d84db5eddd79949b561669c",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
-        ],
-        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "job:Validation: frontend checks and build",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend e2e slices"
-        ],
-        "key": "job:Validation: frontend e2e slices",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: frontend checks and build",
-      "job:Validation: frontend e2e slices",
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 1/4"
-    ],
-    "run_id": 52746465851
-  },
-  "run_id": 52746465851,
-  "updated_at": "2026-12-30T12:42:53Z",
-  "validation_conclusion": "failure",
+  "run_id": 52752361161,
+  "updated_at": "2026-12-30T12:43:28Z",
   "validation_pr_number": 4992,
   "version": 1
 }
