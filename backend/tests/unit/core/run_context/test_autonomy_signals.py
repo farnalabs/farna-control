@@ -353,7 +353,13 @@ class TestNoRawPassRate:
 # ---------------------------------------------------------------------------
 
 
-def _report(decision: str, signals: dict[str, sig.SignalEvaluation], triggering: list[str], policy: AutonomyPolicy | None = None) -> sig.PipelineSignalReport:
+def _report(
+    decision: str,
+    signals: dict[str, sig.SignalEvaluation],
+    triggering: list[str],
+    policy: AutonomyPolicy | None = None,
+    incident_identities: dict[str, tuple[str, ...]] | None = None,
+) -> sig.PipelineSignalReport:
     chosen = policy or _policy()
     window_end = datetime(2026, 12, 1, tzinfo=UTC)
     return sig.PipelineSignalReport(
@@ -368,6 +374,7 @@ def _report(decision: str, signals: dict[str, sig.SignalEvaluation], triggering:
         current_level="notify_on_complete",
         proposed_level="manual_approval",
         ceiling="fully_autonomous",
+        incident_identities=incident_identities or {},
     )
 
 
@@ -415,6 +422,21 @@ class TestReportAndEvidence:
 
         no_action = _report(sig.DECISION_INSUFFICIENT, signals, [])
         assert no_action.event_type is None
+
+    def test_fingerprint_prefers_incident_identity_over_raw_counts(self) -> None:
+        signals_a, decision_a, triggering_a = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=4, escape_runs=2), _policy())
+        signals_b, decision_b, triggering_b = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=10, escape_runs=5), _policy())
+        identities = {sig.SIGNAL_ESCAPES: ("run-1:feedback",)}
+        report_a = _report(decision_a, signals_a, triggering_a, incident_identities=identities)
+        report_b = _report(decision_b, signals_b, triggering_b, incident_identities=identities)
+        assert sig._evidence_fingerprint(report_a) == sig._evidence_fingerprint(report_b)
+
+    def test_fingerprint_falls_back_to_signal_evidence_without_incident_identity(self) -> None:
+        signals_a, decision_a, triggering_a = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=4, escape_runs=2), _policy())
+        signals_b, decision_b, triggering_b = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=10, escape_runs=5), _policy())
+        report_a = _report(decision_a, signals_a, triggering_a)
+        report_b = _report(decision_b, signals_b, triggering_b)
+        assert sig._evidence_fingerprint(report_a) != sig._evidence_fingerprint(report_b)
 
 
 class TestLevelDerivation:
@@ -1395,6 +1417,192 @@ class TestEnforcedDemotion:
         second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=2), notifier=AsyncMock())
         assert second is not None
         assert second.demotion_applied is True
+        assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
+            assert len(await _demotion_events(session)) == 2
+
+    @pytest.mark.asyncio
+    async def test_clean_bypassed_run_window_attrition_does_not_rearm_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            # A clean bypassed run near the window edge that ages out within a day.
+            clean_id = await _add_run(session, run_number=1, created_at=now - timedelta(days=6, hours=12))
+            await _add_gate_event(session, run_id=clean_id, gate_outcome="skipped", created_at=now - timedelta(days=6, hours=12))
+            # Three escape runs inside the window for both evaluations.
+            for index in range(3):
+                escape_id = await _add_run(session, run_number=10 + index, created_at=now - timedelta(days=1))
+                await _add_gate_event(session, run_id=escape_id, gate_outcome="skipped", created_at=now - timedelta(days=1))
+                await _add_feedback(session, run_id=escape_id, created_at=now - timedelta(days=1) + timedelta(minutes=30))
+
+        first_notifier = AsyncMock()
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=first_notifier)
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 4
+        first_notifier.dispatch_event.assert_awaited_once()
+
+        second_notifier = AsyncMock()
+        later = now + timedelta(days=1)
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=later, notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 3
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_clean_correction_window_attrition_does_not_rearm_persistent_violation_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            incident_run = await _add_run(session, run_number=1, created_at=now - timedelta(days=1))
+            exhausted = await _add_feedback(
+                session,
+                run_id=incident_run,
+                created_at=now - timedelta(days=1),
+                handler="ai_correction",
+                status="escalated",
+            )
+            await _add_escalation(session, record_id=exhausted, verdict="budget_exhausted", created_at=now - timedelta(days=1))
+            clean_run = await _add_run(session, run_number=2, created_at=now - timedelta(days=6, hours=12))
+            await _add_feedback(
+                session,
+                run_id=clean_run,
+                created_at=now - timedelta(days=6, hours=12),
+                handler="ai_correction",
+                status="resolved",
+            )
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 2
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS]
+        assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 1
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_clean_run_window_attrition_does_not_rearm_evasion_drift_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _add_run(
+                session,
+                run_number=1,
+                created_at=now - timedelta(days=1),
+                guardrail_summary={"bound": 10, "errored": 3, "unexpected_skips": 0},
+            )
+            await _add_run(
+                session,
+                run_number=2,
+                created_at=now - timedelta(days=6, hours=12),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 0},
+            )
+            await _add_run(
+                session,
+                run_number=3,
+                created_at=now - timedelta(days=10),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 0},
+            )
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_EVASION_DRIFT].value == pytest.approx(0.15)
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert second.signals[sig.SIGNAL_EVASION_DRIFT].value == pytest.approx(0.3)
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_new_escape_category_on_same_run_changes_identity_and_demotes_again(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        run_id = uuid.uuid4()
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            session.add(
+                Run(
+                    id=run_id,
+                    organisation_id=_ORG,
+                    pipeline_id=_PIPELINE,
+                    snapshot_id=uuid.uuid4(),
+                    trigger_type="manual",
+                    run_number=1,
+                    input_hash="h" * 32,
+                    langgraph_thread_id=f"thread-{run_id}",
+                    created_at=now - timedelta(days=1),
+                )
+            )
+            await session.flush()
+            await _add_gate_event(session, run_id=run_id, gate_outcome="skipped", created_at=now - timedelta(days=1))
+            await _add_feedback(session, run_id=run_id, created_at=now - timedelta(days=1) + timedelta(minutes=30))
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+        assert first.incident_identities[sig.SIGNAL_ESCAPES] == (f"{run_id}:feedback",)
+
+        async with maker() as session, session.begin():
+            session.add(
+                PolicyGateDecision(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG,
+                    policy_gate_id=uuid.uuid4(),
+                    check_id=uuid.uuid4(),
+                    resolved_action="block",
+                    run_id=run_id,
+                    created_at=now + timedelta(minutes=1),
+                )
+            )
+            await session.flush()
+
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=1), notifier=AsyncMock())
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.demotion_applied is True
+        assert second.incident_identities[sig.SIGNAL_ESCAPES] == (f"{run_id}:feedback", f"{run_id}:policy_block")
         assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
         async with maker() as session:
             pipeline = await _pipeline_row(session)

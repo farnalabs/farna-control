@@ -543,6 +543,88 @@ async def test_same_evidence_does_not_double_demote_across_evaluations(db_engine
 
 
 @pytest.mark.asyncio
+async def test_clean_bypassed_run_window_attrition_does_not_double_demote(db_engine: AsyncEngine, app_engine: AsyncEngine) -> None:
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    snapshot_id = seeded["snapshot_id"]
+    user_id = seeded["user_id"]
+
+    # A clean bypassed run near the window edge ages out within a day.
+    clean_run = await _insert_run(
+        db_engine,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        snapshot_id=snapshot_id,
+        run_number=1,
+        created_at=now - timedelta(days=6, hours=12),
+    )
+    await _insert_gate_event(
+        db_engine,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        run_id=clean_run,
+        gate_outcome="skipped",
+        created_at=now - timedelta(days=6, hours=12),
+    )
+    # Three escape runs remain inside the window for both evaluations.
+    for index in range(3):
+        escape_run = await _insert_run(
+            db_engine,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            snapshot_id=snapshot_id,
+            run_number=10 + index,
+            created_at=now - timedelta(days=1),
+        )
+        await _insert_gate_event(
+            db_engine,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            run_id=escape_run,
+            gate_outcome="skipped",
+            created_at=now - timedelta(days=1),
+        )
+        await _insert_feedback(
+            db_engine,
+            org_id=org_id,
+            run_id=escape_run,
+            account_id=user_id,
+            created_at=now - timedelta(days=1) + timedelta(minutes=30),
+        )
+
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    first = await sig.run_autonomy_shadow_evaluation(factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
+    assert first is not None
+    assert first.decision == sig.DECISION_DEMOTION
+    assert first.demotion_applied is True
+    assert first.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 4
+    assert first.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 3
+    assert len(notifier.calls) == 1
+
+    second = await sig.run_autonomy_shadow_evaluation(
+        factory,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        now=now + timedelta(days=1),
+        notifier=notifier,
+    )
+    assert second is not None
+    assert second.decision == sig.DECISION_DEMOTION
+    assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+    assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 3
+    assert second.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 3
+    assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+    assert second.demotion_applied is False
+    assert len(notifier.calls) == 1
+    earned, _updated = await _pipeline_state(db_engine, pipeline_id)
+    assert earned == "notify_on_complete"
+    assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
+
+
+@pytest.mark.asyncio
 async def test_flag_off_leaves_state_events_and_gate_unchanged(db_engine: AsyncEngine, app_engine: AsyncEngine, integration_client: AsyncClient) -> None:
     now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
     # Seed a live earned level that WOULD fire the gate if gating were wrongly
