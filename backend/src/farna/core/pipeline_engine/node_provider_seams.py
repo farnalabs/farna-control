@@ -45,6 +45,8 @@ if TYPE_CHECKING:
         WorkspaceSpec,
     )
 
+type _RuntimeProviderOrNone = "RuntimeProvider | None"
+
 
 #: Probe-operation labels for the FAR-2977 air-gap refusal. One per probe
 #: entrypoint so ``AirGapProbeRefusedError`` names exactly what was attempted.
@@ -55,7 +57,7 @@ _PROBE_OP_FILE_STAT = "file stat"
 _PROBE_OP_FILE_LIST = "file listing"
 
 
-def _build_log_tail_provider(api_key: str) -> "RuntimeProvider | None":
+def _build_log_tail_provider(api_key: str) -> _RuntimeProviderOrNone:
     """Build the E2B RuntimeProvider for the sandbox log probe (FAR-1050 R1).
 
     A dedicated seam so unit tests can substitute a
@@ -79,7 +81,7 @@ async def _read_log_tail_via_provider(
     *,
     max_bytes: int = 6000,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> str:
     """Read the workspace log tail via the ``read_log_tail`` ABC primitive (FAR-1050 R1).
 
@@ -161,7 +163,7 @@ async def _read_diagnostic_log_tail_via_provider(
     *,
     max_bytes: int = 6000,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> str:
     """Best-effort log-tail fetch for DIAGNOSTIC / terminal paths (FAR-2977).
 
@@ -190,7 +192,7 @@ async def _read_diagnostic_log_tail_via_provider(
         return ""
 
 
-def _build_isolation_provider(api_key: str) -> "RuntimeProvider | None":
+def _build_isolation_provider(api_key: str) -> _RuntimeProviderOrNone:
     """FAR-1050 R3 isolation: build the E2B RuntimeProvider.
 
     Sibling seam of :func:`_build_log_tail_provider` — delegates to it so
@@ -216,7 +218,7 @@ async def _apply_isolation_via_provider(
     single_pr_per_run: bool = False,
     guard_owner: str | None = None,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> str | None:
     """FAR-1050 R3: enforce the sandbox policy via ``apply_isolation`` (ADR 040).
 
@@ -340,7 +342,7 @@ async def _apply_isolation_via_provider(
             await _close_seam_provider(_seam_built_provider)
 
 
-def _build_file_io_provider(api_key: str) -> "RuntimeProvider | None":
+def _build_file_io_provider(api_key: str) -> _RuntimeProviderOrNone:
     """FAR-1050 R2b file I/O: build the E2B RuntimeProvider.
 
     Sibling seam of :func:`_build_isolation_provider` — delegates to
@@ -358,7 +360,7 @@ async def _file_io_provider_for(  # NOSONAR S7503 - async seam, see docstring
     sandbox_id: str | None,
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> "tuple[RuntimeProvider, str]":
     """Resolve ``(provider, provider_ref)`` for a file call (FAR-1050 R2b).
 
@@ -409,7 +411,7 @@ async def _file_io_provider_session(
     sandbox_id: str | None,
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> AsyncIterator["tuple[RuntimeProvider, str]"]:
     """Yield ``(provider, ref)`` for ONE file call, disposing what it built.
 
@@ -439,7 +441,7 @@ async def _write_file_via_provider(
     content: str,
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> None:
     """ABC write prim (FAR-1050 R2b), replacing ``sandbox.files.write(path, content)``.
 
@@ -467,7 +469,7 @@ async def _read_file_via_provider(
     path: str,
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> str:
     """ABC read prim (FAR-1050 R2b), replacing ``sandbox.files.read(path, format="text")``.
 
@@ -495,7 +497,7 @@ async def _exec_command_via_provider(
     command: list[str],
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
     cmd_timeout: int = 30,
 ) -> Any:
     """Run one bounded collect-then-return command through the dispatch provider.
@@ -519,7 +521,7 @@ async def _get_info_via_provider(
     path: str | None,
     *,
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> "WorkspaceFileInfo":
     """ABC stat prim (FAR-1050 R2b), replacing ``sandbox.files.get_info(path)``.
 
@@ -554,7 +556,7 @@ async def _list_fs_entries_via_provider(
     watch_log_path: str | None,
     watch_globs: list[str],
     provider_type: str | None = None,
-    borrowed_provider: "RuntimeProvider | None" = None,
+    borrowed_provider: _RuntimeProviderOrNone = None,
 ) -> "list[WorkspaceFileInfo]":
     """ABC list prim (FAR-1050 R2b), replacing the watchdog's ``sandbox.files.list`` probe.
 
@@ -664,7 +666,7 @@ def _build_profile_provider(provider_type: str) -> "RuntimeProvider":
 _SEAM_PROVIDER_CLOSE_TIMEOUT = 30.0
 
 
-async def _close_seam_provider(provider: "RuntimeProvider | None") -> None:
+async def _close_seam_provider(provider: _RuntimeProviderOrNone) -> None:
     """Close a provider a seam built for its own single call (FAR-1051).
 
     Best-effort per the ABC ``close()`` contract: a failure is logged and
@@ -685,7 +687,7 @@ async def _close_seam_provider(provider: "RuntimeProvider | None") -> None:
 
 async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
     provider_type: str | None = None,
-) -> "RuntimeProvider | None":
+) -> _RuntimeProviderOrNone:
     """FAR-1050 R4 dispatch: resolve the run's RuntimeProvider.
 
     Builds a PER-DISPATCH fresh hub through :func:`build_hub` — the same
@@ -727,7 +729,7 @@ async def _build_dispatch_provider(  # NOSONAR S7503 - async seam, see docstring
     return select_registered_execution_environment_provider(provider_hub, "e2b")
 
 
-def _require_dispatch_provider(provider: "RuntimeProvider | None") -> "RuntimeProvider":
+def _require_dispatch_provider(provider: _RuntimeProviderOrNone) -> "RuntimeProvider":
     """Narrow a resolved dispatch provider, failing CLOSED when it is missing.
 
     The ``None`` case is already refused at resolution time; this helper keeps
@@ -751,28 +753,28 @@ def _require_dispatch_spec(spec: "WorkspaceSpec | None") -> "WorkspaceSpec":
     return spec
 
 
-def _map_agent_text_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+def _map_agent_text_for_provider(provider: _RuntimeProviderOrNone, provider_ref: str, text: str) -> str:
     mapper = getattr(type(provider), "map_agent_text", None)
     if callable(mapper):
         return str(mapper(provider, provider_ref, text))
     return text
 
 
-def _map_agent_command_for_provider(provider: "RuntimeProvider | None", provider_ref: str, text: str) -> str:
+def _map_agent_command_for_provider(provider: _RuntimeProviderOrNone, provider_ref: str, text: str) -> str:
     mapper = getattr(type(provider), "map_agent_command", None)
     if callable(mapper):
         return str(mapper(provider, provider_ref, text))
     return text
 
 
-def _map_agent_path_for_provider(provider: "RuntimeProvider | None", provider_ref: str, path: str) -> str:
+def _map_agent_path_for_provider(provider: _RuntimeProviderOrNone, provider_ref: str, path: str) -> str:
     mapper = getattr(type(provider), "map_agent_path", None)
     if callable(mapper):
         return str(mapper(provider, provider_ref, path))
     return path
 
 
-def _register_workspace_input_dests_for_provider(provider: "RuntimeProvider | None", provider_ref: str, workspace_inputs: Any) -> None:
+def _register_workspace_input_dests_for_provider(provider: _RuntimeProviderOrNone, provider_ref: str, workspace_inputs: Any) -> None:
     mapper = getattr(type(provider), "map_workspace_input_dest", None)
     if not callable(mapper):
         return
@@ -786,7 +788,7 @@ def _register_workspace_input_dests_for_provider(provider: "RuntimeProvider | No
         try:
             canonical = canonicalise_managed_input_dest(dest)
         except InvalidManagedInputDestError as exc:
-            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory: {exc.detail}") from None
         mapper(provider, provider_ref, canonical)
 
 

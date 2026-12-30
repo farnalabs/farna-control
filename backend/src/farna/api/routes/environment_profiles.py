@@ -1366,7 +1366,7 @@ async def _sandbox_test_stream(profile: EnvironmentProfile) -> AsyncIterator[str
             return
 
         provider_ref = await _provision_stream_workspace(profile, binding, selected_workspace)
-        yield _sse_event("provisioned", f"Workspace created via {binding.adapter_identity}: {provider_ref}")
+        yield _sse_event("provisioned", f"Sandbox created via {binding.adapter_identity}: {provider_ref}")
         await asyncio.sleep(0.3)
 
         yield _sse_event("command_start", 'Executing: echo "Hello from Farna Control sandbox"')

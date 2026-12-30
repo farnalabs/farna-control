@@ -286,10 +286,10 @@ panel). The pure derivation helpers live in `onboardingOutcome.ts`.
   `frontend/src/__tests__/components/FirstRunWizardModal.spec.ts` and the
   `run-detail-logs` anchor assertion in `frontend/src/__tests__/RunDetailView.spec.ts`.
 
-## Reusable workspace-folder selector
+## Reusable run directory selector
 
 The environment-profile form and the onboarding Source step (FAR-3566) are the
-production call sites of the reusable host-workspace selection contract:
+production call sites of the reusable host run directory selection contract:
 
 - `frontend/src/composables/workspaceFolderSelection.ts` exposes
   `useWorkspaceCapability()` (loads and retries
@@ -305,7 +305,7 @@ production call sites of the reusable host-workspace selection contract:
   `update:modelValue` (folder id or `null`) and `retry`. Optional `label`, `help`,
   `emptyDescription` and `allowNone` props let a non-profile surface supply its
   own copy and require a folder choice; the profile form's defaults are unchanged.
-- `EnvironmentProfileForm.vue` uses it for providers that support host workspace
+- `EnvironmentProfileForm.vue` uses it for providers that support host run directory
   selection and persists/clears `config_json.workspace_folder_id` while
   preserving the rest of the stored config. Save-time create/update validation
   lives in `backend/src/farna/api/routes/environment_profiles.py` backed by
@@ -330,7 +330,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   `frontend/src/composables/onboardingSourceSelection.ts`: either a forge
   selection (`kind: 'forge'`, connector id, provider/connector type,
   repository/project, owner/workspace/project, branch/ref, optional pull/merge
-  request number) or a local selection (`kind: 'local'`, allowlisted workspace
+  request number) or a local selection (`kind: 'local'`, allowlisted run directory
   folder id, read-only flag, folder name). No credential ever enters the
   selection.
 - `frontend/src/components/onboarding/SourceForgeConnection.vue` guides a forge
@@ -398,7 +398,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   to non-null), so a binding parent that writes emitted values back — and the
   Change setup remount path — cannot wipe the restored owner/repository/ref/PR.
 - `frontend/src/components/onboarding/SourceLocalWorkspace.vue` is the
-  first-class local workspace option: it states the host-machine meaning
+  first-class local run directory option: it states the host-machine meaning
   honestly, renders the shared FAR-3557 selector and capability endpoint
   (`GET /api/v1/runners/workspaces/capability`), shows the selected folder name,
   default/read-only flags without host paths, and never uses a coming-soon
@@ -427,7 +427,7 @@ credential-free captured source selection for the goal flow (FAR-3588):
   pipeline job capability names separated from the forge token scopes each
   connector needs, explicit reuse/org-visible disclosure, connection
   test, secret-free ask-admin state), the repository/branch/PR picker with
-  manual fallbacks and typed localized errors, the first-class local workspace
+  manual fallbacks and typed localized errors, the first-class local run directory
   option using the FAR-3557 selector/capability contract, the captured-selection
   contract and `selectedSource` store state, and the live non-gating wiring in
   `FirstRunWizardActionScreen`/`FirstRunWizardModal`. Pre-PR review fixes:

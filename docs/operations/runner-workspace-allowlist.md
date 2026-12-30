@@ -1,13 +1,13 @@
-# Runner workspace folder allowlist
+# Runner run directory allowlist
 
 The built-in runner works inside host folders that an administrator has
 explicitly allowlisted for the organisation. A run can only see and modify the
-folder it selects (or its own ephemeral workspace when none is selected) — never
+folder it selects (or its own ephemeral run directory when none is selected) — never
 the host filesystem root or sibling folders.
 
-## Default workspace folder
+## Default run directory
 
-Each install provides one default host workspace folder so a local install has
+Each install provides one default host run directory so a local install has
 something the runner can use before any manual configuration:
 
 | Install path | Default folder |
@@ -24,11 +24,13 @@ also accepted as `Settings.local_workspace_dir`). The installers create the
 folder idempotently with owner-only permissions where the platform supports
 it; an existing folder is never recreated, emptied or overwritten on upgrade.
 
-On first allowlist read for an organisation that has never had a workspace
-folder block, the backend automatically adds the default folder to the
-organisation allowlist (deterministic id, labelled "Default workspace"), so it
-is selectable out of the box. Removing every entry persists (the block exists
-with an empty object), so an explicit removal is not silently undone.
+On first allowlist read for an organisation that has never had a run directory
+block, the backend automatically adds the default folder to the
+organisation allowlist (deterministic id, labelled "Default run directory"; an
+existing stored default entry still named "Default workspace" is normalised to
+the new label on read), so it is selectable out of the box. Removing every entry
+persists (the block exists with an empty object), so an explicit removal is not
+silently undone.
 
 ### Compose: host/container path mapping and ownership
 
@@ -49,7 +51,7 @@ Each Compose stack therefore passes BOTH paths for the default folder:
 The Docker provider translates container-visible bind sources to the host root
 `FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR`: the seeded default entry (matched by
 its deterministic id and canonical path) maps to the host root itself, and any
-custom allowlisted folder that lives under the app-visible default workspace
+custom allowlisted folder that lives under the app-visible default run directory
 root maps by appending its relative path to the host root. A custom folder
 outside that mapped root is refused with `workspace_host_mapping_unavailable`
 (fail closed) rather than silently binding a container path on the Docker host.
@@ -65,9 +67,9 @@ uid/gid), and mode `2770` (setgid, no world access).
 
 | Stack | Owner uid | Group | Mode | Why |
 |---|---|---|---|---|
-| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` workspaces run as `1001:1001` |
+| Dev stack (`docker-compose.yml`) | `10001` (`appuser`) | `1001` | `2770` | app local runner writes as owner; `runner_docker` sandboxes run as `1001:1001` |
 | Local dev compose (`docker-compose.local.yml`) | host user (preserved) | `1001` | `2770` | the API runs on the host and the workers in containers; both use the same `~/.farna-control/workspace` path |
-| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` workspaces run as `1001:1001` |
+| All-in-one prod compose (`deploy/compose/docker-compose.prod.yml`) | `33` (`www-data`) | `1001` | `2770` | app runs as `www-data`; `runner_docker` sandboxes run as `1001:1001` |
 
 `docker-compose.local.yml` is the exception where the API runs on the host: its
 workers mount the host's `${HOME}/.farna-control/workspace` at the SAME
@@ -132,14 +134,14 @@ config_json:
   when the folder cannot be mapped to the Docker host root).
 - A raw `config_json.workspace_path` is refused (`workspace_path_not_allowed`):
   a profile may never name an arbitrary host path.
-- Host workspace selection is supported only on `local` and `runner_docker`
+- Host run directory selection is supported only on `local` and `runner_docker`
   profiles. A profile on any other provider (E2B, Kubernetes, `local_docker`)
   that carries `workspace_folder_id` or `workspace_path` is refused at dispatch
   with `workspace_selection_unsupported` rather than silently running in an
-  ephemeral workspace with no mount or audit record. That refusal is recorded
+  ephemeral run directory with no mount or audit record. That refusal is recorded
   as a path-free `runner_workspace_mount_refused` audit event at route
   resolution (it carries the profile id and outcome code, not run/node ids).
-- No selection keeps the provider's default ephemeral workspace.
+- No selection keeps the provider's default ephemeral run directory.
 - **Read-only is a property of the allowlisted folder entry, not of a task,
   run or node.** Every dispatch that selects a read-only folder gets the same
   read-only mode; there is no per-run override, and the same canonical path
@@ -202,13 +204,13 @@ Docker runners (`backend/src/farna/core/runtime_provider/workspace_layout.py`):
   `/home/user` control tmpfs is private to the container run (`0700`, owned by
   the runner uid/gid), so the agent still writes its prompt/output without
   touching the selected folder. The OS-sandboxed local runner grants its
-  workspace read-write and cannot enforce a read-only mount; dispatching a
+  run directory read-write and cannot enforce a read-only mount; dispatching a
   read-only folder on a `local` profile is refused with
-  `workspace_read_only_unsupported` before any workspace is created, and the
+  `workspace_read_only_unsupported` before any sandbox is created, and the
   Runners UI disables the read-only option when no Docker engine (or capable
   local runner) is configured.
 - **Docker runner**: only the selected folder is bind-mounted at `/workspace`
-  inside the workspace container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
+  inside the sandbox container (`rw`, or `ro`). `FARNA_CONTROL_WORKSPACE_DIR=/workspace`
   is exported in the container and the working directory is `/workspace`. No
   host root or sibling folder is mounted; `/home/user` is the container's
   private per-run control tmpfs, never a bind mount. A cwd-relative
@@ -277,7 +279,7 @@ Every addition and every dispatch re-validates the path:
   is not mounted by the bind itself; the sandbox file-I/O path resolver
   (`_resolve_workspace_path` for the local runner) resolves each path through
   the shared `validate_path_within_root` containment predicate against its own
-  logical root (the host workspace or the private control directory) and
+  logical root (the host run directory or the private control directory) and
   rejects an escaping symlink. The local runner's control-directory cleanup
   removes only the private per-run directory (mode `0700`), refuses any path
   that overlaps the selected host folder, and unlinks — never follows — a
@@ -303,18 +305,18 @@ Adding/removing entries writes `runner_workspace_folder_added` /
 `runner_workspace_folder_removed` audit events carrying the folder id (the
 audit `resource_id`), display name and flags — never a host path. A dispatch
 that selects a folder writes `runner_workspace_mounted` (only after the
-workspace was successfully created) or `runner_workspace_mount_refused` with
+sandbox was successfully created) or `runner_workspace_mount_refused` with
 the folder id, default / read-only flags, provider type, outcome code and
 run/node/profile identifiers — never a host path or path-bearing exception
 text. A refusal raised before a run/node exists (the unsupported-provider
 `workspace_selection_unsupported` refusal at route resolution, and the
 environment-profile sandbox test endpoint) writes the same path-free
 `runner_workspace_mount_refused` event with the profile id and outcome code but
-without run/node ids. A dispatch with no workspace selection writes neither
+without run/node ids. A dispatch with no run directory selection writes neither
 event. The allowlist management response is the only place a resolved path is
 returned.
 
-The Runners page (Admin > Runners > Profiles) shows a "Workspace folders" panel
+The Runners page (Admin > Runners > Profiles) shows a "Run directories" panel
 where an admin can add a host folder by path, see the canonical resolved path
 and read-only/default badges, and remove entries after an inline confirmation
 (the removal never deletes the folder or its files). Rejected paths and the

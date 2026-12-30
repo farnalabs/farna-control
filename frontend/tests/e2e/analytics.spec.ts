@@ -42,6 +42,6 @@ test.describe('Analytics', { tag: "@regression" }, () => {
     await page.goto('/analytics')
     await expect(page.locator('h1')).toContainText('Analytics')
     await expect(page.getByTestId('analytics-not-enabled')).toBeVisible()
-    await expect(page.getByText('Analytics is not enabled for your workspace')).toBeVisible()
+    await expect(page.getByText('Analytics is not enabled for your organisation')).toBeVisible()
   })
 })

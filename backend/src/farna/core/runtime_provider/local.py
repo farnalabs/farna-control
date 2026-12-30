@@ -100,7 +100,7 @@ _DEFAULT_CMD_TIMEOUT = 300
 #: Bound on how long destroy_workspace waits for active commands to stop.
 _DESTROY_WAIT_TIMEOUT = 30.0
 _CONTROL_DIR_PREFIX = "farna-control-data-"
-_SANDBOX_WORKSPACE_LABEL = "sandbox workspace"
+_SANDBOX_WORKSPACE_LABEL = "sandbox run directory"
 _WORKSPACE_OUTPUT_FILENAME = "output.json"
 
 #: Workspace-metadata keys a caller may use to tune the local sandbox.
@@ -295,13 +295,13 @@ def _resolve_workspace_directory(
         except OSError as exc:
             raise RuntimeError(f"Failed to create workspace temp directory for profile {spec.environment_profile_id}: {exc}") from exc
     if host_workspace_read_only:
-        raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot mount a selected host workspace read-only; select it read-write or use the Docker runner for a read-only bind mount.")
+        raise ProviderCapabilityUnsupportedError("The OS-sandboxed local runner cannot mount a selected host run directory read-only; select it read-write or use the Docker runner for a read-only bind mount.")
     try:
         workspace_dir = str(validate_host_workspace_path(host_workspace_path))
     except WorkspacePathValidationError as exc:
-        raise RuntimeProviderError(f"Refused host workspace for the local runner: {exc.code}") from None
+        raise RuntimeProviderError(f"Refused host run directory for the local runner: {exc.code}") from None
     if selected is not None and workspace_dir != selected.path:
-        raise RuntimeProviderError(f"Allowlisted workspace folder {selected.id} no longer resolves to its selected path; refusing the local mount.")
+        raise RuntimeProviderError(f"Allowlisted run directory {selected.id} no longer resolves to its selected path; refusing the local mount.")
     return workspace_dir, True
 
 
@@ -367,7 +367,7 @@ def _resolve_relative_within_root(root: Path, relative: Path, original_path: str
     try:
         resolved = candidate.resolve()
     except OSError as exc:
-        raise RuntimeProviderError(f"Path {original_path!r} could not be resolved inside the workspace: {exc}") from exc
+        raise RuntimeProviderError(f"Path {original_path!r} could not be resolved inside the run directory: {exc}") from exc
     try:
         if resolved.exists() or resolved.is_symlink():
             return str(validate_path_within_root(resolved, root))
@@ -398,7 +398,7 @@ def _resolve_logical_root_path(normalized: str, original_path: str, workspace: P
 
 def _resolve_workspace_path(workspace_dir: str, path: str, *, control_dir: str | None = None) -> str:
     if not isinstance(path, str) or "\x00" in path:
-        raise RuntimeProviderError(f"Invalid workspace path {path!r}")
+        raise RuntimeProviderError(f"Invalid run directory path {path!r}")
     normalized = path.replace("\\", "/")
     workspace = Path(workspace_dir).resolve()
     control = _require_control_root(control_dir) if control_dir is not None else None
@@ -406,8 +406,8 @@ def _resolve_workspace_path(workspace_dir: str, path: str, *, control_dir: str |
     if logical is not None:
         return logical
     if normalized.startswith("/") or _WINDOWS_DRIVE_RE.match(normalized) or Path(path).is_absolute():
-        allowed = f"{CONTROL_HOME}/..., {WORKSPACE_MOUNT}/... or workspace-relative" if control is not None else f"{SANDBOX_HOME}/... or workspace-relative"
-        raise RuntimeProviderError(f"Path {path!r} is outside the sandbox workspace; only {allowed} paths are allowed")
+        allowed = f"{CONTROL_HOME}/..., {WORKSPACE_MOUNT}/... or run-directory-relative" if control is not None else f"{SANDBOX_HOME}/... or run-directory-relative"
+        raise RuntimeProviderError(f"Path {path!r} is outside the sandbox run directory; only {allowed} paths are allowed")
     return _resolve_relative_within_root(workspace, Path(path), path, label=_SANDBOX_WORKSPACE_LABEL)
 
 
@@ -436,7 +436,7 @@ def _create_private_control_dir(profile_id: str, workspace_dir: str) -> str:
         if workspace in control.parents:
             with contextlib.suppress(OSError):
                 control.rmdir()
-        raise RuntimeProviderError("Refused to create a private control directory inside the selected host workspace; choose a workspace outside the temp root or configure TMPDIR outside it.")
+        raise RuntimeProviderError("Refused to create a private control directory inside the selected host run directory; choose a run directory outside the temp root or configure TMPDIR outside it.")
     try:
         control.chmod(0o700)
     except OSError as exc:
@@ -708,7 +708,7 @@ class LocalRuntimeProvider(RuntimeProvider):
             )
             if clone_result.exit_code != 0:
                 detail = (clone_result.stderr or clone_result.stdout or "").strip()[:500]
-                raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local workspace failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
+                raise LocalWorkspaceProvisioningError(f"git clone of {repo_url!r} into the local run directory failed (exit {clone_result.exit_code})" + (f": {detail}" if detail else ""))
         except (asyncio.CancelledError, Exception):
             # Cleanup safety: NEVER delete a selected host folder on failure.
             if not host_backed:
@@ -927,7 +927,7 @@ class LocalRuntimeProvider(RuntimeProvider):
         )
         if unsupported is not None:
             raise ProviderCapabilityUnsupportedError(
-                f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. The workspace is read-write and network control is capability-based deny/outbound only. Use Docker or E2B for read-only, selected-allowlist or git-credential-scoped controls."
+                f"The OS-sandboxed local runner cannot enforce {unsupported} on this host. Run directories are read-write and network control is capability-based deny/outbound only. Use Docker or E2B for read-only, selected-allowlist or git-credential-scoped controls."
             )
         return None
 
@@ -1066,10 +1066,10 @@ class LocalRuntimeProvider(RuntimeProvider):
         try:
             canonical = canonicalise_managed_input_dest(dest)
         except InvalidManagedInputDestError as exc:
-            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory: {exc.detail}") from None
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory: {exc.detail}") from None
         relative = canonical[len(CONTROL_HOME) + 1 :]
         if any(_WINDOWS_DRIVE_RE.match(part) for part in relative.split("/")):
-            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe workspace subdirectory")
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory")
         if self._control_dirs.get(provider_ref) is None:
             return canonical
         workspace = Path(workspace_dir).resolve()

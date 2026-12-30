@@ -115,7 +115,7 @@ statements so a future copy edit cannot drop them silently.
 **Deliver a Ticket** (`onboarding-deliver-ticket`) is the onboarding starter
 job for turning a freeform task description, PRD or ticket text into a code
 change. It requires the task text and a selected code source (GitHub, GitLab,
-Gitea, Bitbucket, Azure Repos or an allowlisted local host workspace), a model
+Gitea, Bitbucket, Azure Repos or an allowlisted local host run directory), a model
 backend and a host with the local OS sandbox executor for check execution, and pins a result schema
 (`onboarding-deliver-ticket-result`) and a pipeline template
 (`onboarding-deliver-ticket-pipeline`). The task text is untrusted data; an
@@ -124,7 +124,7 @@ supported tracker connector selection (`tracker_provider` with `tracker_issue`)
 lets the runtime read the referenced ticket as untrusted data without creating
 issues or changing tracker state. The job creates a dedicated branch, implements the change, runs
 checks and opens a pull request or merge request, pushes a branch without a
-pull request, or (for a local workspace) leaves a local branch and worktree
+pull request, or (for a local run directory) leaves a local branch and worktree
 path; it never merges, tags, releases, force-pushes, changes workflow/CI
 settings or `.git` paths, or accesses secrets. Failures preserve the branch and
 diff and report the last successful step; retries detect an existing pull

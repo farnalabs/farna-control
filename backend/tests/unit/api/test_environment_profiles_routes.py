@@ -1184,6 +1184,7 @@ class TestProfileTestEndpoint:
 
         assert resp.status_code == 200
         assert "provisioned" in resp.text
+        assert "Sandbox created via" in resp.text
         assert "command_complete" in resp.text
         assert "destroyed" in resp.text
         provider.create_workspace.assert_awaited_once()

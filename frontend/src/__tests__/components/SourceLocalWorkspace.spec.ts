@@ -150,8 +150,8 @@ describe('SourceLocalWorkspace', () => {
     const wrapper = mountWorkspace()
     await settle()
 
-    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).toContain('Workspace folders')
-    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).not.toContain('provider default workspace')
+    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).toContain('Run directories')
+    expect(wrapper.find('[data-testid="workspace-folder-empty"]').text()).not.toContain('provider default run directory')
   })
 
   it('emits a selection when the user picks an existing folder', async () => {

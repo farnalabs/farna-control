@@ -340,7 +340,7 @@ describe('DiscoveryConfigPanel', () => {
     mockOptions({ status: 403 })
     const wrapper = mountConfig()
     await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('AI-assisted discovery is unavailable for this account or workspace'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('AI-assisted discovery is unavailable for this account or organisation'))
     expect(wrapper.text()).not.toContain('try again')
     expect(wrapper.get('[data-testid="system-map-discovery-submit"]').attributes('disabled')).toBeDefined()
   })
@@ -349,7 +349,7 @@ describe('DiscoveryConfigPanel', () => {
     mockOptions({ status: 404 })
     const wrapper = mountConfig()
     await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('AI-assisted discovery is unavailable for this account or workspace'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('AI-assisted discovery is unavailable for this account or organisation'))
   })
 
   it('fails closed when an AI options response is missing data', async () => {

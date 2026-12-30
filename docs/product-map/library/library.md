@@ -168,7 +168,7 @@ separately from agent claims, a pipeline template whose `config_json` declares
 the `deliver-a-ticket` onboarding policy with scoped write credentials and whose
 manual placeholder node is executed by the onboarding job runtime,
 and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
-Bitbucket, Azure Repos and an allowlisted local host workspace). The job takes
+Bitbucket, Azure Repos and an allowlisted local host run directory). The job takes
 a required freeform task text (an optional tracker reference is untrusted text
 only), creates a dedicated branch, implements the change, runs checks and opens
 a pull request/merge request, pushes a branch without a pull request, or leaves
