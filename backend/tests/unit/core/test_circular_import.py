@@ -25,6 +25,7 @@ _IMPORT_PATHS: list[str] = [
     "import farna.core.agent_resolution",
     "import farna.core.graph_validator",
     "import farna.core.library_service",
+    "import farna.api.main",
 ]
 
 
