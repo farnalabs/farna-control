@@ -86,7 +86,7 @@ from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
 from .hitl import resolve_post_node_policy_gate_escalation
-from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
+from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig, _StreamTrace
 
 
 @dataclass(frozen=True)
@@ -489,8 +489,7 @@ if TYPE_CHECKING:
             broker: RunEventBroker,
             run_id: uuid.UUID,
             *,
-            pipeline_id: uuid.UUID | None = None,
-            org_id: uuid.UUID | None = None,
+            trace: _StreamTrace | None = None,
             completed_node_outputs: dict[str, Any] | None = None,
             guard: RunawayGuard | None = None,
             node_token_budgets: dict[str, int] | None = None,
@@ -898,21 +897,7 @@ class RunExecuteMixin(_ExecutorHost):
 
     async def _resume_stream_and_handle_errors(
         self,
-        *,
-        compiled: Any,
-        config: dict[str, Any],
-        node_ids: set[str],
-        broker: RunEventBroker,
-        run_id: uuid.UUID,
-        pipeline_id: uuid.UUID,
-        org_id: uuid.UUID,
-        resume_data: dict[str, Any],
-        completed_node_outputs: dict[str, Any],
-        guard: Any,
-        node_token_budgets: dict[str, int],
-        check_definitions_by_node: dict[str, list[CheckDefDTO]],
-        node_type_map: dict[str, str],
-        block_check_owned_nodes: frozenset[str] = frozenset(),
+        request: _ResumeStreamRequest,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream the graph and handle errors."""
         from farna.settings import get_settings
@@ -931,9 +916,9 @@ class RunExecuteMixin(_ExecutorHost):
             # graph work; approval grants a one-shot exemption + state update.
             escalation_terminal, escalation_state_update = await resolve_post_node_policy_gate_escalation(
                 self._session_factory,
-                run_id=run_id,
-                org_id=org_id,
-                resume_data=resume_data,
+                run_id=request.run_id,
+                org_id=request.org_id,
+                resume_data=request.resume_data,
             )
             if escalation_terminal is not None:
                 final_status, error_code, error_detail = escalation_terminal
@@ -947,18 +932,18 @@ class RunExecuteMixin(_ExecutorHost):
             _settings = get_settings()
             async with _ref("_checkpointer_scope")(
                 conn_string,
-                organisation_id=org_id,
+                organisation_id=request.org_id,
                 fernet_key=_settings.fernet_key,
             ) as saver:
-                compiled.checkpointer = saver
+                request.compiled.checkpointer = saver
                 # Inject the human's HITL decision into the graph state. A
                 # ``None`` here fails closed in ``_hitl_review_resume_result``
                 # and re-interrupts the gate, so the decision MUST be threaded
                 # through from ``resume()`` (it is not optional).
-                await compiled.aupdate_state(
-                    config,
+                await request.compiled.aupdate_state(
+                    request.config,
                     {
-                        "_hitl_decision": resume_data,
+                        "_hitl_decision": request.resume_data,
                         "_claim_lease": self._claim_token,
                         **escalation_state_update,
                     },
@@ -967,30 +952,29 @@ class RunExecuteMixin(_ExecutorHost):
                 # overwriting them with this resume's update: prior exemptions
                 # must survive ordinary resumes and sequential approvals now
                 # that the reducer concatenates the key.
-                snapshot = compiled.aget_state(config)
+                snapshot = request.compiled.aget_state(request.config)
                 if isawaitable(snapshot):
                     snapshot = await snapshot
                 values = getattr(snapshot, "values", None)
                 stored_exemptions = values.get(POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY) if isinstance(values, dict) else None
                 self._policy_gate_escalation_exemptions = list(stored_exemptions) if isinstance(stored_exemptions, list) else []
                 final_status, error_code, error_detail, node_token_usage = await self._stream_graph(
-                    compiled,
+                    request.compiled,
                     None,
-                    config,
-                    node_ids,
-                    broker,
-                    run_id,
-                    pipeline_id=pipeline_id,
-                    org_id=org_id,
-                    completed_node_outputs=completed_node_outputs,
-                    guard=guard,
-                    node_token_budgets=node_token_budgets,
-                    check_definitions_by_node=check_definitions_by_node,
-                    node_type_map=node_type_map,
-                    block_check_owned_nodes=block_check_owned_nodes,
+                    request.config,
+                    request.node_ids,
+                    request.broker,
+                    request.run_id,
+                    trace=_StreamTrace(pipeline_id=request.pipeline_id, org_id=request.org_id),
+                    completed_node_outputs=request.completed_node_outputs,
+                    guard=request.guard,
+                    node_token_budgets=request.node_token_budgets,
+                    check_definitions_by_node=request.check_defs_by_node,
+                    node_type_map=request.node_type_map,
+                    block_check_owned_nodes=request.block_check_owned_nodes,
                 )
         except RuntimeError as exc:
-            outcome = self._resume_runtime_error_result(exc, run_id)
+            outcome = self._resume_runtime_error_result(exc, request.run_id)
             if outcome is None:
                 raise
             final_status, error_code, error_detail = outcome
@@ -1007,7 +991,7 @@ class RunExecuteMixin(_ExecutorHost):
             error_detail = _ref("_enrich_failure_detail")(_ref("_failure_reason")(exc), exc)
             _log.error(
                 "pipeline.resume_error",
-                extra=self._resume_exception_log_extra(exc, run_id),
+                extra=self._resume_exception_log_extra(exc, request.run_id),
                 exc_info=exc,
             )
             final_status = "failed"
@@ -1438,22 +1422,7 @@ class RunExecuteMixin(_ExecutorHost):
         error_detail: str | None = None
         node_token_usage: dict[str, Any] | None = None
         try:
-            final_status, error_code, error_detail, node_token_usage = await self._resume_stream_and_handle_errors(
-                compiled=request.compiled,
-                config=request.config,
-                node_ids=request.node_ids,
-                broker=request.broker,
-                run_id=request.run_id,
-                pipeline_id=request.pipeline_id,
-                org_id=request.org_id,
-                resume_data=request.resume_data,
-                completed_node_outputs=request.completed_node_outputs,
-                guard=request.guard,
-                node_token_budgets=request.node_token_budgets,
-                check_definitions_by_node=request.check_defs_by_node,
-                node_type_map=request.node_type_map,
-                block_check_owned_nodes=request.block_check_owned_nodes,
-            )
+            final_status, error_code, error_detail, node_token_usage = await self._resume_stream_and_handle_errors(request)
         finally:
             # Teardown MUST stay exception-safe: a CancelledError or a
             # re-raised non-checkpointer RuntimeError from the stream phase
@@ -3113,8 +3082,7 @@ class RunExecuteMixin(_ExecutorHost):
             config.node_ids,
             config.broker,
             scope.run_id,
-            pipeline_id=scope.pipeline_id,
-            org_id=scope.org_id,
+            trace=_StreamTrace(pipeline_id=scope.pipeline_id, org_id=scope.org_id),
             completed_node_outputs=config.completed_node_outputs,
             guard=config.guard,
             node_token_budgets=node_token_budgets,

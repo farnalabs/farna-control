@@ -384,6 +384,19 @@ class _StreamState:
     terminating_rejected_gates: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class _StreamTrace:
+    """Optional pipeline/org identity stamped on a stream's tracing and events.
+
+    Bundles the two optional tracing identifiers ``_stream_graph`` passes into
+    its ``_StreamContext`` so the method stays within the SonarQube S107
+    parameter limit. A pure refactor — no behaviour change.
+    """
+
+    pipeline_id: uuid.UUID | None = None
+    org_id: uuid.UUID | None = None
+
+
 @dataclass
 class _StreamContext:
     """Immutable per-run stream context shared by the ``astream_events`` handlers.

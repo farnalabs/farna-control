@@ -49,7 +49,7 @@ from farna.core.pipeline_engine import escalation_claims, node_hitl
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.pipeline_engine.executor_parts.hitl import _GateSubjectContext, resolve_post_node_policy_gate_escalation
-from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
+from farna.core.pipeline_engine.executor_parts.support import _ResumeStreamRequest, _StreamContext, _StreamState
 from farna.core.pipeline_engine.graph_cache import _pipeline_state_reducer
 from farna.core.pipeline_engine.node_hitl import (
     _rejected_human_mode_escalation_dto,
@@ -1340,6 +1340,25 @@ def _checkpointer_scope_mock() -> MagicMock:
     return scope
 
 
+def _resume_request(compiled: Any, resume_data: dict[str, Any]) -> _ResumeStreamRequest:
+    return _ResumeStreamRequest(
+        compiled=compiled,
+        config={},
+        node_ids=set(),
+        broker=MagicMock(),
+        run_id=_RUN_ID,
+        pipeline_id=uuid.uuid4(),
+        org_id=_ORG_ID,
+        resume_data=resume_data,
+        completed_node_outputs={},
+        guard=MagicMock(),
+        node_token_budgets={},
+        check_defs_by_node={},
+        node_type_map={},
+        model_backend_hub=None,
+    )
+
+
 class TestResumeStreamPostNodeEscalation:
     @pytest.mark.asyncio
     async def test_rejected_post_node_escalation_returns_terminal_before_streaming(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1349,21 +1368,7 @@ class TestResumeStreamPostNodeEscalation:
         resolve = AsyncMock(return_value=(("check_failed", "check.blocked", "rejected"), {}))
         monkeypatch.setattr("farna.core.pipeline_engine.executor_parts.run_execute.resolve_post_node_policy_gate_escalation", resolve)
 
-        status, code, detail, usage = await executor._resume_stream_and_handle_errors(
-            compiled=MagicMock(),
-            config={},
-            node_ids=set(),
-            broker=MagicMock(),
-            run_id=_RUN_ID,
-            pipeline_id=uuid.uuid4(),
-            org_id=_ORG_ID,
-            resume_data={"action": "rejected", "review_id": "policy_gate_escalation_post_n1_x"},
-            completed_node_outputs={},
-            guard=MagicMock(),
-            node_token_budgets={},
-            check_definitions_by_node={},
-            node_type_map={},
-        )
+        status, code, detail, usage = await executor._resume_stream_and_handle_errors(_resume_request(MagicMock(), {"action": "rejected", "review_id": "policy_gate_escalation_post_n1_x"}))
 
         assert (status, code, detail, usage) == ("check_failed", "check.blocked", "rejected", None)
         executor._stream_graph.assert_not_awaited()
@@ -1385,21 +1390,7 @@ class TestResumeStreamPostNodeEscalation:
             patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
             patch("farna.settings.get_settings", return_value=settings_mock),
         ):
-            status, code, detail, usage = await executor._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config={},
-                node_ids=set(),
-                broker=MagicMock(),
-                run_id=_RUN_ID,
-                pipeline_id=uuid.uuid4(),
-                org_id=_ORG_ID,
-                resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n1_x"},
-                completed_node_outputs={},
-                guard=MagicMock(),
-                node_token_budgets={},
-                check_definitions_by_node={},
-                node_type_map={},
-            )
+            status, code, detail, usage = await executor._resume_stream_and_handle_errors(_resume_request(compiled, {"action": "approved", "review_id": "policy_gate_escalation_post_n1_x"}))
 
         assert (status, code, detail, usage) == ("complete", None, None, None)
         state_arg = compiled.aupdate_state.await_args.args[1]
@@ -1425,21 +1416,7 @@ class TestResumeStreamPostNodeEscalation:
             patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
             patch("farna.settings.get_settings", return_value=settings_mock),
         ):
-            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config={},
-                node_ids=set(),
-                broker=MagicMock(),
-                run_id=_RUN_ID,
-                pipeline_id=uuid.uuid4(),
-                org_id=_ORG_ID,
-                resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n2_second"},
-                completed_node_outputs={},
-                guard=MagicMock(),
-                node_token_budgets={},
-                check_definitions_by_node={},
-                node_type_map={},
-            )
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(_resume_request(compiled, {"action": "approved", "review_id": "policy_gate_escalation_post_n2_second"}))
 
         assert status == "complete"
         state_arg = compiled.aupdate_state.await_args.args[1]
@@ -1464,21 +1441,7 @@ class TestResumeStreamPostNodeEscalation:
             patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
             patch("farna.settings.get_settings", return_value=settings_mock),
         ):
-            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config={},
-                node_ids=set(),
-                broker=MagicMock(),
-                run_id=_RUN_ID,
-                pipeline_id=uuid.uuid4(),
-                org_id=_ORG_ID,
-                resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
-                completed_node_outputs={},
-                guard=MagicMock(),
-                node_token_budgets={},
-                check_definitions_by_node={},
-                node_type_map={},
-            )
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(_resume_request(compiled, {"action": "approved", "review_id": "hitl_review_a_b"}))
 
         assert status == "complete"
         assert executor._policy_gate_escalation_exemptions == existing
@@ -1510,21 +1473,7 @@ class TestResumeStreamPostNodeEscalation:
             patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
             patch("farna.settings.get_settings", return_value=settings_mock),
         ):
-            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config={},
-                node_ids=set(),
-                broker=MagicMock(),
-                run_id=_RUN_ID,
-                pipeline_id=uuid.uuid4(),
-                org_id=_ORG_ID,
-                resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
-                completed_node_outputs={},
-                guard=MagicMock(),
-                node_token_budgets={},
-                check_definitions_by_node={},
-                node_type_map={},
-            )
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(_resume_request(compiled, {"action": "approved", "review_id": "hitl_review_a_b"}))
 
         assert status == "complete"
         assert not executor._policy_gate_escalation_exemptions
@@ -1546,21 +1495,7 @@ class TestResumeStreamPostNodeEscalation:
             patch("farna.core.pipeline_engine.executor._checkpointer_scope", return_value=_checkpointer_scope_mock()),
             patch("farna.settings.get_settings", return_value=settings_mock),
         ):
-            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(
-                compiled=compiled,
-                config={},
-                node_ids=set(),
-                broker=MagicMock(),
-                run_id=_RUN_ID,
-                pipeline_id=uuid.uuid4(),
-                org_id=_ORG_ID,
-                resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
-                completed_node_outputs={},
-                guard=MagicMock(),
-                node_token_budgets={},
-                check_definitions_by_node={},
-                node_type_map={},
-            )
+            status, _code, _detail, _usage = await executor._resume_stream_and_handle_errors(_resume_request(compiled, {"action": "approved", "review_id": "hitl_review_a_b"}))
 
         assert status == "complete"
         assert executor._policy_gate_escalation_exemptions == existing

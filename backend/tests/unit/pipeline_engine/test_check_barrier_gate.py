@@ -2110,11 +2110,11 @@ def test_join_activation_ready_treats_unowned_completed_loop_relay_as_static() -
     assert ready is True
 
 
-async def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
+def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
     topology = _join_topology()
     wait_id = "__join_wait_target"
     wait_fn = _make_join_wait_fn(wait_id, "target", ("pred",), (), (), (), topology)
-    result = await wait_fn(
+    result = wait_fn(
         {
             _COMPLETED_NODES_KEY: ["target"],
             f"__join_wait_dispatched_{wait_id}": 2,

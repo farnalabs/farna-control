@@ -69,7 +69,7 @@ from farna.core.pipeline_engine.runtime_retry import CompensationFailedError
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
-from .support import _log, _ref, _StreamContext, _StreamState
+from .support import _log, _ref, _StreamContext, _StreamState, _StreamTrace
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -875,8 +875,7 @@ class StreamingMixin(_ExecutorHost):
         broker: RunEventBroker,
         run_id: uuid.UUID,
         *,
-        pipeline_id: uuid.UUID | None = None,
-        org_id: uuid.UUID | None = None,
+        trace: _StreamTrace | None = None,
         completed_node_outputs: dict[str, Any] | None = None,
         guard: RunawayGuard | None = None,
         node_token_budgets: dict[str, int] | None = None,
@@ -913,8 +912,8 @@ class StreamingMixin(_ExecutorHost):
             run_trace_id=None,
             broker=broker,
             run_id=run_id,
-            pipeline_id=pipeline_id,
-            org_id=org_id,
+            pipeline_id=trace.pipeline_id if trace is not None else None,
+            org_id=trace.org_id if trace is not None else None,
             node_token_budgets=node_token_budgets,
             check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,

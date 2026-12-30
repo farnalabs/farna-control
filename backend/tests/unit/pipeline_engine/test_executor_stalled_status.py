@@ -22,6 +22,7 @@ from farna.core.pipeline_engine.executor import (
     PipelineExecutor,
     _node_output_stall_reason,
 )
+from farna.core.pipeline_engine.executor_parts.support import _StreamTrace
 from farna.db.crud.run import RUN_STATUS_WHITELIST, update_run_status
 from farna.db.models.base import Base
 from farna.db.models.run import TERMINAL_STATUSES, Run
@@ -73,8 +74,7 @@ async def _run_stream_graph(events: list[dict[str, Any]]) -> tuple[Any, ...]:
         {"node-a"},
         MagicMock(),
         uuid.uuid4(),
-        pipeline_id=uuid.uuid4(),
-        org_id=uuid.uuid4(),
+        trace=_StreamTrace(pipeline_id=uuid.uuid4(), org_id=uuid.uuid4()),
         completed_node_outputs=completed_node_outputs,
     )
 

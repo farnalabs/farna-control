@@ -21,6 +21,7 @@ from farna.core.pipeline_engine.executor import (
     _node_output_sandbox_session_lost,
     _retry_after_policy,
 )
+from farna.core.pipeline_engine.executor_parts.support import _StreamTrace
 
 
 def _agent_failed_event(
@@ -106,8 +107,7 @@ async def _run_stream_graph(events: list[dict[str, Any]], broker: MagicMock | No
         {"node-a"},
         broker,
         uuid.uuid4(),
-        pipeline_id=uuid.uuid4(),
-        org_id=uuid.uuid4(),
+        trace=_StreamTrace(pipeline_id=uuid.uuid4(), org_id=uuid.uuid4()),
         completed_node_outputs=completed_node_outputs,
     )
     return result, broker

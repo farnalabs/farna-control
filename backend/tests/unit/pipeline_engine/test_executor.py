@@ -30,7 +30,7 @@ from farna.core.pipeline_engine.executor import (
     _seed_state,
     _terminal_failure,
 )
-from farna.core.pipeline_engine.executor_parts.support import _RunScope, _StreamConfig
+from farna.core.pipeline_engine.executor_parts.support import _ResumeStreamRequest, _RunScope, _StreamConfig
 from farna.core.pipeline_engine.node_runner import (
     SANDBOX_AGENT_FAILED_SUMMARY,
     ConnectorNodeFailedError,
@@ -6571,19 +6571,22 @@ async def _run_resume_stream_raising(exc: BaseException) -> tuple[str, str | Non
         patch("farna.settings.get_settings", return_value=settings_mock),
     ):
         return await executor._resume_stream_and_handle_errors(
-            compiled=compiled,
-            config={},
-            node_ids=set(),
-            broker=MagicMock(),
-            run_id=uuid.uuid4(),
-            pipeline_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            resume_data={},
-            completed_node_outputs={},
-            guard=MagicMock(),
-            node_token_budgets={},
-            check_definitions_by_node={},
-            node_type_map={},
+            _ResumeStreamRequest(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                resume_data={},
+                completed_node_outputs={},
+                guard=MagicMock(),
+                node_token_budgets={},
+                check_defs_by_node={},
+                node_type_map={},
+                model_backend_hub=None,
+            )
         )
 
 
@@ -6631,19 +6634,22 @@ async def _run_resume_stream_scope_entry_raising(
         patch("farna.settings.get_settings", return_value=settings_mock),
     ):
         return await executor._resume_stream_and_handle_errors(
-            compiled=compiled,
-            config={},
-            node_ids=set(),
-            broker=MagicMock(),
-            run_id=uuid.uuid4(),
-            pipeline_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            resume_data={},
-            completed_node_outputs={},
-            guard=MagicMock(),
-            node_token_budgets={},
-            check_definitions_by_node={},
-            node_type_map={},
+            _ResumeStreamRequest(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                resume_data={},
+                completed_node_outputs={},
+                guard=MagicMock(),
+                node_token_budgets={},
+                check_defs_by_node={},
+                node_type_map={},
+                model_backend_hub=None,
+            )
         )
 
 

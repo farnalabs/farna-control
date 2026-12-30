@@ -681,7 +681,7 @@ def _make_join_wait_fn(
     dispatched_key = f"__join_wait_dispatched_{wait_id}"
     signal_key = f"__join_wait_signal_{wait_id}"
 
-    async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
+    def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
         sequence = _completed_sequence(state)
         target_completions = sequence.count(target)
         raw_dispatched = state.get(dispatched_key)
@@ -738,7 +738,7 @@ def _join_graph_adjacencies(
     trace: _CompileTrace,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, list[str]], dict[str, list[str]]]:
     raw_parents: dict[str, list[str]] = {}
-    for source, target in list(graph.edges):
+    for source, target in graph.edges:
         if END in (source, target):
             continue
         raw_parents.setdefault(target, []).append(source)

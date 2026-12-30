@@ -20,7 +20,7 @@ from farna.core import pipeline_execution as pe
 from farna.core.pipeline_engine.classify import matches_benign_signature
 from farna.core.pipeline_engine.error_codes import exception_error_code
 from farna.core.pipeline_engine.executor import PipelineExecutor
-from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
+from farna.core.pipeline_engine.executor_parts.support import _ResumeStreamRequest, _StreamContext, _StreamState
 from farna.core.pipeline_engine.sandbox_agent.dispatch import SandboxBindingResolutionError
 from farna.core.pipeline_engine.sandbox_agent.entrypoint import SandboxRateLimitedError
 from farna.core.pipeline_engine.sandbox_agent.provisioning import SandboxQueueTimeoutError
@@ -299,19 +299,22 @@ async def test_resume_stream_handle_errors_uses_binding_resolution_code() -> Non
         patch("farna.core.pipeline_engine.executor._checkpointer_scope", new=_scope),
     ):
         result = await executor._resume_stream_and_handle_errors(
-            compiled=compiled,
-            config={},
-            node_ids=set(),
-            broker=MagicMock(),
-            run_id=uuid.uuid4(),
-            pipeline_id=uuid.uuid4(),
-            org_id=uuid.uuid4(),
-            resume_data={},
-            completed_node_outputs={},
-            guard=None,
-            node_token_budgets={},
-            check_definitions_by_node={},
-            node_type_map={},
+            _ResumeStreamRequest(
+                compiled=compiled,
+                config={},
+                node_ids=set(),
+                broker=MagicMock(),
+                run_id=uuid.uuid4(),
+                pipeline_id=uuid.uuid4(),
+                org_id=uuid.uuid4(),
+                resume_data={},
+                completed_node_outputs={},
+                guard=None,
+                node_token_budgets={},
+                check_defs_by_node={},
+                node_type_map={},
+                model_backend_hub=None,
+            )
         )
     assert result[0] == "failed"
     assert result[1] == "sandbox.binding_resolution"
