@@ -628,6 +628,18 @@ class TestUnattributedHelpers:
 
         assert _format_exception(None) is None
 
+    def test_serialize_unattributed_error_defaults_when_event_is_missing(self) -> None:
+        from farna.api.routes.errors import _serialize_unattributed_error
+
+        aggregate = _make_aggregate()
+        payload = _serialize_unattributed_error(aggregate, None)
+
+        assert payload["event_id"] is None
+        assert payload["attribution"] == "unattributed"
+        assert payload["level"] == "error"
+        assert payload["message"] == ""
+        assert payload["created_at"] == aggregate.created_at.isoformat()
+
     def test_iso_formats_none_datetime_and_plain_value(self) -> None:
         from farna.api.routes.errors import _iso
 

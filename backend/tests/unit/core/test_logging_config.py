@@ -1028,6 +1028,30 @@ class TestErrorTrackingLogHandlerAsyncEmit:
         assert kwargs["status_code"] == 500
         assert kwargs["error_class"] == "ValueError"
 
+    async def test_unattributed_preflight_failure_is_discarded_and_logged(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        outcomes: list[str] = []
+        monkeypatch.setattr("farna.core.error_tracking.metrics.record_unattributed_error_outcome", outcomes.append)
+        monkeypatch.setattr(
+            "farna.core.error_tracking._sanitize_context_json",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("sanitize boom")),
+        )
+        handler = ErrorTrackingLogHandler()
+        token = org_id_var.set(None)
+        try:
+            with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
+        finally:
+            org_id_var.reset(token)
+
+        assert outcomes == ["discarded"]
+        messages = [record.getMessage() for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("ErrorTrackingLogHandler.ingest_failed" in message for message in messages)
+
     async def test_unattributed_capacity_exhausted_discards_and_logs(
         self,
         monkeypatch: pytest.MonkeyPatch,

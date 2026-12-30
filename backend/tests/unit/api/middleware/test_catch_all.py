@@ -387,6 +387,27 @@ class TestIngestUnhandledError:
         assert outcomes == ["discarded"]
         assert any("unattributed_capacity_exhausted" in record.getMessage() for record in caplog.records)
 
+    async def test_ingest_without_org_preflight_failure_is_swallowed_and_logged(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        from farna.api.middleware import catch_all
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        outcomes: list[str] = []
+        with (
+            mock.patch.object(catch_all, "_format_exception", side_effect=RuntimeError("format boom")),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("ERROR", logger="farna.api.middleware.catch_all"),
+        ):
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
+
+        assert outcomes == ["discarded"]
+        messages = [record.message for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("middleware.error_ingest_failed" in message for message in messages)
+
     async def test_ingest_without_user_id(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error
 
