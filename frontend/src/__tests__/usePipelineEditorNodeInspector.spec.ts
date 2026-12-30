@@ -688,6 +688,24 @@ describe('usePipelineEditorNodeInspector', () => {
       expect(warn).toHaveBeenCalled()
     })
 
+    it('loadParamSets logs a resolved error envelope and keeps the existing sets', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      try {
+        const { inspector } = setup({
+          agents: [makeAgent({ id: 'a1', parameter_schema_id: 'ps1' })],
+          selectedNode: makeNode({ agent_id: 'a1' }),
+        })
+        inspector.paramSchemas.value = [makeParamSchema({ id: 'ps1' })]
+        inspector.paramSets.value = [makeParamSet({ id: 'kept' })]
+        getMock.mockResolvedValueOnce({ data: undefined, error: { detail: 'sets rejected' } })
+        await inspector.loadParamSets()
+        expect(inspector.paramSets.value.map((ps) => ps.id)).toEqual(['kept'])
+        expect(warn).toHaveBeenCalledWith('Failed to load param sets:', 'sets rejected')
+      } finally {
+        warn.mockRestore()
+      }
+    })
+
     it('saveAsNewParamSet returns early without permission or schema', async () => {
       const promptMock = vi.fn(() => 'Name')
       vi.stubGlobal('prompt', promptMock)

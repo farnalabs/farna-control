@@ -1096,7 +1096,7 @@ import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/ana
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
@@ -2369,9 +2369,9 @@ async function fetchHitlReviews(runId: string) {
   if (hitlLoading.value) return
   hitlLoading.value = true
   try {
-    const { data } = await api.GET('/api/v1/runs/{run_id}/hitl/pending', {
+    const data = throwOnError(await api.GET('/api/v1/runs/{run_id}/hitl/pending', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (data) {
       pendingReviews.value = data.reviews ?? []
     }
@@ -2384,18 +2384,18 @@ async function fetchHitlReviews(runId: string) {
 
 async function fetchRunData(runId: string) {
   try {
-    const { data: runData } = await api.GET('/api/v1/runs/{run_id}', {
+    const runData = throwOnError(await api.GET('/api/v1/runs/{run_id}', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (runData) {
       run.value = runData as unknown as RunResponse
       if (isHitlActionableStatus(run.value.status)) {
         void fetchHitlReviews(runId)
       }
     }
-    const { data: ioData } = await api.GET('/api/v1/runs/{run_id}/io', {
+    const ioData = throwOnError(await api.GET('/api/v1/runs/{run_id}/io', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (ioData) runIO.value = ioData as unknown as RunIOResponse
   } catch (e) {
     console.warn('Failed to fetch run data', e)
@@ -2482,12 +2482,14 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
 
     try {
       const [runResp, ioResp] = await Promise.all([
-        api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }).catch(() => ({ data: null })),
-        api.GET('/api/v1/runs/{run_id}/io', { params: { path: { run_id: runId } } }).catch(() => ({ data: null })),
+        api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
+        api.GET('/api/v1/runs/{run_id}/io', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
       ])
+      // openapi-fetch RESOLVES a non-2xx as `{ error }` instead of throwing; route it to the error channel.
+      if (runResp.error) throw runResp.error
+      if (ioResp.error) throw ioResp.error
       const runData = runResp?.data
       const ioData = ioResp?.data
-
       if (runData) {
         run.value = runData as unknown as RunResponse
         if (isHitlActionableStatus(run.value.status)) {
@@ -2503,9 +2505,7 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
       startPolling(runId)
       // The socket replays from durable storage and streams live; a terminal
       // run needs neither (the final state is already loaded above).
-      if (run.value && !isTerminalStatus(run.value.status)) {
-        runEventStream.start()
-      }
+      if (run.value && !isTerminalStatus(run.value.status)) runEventStream.start()
 
       return { data: { run: run.value, io: runIO.value }, error: undefined }
     } catch (e: unknown) {

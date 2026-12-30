@@ -939,4 +939,60 @@ describe('RunDetailView coverage — script logic branches', () => {
     await vm.fetchRunData('test-run-id')
     expect(vm.pendingReviews).toHaveLength(1)
   })
+
+  it('logs a warning when fetchRunData resolves an error envelope for the run or its IO', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountWith(baseRun())
+      const vm = wrapper.vm as unknown as { fetchRunData: (runId: string) => Promise<void> }
+
+      getMock.mockImplementation((url: string) => {
+        if (url === '/api/v1/runs/{run_id}') {
+          return Promise.resolve({ data: undefined, error: { detail: 'run rejected' } })
+        }
+        return Promise.resolve({ data: null, error: undefined })
+      })
+      await vm.fetchRunData('test-run-id')
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to fetch run data',
+        expect.objectContaining({ message: expect.stringContaining('run rejected') }),
+      )
+
+      getMock.mockImplementation((url: string) => {
+        if (url === '/api/v1/runs/{run_id}') return Promise.resolve({ data: baseRun(), error: undefined })
+        if (url === '/api/v1/runs/{run_id}/io') {
+          return Promise.resolve({ data: undefined, error: { detail: 'io rejected' } })
+        }
+        return Promise.resolve({ data: null, error: undefined })
+      })
+      await vm.fetchRunData('test-run-id')
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to fetch run data',
+        expect.objectContaining({ message: expect.stringContaining('io rejected') }),
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('logs a warning when the pending HITL review lookup resolves an error envelope', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountWith(baseRun())
+      const vm = wrapper.vm as unknown as { fetchHitlReviews: (runId: string) => Promise<void> }
+      getMock.mockImplementation((url: string) => {
+        if (url === '/api/v1/runs/{run_id}/hitl/pending') {
+          return Promise.resolve({ data: undefined, error: { detail: 'hitl rejected' } })
+        }
+        return Promise.resolve({ data: null, error: undefined })
+      })
+      await vm.fetchHitlReviews('test-run-id')
+      expect(warn).toHaveBeenCalledWith(
+        'Failed to load pending HITL gates',
+        expect.objectContaining({ message: expect.stringContaining('hitl rejected') }),
+      )
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

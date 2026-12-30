@@ -122,9 +122,22 @@ export function useCheckPolicyGate({
     await Promise.all(
       checks.value.map(async (ev) => {
         try {
-          const { data } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+          const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
             params: { path: { check_id: ev.id } },
           })
+          // openapi-fetch resolves a non-2xx as `{ error }` (it never throws).
+          // A 404 means this check has no gate and is expected; log any other
+          // failure at warn so a real error is not silently swallowed.
+          if (error) {
+            const status = (error as { status?: number }).status ?? response?.status
+            if (status !== 404) {
+              console.warn(
+                '[check-policy-gate] could not load a gate badge; treating it as gateless',
+                formatApiError(error),
+              )
+            }
+            return
+          }
           if (data?.action) {
             actions[ev.id] = data.action
           }

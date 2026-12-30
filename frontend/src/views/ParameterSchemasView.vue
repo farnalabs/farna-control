@@ -1214,8 +1214,8 @@ async function loadPickers() {
       api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
       api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
     ])
-    if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
-    if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
+    if (mbResp.error) console.warn('Failed to load model backend picker options', formatApiError(mbResp.error)); else if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
+    if (schResp.error) console.warn('Failed to load schema picker options', formatApiError(schResp.error)); else if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
   } catch (e: unknown) {
     console.warn('Failed to load picker data', e)
   }

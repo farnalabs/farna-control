@@ -43,11 +43,12 @@ export const useLocaleStore = defineStore('locale', () => {
   async function syncToBackend(code: SupportedLocale): Promise<void> {
     if (!getAccessToken()) return
     try {
-      await withTimeout(
+      const res = await withTimeout(
         api.PUT('/api/v1/me/settings', { body: { locale: code } }),
         10000,
         'Locale sync request',
       )
+      if (res.error) console.warn('[locale] Failed to sync locale to backend', res.error)
     } catch (err) {
       console.warn('[locale] Failed to sync locale to backend', err)
     }
@@ -69,6 +70,7 @@ export const useLocaleStore = defineStore('locale', () => {
             10000,
             'Locale fetch request',
           )
+          if (res.error) throw res.error
           const settingsData = res.data as { locale?: string } | undefined
           if (settingsData?.locale && isSupportedLocale(settingsData.locale)) {
             detected = settingsData.locale

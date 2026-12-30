@@ -84,6 +84,22 @@ describe('AgentRunnerBindings', () => {
     expect(wrapper.text()).toContain('API_KEY')
   })
 
+  it('surfaces a resolved error envelope from the model-backends read', async () => {
+    mockGet.mockImplementation((path: unknown) => {
+      if (path === '/api/v1/model-backends') {
+        return Promise.resolve({ data: undefined, error: { detail: 'backends refused' } })
+      }
+      if (path === '/api/v1/agents/{agent_id}/bindings') {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: undefined, error: undefined })
+    })
+    const wrapper = mountBindings('agent-1')
+    await nextTick()
+
+    expect(wrapper.text()).toContain('backends refused')
+  })
+
   it('does not load when agentId is absent', async () => {
     const wrapper = mountBindings(null)
     await nextTick()

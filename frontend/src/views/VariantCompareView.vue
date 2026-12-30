@@ -818,9 +818,10 @@ async function runVariants() {
 // Fetch one poll and fold the result into the variant's entry. Returns the
 // run's status, or null when the response carried no data (poll again).
 async function refreshRunEntry(runId: string, variantName: string): Promise<string | null> {
-  const { data } = await api.GET('/api/v1/runs/{run_id}', {
+  const { data, error: err } = await api.GET('/api/v1/runs/{run_id}', {
     params: { path: { run_id: runId } },
   })
+  if (err) throw err
   if (!data) return null
 
   const runResp = data as unknown as RunResponse
@@ -870,9 +871,10 @@ async function pollRunStatus(runId: string, variantName: string) {
 
 async function fetchRunIO(runId: string, variantName: string) {
   try {
-    const { data } = await api.GET('/api/v1/runs/{run_id}/io', {
+    const { data, error: err } = await api.GET('/api/v1/runs/{run_id}/io', {
       params: { path: { run_id: runId } },
     })
+    if (err) throw err
     if (data) {
       const ioResp = data as unknown as RunIOResponse
       const existing = runEntries.value.get(variantName)
@@ -897,9 +899,10 @@ async function fetchRunIO(runId: string, variantName: string) {
 
 async function fetchRunChecks(runId: string, variantName: string) {
   try {
-    const { data } = await api.GET('/api/v1/runs/{run_id}/checks', {
+    const { data, error: err } = await api.GET('/api/v1/runs/{run_id}/checks', {
       params: { path: { run_id: runId } },
     })
+    if (err) throw err
     if (data) {
       const checkResp = data as unknown as RunCheckListResponse
       const existing = runEntries.value.get(variantName)

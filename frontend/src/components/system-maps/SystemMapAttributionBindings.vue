@@ -99,6 +99,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { AttributionBinding, AttributionBindingCreate, SystemMapNode } from '../../stores/systemMaps'
 import { api } from '../../lib/api/client'
+import { throwOnError } from '../../lib/api/formatError'
 import Button from '../ui/Button.vue'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
@@ -160,8 +161,9 @@ watch(pipelineId, async (value) => {
   triggerId.value = ''
   if (!value || bindingKind.value !== 'trigger') { triggers.value = []; return }
   try {
-    const response = await api.GET('/api/v1/triggers', { params: { query: { pipeline_id: value, page_size: 100 } } })
-    const data = response.data as { items?: Trigger[] } | undefined
+    const data = throwOnError(await api.GET('/api/v1/triggers', { params: { query: { pipeline_id: value, page_size: 100 } } })) as
+      | { items?: Trigger[] }
+      | undefined
     triggers.value = data?.items ?? []
   } catch (err) {
     triggers.value = []
@@ -172,8 +174,9 @@ watch(pipelineId, async (value) => {
 async function loadOptions(): Promise<void> {
   loading.value = true
   try {
-    const response = await api.GET('/api/v1/pipelines', { params: { query: { page_size: 100 } } })
-    const data = response.data as { items?: Pipeline[] } | undefined
+    const data = throwOnError(await api.GET('/api/v1/pipelines', { params: { query: { page_size: 100 } } })) as
+      | { items?: Pipeline[] }
+      | undefined
     pipelines.value = data?.items ?? []
   } catch (err) {
     error.value = err instanceof Error ? err.message : t('systemMaps.errors.load_pipelines')

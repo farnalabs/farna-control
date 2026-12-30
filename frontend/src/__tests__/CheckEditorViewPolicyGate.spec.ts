@@ -272,6 +272,28 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     )
   })
 
+  it('logs a console.warn when a gate badge lookup resolves a non-404 error envelope', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Broken' }), checkItem({ id: 'check-3', name: 'Gateless' })]
+    gateResponses['check-2'] = fail(500, 'server error')
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    try {
+      const wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      wrapper.unmount()
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const badgeWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load a gate badge'),
+    )
+    // Only the 500 logs; the 404 for the gateless check is expected and silent.
+    expect(badgeWarnings).toHaveLength(1)
+  })
+
   // Criterion 17 — the view's gate write is bound to the backend mutable-fields
   // contract, proven against the actual route source (not a mock of it).
   it('binds the gate update body to the backend mutable_fields contract (criterion 17)', async () => {

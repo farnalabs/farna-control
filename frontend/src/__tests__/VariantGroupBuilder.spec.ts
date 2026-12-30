@@ -513,4 +513,62 @@ describe('VariantGroupBuilder', () => {
     const vm = wrapper.vm as unknown as BuilderVm
     expect(vm.selectedPipelineId).toBe('p1')
   })
+
+  it('logs a warning when the snapshot fetch resolves an error envelope', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) =>
+      url === '/api/v1/pipelines/{pipeline_id}/snapshots'
+        ? Promise.resolve({ data: null, error: { detail: 'snapshots rejected' } })
+        : mockGet(url)
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = mount(VariantGroupBuilder, {})
+      await nextTick()
+      await new Promise(r => setTimeout(r, 0))
+      const vm = wrapper.vm as unknown as BuilderVm
+      expect(vm.selectedPipelineId).toBe('p1')
+      expect(vm.variants).toEqual([])
+      expect(warn.mock.calls.some((call) => call[0] === 'Failed to fetch snapshots')).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('logs a warning when the prompt-version fetch resolves an error envelope', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/pipelines/{pipeline_id}/graph') {
+        return Promise.resolve({ data: null, error: { detail: 'graph rejected' } })
+      }
+      if (url === '/api/v1/agents/{agent_id}/prompts') {
+        return Promise.resolve({ data: null, error: { detail: 'prompts rejected' } })
+      }
+      return mockGet(url)
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mount(VariantGroupBuilder, {})
+      await nextTick()
+      await new Promise(r => setTimeout(r, 0))
+      expect(warn.mock.calls.some((call) => call[0] === 'Failed to fetch prompt versions')).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('logs a warning when an agent prompt-version lookup resolves an error envelope', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) =>
+      url === '/api/v1/agents/{agent_id}/prompts'
+        ? Promise.resolve({ data: null, error: { detail: 'prompts rejected' } })
+        : mockGet(url)
+    )
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      mount(VariantGroupBuilder, {})
+      await nextTick()
+      await new Promise(r => setTimeout(r, 0))
+      expect(warn.mock.calls.some((call) => call[0] === 'Failed to fetch prompt versions')).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

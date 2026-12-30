@@ -229,7 +229,7 @@ import { CANVAS_EDGE_STROKE } from '../../constants/canvas'
 import PortDefinitionPanel from '../../components/pipeline/composite/PortDefinitionPanel.vue'
 import PublishCompositeFlow from '../../components/pipeline/composite/PublishCompositeFlow.vue'
 import type { ParameterPort } from '../../types/pipeline'
-import { formatApiError } from '../../lib/api/formatError'
+import { formatApiError, throwOnError } from '../../lib/api/formatError'
 import { api } from '../../lib/api/client'
 import { useCurrentUser } from '../../composables/useCurrentUser'
 import Field from '../../components/ui/Field.vue'
@@ -430,11 +430,17 @@ const { loading, error: pageError, load: retry } = useDataFetch(
     const [templateResp, editorResp] = await Promise.all([
       api.GET('/api/v1/composite-templates/{template_id}', {
         params: { path: { template_id: compositeId } },
-      }).catch(() => ({ data: null })),
+      }).catch(() => ({ data: null, error: undefined })),
       api.GET('/api/v1/composite-templates/{template_id}/editor', {
         params: { path: { template_id: compositeId } },
-      }).catch(() => ({ data: null })),
+      }).catch(() => ({ data: null, error: undefined })),
     ])
+    // openapi-fetch RESOLVES a non-2xx as `{ error }` instead of throwing, so
+    // the `.catch` guards above only cover transport rejections. Surface an
+    // HTTP error through useDataFetch's error channel (pageError + Retry)
+    // instead of silently rendering an empty composite.
+    if (templateResp?.error) throw new Error(formatApiError(templateResp.error))
+    if (editorResp?.error) throw new Error(formatApiError(editorResp.error))
     const templateData = templateResp?.data ?? null
     const editorData = editorResp?.data ?? null
 
@@ -625,7 +631,7 @@ async function handleSaveAs() {
   saving.value = true
   saveAsError.value = null
   try {
-    await api.POST('/api/v1/composite-templates', {
+    throwOnError(await api.POST('/api/v1/composite-templates', {
       body: {
         name: saveAsName.value,
         description: saveAsDescription.value || null,
@@ -651,7 +657,7 @@ async function handleSaveAs() {
           },
         })),
       },
-    })
+    }))
     closeSaveAsDialog()
     router.push({ name: 'library' })
   } catch (e: unknown) {

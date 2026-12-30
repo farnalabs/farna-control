@@ -534,9 +534,10 @@ async function fetchSnapshots(pipelineId: string) {
   snapshots.value = []
   promptVersionOptions.value = []
   try {
-    const { data } = await api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
+    const { data, error } = await api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
       params: { path: { pipeline_id: pipelineId } },
     })
+    if (error) throw error
     if (data) {
       const resp = data as unknown as { items: Array<{ id: string; snapshot_version: number; tag: string | null }> }
       snapshots.value = resp.items ?? []
@@ -549,9 +550,10 @@ async function fetchSnapshots(pipelineId: string) {
 
 async function fetchPromptVersions(pipelineId: string) {
   try {
-    const { data } = await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
+    const { data, error } = await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: pipelineId } },
     })
+    if (error) throw error
     const nodes = (data as unknown as { nodes?: Array<{ agent_id?: string | null }> })?.nodes ?? []
     const agentIds = [...new Set(nodes.map(n => n.agent_id).filter((a): a is string => Boolean(a)))]
 
@@ -563,6 +565,9 @@ async function fetchPromptVersions(pipelineId: string) {
         params: { path: { agent_id: agentId } },
       })),
     )
+
+    const failedPrompt = promptResponses.find((response) => response.error)
+    if (failedPrompt) throw failedPrompt.error
 
     const options: Array<{ value: string; label: string }> = []
     for (const { data: prompts } of promptResponses) {
