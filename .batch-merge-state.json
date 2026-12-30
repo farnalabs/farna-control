@@ -9,18 +9,20 @@
   "compose_checkpoints": [],
   "conflict_retries": {
     "1798612896-1b131374::4979": {
-      "agent_returncode": 124,
-      "attempts": 1,
+      "agent_returncode": 0,
+      "attempts": 2,
       "batch_id": "1798612896-1b131374",
       "diagnostics": {
         "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "e for the live capture.\\n480-\\n481-**Evidence artefact.** `deployment.json` (build readout, health body) and\\n482-`postgres.txt` (`SELECT version();` and `SELECT version_num FROM\\n483-alembic_version;`) inside the evidence folder.\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-conflict-fsb2q2aw/repo && grep -n -B3 -A8 '17.11' docs/scim/acceptance-contract.md | head -60\",\"time\":{\"start\":1798624009721,\"end\":1798624009759}},\"id\":\"prt_2c6585d19001KEl6x5QU3ZFmhf\",\"sessionID\":\"ses_d39b6a15affeS2yg0XRS63mIcI\",\"messageID\":\"msg_2c65835d2001KCiR1bzxeNzmCU\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798624009821,\"sessionID\":\"ses_d39b6a15affeS2yg0XRS63mIcI\",\"part\":{\"id\":\"prt_2c6585e3c001v8xyspfiTKRx7e\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2c65835d2001KCiR1bzxeNzmCU\",\"sessionID\":\"ses_d39b6a15affeS2yg0XRS63mIcI\",\"type\":\"step-finish\",\"tokens\":{\"total\":212243,\"input\":437,\"output\":81,\"reasoning\":13,\"cache\":{\"write\":0,\"read\":211712}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798624018201,\"sessionID\":\"ses_d39b6a15affeS2yg0XRS63mIcI\",\"part\":{\"id\":\"prt_2c6587f14001vUITwtiloN2b7d\",\"messageID\":\"msg_2c6585e550012ohuND006ZlhK8\",\"sessionID\":\"ses_d39b6a15affeS2yg0XRS63mIcI\",\"type\":\"step-start\"}}\n"
+        "agent_stdout": "{\"id\":\"prt_2c672fca6001ZvlOsc4TAD6sjS\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798625762282,\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"part\":{\"id\":\"prt_2c67318eb001dBTLpQVKEh48Ko\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"text\",\"text\":\"Resolved all 25 conflicted paths in `/tmp/batch-merge-conflict-a3b1g1mv/repo` with no conflict markers remaining. No git state changed.\\n\\nQuick gates run on all changed Python/JSON/YAML files:\\n- `git diff --check` \u2014 exit 0\\n- `python3 -m py_compile` \u2014 exit 0\\n- `uvx ruff@0.15.18 check` \u2014 exit 0\\n- `uvx ruff@0.15.18 format --check` \u2014 exit 0\\n- JSON/YAML parse \u2014 exit 0\",\"time\":{\"start\":1798625761515,\"end\":1798625762124}}}\n{\"type\":\"step_finish\",\"timestamp\":1798625762282,\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"part\":{\"id\":\"prt_2c6731b51001YzXyBsjrymOxfO\",\"reason\":\"stop\",\"messageID\":\"msg_2c672ea27001R9Nbk7BVeXzSPq\",\"sessionID\":\"ses_d3999b71bffeqcmR0Fh3qqGu9a\",\"type\":\"step-finish\",\"tokens\":{\"total\":184137,\"input\":842,\"output\":127,\"reasoning\":1152,\"cache\":{\"write\":0,\"read\":182016}},\"cost\":0}}\n"
       },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-30T09:46:58Z",
-      "last_reason": "conflict_agent_timeout",
+      "forbidden_paths": [
+        "backend/tests/architecture/behaviour_bindings_baseline.json"
+      ],
+      "last_failure_at": "2026-12-30T10:16:02Z",
+      "last_reason": "conflict_forbidden_paths",
       "pr_number": 4979,
-      "timed_out": true,
+      "timed_out": false,
       "timeout_seconds": 1200.0
     }
   },
@@ -314,6 +316,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T09:58:36Z",
+  "updated_at": "2026-12-30T10:16:02Z",
   "version": 1
 }
