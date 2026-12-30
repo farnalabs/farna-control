@@ -121,11 +121,11 @@ async def dispatch_overdue_notifications(
     for org_id in await _fetch_org_ids(factory):
         # FAR-1501: bind THIS org for the whole per-org tick so every ERROR
         # inside it — the notification dispatch failure, any session failure
-        # in the selection txn — is attributed by ErrorTrackingLogHandler
-        # (org-less records are retained as unattributed). ``_bound_org`` resets in
-        # finally, so the pre-loop phases (org collection) and the next org's
-        # tick never inherit the binding; a ``return`` out of
-        # ``_process_org_overdue`` exits this ``async with`` normally.
+        # in the selection txn — is attributed by ErrorTrackingLogHandler.
+        # ``_bound_org`` resets in finally, so the pre-loop phases (org
+        # collection) and the next org's tick never inherit the binding; a
+        # ``return`` out of ``_process_org_overdue`` exits this ``async with``
+        # normally.
         async with _bound_org(org_id):
             all_dispatched.extend(await _process_org_overdue(org_id, factory, notifier, warning_cutoff, now))
     return all_dispatched

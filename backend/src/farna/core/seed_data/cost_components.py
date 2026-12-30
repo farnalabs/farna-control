@@ -111,7 +111,8 @@ async def seed_cost_components(factory: async_sessionmaker[AsyncSession]) -> int
     ``organisations`` so a plain query sees all rows. ``set_rls_org`` applies
     ONLY to the per-org seed inserts. Each per-org tick additionally binds
     ``org_id_var`` (FAR-1539) so a ``seed_org_failed`` ERROR is attributed to
-    that org by ``ErrorTrackingLogHandler`` (org-less records are retained as unattributed).; the enumeration itself stays unbound — it has no org.
+    that org by ``ErrorTrackingLogHandler``; the enumeration itself stays
+    unbound as an unattributed record.
     """
     # FAR-1539: lazy import — ``cron_helpers`` is a heavyweight module and this
     # seeder runs at API boot; the same seam the FAR-1501 call sites outside
@@ -126,7 +127,7 @@ async def seed_cost_components(factory: async_sessionmaker[AsyncSession]) -> int
     for org_id in org_ids:
         # FAR-1539: bind THIS org for the whole per-org tick so
         # ``cost_components.seed_org_failed`` is attributed by
-        # ErrorTrackingLogHandler (org-less records are retained as unattributed).
+        # ErrorTrackingLogHandler.
         # ``_bound_org`` resets in finally, so the org enumeration (org-less)
         # and the next org's tick never inherit the binding.
         async with _bound_org(org_id):

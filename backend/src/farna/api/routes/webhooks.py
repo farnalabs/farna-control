@@ -183,8 +183,7 @@ def _bind_webhook_org_context(request: Request, org_id: uuid.UUID) -> None:
       after an unhandled failure.
 
     Failures BEFORE the bootstrap (bad JSON, system-role fallback, trigger
-    not found) have no organisation to resolve and are retained unattributed —
-    never fabricate one here.
+    not found) have no organisation to resolve and are retained unattributed.
     """
     org = str(org_id)
     org_id_var.set(org)

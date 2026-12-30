@@ -273,9 +273,8 @@ async def _resolve_demo_org_id(factory: async_sessionmaker[AsyncSession], slug: 
     transaction has already unwound, so the id held inside ``seed_demo_org`` is
     gone. Re-read it by slug: an idempotent re-run finds the row an earlier
     boot committed (the caller then binds and attributes), while a first-run
-    failure has rolled back its own insert and returns ``None`` — the caller
-    retains the record as unattributed instead of binding an id the
-    ``error_events.organisation_id`` FK would reject. A failure to resolve
+    failure has rolled back its own insert and returns ``None``; the caller
+    retains the record as unattributed. A failure to resolve
     degrades to ``None`` with a log: resolving must never mask the original
     seed failure.
     """
@@ -325,8 +324,7 @@ async def seed_demo_orgs(factory: async_sessionmaker[AsyncSession]) -> None:
             # caller's context never inherit the binding.
             org_id = await _resolve_demo_org_id(factory, slug)
             if org_id is None:
-                # No surviving organisation to attribute — retain the record
-                # unattributed rather than fabricate a binding the FK would reject.
+                # No surviving organisation to attribute; retain the record unattributed.
                 _log.exception("demo_org.seed_failed", extra={"slug": slug})
                 continue
             async with _bound_org(org_id):

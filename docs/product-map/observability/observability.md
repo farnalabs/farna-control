@@ -238,8 +238,9 @@ the `error_forwarders` feature flag.
       (one aggregate plus one event per distinct key; occurrence count rises
       within a 60-second window and resets first/last-seen and count when the
       window rolls; partial index on the read predicate, hard 1000-row cap;
-      excess new keys are discarded and counted), while
-      authenticated errors keep `attribution='organisation'`. A pre-auth 500 or
+      excess new keys are discarded and counted). Rows written with an
+      organisation set `attribution='organisation'`; legacy rows with a NULL
+      marker remain legal because the migration does not backfill. A pre-auth 500 or
       unhandled exception persists through the system session and is never
       mixed into tenant error lists; `GET /api/v1/errors/unattributed` and
       `GET /api/v1/errors/unattributed/{aggregate_id}` expose the records to a

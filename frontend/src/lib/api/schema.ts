@@ -28267,11 +28267,7 @@ export interface components {
         };
         /**
          * UnattributedErrorEvent
-         * @description One deduped unattributed (pre-auth) error record.
-         *
-         *     Every field is explicit about provenance: ``attribution`` is always
-         *     ``unattributed`` and there is no organisation id — the record is visibly
-         *     unattributed, never attributed to a tenant.
+         * @description One aggregated unattributed error record with its event fields.
          */
         UnattributedErrorEvent: {
             /** Id */
