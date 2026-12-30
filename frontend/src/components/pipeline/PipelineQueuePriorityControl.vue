@@ -62,13 +62,13 @@ const props = defineProps<Props>()
 const { t } = useI18n()
 
 const queuePriorityInput = ref<string | number>('')
-const storedQueuePriority = ref<number | null>(null)
+const storedQueuePriority = ref<string | number>('')
 const queuePriorityError = ref<string | null>(null)
 const inputRenderKey = ref(0)
 
 function syncQueuePriorityFromPipeline() {
   const stored = props.pipeline?.queue_priority
-  storedQueuePriority.value = typeof stored === 'number' ? stored : null
+  storedQueuePriority.value = stored ?? ''
   queuePriorityInput.value = stored ?? ''
   inputRenderKey.value += 1
 }
@@ -80,7 +80,7 @@ watch(
 )
 
 const queuePriorityBandName = computed(() => {
-  const raw = String(queuePriorityInput.value ?? '').trim()
+  const raw = String(queuePriorityInput.value).trim()
   if (raw === '') return ''
   const parsed = Number(raw)
   if (!Number.isInteger(parsed) || parsed < QUEUE_PRIORITY_MIN || parsed > QUEUE_PRIORITY_MAX) return ''
@@ -89,14 +89,14 @@ const queuePriorityBandName = computed(() => {
 
 async function updateQueuePriority() {
   if (!props.canUpdatePipeline) return
-  const raw = String(queuePriorityInput.value ?? '').trim()
+  const raw = String(queuePriorityInput.value).trim()
   const parsed = Number(raw)
   if (raw === '' || !Number.isInteger(parsed) || parsed < QUEUE_PRIORITY_MIN || parsed > QUEUE_PRIORITY_MAX) {
     queuePriorityError.value = t('views.PipelineEditorView.queue_priority_out_of_range', {
       min: QUEUE_PRIORITY_MIN,
       max: QUEUE_PRIORITY_MAX,
     })
-    queuePriorityInput.value = storedQueuePriority.value ?? ''
+    queuePriorityInput.value = storedQueuePriority.value
     inputRenderKey.value += 1
     return
   }
@@ -111,7 +111,7 @@ async function updateQueuePriority() {
     queuePriorityError.value = null
   } catch (e: unknown) {
     queuePriorityError.value = t('views.PipelineEditorView.queue_priority_update_failed', { error: formatApiError(e) })
-    queuePriorityInput.value = storedQueuePriority.value ?? ''
+    queuePriorityInput.value = storedQueuePriority.value
     inputRenderKey.value += 1
   }
 }

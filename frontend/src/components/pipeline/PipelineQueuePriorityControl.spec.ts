@@ -49,6 +49,14 @@ describe('PipelineQueuePriorityControl (FAR-3739)', () => {
     wrapper.unmount()
   })
 
+  it('renders no band for an out-of-range draft value', () => {
+    const wrapper = mountControl({ pipeline: { queue_priority: 5 } })
+    const vm = wrapper.vm as unknown as { queuePriorityInput: number; queuePriorityBandName: string }
+    vm.queuePriorityInput = 12
+    expect(vm.queuePriorityBandName).toBe('')
+    wrapper.unmount()
+  })
+
   it('saves a valid integer and keeps the saved value as the revert target', async () => {
     const wrapper = mountControl({ pipeline: { queue_priority: 5 } })
     await wrapper.find(INPUT).setValue('2')
@@ -88,6 +96,17 @@ describe('PipelineQueuePriorityControl (FAR-3739)', () => {
     expect(wrapper.find(ERROR).text()).toContain('queue_priority_rejected')
     expect((wrapper.find(INPUT).element as HTMLInputElement).value).toBe('5')
     expect(wrapper.find(BAND).text()).toBe('Normal')
+    wrapper.unmount()
+  })
+
+  it('reverts a failed write to an empty field when no priority was stored', async () => {
+    patchMock.mockRejectedValueOnce(new Error('queue_priority_rejected'))
+    const wrapper = mountControl({ pipeline: {} })
+    await wrapper.find(INPUT).setValue('1')
+    await flushPromises()
+
+    expect(wrapper.find(ERROR).text()).toContain('queue_priority_rejected')
+    expect((wrapper.find(INPUT).element as HTMLInputElement).value).toBe('')
     wrapper.unmount()
   })
 
