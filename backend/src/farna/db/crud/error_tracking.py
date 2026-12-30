@@ -307,16 +307,15 @@ async def count_unattributed_errors(
     error_class: str | None = None,
     search: str | None = None,
 ) -> int:
-    filters = {
-        "route": route,
-        "status_code": status_code,
-        "level": level,
-        "source": source,
-        "environment": environment,
-        "error_class": error_class,
-        "search": search,
-    }
-    q = _unattributed_filtered_query(**filters).with_only_columns(func.count(UnattributedErrorAggregate.id))
+    q = _unattributed_filtered_query(
+        route=route,
+        status_code=status_code,
+        level=level,
+        source=source,
+        environment=environment,
+        error_class=error_class,
+        search=search,
+    ).with_only_columns(func.count(UnattributedErrorAggregate.id))
     result = await session.execute(q)
     return result.scalar_one() or 0
 

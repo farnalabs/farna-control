@@ -652,7 +652,7 @@ class TestUnattributedReads:
         assert count_by_status == 1
         assert count_by_search == 1
 
-    async def test_unattributed_route_rejects_non_numeric_status(self) -> None:
+    def test_unattributed_route_rejects_non_numeric_status(self) -> None:
         with TestClient(_make_route_app(is_system_admin=True)) as client:
             resp = client.get("/api/v1/errors/instance?scope=unattributed&status=new")
         assert resp.status_code == 422
