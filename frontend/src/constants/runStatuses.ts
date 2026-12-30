@@ -18,6 +18,29 @@ export const TERMINAL_STATUSES = ['complete', 'failed', 'cancelled', 'check_fail
 
 export const NON_TERMINAL_STATUSES = ['pending', 'running', 'awaiting_human', 'claimed', 'unknown', 'hitl_parked'] as const
 
+/**
+ * Terminal outcomes that are not failures: a successful completion, a
+ * deliberate cancellation, and a HITL rejection (a decision, not a failure).
+ * Everything else in TERMINAL_STATUSES is a failure.
+ */
+export const NON_FAILURE_TERMINAL_STATUSES = ['complete', 'cancelled', 'rejected'] as const
+
+/**
+ * Single failure vocabulary derived from TERMINAL_STATUSES: the runs-list
+ * status categories and the Analyze action both read this list, so they
+ * cannot drift from each other or from the terminal-status vocabulary. A new
+ * terminal status is a failure by default unless it is named in
+ * NON_FAILURE_TERMINAL_STATUSES.
+ */
+export const FAILURE_STATUSES: ReadonlyArray<(typeof TERMINAL_STATUSES)[number]> =
+  TERMINAL_STATUSES.filter(
+    (status) => !(NON_FAILURE_TERMINAL_STATUSES as readonly string[]).includes(status),
+  )
+
+export function isFailureStatus(status: string): boolean {
+  return (FAILURE_STATUSES as readonly string[]).includes(status)
+}
+
 export function isTerminalStatus(status: string): boolean {
   return (TERMINAL_STATUSES as readonly string[]).includes(status)
 }

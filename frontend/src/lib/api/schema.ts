@@ -41737,6 +41737,8 @@ export interface operations {
                 status?: string | null;
                 trigger_type?: string | null;
                 search?: string | null;
+                /** @description Only runs created at or after this timestamp (ISO 8601) */
+                created_after?: string | null;
                 page?: number;
                 page_size?: number;
                 /** @description Cursor from previous response */
