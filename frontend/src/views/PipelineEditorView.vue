@@ -3383,11 +3383,11 @@ async function saveEdgeConfig() {
       nodes: rawNodes.value.map(buildNodePayload),
       edges: updatedEdges,
     })
-    throwOnError(await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
+    await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: pipelineId } },
       body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
       signal,
-    })))
+    }))
     await loadGraph()
     const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
     if (updatedEdge) {
@@ -3614,7 +3614,7 @@ async function handleSaveAsComposite() {
   saving.value = true
   saveAsError.value = null
   try {
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
+    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/save-as-composite', {
       params: { path: { pipeline_id: pipelineId } },
       body: {
         name: saveAsName.value,
@@ -3622,7 +3622,7 @@ async function handleSaveAsComposite() {
         selected_node_ids: saveAsSelectedNodeIds.value,
       },
       signal,
-    })))
+    }))
     showSaveAsComposite.value = false
     router.push({ name: 'library' })
   } catch (e: unknown) {
@@ -3642,7 +3642,7 @@ async function convertToAgent() {
   convertError.value = null
   try {
     const nodeId = selectedNodeData.value.id
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
+    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/convert-to-agent', {
       params: { path: { pipeline_id: pipelineId, node_id: nodeId } },
       body: {
         agent_id: pickerAgentId.value,
@@ -3661,7 +3661,7 @@ async function convertToAgent() {
         model_backend_id: selectedAgent.value?.model_backend_id ?? '',
       },
       signal,
-    })))
+    }))
     showAgentPicker.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3677,13 +3677,13 @@ async function revertToManual() {
   revertLoading.value = true
   try {
     const nodeId = selectedNodeData.value.id
-    throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
+    await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/nodes/{node_id}/revert-to-manual', {
       params: {
         path: { pipeline_id: pipelineId, node_id: nodeId },
         query: { snapshot_id: revertSnapshotId.value },
       },
       signal,
-    })))
+    }))
     showRevertDialog.value = false
     await loadGraph()
     selectedNodeData.value = rawNodes.value.find((n) => n.id === nodeId) || null
@@ -3735,11 +3735,11 @@ async function handleRename() {
   renaming.value = true
   renameError.value = null
   try {
-    const data = throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+    const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: pipelineId } },
       body: { name: renameName.value.trim() },
       signal,
-    })))
+    }))
     pipeline.value = data
     showRenameDialog.value = false
   } catch (e: unknown) {
@@ -3806,10 +3806,10 @@ async function handleDelete() {
   if (!canDeletePipeline.value) return
   deleteError.value = null
   try {
-    throwOnError(await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
+    await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: pipelineId } },
       signal,
-    })))
+    }))
     router.push({ name: 'library' })
   } catch (e: unknown) {
     deleteError.value = formatApiError(e)
