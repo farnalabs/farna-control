@@ -191,6 +191,8 @@ class TestRunsSpecialCase:
             # FAR-2236: system_maps carries the visibility pair; registered for
             # completeness, enforced by DB RLS alone (never route-wired).
             "system_maps",
+            # Workspaces carry the ADR 038 visibility pair.
+            "workspaces",
         }
 
     def test_run_model_has_no_visibility_column(self) -> None:
