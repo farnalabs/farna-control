@@ -778,7 +778,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
-import { fetchAllModelBackends } from '../lib/api/modelBackends'
+import { loadParameterSchemaPickers, type ModelBackendItem } from '../composables/parameterSchemaPickers'
 import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
@@ -832,11 +832,6 @@ type SetItem = components['schemas']['SetResponse']
 interface ReferenceResponse {
   agents: Array<{ id: string; name?: string }>
   sets: Array<{ id: string; name?: string }>
-}
-
-interface ModelBackendItem {
-  id: string
-  name: string
 }
 
 const { t } = useI18n()
@@ -1209,23 +1204,5 @@ const schemaOptions = computed(() => [
   ...allSchemas.value.map((schema) => ({ value: schema.id, label: schema.name || shortId(schema.id) })),
 ])
 
-async function loadPickers() {
-  const [backendsResult, schemasResult] = await Promise.allSettled([
-    fetchAllModelBackends(),
-    api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-  ])
-  if (backendsResult.status === 'fulfilled') {
-    modelBackends.value = backendsResult.value as ModelBackendItem[]
-  } else {
-    console.warn('Failed to load model backends for pickers', backendsResult.reason)
-  }
-  if (schemasResult.status === 'fulfilled') {
-    if (schemasResult.value.data) {
-      allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
-    }
-  } else {
-    console.warn('Failed to load schemas for pickers', schemasResult.reason)
-  }
-}
-void loadPickers()
+void loadParameterSchemaPickers(modelBackends, allSchemas)
 </script>
