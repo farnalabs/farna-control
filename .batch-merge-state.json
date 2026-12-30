@@ -1,7 +1,7 @@
 {
   "attempt": 5,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "b931caefe3b699904d84db5eddd79949b561669c",
+  "batch_head_sha": "25d6c4ff5fe1116bcfffb8f5a80b14e3f6249ffa",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -10,14 +10,14 @@
   "continuation_run_id": "9d2c5f03-634d-40cd-83c9-b3f6e493253c",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
-    "at": "2026-12-30T12:28:48Z",
-    "attempt": 4,
+    "at": "2026-12-30T13:05:41Z",
+    "attempt": 5,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend checks and build')",
-    "run_id": 52746465851,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend e2e slices')",
+    "run_id": 52752361161,
     "status": "fallback",
     "transforms": []
   },
@@ -553,11 +553,60 @@
       "group_total": 7,
       "partial": false,
       "sha": "b931caefe3b699904d84db5eddd79949b561669c"
+    },
+    {
+      "attempt": 5,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+      "group_total": 4,
+      "partial": false,
+      "sha": "25d6c4ff5fe1116bcfffb8f5a80b14e3f6249ffa"
     }
   ],
-  "repair_commit": "b931caefe3b699904d84db5eddd79949b561669c",
+  "repair_commit": "25d6c4ff5fe1116bcfffb8f5a80b14e3f6249ffa",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+        ],
+        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 1/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend e2e slices"
+        ],
+        "key": "job:Validation: frontend e2e slices",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 2/4"
+        ],
+        "key": "job:Validation: integration shard 2/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03"
+    ],
+    "run_id": 52752361161
+  },
   "run_id": 52752361161,
-  "updated_at": "2026-12-30T13:04:59Z",
+  "updated_at": "2026-12-30T13:10:52Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
