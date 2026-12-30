@@ -281,6 +281,17 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # FAR-3613 / FAR-1833 — run-budget reservation admission in
+    # db.crud.daily_run_count.reserve_run_budget serialises against terminal
+    # spend recording on the shared per-org cost-state advisory lock
+    # (lock_org_cost_state), so a concurrent finalisation cannot commit spend
+    # between this admission's ledger read and its commit. The lock primitive
+    # and its key namespace live in core.runner_capacity because the finalize
+    # gate/accrual path owns them; the DB layer only invokes the lock helper.
+    # Importing the same helper avoids duplicating the lock-key namespace
+    # (mismatched keys would silently lose the serialisation). Same narrow
+    # cross-boundary seam category as the exemptions above.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core
