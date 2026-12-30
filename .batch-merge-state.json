@@ -1,7 +1,7 @@
 {
   "attempt": 14,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "679db42e9a50d357e66cf4da61d09d00962248f0",
+  "batch_head_sha": "88f616c1113df9c6baa5767601ea940851c3b8eb",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -10,14 +10,14 @@
   "continuation_run_id": "b6ff8be3-6f36-454c-a710-c6da82c2c13e",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
-    "at": "2026-12-30T17:33:13Z",
-    "attempt": 12,
+    "at": "2026-12-30T19:14:12Z",
+    "attempt": 14,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 2/6)')",
-    "run_id": 52798780845,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 1/6)')",
+    "run_id": 52817373033,
     "status": "fallback",
     "transforms": []
   },
@@ -395,8 +395,59 @@
     52798780845,
     52804153383
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 14,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:backend/tests/unit/api/test_error_handling.py",
+      "group_total": 3,
+      "partial": false,
+      "sha": "88f616c1113df9c6baa5767601ea940851c3b8eb"
+    }
+  ],
+  "repair_commit": "88f616c1113df9c6baa5767601ea940851c3b8eb",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "file:backend/tests/unit/api/test_error_handling.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/unit/api/test_error_handling.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "file:backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/unit/db/test_first_admin_seeds_bundled_runner_profile.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+        ],
+        "key": "file:tests/docker/test_two_runners_capacity_e2e.py",
+        "kind": "test_file",
+        "paths": [
+          "tests/docker/test_two_runners_capacity_e2e.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "file:backend/tests/unit/api/test_error_handling.py"
+    ],
+    "run_id": 52817373033
+  },
   "run_id": 52817373033,
-  "updated_at": "2026-12-30T19:13:32Z",
+  "updated_at": "2026-12-30T19:19:00Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
