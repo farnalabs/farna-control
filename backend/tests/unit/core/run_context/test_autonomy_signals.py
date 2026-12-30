@@ -27,6 +27,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import Table, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core.guardrails.config import (
@@ -759,6 +760,35 @@ async def _seed_escape_evidence(session: AsyncSession, *, now: datetime, run_num
     await _add_feedback(session, run_id=run_id, created_at=stamp + timedelta(minutes=30))
 
 
+class TestRowLockBound:
+    @pytest.mark.asyncio
+    async def test_bounds_row_lock_before_pipeline_row_lock(self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        events: list[tuple[str, Any]] = []
+        from farna.db.crud import pipeline as pipeline_crud
+        from farna.db.crud import row_lock as row_lock_crud
+
+        real_get_pipeline_for_update = pipeline_crud.get_pipeline_for_update
+
+        async def _bound(active_session: Any) -> None:
+            events.append(("bound", active_session))
+
+        async def _lock(active_session: Any, pipeline_id: uuid.UUID, *, organisation_id: uuid.UUID | None = None) -> Any:
+            events.append(("lock", active_session))
+            return await real_get_pipeline_for_update(active_session, pipeline_id, organisation_id=organisation_id)
+
+        monkeypatch.setattr(row_lock_crud, "set_mutation_row_lock_timeout", _bound)
+        monkeypatch.setattr(pipeline_crud, "get_pipeline_for_update", _lock)
+        async with session.begin():
+            await _seed_org(session, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session)
+            report = await sig.evaluate_pipeline_in_session(session, org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+
+        assert report is not None
+        assert [name for name, _active_session in events] == ["bound", "lock"]
+        assert all(active_session is session for _name, active_session in events)
+
+
 class TestEscapeJoinAgainstDb:
     @pytest.mark.asyncio
     async def test_escape_join_counts_feedback_correction_and_blocks(self, session: AsyncSession) -> None:
@@ -1107,6 +1137,29 @@ class TestFlagGatingAndFailOpen:
             raise RuntimeError("boom")
 
         assert await sig.run_autonomy_shadow_evaluation(_exploding_factory, org_id=_ORG, pipeline_id=_PIPELINE) is None
+
+    @pytest.mark.asyncio
+    async def test_contended_pipeline_lock_timeout_is_logged_and_isolated(
+        self,
+        engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+
+        async def _lock_timeout(*_args: Any, **_kwargs: Any) -> Any:
+            raise OperationalError("SELECT ... FOR UPDATE", {}, Exception("canceling statement due to lock timeout"))
+
+        monkeypatch.setattr("farna.db.crud.pipeline.get_pipeline_for_update", _lock_timeout)
+        with caplog.at_level("ERROR", logger="farna.core.run_context.autonomy_signals"):
+            report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+
+        assert report is None
+        assert "autonomy_signals.evaluation_failed" in caplog.text
 
     @pytest.mark.asyncio
     async def test_enabled_with_missing_pipeline_returns_none(self, engine: AsyncEngine) -> None:

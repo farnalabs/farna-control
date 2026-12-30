@@ -18,9 +18,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
@@ -28,13 +30,15 @@ from httpx import ASGITransport, AsyncClient
 from langgraph.errors import GraphInterrupt
 from langgraph.types import Interrupt
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from farna.core.guardrails.config import GuardrailPin, hash_autonomy_policy, hash_config_set, load_config_set
 from farna.core.pipeline_engine.node_hitl import make_hitl_review_fn
 from farna.core.run_context import autonomy_signals as sig
 from farna.core.run_context.autonomy import PIPELINE_EARNED_AT_START_KEY, PIPELINE_MAX_AUTONOMY_KEY
+from farna.db.sqlstates import sqlstate_of
 from farna.settings import Settings
 
 pytestmark = pytest.mark.integration
@@ -614,6 +618,13 @@ async def test_concurrent_evaluations_for_same_evidence_demote_once(
     await _seed_escape_evidence(db_engine, seeded, now=now)
     factory = async_sessionmaker(app_engine, expire_on_commit=False)
     notifier = _StubNotifier()
+    # The test deliberately parks the second evaluator on the pipeline row
+    # lock until the first is released; keep the bound well above that pause
+    # so this exercises serialisation, not an incidental lock_timeout expiry.
+    monkeypatch.setattr(
+        "farna.db.crud.row_lock.get_settings",
+        lambda: SimpleNamespace(mutation_row_lock_timeout_ms=30_000),
+    )
 
     first_entered = asyncio.Event()
     release_first = asyncio.Event()
@@ -658,3 +669,112 @@ async def test_concurrent_evaluations_for_same_evidence_demote_once(
     assert await _demotion_event_count(db_engine, org_id, pipeline_id) == 1
     earned, _updated = await _pipeline_state(db_engine, pipeline_id)
     assert earned == "notify_on_complete"
+
+
+_SHORT_LOCK_TIMEOUT_MS = 300
+_BOUNDED_WAIT_CEILING_SECONDS = 5.0
+
+
+async def _hold_pipeline_row_lock(db_engine: AsyncEngine, pipeline_id: uuid.UUID) -> AsyncConnection:
+    holder = await db_engine.connect()
+    await holder.execute(
+        text("SELECT id FROM pipelines WHERE id = :pid FOR UPDATE"),
+        {"pid": str(pipeline_id)},
+    )
+    return holder
+
+
+@pytest.mark.asyncio
+async def test_contended_pipeline_lock_times_out_with_55p03(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The evaluator's pipeline row lock is bounded by Settings, not unbounded.
+
+    A separate connection holds the pipeline row ``FOR UPDATE``; the evaluator's
+    first lock must raise SQLSTATE 55P03 once the tiny configured bound expires,
+    instead of parking a pooled connection indefinitely.
+    """
+    from farna.db.background import apply_background_grant
+
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    monkeypatch.setattr(
+        "farna.db.crud.row_lock.get_settings",
+        lambda: SimpleNamespace(mutation_row_lock_timeout_ms=_SHORT_LOCK_TIMEOUT_MS),
+    )
+
+    async def _run_evaluation() -> None:
+        async with factory() as session, session.begin():
+            await apply_background_grant(session, org_id)
+            await sig.evaluate_pipeline_in_session(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                now=now,
+                gating_enabled=True,
+            )
+
+    holder = await _hold_pipeline_row_lock(db_engine, pipeline_id)
+    try:
+        started = time.monotonic()
+        with pytest.raises(OperationalError) as exc_info:
+            await _run_evaluation()
+        elapsed = time.monotonic() - started
+    finally:
+        await holder.rollback()
+        await holder.close()
+
+    assert sqlstate_of(exc_info.value) == "55P03"
+    assert elapsed >= _SHORT_LOCK_TIMEOUT_MS / 2000
+    assert elapsed < _BOUNDED_WAIT_CEILING_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_contended_pipeline_lock_is_logged_and_isolated(
+    db_engine: AsyncEngine,
+    app_engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The production entry point swallows the bounded 55P03 with a log line.
+
+    A contended pipeline must not raise into run finalisation or the sweep: the
+    evaluator logs ``evaluation_failed`` and returns None within the bound.
+    """
+    now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    seeded = await _seed_base(db_engine, now, default_level="fully_autonomous")
+    org_id = seeded["org_id"]
+    pipeline_id = seeded["pipeline_id"]
+    factory = async_sessionmaker(app_engine, expire_on_commit=False)
+    notifier = _StubNotifier()
+    monkeypatch.setattr(
+        "farna.db.crud.row_lock.get_settings",
+        lambda: SimpleNamespace(mutation_row_lock_timeout_ms=_SHORT_LOCK_TIMEOUT_MS),
+    )
+
+    holder = await _hold_pipeline_row_lock(db_engine, pipeline_id)
+    try:
+        started = time.monotonic()
+        with caplog.at_level("ERROR", logger="farna.core.run_context.autonomy_signals"):
+            report = await sig.run_autonomy_shadow_evaluation(
+                factory,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                now=now,
+                notifier=notifier,
+            )
+        elapsed = time.monotonic() - started
+    finally:
+        await holder.rollback()
+        await holder.close()
+
+    assert report is None
+    assert "autonomy_signals.evaluation_failed" in caplog.text
+    assert not notifier.calls
+    assert elapsed >= _SHORT_LOCK_TIMEOUT_MS / 2000
+    assert elapsed < _BOUNDED_WAIT_CEILING_SECONDS

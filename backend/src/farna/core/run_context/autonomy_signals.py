@@ -24,7 +24,9 @@ and, under the ``autonomy_gating`` flag, enforces automatic demotion (S3):
 * **Concurrency**: evaluation takes a ``SELECT ... FOR UPDATE`` lock on the
   pipeline row before reading the earned level or the latest fingerprint, so
   two concurrent evaluations for the same evidence serialise and the second
-  observes the first's committed demotion and skips.
+  observes the first's committed demotion and skips. The evaluation transaction
+  is bounded with ``set_mutation_row_lock_timeout`` before the lock so a
+  contended pipeline row raises SQLSTATE 55P03 instead of waiting indefinitely.
 * **Flag OFF** leaves behaviour unchanged: the entry point skips evaluation
   entirely (no state change, no events, no notifications).
 
@@ -837,8 +839,15 @@ async def evaluate_pipeline_in_session(
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
     from farna.db.crud.pipeline import get_pipeline_for_update, set_earned_autonomy_level
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
     evaluated_at = _aware_utc(now)
+    # Bound the row-lock wait for the rest of THIS transaction BEFORE the first
+    # lock: a contended pipeline row then raises SQLSTATE 55P03 so the sweep and
+    # the post-finalisation call degrade instead of parking a pooled connection
+    # indefinitely. The helper is a no-op on SQLite, the dialect the unit
+    # fixtures use.
+    await set_mutation_row_lock_timeout(session)
     # Serialise per pipeline: the row lock is held until the caller commits,
     # so a concurrent evaluation waits here, then re-reads the earned level and
     # the latest demotion fingerprint under the lock and skips unchanged
