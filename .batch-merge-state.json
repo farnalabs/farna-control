@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "21f89dd289d3bf1df6d75562feecacdd40cff3f2",
+  "batch_head_sha": "3f9ffcdfa3cd7bfe1a3edc628f852dc3227ddc84",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -297,13 +297,7 @@
       ],
       "number": 4974,
       "title": "fix(FAR-3694): bind HITL approval revision to the run's governance snapshot content"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3711-migration-gate-index",
       "head_sha": "3d4f34d85f0faefb2f88d9396c0ec7d9342ef527",
@@ -326,7 +320,13 @@
       ],
       "number": 4976,
       "title": "fix(FAR-3744): report model backend initialisation failures instead of BackendNotFoundError"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3661-scim-contract-gaps",
       "head_sha": "61352246f94487a624a9f9a42d899a80216c98c4",
@@ -342,6 +342,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T22:02:29Z",
+  "updated_at": "2026-12-30T22:03:22Z",
   "version": 1
 }
