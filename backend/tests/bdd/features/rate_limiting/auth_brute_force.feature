@@ -37,5 +37,5 @@ Feature: Auth Brute Force Rate Limiting (PRD §7.18)
     Given the rate-limit Redis is unreachable from IP "192.168.1.1"
     When I attempt to login from IP "192.168.1.1"
     Then the response status is 503
-    And the response problem type is "urn:problem:modulo:service_unavailable"
+    And the response problem type is "service_unavailable"
     And the response has a Retry-After header

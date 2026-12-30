@@ -101,7 +101,7 @@ When auth rate limiting is enabled and a Redis URL is configured, login uses
 the Redis-backed auth rate-limit store. If that store is unreachable, the login
 rate-limit gate (`AuthRateLimitMiddleware` in
 `backend/src/farna/api/middleware/rate_limiter.py`) fails closed with HTTP 503
-and problem type `urn:problem:modulo:service_unavailable`. That 503 means the
+and the RFC 9457 `service_unavailable` problem type. That 503 means the
 Redis rate-limit store is unreachable, not that the restored PostgreSQL data is
 corrupt.
 

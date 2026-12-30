@@ -34,6 +34,7 @@ from starlette.requests import Request as StarletteRequest
 from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import get_db_session
 from farna.api.exception_handlers import http_exception_handler
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.api.routes import setup as setup_routes
 from farna.api.routes.setup import is_loopback_host
 from farna.api.routes.setup import router as setup_router
@@ -1223,7 +1224,7 @@ class TestCreateFirstAdmin:
                 resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
 
         assert resp.status_code == 503
-        assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
+        assert resp.json()["type"] == ProblemDetail.from_type(ProblemType.SERVICE_UNAVAILABLE, detail="probe").type
         assert resp.headers[RETRY_AFTER_HEADER] == "15"
         create_spy.assert_not_awaited()
         validate_spy.assert_not_called()

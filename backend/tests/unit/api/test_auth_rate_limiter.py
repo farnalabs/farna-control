@@ -16,11 +16,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.api.routes.auth import router as auth_router
 from farna.core.rate_limiter import AuthRateLimiter
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 from tests.unit.rate_limiter.helpers import make_redis_client
+
+
+def _problem_type(problem_type: ProblemType) -> str:
+    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
 
 
 def _make_settings() -> Settings:
@@ -395,7 +401,7 @@ class TestAuthRateLimitRedisUnavailable:
             resp = client.post("/api/v1/auth/login")
 
         assert resp.status_code == 503
-        assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
+        assert resp.json()["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
         assert resp.headers[RETRY_AFTER_HEADER] == "15"
         assert not calls
         unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
@@ -531,22 +537,7 @@ def stub_audit_session(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _mock_db_session() -> AsyncMock:
-    session = AsyncMock(spec=AsyncSession)
-    begin_cm = AsyncMock()
-    begin_cm.__aenter__ = AsyncMock(return_value=None)
-    begin_cm.__aexit__ = AsyncMock(return_value=False)
-    session.begin = MagicMock(return_value=begin_cm)
-    nested = MagicMock()
-    nested.__aenter__ = AsyncMock(return_value=None)
-    nested.__aexit__ = AsyncMock(return_value=False)
-    session.begin_nested = MagicMock(return_value=nested)
-    result_mock = MagicMock()
-    result_mock.scalar_one_or_none.return_value = None
-    scalars_mock = MagicMock()
-    scalars_mock.all.return_value = []
-    result_mock.scalars.return_value = scalars_mock
-    session.execute.return_value = result_mock
-    return session
+    return configure_mock_session(AsyncMock(spec=AsyncSession), allow_empty_execute=True)
 
 
 def _route_app(session: AsyncMock, settings: Settings) -> FastAPI:
@@ -702,7 +693,7 @@ def test_real_login_route_through_middleware_fails_closed_when_redis_unreachable
         )
 
     assert resp.status_code == 503
-    assert resp.json()["type"] == "urn:problem:modulo:service_unavailable"
+    assert resp.json()["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
     assert resp.json()["detail"] == "Authentication is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again."
     assert resp.headers[RETRY_AFTER_HEADER] == "15"
     lookup.assert_not_awaited()

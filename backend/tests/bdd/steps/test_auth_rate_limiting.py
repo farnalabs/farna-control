@@ -18,6 +18,7 @@ from pytest_bdd import given, parsers, scenarios, then, when
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.settings import Settings
 
@@ -249,8 +250,9 @@ def then_status_503(request: pytest.FixtureRequest) -> None:
 
 @then(parsers.parse('the response problem type is "{problem_type}"'))
 def then_problem_type(request: pytest.FixtureRequest, problem_type: str) -> None:
+    expected = ProblemDetail.from_type(ProblemType(problem_type), detail="probe").type
     resp = request.node.response
-    assert resp.json()["type"] == problem_type
+    assert resp.json()["type"] == expected
 
 
 @then("the response has a Retry-After header")

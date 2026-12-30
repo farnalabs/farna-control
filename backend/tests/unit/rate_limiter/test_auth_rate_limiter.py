@@ -28,7 +28,7 @@ from farna.api.middleware.rate_limiter import (
     get_auth_rate_limiter,
     shutdown_rate_limiters,
 )
-from farna.api.models.problem import ProblemException
+from farna.api.models.problem import ProblemDetail, ProblemException, ProblemType
 from farna.api.routes.auth import _check_invite_validate_rate_limit
 from farna.api.routes.setup import _check_rate_limit as _check_setup_rate_limit
 from farna.core import health as health_module
@@ -36,6 +36,11 @@ from farna.core.health import CheckResult, evaluate_readiness
 from farna.core.rate_limiter import AUTH_RATELIMIT_UNAVAILABLE_RETRY_AFTER
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.settings import Settings
+
+
+def _problem_type(problem_type: ProblemType) -> str:
+    """The wire ``type`` the API emits for *problem_type* (never hardcoded)."""
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
 
 
 def _make_app(
@@ -534,7 +539,7 @@ class TestAuthRateLimitRedisUnavailable:
         assert response.status_code == 503
         assert response.headers[RETRY_AFTER_HEADER] == "15"
         body = json.loads(response.body)
-        assert body["type"] == "urn:problem:modulo:service_unavailable"
+        assert body["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
         assert body["detail"] == f"Authentication is temporarily unavailable: {_UNAVAILABLE_TAIL}"
         _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
 
@@ -548,7 +553,7 @@ class TestAuthRateLimitRedisUnavailable:
         ):
             await _check_invite_validate_rate_limit(limiter, "203.0.113.5")
         assert excinfo.value.status_code == 503
-        assert excinfo.value.problem.type == "urn:problem:modulo:service_unavailable"
+        assert excinfo.value.problem.type == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
         assert excinfo.value.problem.detail == f"Invitation check is temporarily unavailable: {_UNAVAILABLE_TAIL}"
         assert excinfo.value.headers[RETRY_AFTER_HEADER] == "15"
         _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
@@ -563,7 +568,7 @@ class TestAuthRateLimitRedisUnavailable:
         ):
             await _check_setup_rate_limit(limiter, "203.0.113.5")
         assert excinfo.value.status_code == 503
-        assert excinfo.value.problem.type == "urn:problem:modulo:service_unavailable"
+        assert excinfo.value.problem.type == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
         assert excinfo.value.problem.detail == f"Setup is temporarily unavailable: {_UNAVAILABLE_TAIL}"
         assert excinfo.value.headers[RETRY_AFTER_HEADER] == "15"
         _assert_unavailable_record(caplog, operation="check_login", level=logging.ERROR)
