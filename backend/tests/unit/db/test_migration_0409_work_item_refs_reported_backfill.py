@@ -39,7 +39,7 @@ def test_revision_continues_the_single_linear_head() -> None:
 
     assert module.revision == "0409_work_item_refs_reported_backfill"
     assert module.down_revision == "0408_runs_reconcile_candidate_page_index"
-    assert assert_single_linear_head(script_directory()) == "0412_scim_oauth_clients"
+    assert assert_single_linear_head(script_directory()) == "0413_run_budget_reservations_terminal_prune_index"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:

@@ -551,6 +551,24 @@ class TestBudgetReservationRetention:
         assert not await _reservation_rows(session)
         assert await prune_terminal_budget_reservations(session, batch_size=2, now=_NOW) == 0
 
+    async def test_prune_caps_batches_per_tick_and_resumes_next_tick(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        old = _NOW - timedelta(days=RUN_BUDGET_RESERVATION_RETENTION_DAYS + 1)
+        for _ in range(3):
+            await _seed_terminal_row(
+                session,
+                state=RESERVATION_STATE_SETTLED,
+                created_at=old,
+                settled_at=old,
+            )
+
+        first = await prune_terminal_budget_reservations(session, batch_size=2, max_batches=1, now=_NOW)
+        assert first == 2
+        assert len(await _reservation_rows(session)) == 1
+        second = await prune_terminal_budget_reservations(session, batch_size=2, max_batches=1, now=_NOW)
+        assert second == 1
+        assert not await _reservation_rows(session)
+
     async def test_prune_rejects_non_positive_retention(self, session: AsyncSession) -> None:
         await _seed_org(session)
 

@@ -18,6 +18,7 @@ from farna.db.crud.daily_run_count import (
     settle_run_budget,
 )
 from farna.db.crud.run import batch_delete_old_terminal_runs, purge_runs
+from farna.db.crud.run_retention import purge_terminal_runs
 
 pytestmark = pytest.mark.integration
 
@@ -265,6 +266,43 @@ async def test_batch_delete_old_terminal_runs_removes_reservation_rows_on_postgr
         assert deleted == 1
         assert not await _reservation_run_ids(engine, seed)
         assert await _reserved_usd(engine, seed) == Decimal("0.000000")
+    finally:
+        await _cleanup_org(engine, seed)
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_purge_terminal_runs_removes_reservation_rows_on_postgres(migrated_db_url: str) -> None:
+    engine = create_async_engine(migrated_db_url, echo=False, poolclass=NullPool)
+    seed = await _seed_org(engine, Decimal("10.00"), with_run_context=True)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        now = datetime.now(UTC)
+        old_run = await _seed_run(
+            engine,
+            seed,
+            status="complete",
+            created_at=now - timedelta(days=10),
+            completed_at=now - timedelta(days=9),
+        )
+        async with factory() as session, session.begin():
+            await reserve_run_budget(session, org_id=seed.org_id, team_id=None, run_id=old_run)
+
+        async with factory() as session, session.begin():
+            result = await purge_terminal_runs(session, org_id=seed.org_id)
+
+        assert result["purged_runs"] == 1
+        assert not await _reservation_run_ids(engine, seed)
+        assert await _reserved_usd(engine, seed) == Decimal("0.000000")
+        async with engine.connect() as conn:
+            run_ids = {
+                row[0]
+                for row in await conn.execute(
+                    text("SELECT id::text FROM runs WHERE organisation_id = :org"),
+                    {"org": str(seed.org_id)},
+                )
+            }
+        assert not run_ids
     finally:
         await _cleanup_org(engine, seed)
         await engine.dispose()

@@ -18,6 +18,24 @@ the run-purge paths, and the age-based prune bounds the terminal rows left
 behind by other deletion paths; an ``ON DELETE CASCADE`` foreign key would
 delete an active row without decrementing the daily reserved counter.
 
+The index is built non-concurrently (a plain ``CREATE INDEX``) because the
+single-transaction Alembic migration environment cannot run ``CONCURRENTLY``
+(it cannot execute inside a transaction block, and the upgrade runs as one
+transaction); a concurrent/online build was considered and is not possible in
+this environment. The plain build holds a SHARE lock on
+``public.run_budget_reservations`` (blocking INSERT/UPDATE/DELETE on the
+admission hot path) for the duration of one full heap scan of the table plus
+the B-tree build of the rows matching the partial predicate. Migration 0412
+already shipped the table, so it is not empty on upgrade; the partial predicate
+indexes only terminal (``settled``/``released``) rows, which the 90-day prune
+bounds, so only that subset is written into the index (the build scan still
+reads the whole heap). No production table-size or build-time measurement was
+taken for this change. The one-time lock window coincides with the
+release-command upgrade and follows the same accepted house pattern as
+migrations 0378, 0380, 0381, 0408 and 0412; it should be revisited with an
+online build path if ``run_budget_reservations`` grows enough for the lock
+window to matter.
+
 Revision ID: 0413_run_budget_reservations_terminal_prune_index
 Revises: 0412_scim_oauth_clients
 """

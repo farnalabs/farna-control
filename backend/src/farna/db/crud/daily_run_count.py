@@ -44,6 +44,7 @@ _MONEY_QUANT = Decimal("0.000001")
 _ABANDONED_RESERVATION_LIMIT = 500
 RUN_BUDGET_RESERVATION_RETENTION_DAYS = 90
 _TERMINAL_RESERVATION_PRUNE_BATCH_SIZE = 500
+_TERMINAL_RESERVATION_PRUNE_MAX_BATCHES = 4
 _TERMINAL_RESERVATION_STATES: tuple[str, ...] = (RESERVATION_STATE_SETTLED, RESERVATION_STATE_RELEASED)
 
 
@@ -574,6 +575,7 @@ async def prune_terminal_budget_reservations(
     *,
     retention_days: int = RUN_BUDGET_RESERVATION_RETENTION_DAYS,
     batch_size: int = _TERMINAL_RESERVATION_PRUNE_BATCH_SIZE,
+    max_batches: int = _TERMINAL_RESERVATION_PRUNE_MAX_BATCHES,
     now: datetime | None = None,
 ) -> int:
     if retention_days < 1:
@@ -584,7 +586,7 @@ async def prune_terminal_budget_reservations(
         func.coalesce(RunBudgetReservation.settled_at, RunBudgetReservation.created_at) < cutoff,
     )
     deleted_total = 0
-    while True:
+    for _ in range(max_batches):
         ids = list((await session.execute(select(RunBudgetReservation.id).where(*predicate).order_by(RunBudgetReservation.id).with_for_update(skip_locked=True).limit(batch_size))).scalars().all())
         if not ids:
             break
