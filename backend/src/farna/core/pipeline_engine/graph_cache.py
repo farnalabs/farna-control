@@ -361,18 +361,10 @@ def check_barrier_owned_node_ids(
     if not isinstance(graph_json, dict) or not check_definitions_by_node:
         return frozenset()
     nodes = graph_json.get("nodes", [])
-    edges = graph_json.get("edges", [])
-    barriers = plan_check_barriers(nodes, edges, check_definitions_by_node)
-    nodes_by_id = {str(n["id"]): n for n in nodes if isinstance(n, dict) and n.get("id") is not None}
-    source_edges = _group_forwarding_edges(edges)
-    owned = set(barriers)
-    for node_id in _block_check_node_ids(nodes, check_definitions_by_node):
-        if node_id in owned:
-            continue
-        dispatch = classify_source_dispatch(source_edges.get(node_id, []), nodes_by_id.get(node_id, {}))
-        if dispatch.gate_edges:
-            owned.add(node_id)
-    return frozenset(owned)
+    # Every node-scoped block check in the graph is owned: the compiler gives
+    # it a barrier when it has no gate, and the existing HITL gate owns it when
+    # it does. So the owned set is exactly the graph's block-check node ids.
+    return frozenset(_block_check_node_ids(nodes, check_definitions_by_node))
 
 
 # ---------------------------------------------------------------------------
