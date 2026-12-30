@@ -624,6 +624,16 @@ describe('DirectoryCheckPanel', () => {
     expect(latestCalls).toBe(2)
   })
 
+  it('falls back to zero counts when the run summary omits them', async () => {
+    const wrapper = await mountPanel({
+      [LATEST_URL]: () => ({ data: { run: succeededRun({ counts: {} }) } }),
+    })
+
+    expect(wrapper.find('[data-testid="directory-check-run-counts"]').text()).toBe(
+      'Checked 0 accounts, 0 linked teams and 0 directory users. 0 finding(s).',
+    )
+  })
+
   it('keeps polling while the latest run is still running and shows the truncation notice', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     let latestCalls = 0

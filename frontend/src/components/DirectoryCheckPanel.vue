@@ -12,11 +12,13 @@
       </div>
 
       <template v-else-if="loaded">
-        <h3 class="text-base font-semibold">{{ $t('components.DirectoryCheckPanel.connection_heading') }}</h3>
+        <CardHeader heading-level="h3" :title="$t('components.DirectoryCheckPanel.connection_heading')" />
 
-        <div
+        <DataCard
           v-if="configuredConnection"
-          class="mt-2 rounded-lg border border-border p-3 text-sm"
+          variant="bordered"
+          padding="sm"
+          class="mt-2 text-sm"
           data-testid="directory-check-connection-summary"
         >
           <dl class="grid gap-2 sm:grid-cols-2">
@@ -45,7 +47,7 @@
               <dd>{{ matchAttributeLabel(configuredConnection.match_attribute) }}</dd>
             </div>
           </dl>
-        </div>
+        </DataCard>
         <p v-else class="mt-1 text-sm text-muted-foreground">
           {{ $t('components.DirectoryCheckPanel.not_connected') }}
         </p>
@@ -91,6 +93,7 @@
                 :help="$t('components.DirectoryCheckPanel.domain_help')"
               >
                 <Input
+                  id="directory-check-domain"
                   v-model="form.domain"
                   type="text"
                   autocomplete="off"
@@ -106,6 +109,7 @@
                 :help="$t('components.DirectoryCheckPanel.tenant_id_help')"
               >
                 <Input
+                  id="directory-check-tenant-id"
                   v-model="form.tenant_id"
                   type="text"
                   autocomplete="off"
@@ -117,6 +121,7 @@
 
             <Field id="directory-check-client-id" :label="$t('components.DirectoryCheckPanel.client_id')">
               <Input
+                id="directory-check-client-id"
                 v-model="form.client_id"
                 type="text"
                 autocomplete="off"
@@ -132,6 +137,7 @@
                 :help="$t('components.DirectoryCheckPanel.key_id_help')"
               >
                 <Input
+                  id="directory-check-key-id"
                   v-model="form.key_id"
                   type="text"
                   autocomplete="off"
@@ -164,6 +170,7 @@
               :help="credentialHelp"
             >
               <Input
+                id="directory-check-credential"
                 v-model="form.credential"
                 type="password"
                 autocomplete="off"
@@ -197,8 +204,12 @@
           </div>
         </div>
 
-        <h3 class="mt-6 text-base font-semibold">{{ $t('components.DirectoryCheckPanel.group_links_heading') }}</h3>
-        <p class="mt-1 text-sm text-muted-foreground">{{ $t('components.DirectoryCheckPanel.group_links_help') }}</p>
+        <CardHeader
+          heading-level="h3"
+          header-class="mt-6"
+          :title="$t('components.DirectoryCheckPanel.group_links_heading')"
+          :description="$t('components.DirectoryCheckPanel.group_links_help')"
+        />
 
         <div v-if="linksError" class="mt-3" data-testid="directory-check-links-error">
           <ErrorAlert :message="linksError" compact />
@@ -268,6 +279,7 @@
               :help="$t('components.DirectoryCheckPanel.team_id_help')"
             >
               <Input
+                id="directory-check-link-team-id"
                 v-model="selectedTeamId"
                 type="text"
                 autocomplete="off"
@@ -278,6 +290,7 @@
           </div>
           <Field id="directory-check-link-group-id" :label="$t('components.DirectoryCheckPanel.group_id')">
             <Input
+              id="directory-check-link-group-id"
               v-model="selectedGroupId"
               type="text"
               autocomplete="off"
@@ -302,8 +315,12 @@
           {{ $t('components.DirectoryCheckPanel.save_group_links') }}
         </Button>
 
-        <h3 class="mt-6 text-base font-semibold">{{ $t('components.DirectoryCheckPanel.check_heading') }}</h3>
-        <p class="mt-1 text-sm text-muted-foreground">{{ $t('components.DirectoryCheckPanel.check_help') }}</p>
+        <CardHeader
+          heading-level="h3"
+          header-class="mt-6"
+          :title="$t('components.DirectoryCheckPanel.check_heading')"
+          :description="$t('components.DirectoryCheckPanel.check_help')"
+        />
 
         <div class="mt-3">
           <Button
@@ -427,6 +444,7 @@ import ErrorAlert from './shared/ErrorAlert.vue'
 import FormDialog from './shared/FormDialog.vue'
 import Notice from './shared/Notice.vue'
 import Button from './ui/Button.vue'
+import CardHeader from './ui/CardHeader.vue'
 import DataCard from './ui/DataCard.vue'
 import Field from './ui/Field.vue'
 import Input from './ui/Input.vue'
