@@ -84,6 +84,7 @@ from farna.auth.team_rbac import org_role_level
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.run_authored_values import mask_parameter_bindings_json
 from farna.core.secret_use import (
     SURFACE_PIPELINE_NODE_ENV_VAR,
     SecretUseDenied,
@@ -3015,6 +3016,7 @@ async def resource_pipeline_snapshot_detail(pipeline_id: str, snapshot_id: str) 
     result += "  Full node JSON:\n"
     result += _render_snapshot_node_details(nodes)
     result += f"Connector bindings: {json.dumps(snap.connector_bindings_json, indent=2)}\n"
+    result += f"Parameter bindings: {json.dumps(mask_parameter_bindings_json(getattr(snap, 'parameter_bindings_json', None)), indent=2)}\n"
     return result
 
 

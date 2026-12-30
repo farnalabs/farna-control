@@ -28,7 +28,7 @@ checks that the matrix, its cited tests and this companion agree.
 - `me` (`rfc7644-me`): No /Me authenticated-subject alias.
 - `search` (`rfc7644-search`): POST /.search returns 501 Not Implemented; search is not implemented and GET filters remain.
 - `password-change` (`rfc7644-change-password`): changePassword.supported is false and SCIM never writes a local password.
-- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): One shared boot-configured bearer targets one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- `per-tenant-tokens` (`rfc7644-per-tenant-tokens`): The static bearer and OAuth client credentials target one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Known gaps
 
@@ -107,8 +107,11 @@ None. All previously documented known gaps are closed.
   - `backend/tests/unit/scim/test_scim_user_attributes.py::test_user_to_scim_echoes_all_persisted_attributes_and_extension`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_meta_block_is_accurate_and_carries_no_version`
   - `backend/tests/integration/scim/test_scim_user_attributes_postgres.py::test_patch_advances_last_modified_and_matches_follow_up_get`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_add_patch_advances_meta_last_modified`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_remove_patch_advances_meta_last_modified`
+  - `backend/tests/unit/scim/test_scim_lifecycle.py::test_group_member_replace_patch_advances_meta_last_modified`
   - `backend/tests/unit/scim/test_scim_discovery.py::TestSchemasList::test_each_schema_document_is_an_rfc_7643_schema_resource`
-- **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported.
+- **Note:** meta carries resourceType, created, lastModified and location; meta.version is omitted because ETags are not supported. A group's lastModified advances when its members are added, removed or replaced through PATCH (FAR-3658).
 
 ## RFC 7644
 
@@ -375,7 +378,7 @@ None. All previously documented known gaps are closed.
 - **Section:** RFC 7644 §6
 - **Requirement:** Per-tenant token isolation for multi-tenant deployments.
 - **Proving tests:** none (capability is not supported)
-- **Note:** Authentication is one shared boot-configured bearer for one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
+- **Note:** Authentication (static bearer or OAuth client credentials) serves one configured organisation; per-tenant tokens are not built in this single-organisation Beta scope.
 
 ## Deployment
 

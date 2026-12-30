@@ -85,6 +85,10 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_bundle_grants",
         "scim_rejected_writes",
         "secret_ref_grandfathers",
+        "release_evidence_records",
+        "run_budget_reservations",
+        "daily_budget_reservations",
+        "scim_oauth_clients",
     }
 )
 
@@ -116,6 +120,16 @@ def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
     assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.ticket_to_pr_deliveries" in source
+
+
+def test_release_evidence_records_migration_enables_and_forces_rls() -> None:
+    """Migration 0412 owns RLS for release_evidence_records; FORCE must not be lost."""
+    migration = _load_version_module("0412_release_evidence_records.py")
+    source = (_VERSIONS / "0412_release_evidence_records.py").read_text(encoding="utf-8")
+    assert migration.revision == "0412_release_evidence_records"
+    assert "ALTER TABLE public.release_evidence_records ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.release_evidence_records FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.release_evidence_records" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:

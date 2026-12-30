@@ -22,6 +22,13 @@ from starlette.middleware.base import BaseHTTPMiddleware
 
 from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.models.problem import ProblemDetail, ProblemType
+from farna.auth.scim_oauth import (
+    CLIENT_BUDGET_ATTRIBUTE,
+    TOKEN_PATH,
+    InvalidScimTokenError,
+    ScimTokenClaims,
+    decode_access_token,
+)
 from farna.core.rate_limiter import (
     AUTH_RATELIMIT_UNAVAILABLE_ERRORS,
     RateLimiterRegistry,
@@ -871,6 +878,15 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     caller's traffic exhaust the valid identity provider's budget. The global
     failure ceiling absorbs what the per-IP bucket used to bound.
 
+    A signature-valid, unexpired OAuth access token counts as a
+    valid credential too, and is bucketed by its client id rather than by the
+    token, so minting a fresh token never buys a fresh request budget.
+
+    The token endpoint is throttled on its refusals only (see
+    :meth:`_dispatch_token_request`): behind a shared proxy IP, anything that
+    refused a request before its client secret was checked would let an
+    anonymous caller stop the real identity provider from getting tokens.
+
     A request presenting the configured SCIM token bypasses the failed-auth
     lockout (including the global one) so another token's guesses cannot lock
     the valid identity provider out. It still consumes the request ceiling, so
@@ -893,6 +909,7 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         self._window_s = resolved.scim_rate_limit_window_seconds
         self._bypass_token = resolved.ratelimit_bypass_token
         self._valid_token = resolved.scim_token
+        self._secret_key = resolved.secret_key
         self._registry = registry or _create_registry(resolved)
         if isinstance(self._registry, _NoopRateLimiter):
             # The shared request ceiling needs Redis, exactly like the auth
@@ -910,10 +927,10 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         if not self._is_limited_request(request):
             return await call_next(request)
+        if request.url.path == TOKEN_PATH:
+            return await self._dispatch_token_request(request, call_next)
 
-        token_key = _scim_token_key(request)
-        presented_token = _bearer_token(request)
-        valid_token = self._presented_token_is_valid(presented_token)
+        valid_token, token_key = self._credential_identity(request)
         ip_key = f"ip:{_request_client_ip(request)}"
         failure_keys = [ip_key] if token_key is None else [ip_key, token_key]
 
@@ -932,7 +949,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
             return self._too_many(exhausted_retry_after, "SCIM rate limit exceeded. Try again later.")
 
         response: Response = await call_next(request)
+        await self._record_outcome(response, valid_token, failure_keys)
+        return response
 
+    def _credential_identity(self, request: Request) -> tuple[bool, str | None]:
+        """The presented credential's validity and its bucket key."""
+        presented_token = _bearer_token(request)
+        oauth_claims = self._oauth_claims(presented_token)
+        if oauth_claims is not None:
+            return True, f"client:{oauth_claims.client_id}"
+        return self._presented_token_is_valid(presented_token), _scim_token_key(request)
+
+    async def _record_outcome(self, response: Response, valid_token: bool, failure_keys: list[str]) -> None:
+        """Feed the failed-auth counters from the upstream route's response."""
         if response.status_code == 401 and not valid_token:
             for key in failure_keys:
                 await self._failures.record_failure(key)
@@ -940,7 +969,36 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         elif response.status_code < 300:
             for key in failure_keys:
                 await self._failures.record_success(key)
+
+    async def _dispatch_token_request(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
+        """Let the route check the secret first, then throttle what it refused.
+
+        A proven client spends its own budget, which only holders of its secret
+        can consume. Refusals share the source-IP budget and lockout. Guessing a
+        256-bit secret is not made feasible by checking it before the lockout.
+        """
+        setattr(request.state, CLIENT_BUDGET_ATTRIBUTE, self._consume_client_budget)
+        response = await call_next(request)
+        # A 429 from the route is a proven client over its own budget.
+        if response.status_code < 400 or response.status_code == 429:
+            return response
+
+        ip_key = f"ip:{_request_client_ip(request)}"
+        blocked = await self._lockout_response([ip_key])
+        if blocked is not None:
+            return blocked
+        retry_after = await self._consume_requests(ip_key, None)
+        if retry_after is not None:
+            return self._too_many(retry_after, "SCIM rate limit exceeded. Try again later.")
+        if response.status_code == 401:
+            await self._failures.record_failure(ip_key)
+            await self._failures.record_global_failure()
         return response
+
+    async def _consume_client_budget(self, client_id: str) -> int | None:
+        """Spend one token request of a proven client; retry-after when exhausted."""
+        allowed, retry_after = await self._consume_request_key(f"scim:issue:{client_id}")
+        return None if allowed else retry_after
 
     async def _lockout_response(self, failure_keys: list[str]) -> Response | None:
         """Return a 429 when a failed-auth lockout is active, else ``None``.
@@ -964,6 +1022,19 @@ class ScimRateLimitMiddleware(BaseHTTPMiddleware):
         if not presented_token or not self._valid_token:
             return False
         return hmac.compare_digest(presented_token.encode("utf-8"), self._valid_token.encode("utf-8"))
+
+    def _oauth_claims(self, presented_token: str | None) -> ScimTokenClaims | None:
+        """The verified claims of a presented OAuth access token, else ``None``.
+
+        Signature and expiry only: revocation is enforced by the route, so a
+        revoked token is refused there and still consumes this request budget.
+        """
+        if not presented_token:
+            return None
+        try:
+            return decode_access_token(presented_token, self._secret_key)
+        except InvalidScimTokenError:
+            return None
 
     def _is_limited_request(self, request: Request) -> bool:
         if not self._enabled or not _is_scim_path(request.url.path):

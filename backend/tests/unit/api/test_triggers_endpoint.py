@@ -19,6 +19,7 @@ from farna.api.middleware.sensitive_mask import SENSITIVE_VALUE_MASK
 from farna.auth.dependencies import get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -660,6 +661,44 @@ def test_update_trigger_merges_masked_secret_but_updates_other_keys(client: Test
     client.app.dependency_overrides[get_db_session] = app.dependency_overrides[get_db_session]
 
 
+def test_test_trigger_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    trigger = _make_mock_trigger(trigger_type="manual")
+    error = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+    with (
+        patch("farna.api.routes.triggers.set_rls_org"),
+        patch("farna.api.routes.triggers.create_snapshot_from_live_graph", new_callable=AsyncMock),
+        patch("farna.api.routes.triggers.create_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        session = _make_mock_session()
+        session.execute = AsyncMock(return_value=_make_trigger_result([trigger]))
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield session
+
+        client.app.dependency_overrides[get_db_session] = override_session
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/test",
+            json={"payload": {"test": True}},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["code"] == "budget.reservation_exceeded"
+    client.app.dependency_overrides[get_db_session] = app.dependency_overrides[get_db_session]
+
+
 def test_test_trigger_returns_200(client: TestClient) -> None:
     trigger = _make_mock_trigger(trigger_type="manual")
     with (
@@ -711,6 +750,45 @@ def test_test_trigger_unbound_installation_slot_returns_409_naming_slot_and_requ
     assert error.slot in detail
     assert error.requirement in detail
     create_run_mock.assert_awaited_once()
+
+
+def test_test_trigger_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    from fastapi import HTTPException
+
+    from farna.api.routes import triggers as trigger_routes
+
+    trigger = _make_mock_trigger(trigger_type="manual")
+    error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    recorded: list[BaseException] = []
+    orig_mint = trigger_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
+    with (
+        patch("farna.api.routes.triggers.mint_refusal_http", new=_record),
+        patch("farna.api.routes.triggers.set_rls_org"),
+        patch("farna.api.routes.triggers.create_snapshot_from_live_graph", new_callable=AsyncMock),
+        patch("farna.api.routes.triggers.create_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        session = _make_mock_session()
+        session.execute = AsyncMock(return_value=_make_trigger_result([trigger]))
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield session
+
+        client.app.dependency_overrides[get_db_session] = override_session
+        resp = client.post(
+            f"/api/v1/triggers/{_TRIGGER_ID}/test",
+            json={"payload": {}},
+        )
+        client.app.dependency_overrides[get_db_session] = app.dependency_overrides[get_db_session]
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]
 
 
 def test_test_trigger_manual_run_stamps_account_id(client: TestClient) -> None:

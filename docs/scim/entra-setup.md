@@ -18,6 +18,10 @@ yet.
 
 ## 0. Prerequisites
 
+To authenticate with OAuth 2.0 client credentials instead of the static token,
+see [oauth-client-credentials.md](oauth-client-credentials.md) (not yet
+verified against a real tenant).
+
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
   records PostgreSQL 16 and a recorded build SHA as part of the environment.

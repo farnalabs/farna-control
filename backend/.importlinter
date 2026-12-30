@@ -154,8 +154,8 @@ ignore_imports =
     farna.db.crud.run -> farna.core.guardrails
     # FAR-209 Track B — output-side interception: db.crud.run's guardrail
     # selection seams ALSO invoke the output-point exclusion helper
-    # (exclude_output_interception_definitions) so the input pass never sees
-    # an output-point def. Same narrow cross-boundary category as the FAR-208
+    # (exclude_non_input_interception_definitions) so the input pass never sees
+    # an output-point or loop-point def. Same narrow cross-boundary category as the FAR-208
     # exemption above: db.crud.run only invokes the filter helper; all
     # guardrail logic stays in core.
     farna.db.crud.run -> farna.core.guardrails.output_intercept
@@ -281,6 +281,13 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # Budget reservation admission serialises against terminal spend recording
+    # through the shared per-org cost-state advisory lock owned by
+    # core.runner_capacity (check_and_record_spend takes the same lock before
+    # updating the daily ledger). db.crud.daily_run_count only invokes the lock
+    # helper; the lock semantics stay in core — same narrow cross-boundary
+    # category as the pure-decision exemptions above.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

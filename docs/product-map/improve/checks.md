@@ -63,11 +63,12 @@ Check definitions, the check engine that scores node outputs, check suites
 with regression alerting, pipeline coverage gap analysis, leaderboards, and the
 check-proposals queue. A check is a typed definition (`model_judge`, `regex`,
 `json_schema`, `custom_function`, or `human_set`) carrying an engine-internal
-`failure_behaviour` of `warn` or `block` (retired from the public REST/MCP
+`failure_behaviour` of `warn`, `escalate` or `block` (retired from the public REST/MCP
 surface + generated types on 2026-09-26 – FAR-1103 chunk 5a; it is no longer
 writable/readable through the API or the generated frontend types); blocked
-checks raise `CheckBlockedError` and are the mechanism engine-side guardrails
-build on (`feat-guardrails` depends on this engine).
+checks raise `CheckBlockedError` and escalating checks suspend the run through
+the shared HITL escalation path (FAR-1694); `feat-guardrails` and `feat-hitl`
+build on this engine.
 Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 `/checks/proposals`, joined by a costs-style route-per-tab strip.
 

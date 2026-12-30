@@ -457,6 +457,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/SourceForgeTargetManualForm.vue",
         "frontend/src/components/onboarding/SourceLocalWorkspace.vue",
         "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+        "frontend/src/components/onboarding/RunnerSelectionStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
         "frontend/src/components/onboarding/OnboardingOutcomeResult.vue",
         "frontend/src/components/onboarding/OnboardingChangeFacts.vue",

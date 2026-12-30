@@ -62,6 +62,11 @@ from farna.connectors.code_source import (
 )
 from farna.connectors.codeclimate import CodeClimateConnector
 from farna.connectors.confluence import ConfluenceConnector
+from farna.connectors.credential_issuance import (
+    AgentIdentity,
+    ConnectorCredentialRequest,
+    IssuedConnectorCredential,
+)
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
@@ -69,6 +74,7 @@ from farna.connectors.filesystem import FilesystemConnector
 from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
+from farna.connectors.github.app_auth import github_app_credentials_from_config
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.grafana import GrafanaConnector
 from farna.connectors.jenkins import JenkinsConnector
@@ -106,6 +112,7 @@ logger = logging.getLogger(__name__)
 _SAMPLE_LIMIT: int = 200
 _SKIP_SUMMARY_LIMIT: int = 2000
 _OTEL_ATTR_CONNECTOR_RESOURCE = "connector.resource"
+_OTEL_ATTR_CONNECTOR_ORG_ID = "connector.org_id"
 
 
 def _code_source_list_payload(result: CodeSourceList) -> dict[str, Any]:
@@ -924,9 +931,10 @@ class _TracedConnector(ConnectorBase):
         self._inner = inner
         self._tracer = tracer
         self._acl = acl
+        self.credential_class = getattr(inner, "credential_class", ConnectorBase.credential_class)
         self._base_attrs: dict[str, str] = {}
         if org_id is not None:
-            self._base_attrs["connector.org_id"] = org_id
+            self._base_attrs[_OTEL_ATTR_CONNECTOR_ORG_ID] = org_id
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._inner, name)
@@ -1244,6 +1252,40 @@ class _TracedConnector(ConnectorBase):
             ),
         )
 
+    def with_agent_identity(self, identity: AgentIdentity) -> ConnectorBase:
+        wrapped = self._inner.with_agent_identity(identity)
+        if wrapped is self._inner:
+            return self
+        return _TracedConnector(
+            wrapped,
+            tracer=self._tracer,
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
+            acl=self._acl,
+        )
+
+    def with_issued_credential(self, credential: IssuedConnectorCredential) -> ConnectorBase:
+        wrapped = self._inner.with_issued_credential(credential)
+        if wrapped is self._inner:
+            return self
+        return _TracedConnector(
+            wrapped,
+            tracer=self._tracer,
+            org_id=self._base_attrs.get(_OTEL_ATTR_CONNECTOR_ORG_ID),
+            acl=self._acl,
+        )
+
+    async def issue_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        request: ConnectorCredentialRequest,
+    ) -> IssuedConnectorCredential | None:
+        return await self._inner.issue_connector_credential(request)
+
+    async def revoke_connector_credential(  # NOSONAR python:S7503 — async connector credential issuance capability contract
+        self,
+        credential: IssuedConnectorCredential,
+    ) -> bool:
+        return await self._inner.revoke_connector_credential(credential)
+
     async def compensate(
         self,
         operation: CompensationOperation,
@@ -1426,6 +1468,25 @@ def _require_config(config: dict[str, Any] | None, key: str, label: str) -> str:
     return value
 
 
+def _build_github_connector(config: dict[str, Any], creds: dict[str, Any]) -> GitHubConnector:
+    base_url = _optional_base_url(config, "GitHubConnector")
+    app = _github_app_credentials(config, creds)
+    if app is None:
+        token = _get_cred(creds, "token", "github")
+        if base_url is None:
+            return GitHubConnector(token=token)
+        return GitHubConnector(token=token, base_url=base_url)
+    raw_token = creds.get("token")
+    fallback_token = raw_token if isinstance(raw_token, str) and raw_token else None
+    if base_url is None:
+        return GitHubConnector(token=fallback_token, app=app)
+    return GitHubConnector(token=fallback_token, base_url=base_url, app=app)
+
+
+def _github_app_credentials(config: dict[str, Any] | None, creds: dict[str, Any]) -> Any:
+    return github_app_credentials_from_config(config, creds)
+
+
 def _optional_base_url(config: dict[str, Any], label: str) -> str | None:
     """Optional ``base_url`` config (GHES / self-hosted instances), FAR-1762.
 
@@ -1592,10 +1653,7 @@ def _build_connector(
         case "bitbucket":
             return BitbucketConnector(token=_get_cred(creds, "token", type_id))
         case "github":
-            return GitHubConnector(
-                token=_get_cred(creds, "token", type_id),
-                **_github_base_url_kwargs(config, "GitHubConnector"),
-            )
+            return _build_github_connector(config, creds)
         case "github_actions_ci":
             return GitHubActionsCIRunner(
                 token=_get_cred(creds, "token", type_id),

@@ -6,8 +6,9 @@ import hashlib
 import posixpath
 import re
 from collections.abc import Iterable
+from typing import Any
 
-_DEFAULT_BRANCHES = frozenset({"main", "master", "trunk", "develop"})
+DEFAULT_BRANCH_NAMES = frozenset({"main", "master", "trunk", "develop"})
 _SAFE_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,180}$")
 
 _FORBIDDEN_CHANGED_PREFIXES: tuple[str, ...] = (
@@ -70,6 +71,8 @@ def is_sensitive_changed_path(path: str) -> bool:
 class BranchSafetyError(ValueError):
     """Raised when a job would violate branch or preservation rules."""
 
+    outcome: Any = None
+
 
 def generate_branch_name(*, job: str, run_id: str, target: str) -> str:
     """Generate a stable collision-resistant branch name without trusting target text."""
@@ -92,7 +95,7 @@ def assert_valid_ref_name(branch: str) -> None:
         raise BranchSafetyError("branch name is not a safe repository ref")
 
 
-def assert_not_default_branch(branch: str, defaults: Iterable[str] = _DEFAULT_BRANCHES) -> None:
+def assert_not_default_branch(branch: str, defaults: Iterable[str] = DEFAULT_BRANCH_NAMES) -> None:
     """Fail closed if a branch could write to a default branch."""
     assert_valid_ref_name(branch)
     default_names = {defaults.strip().lower()} if isinstance(defaults, str) else {item.strip().lower() for item in defaults}
@@ -108,10 +111,10 @@ def assert_clean_start(*, is_clean: bool) -> None:
 
 def assert_changed_paths_in_scope(changed_paths: Iterable[str], allowed_prefixes: Iterable[str]) -> None:
     """Require every changed path to stay inside the declared relative scope."""
-    prefixes = tuple(prefix.rstrip("/") + "/" for prefix in allowed_prefixes)
+    prefixes = tuple(prefix.rstrip("/") for prefix in allowed_prefixes)
     for path in changed_paths:
         normalized = path.replace("\\", "/")
-        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/") or not any(normalized.startswith(prefix) for prefix in prefixes):
+        if not normalized or normalized.startswith("/") or ":" in normalized or ".." in normalized.split("/") or not any(normalized == prefix or normalized.startswith(prefix + "/") for prefix in prefixes):
             raise BranchSafetyError(f"changed path is outside the declared scope: {path!r}")
 
 

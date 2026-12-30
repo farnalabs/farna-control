@@ -16,6 +16,7 @@ from farna.db.models.assistant_session import ChatSession
 from farna.db.models.assistant_skill import AssistantSkill
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base, OrgScoped, TimestampMixin
+from farna.db.models.budget_reservation import DailyBudgetReservation, RunBudgetReservation
 from farna.db.models.check import Check
 from farna.db.models.check_dataset import (
     CheckCase,
@@ -100,6 +101,7 @@ from farna.db.models.policy_gate_decision import PolicyGateDecision
 from farna.db.models.primitive_abuse_report import PrimitiveAbuseReport
 from farna.db.models.primitive_rating import PrimitiveRating
 from farna.db.models.publisher import Publisher
+from farna.db.models.release_evidence import ReleaseEvidenceRecord
 from farna.db.models.run import Run
 from farna.db.models.run_attempt import RunAttempt
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
@@ -111,6 +113,7 @@ from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
 from farna.db.models.schema_release import SCHEMA_RELEASE_ROW_ID, SchemaRelease
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.scim_rejected_write import ScimRejectedWrite
 from farna.db.models.secret import Secret
 from farna.db.models.secret_ref_grandfather import SecretRefGrandfather
@@ -178,6 +181,7 @@ __all__ = [
     "ContinuousImprovementFinding",
     "CostComponent",
     "CostComponentKind",
+    "DailyBudgetReservation",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
     "Dismissal",
@@ -239,9 +243,11 @@ __all__ = [
     "PrimitiveAbuseReport",
     "PrimitiveRating",
     "Publisher",
+    "ReleaseEvidenceRecord",
     "Run",
     "RunAttempt",
     "RunBindingSnapshot",
+    "RunBudgetReservation",
     "RunDailyFact",
     "RunEventRecord",
     "RunEvidence",
@@ -252,6 +258,7 @@ __all__ = [
     "SchemaFolder",
     "SchemaRelease",
     "SchemaVersion",
+    "ScimOAuthClient",
     "ScimRejectedWrite",
     "Secret",
     "SecretRefGrandfather",

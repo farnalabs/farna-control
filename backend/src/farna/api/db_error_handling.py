@@ -28,6 +28,7 @@ from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
 from farna.db.crud.run import WorkItemRefsCapExceededError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 _log = logging.getLogger(__name__)
@@ -321,10 +322,16 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
     ) from None
 
 
-def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
-    """Build the fail-closed 409 response for a run-creation binding refusal."""
+def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError | FloorComponentAbsentError) -> HTTPException:
+    """Build the fail-closed 409 response for a run-creation binding or floor refusal."""
     detail = binding_refusal_error_message(exc) if isinstance(exc, BindingRefusedError) else str(exc)
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _handle_floor_component_absent(exc: FloorComponentAbsentError, log_prefix: str) -> NoReturn:
+    """Map an absent policy-floor component refused at mint to 409 (FLOOR-04)."""
+    _log.warning("%s.floor_component_absent code=%s component=%s", log_prefix, exc.error_code, exc.component.value)
+    raise mint_refusal_http(exc) from None
 
 
 def _handle_unbound_slot(exc: UnboundSlotError, log_prefix: str) -> NoReturn:
@@ -404,6 +411,7 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (HTTPException, _reraise),
     (UnboundSlotError, _handle_unbound_slot),
     (BindingRefusedError, _handle_binding_refused),
+    (FloorComponentAbsentError, _handle_floor_component_absent),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
     (WorkItemRefsCapExceededError, _handle_work_item_refs_cap),
     (SnapshotPipelineMismatchError, _handle_snapshot_mismatch),

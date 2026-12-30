@@ -89,7 +89,9 @@ with:
 
 At run time the engine looks up the set and runs **every** assertion. The check
 passes only if all assertions pass; the `detail` lists any failing assertion
-names. A `block` behavior raises `CheckBlockedError` on failure.
+names. A `block` behavior raises `CheckBlockedError` on failure; an `escalate`
+behavior suspends the run for a human decision instead (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ### Shipped set: `demo_classification` (`v1`)
 A representative agent task: a support-message classification agent emits JSON
@@ -163,7 +165,9 @@ empty left list is a subset of any list and disjoint with any list, and equals
 only an empty right list. A well-defined relation that does not hold produces a
 normal `fail` verdict (`score=0.0`). When the check's `failure_behaviour`
 (equivalently, its policy gate action) is `block`, either outcome raises
-`CheckBlockedError` and blocks the run.
+`CheckBlockedError` and blocks the run; when it is `escalate`, a failing
+evaluation suspends the run for a human decision (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ## Authoring a new human check set
 
@@ -189,6 +193,74 @@ loudly (it never silently passes) – see `run_human_check_set`.
 `model_judge` checks require a resolved judge callable (a *different* model backend
 than the one under test, where possible). `human_set` checks require no model –
 they are pure Python.
+
+## Reading the authored values a run gave an agent (FAR-1397)
+
+A check must compare an agent's work against the same authored value the agent
+received (ADR 055 §6), captured for the run. The reference is the run's frozen
+snapshot, never a live parameter set or live pipeline graph, so editing either
+after the run cannot change what a check reads.
+
+- `GET /api/v1/runs/{run_id}/authored-values` returns `run_id`, `pipeline_id`,
+  `snapshot_id`, `snapshot_version`, `provenance` (`"run_snapshot"`) and
+  `nodes` keyed by graph node id, each carrying `agent_id`,
+  `parameter_schema_id`, `parameter_set_id` and `resolved_values`. It requires
+  the viewer-level `run.status` permission (JWT or org API key) and applies the
+  same org/team scope clamp as run detail. The MCP tool
+  `get_run_authored_values` returns the same shape under `run.status`.
+- Values come from `pipeline_snapshots.parameter_bindings_json` (the canonical
+  frozen bindings record), falling back to the frozen graph node's
+  `_resolved_parameters` for older snapshots. Credential-shaped keys and values
+  are masked on every read, as they are on a graph read.
+- Snapshot detail (REST and the MCP snapshot resource) exposes the same frozen
+  bindings as a masked `parameter_bindings_json` field; the historic snapshot
+  graph strips `_resolved_parameters` entirely.
+- The composed/rendered prompt is deliberately not persisted: it embeds
+  resolved values, run input, prior outputs and potentially credential-bearing
+  context. The frozen authored values are the authoritative instruction record;
+  `POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal` reconstructs the
+  prompt from the frozen configuration and observed run data.
+
+## Policy-gate actions
+
+A Policy Gate bound to a check takes one of three actions, ordered by
+enforcement rank `warn < escalate < block`:
+
+* `warn` logs the failed result and the run continues.
+* `escalate` suspends the run for a human decision. A failed check governed by
+  an `escalate` gate parks the run in `awaiting_human` through the same HITL
+  interrupt and review machinery as a HITL gate: gate-node checks interrupt
+  from the gate node, and standalone post-node checks route through the shared
+  interrupt handler. Approving records the decision on Evidence and the audit
+  trail (`policy_gate.escalation_approved`) and grants a one-shot exemption for
+  that run, node, gate and check, so the re-check is skipped; rejecting
+  (`policy_gate.escalation_rejected`) fails closed as `check_failed` with
+  `error_code=check.blocked` (the historical alias `eval_blocked` resolves to
+  the same code); an undecided gate expires through the normal HITL review
+  window. A human evaluation-mode gate configured with `escalate` routes a
+  rejection into a human escalation review instead of a terminal block.
+  `escalate` is a routing transition, not a terminal resolution:
+  `policy_gate_decisions.resolved_action` carries `escalate`, decision
+  reconciliation flags routing vs terminal rows, and the evidence surfaces
+  still list escalate rows while the terminal severity fold ignores them.
+* `block` fails closed: a failed check raises `CheckBlockedError` and
+  terminalizes the run as `check_failed` / `check.blocked`.
+
+Creating a gate with `block` or `escalate` where none existed, or moving to a
+higher rank (`warn -> escalate`, `warn -> block`, `escalate -> block`), requires
+`gate.enforcement.raise`. Moving to a lower rank (`block -> escalate`,
+`block -> warn`, `escalate -> warn`) requires the admin-only
+`gate.enforcement.weaken` permission and a non-blank reason; the check editor
+asks for that reason whenever an existing gate is weakened. The REST
+policy-gate write, the MCP check tools, the graph `policy_gate.action` field
+and `farna-control apply` all accept `escalate`.
+
+Guardrails use a related five-action vocabulary (`observe`, `warn`, `escalate`,
+`block`, `redact`). In a hosted `sandbox_agent` loop an `escalate` guardrail
+refuses the `before` tool call and suspends the run for a human decision, an
+`after`-direction escalate is downgraded to `warn`, and at a synchronous seam
+with no suspension primitive (ingestion / output capture) a direct `escalate`
+action fails closed like `block`; see `docs/product-map/configure/guardrails.md`.
 
 ## Managed check input corpus (`CheckDataset` / `CheckCase`) – FAR-375 Phase 2
 

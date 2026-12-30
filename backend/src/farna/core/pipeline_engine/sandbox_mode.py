@@ -242,13 +242,20 @@ def _derive_egress_capability(
     if isinstance(raw_egress, str) and raw_egress and raw_egress not in _SANDBOX_EGRESS_POLICIES:
         return None
 
+    from farna.core.egress_mediation import EgressMediationMisconfiguredError, docker_tier_is_mediated
     from farna.core.pipeline_engine.egress import resolve_egress
 
+    tier = _egress_tier(provider_type)
+    try:
+        mediated = docker_tier_is_mediated(tier)
+    except EgressMediationMisconfiguredError:
+        return None
     resolution = resolve_egress(
         node_egress_policy=raw_egress,
         node_egress_allowlist=node_def.get("egress_allowlist"),
         profile_network_policy=profile_network_policy,
-        tier=_egress_tier(provider_type),
+        tier=tier,
+        mediated=mediated,
     )
     return _egress_capability_from_resolution(resolution)
 
@@ -420,22 +427,6 @@ def validate_sandbox_agent_command_jinja(node_def: dict[str, Any]) -> str | None
 
 
 def _validate_sandbox_egress_config(node_def: dict[str, Any]) -> None:
-    """Validate a sandbox_agent node's ``egress_policy`` (FAR-296 Phase 3).
-
-    Allowed values: ``None`` (default), ``"default"``, ``"deny_all"``,
-    ``"selected"`` (FAR-296 Phase 3b-3). Any other value raises
-    ``ValueError`` — this is the single shared gate so save-time (Pydantic,
-    GraphValidator, MCP) and run-time (node runner) agree on what an egress
-    policy means.
-
-    IMPORTANT (FAR-296 Phase 3b-3 limitation): ``selected`` currently DENIES
-    ALL egress at runtime (``allow_internet_access=False``) and only carries
-    the host:port allowlist as sandbox metadata — the allowlist is NOT yet
-    honored by any enforcement point (the e2b SDK has no native allowlist
-    control; a template-side mechanism does not exist yet). Until that point
-    lands, ``selected`` is functionally equivalent to ``deny_all`` and must
-    not be advertised as opening specific hosts.
-    """
     node_id = node_def.get("id")
     egress_policy = node_def.get("egress_policy")
     if egress_policy is None:
@@ -445,20 +436,6 @@ def _validate_sandbox_egress_config(node_def: dict[str, Any]) -> None:
 
 
 def _validate_sandbox_egress_allowlist_config(egress_policy: str | None, egress_allowlist: Any, node_id: str) -> None:
-    """Validate the host:port egress allowlist (FAR-296 Phase 3b-3).
-
-    Fail-closed: ``selected`` REQUIRES a non-empty allowlist; any other
-    policy must NOT carry an allowlist (a control that would silently
-    no-op is rejected at save-time).
-
-    Each entry must be a dict with exactly ``host`` (non-empty str) and
-    ``port`` (int, 1-65535); unknown keys raise ``ValueError``.
-
-    LIMITATION: the allowlist is metadata-only today. ``selected`` denies all
-    egress at runtime (``allow_internet_access=False``) and the allowlist is
-    carried as sandbox metadata awaiting a FUTURE template-side enforcement
-    point — it is NOT honored at runtime yet (FAR-296 Phase 3b-3).
-    """
     if egress_policy != "selected":
         if egress_allowlist is not None:
             raise ValueError(f"sandbox_agent node '{node_id}' egress_allowlist is only valid with egress_policy='selected' — a non-selected policy has no allowlist enforcement point and would silently no-op")

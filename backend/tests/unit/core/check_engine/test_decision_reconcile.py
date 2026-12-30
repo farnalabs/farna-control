@@ -160,6 +160,43 @@ async def test_missing_check_result_id_detected() -> None:
 
 
 @pytest.mark.asyncio
+async def test_missing_check_result_id_marks_escalate_as_routing() -> None:
+    """FAR-1694 S5: an escalate row is a routing transition, never a terminal
+    resolution — the anomaly detail says so explicitly, and the NULL-result
+    invariant still applies to it."""
+    engine, session = await _make_session()
+    try:
+        await _add_decision(session, check_result_id=None, resolved_action="escalate")
+        await session.flush()
+
+        report = await reconcile_decision_records(session)
+        missing = [a for a in report.anomalies if a.kind == ANOMALY_MISSING_CHECK_RESULT_ID]
+        assert len(missing) == 1
+        assert missing[0].detail["resolved_action"] == "escalate"
+        assert missing[0].detail["routing"] is True
+        assert missing[0].detail["terminal"] is False
+    finally:
+        await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_missing_check_result_id_marks_terminal_action() -> None:
+    engine, session = await _make_session()
+    try:
+        await _add_decision(session, check_result_id=None, resolved_action="warn")
+        await session.flush()
+
+        report = await reconcile_decision_records(session)
+        missing = [a for a in report.anomalies if a.kind == ANOMALY_MISSING_CHECK_RESULT_ID]
+        assert missing[0].detail["routing"] is False
+        assert missing[0].detail["terminal"] is True
+    finally:
+        await session.close()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
 async def test_orphaned_check_result_detected() -> None:
     engine, session = await _make_session()
     try:

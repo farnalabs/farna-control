@@ -1271,14 +1271,9 @@ def _check_sandbox_egress(node: dict[str, Any], nid: str, result: ValidationResu
             node_id=nid,
         )
     if egress_policy == "selected":
-        # FAR-296 Phase 3b-3 limitation: ``selected`` currently DENIES ALL egress
-        # (allow_internet_access=False); the allowlist is metadata-only until a
-        # template-side enforcement point exists. Warn (not error) so an operator
-        # expecting specific hosts to be reachable sees the limitation at
-        # save-time instead of discovering a deny_all-equivalent sandbox at run.
         result.warning(
             "SANDBOX_EGRESS_SELECTED_METADATA_ONLY",
-            f"Sandbox agent node '{nid}' egress_policy='selected' currently denies ALL egress — the egress_allowlist is carried as sandbox metadata and is NOT honored at runtime yet (it awaits a template-side enforcement point). Functionally equivalent to 'deny_all' until then.",
+            f"Sandbox agent node '{nid}' egress_policy='selected' applies the egress_allowlist through the egress mediator on the Docker runner and in-sandbox with the fail-closed policy script on E2B; the Kubernetes and local runners refuse it.",
             node_id=nid,
         )
 
@@ -1664,17 +1659,6 @@ def _check_sandbox_loop_intercept(node: dict[str, Any], nid: str, result: Valida
         result.error(
             "SANDBOX_LOOP_INTERCEPT_MALFORMED",
             f"Sandbox agent node '{nid}' loop_intercept: {err}",
-            node_id=nid,
-        )
-    # The empty-patterns warning is independent of other errors: an empty list is
-    # VALID shape (so it contributes no error), yet it means the bridge would
-    # intercept nothing. Warn whenever the list is empty so a declared-but-inert
-    # control never passes silently. (Previously gated on ``errors``, which is
-    # empty exactly when the list is empty — the warning was unreachable.)
-    if isinstance(raw.get("intercepted_tool_patterns"), list) and not raw["intercepted_tool_patterns"]:
-        result.warning(
-            "SANDBOX_LOOP_INTERCEPT_EMPTY_PATTERNS",
-            f"Sandbox agent node '{nid}' loop_intercept.intercepted_tool_patterns is empty — no tool calls will be intercepted",
             node_id=nid,
         )
 

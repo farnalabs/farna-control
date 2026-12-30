@@ -20,6 +20,10 @@ been observed yet.
 
 ## 0. Prerequisites
 
+To authenticate with OAuth 2.0 client credentials instead of the static token,
+see [oauth-client-credentials.md](oauth-client-credentials.md) (not yet
+verified against a real tenant).
+
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
   records PostgreSQL 16 and a recorded build SHA as part of the environment.
@@ -263,17 +267,17 @@ unsupported verb returns `400` with `scimType: invalidSyntax`.
    fan-out to multiple teams.
 7. `DELETE /scim/v2/Groups/{group_id}` removes the team and returns `204`
    (observed from Okta).
+8. A group's `meta.lastModified` advances when a member is added or removed
+   through `PATCH` (FAR-3658), as it does on a rename; adding a member who is
+   already present changes nothing and leaves the timestamp unchanged.
 
-Known gaps, both observed against a live tenant:
+Known gap, observed against a live tenant:
 
 - **Check membership after a failed push (FAR-3656).** A member removed in Okta
   while pushes were failing was not re-sent by "Retry All Groups", and stayed in
   the Farna Control group until added and removed again in Okta
   (operator-reported). Okta's "Push Now" has not been tested. After any failed
   push, compare the team's members with the Okta group.
-- A group's `meta.lastModified` did not change when members were removed
-  (FAR-3658), so do not use it to confirm a removal arrived. Its behaviour when a
-  new member is added has not been observed.
 
 ## 7. Record the conformance evidence
 
