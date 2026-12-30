@@ -1,5 +1,5 @@
 {
-  "attempt": 8,
+  "attempt": 9,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
   "batch_head_sha": "9617103a636de93421a5c9ee0e068f57ddf8eba5",
   "batch_id": "1798585471-74911175",
@@ -29,7 +29,6 @@
       "pr_number": 4901
     }
   ],
-  "continuation_run_id": "7c6b08ce-864a-4d7c-9202-7cb859414603",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
     "at": "2026-12-30T05:17:24Z",
@@ -43,7 +42,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-30T04:43:55Z",
+  "dispatched_at": "2026-12-30T05:32:01Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -136,37 +135,6 @@
       "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
     }
   ],
-  "failed_at": "2026-12-30T05:16:39Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163046792033,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163048952858,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 8,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163046792033,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163048952858,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52681180982
-  },
   "included": [
     {
       "head_ref": "deliver/far-3564-starter-deliver-ticket",
@@ -530,7 +498,7 @@
     "batch_size": 28,
     "max_batch_size": 100
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52652779606,
     52653672021,
@@ -538,7 +506,8 @@
     52665030653,
     52666340268,
     52670571208,
-    52675234519
+    52675234519,
+    52681180982
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -715,25 +684,8 @@
     }
   ],
   "repair_commit": "9617103a636de93421a5c9ee0e068f57ddf8eba5",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: sonarcloud"
-    ],
-    "run_id": 52681180982
-  },
-  "run_id": 52681180982,
-  "updated_at": "2026-12-30T05:31:57Z",
-  "validation_conclusion": "failure",
+  "run_id": 52687438636,
+  "updated_at": "2026-12-30T05:32:32Z",
   "validation_pr_number": 4980,
   "version": 1
 }
