@@ -234,7 +234,38 @@ describe('DirectoryCheckPanel', () => {
     expect(wrapper.text()).toContain('Write-only and stored encrypted')
     expect(wrapper.find('[data-testid="directory-check-save"]').text()).toBe('Save connection')
     expect(wrapper.find('[data-testid="directory-check-delete"]').exists()).toBe(false)
-    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page_size: 100 } } })
+    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 1, page_size: 100 } } })
+  })
+
+  it('loads every page of teams so teams beyond the first page can be selected', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `team-${index + 1}`,
+      name: `Team ${index + 1}`,
+      description: null,
+      account_id: 'acct-1',
+      created_at: '2026-01-01T00:00:00Z',
+    }))
+    const secondPage = [
+      { id: 'team-101', name: 'Team 101', description: null, account_id: 'acct-1', created_at: '2026-01-01T00:00:00Z' },
+    ]
+    mockGet.mockImplementation((path: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (path === TEAMS_URL) {
+        const page = options?.params?.query?.page ?? 1
+        return Promise.resolve({
+          data: { items: page === 1 ? firstPage : secondPage, total: 101, page, page_size: 100 },
+        })
+      }
+      return Promise.resolve(defaultResponse(path))
+    })
+
+    const wrapper = mount(DirectoryCheckPanel)
+    await flushPromises()
+
+    expect(mockGet).toHaveBeenCalledWith(TEAMS_URL, { params: { query: { page: 2, page_size: 100 } } })
+    expect(selectByTestId(wrapper, 'directory-check-link-team').props('options')).toContainEqual({
+      value: 'team-101',
+      label: 'Team 101',
+    })
   })
 
   it('shows the configured Okta connection and never renders a credential value', async () => {
@@ -321,6 +352,31 @@ describe('DirectoryCheckPanel', () => {
       },
     })
     expect(wrapper.find('[data-testid="directory-check-connection-summary"]').text()).toContain('Microsoft Entra')
+  })
+
+  it('clears stale draft links when the saved provider changes', async () => {
+    mockPut.mockResolvedValue({ data: entraConnection() })
+    const wrapper = await mountPanel({
+      [CONNECTION_URL]: () => ({ data: oktaConnection() }),
+      [LINKS_URL]: () => ({ data: { items: [{ team_id: 'team-1', group_id: 'group-1' }] } }),
+    })
+    expect(wrapper.find('[data-testid="directory-check-link-row"]').exists()).toBe(true)
+
+    await choose(wrapper, 'directory-check-provider', 'entra')
+    await wrapper.find('[data-testid="directory-check-tenant-id"]').setValue('11111111-1111-1111-1111-111111111111')
+    await wrapper.find('[data-testid="directory-check-credential"]').setValue('s3cret')
+    await submitConnectionForm(wrapper)
+
+    expect(mockPut).toHaveBeenCalledWith(CONNECTION_URL, {
+      body: {
+        provider: 'entra',
+        tenant_id: '11111111-1111-1111-1111-111111111111',
+        client_id: 'client-123',
+        match_attribute: 'id',
+        credential: 's3cret',
+      },
+    })
+    expect(wrapper.find('[data-testid="directory-check-link-row"]').exists()).toBe(false)
   })
 
   it('lets an update keep the stored credential and resets an unselected provider', async () => {

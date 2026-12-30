@@ -12,11 +12,16 @@
       </div>
 
       <template v-else-if="loaded">
-        <h3 class="text-base font-semibold">{{ $t('components.DirectoryCheckPanel.connection_heading') }}</h3>
+        <CardHeader
+          :title="$t('components.DirectoryCheckPanel.connection_heading')"
+          heading-level="h3"
+        />
 
-        <div
+        <BaseCard
           v-if="configuredConnection"
-          class="mt-2 rounded-lg border border-border p-3 text-sm"
+          variant="bordered"
+          padding="sm"
+          class="mt-2 text-sm"
           data-testid="directory-check-connection-summary"
         >
           <dl class="grid gap-2 sm:grid-cols-2">
@@ -45,7 +50,7 @@
               <dd>{{ matchAttributeLabel(configuredConnection.match_attribute) }}</dd>
             </div>
           </dl>
-        </div>
+        </BaseCard>
         <p v-else class="mt-1 text-sm text-muted-foreground">
           {{ $t('components.DirectoryCheckPanel.not_connected') }}
         </p>
@@ -92,6 +97,7 @@
               >
                 <Input
                   v-model="form.domain"
+                  :aria-label="$t('components.DirectoryCheckPanel.domain')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-domain"
@@ -107,6 +113,7 @@
               >
                 <Input
                   v-model="form.tenant_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.tenant_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-tenant-id"
@@ -118,6 +125,7 @@
             <Field id="directory-check-client-id" :label="$t('components.DirectoryCheckPanel.client_id')">
               <Input
                 v-model="form.client_id"
+                :aria-label="$t('components.DirectoryCheckPanel.client_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-client-id"
@@ -133,6 +141,7 @@
               >
                 <Input
                   v-model="form.key_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.key_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-key-id"
@@ -165,6 +174,7 @@
             >
               <Input
                 v-model="form.credential"
+                :aria-label="credentialLabel"
                 type="password"
                 autocomplete="off"
                 :placeholder="configuredConnection ? $t('components.DirectoryCheckPanel.credential_keep_placeholder') : ''"
@@ -197,7 +207,11 @@
           </div>
         </div>
 
-        <h3 class="mt-6 text-base font-semibold">{{ $t('components.DirectoryCheckPanel.group_links_heading') }}</h3>
+        <CardHeader
+          class="mt-6"
+          :title="$t('components.DirectoryCheckPanel.group_links_heading')"
+          heading-level="h3"
+        />
         <p class="mt-1 text-sm text-muted-foreground">{{ $t('components.DirectoryCheckPanel.group_links_help') }}</p>
 
         <div v-if="linksError" class="mt-3" data-testid="directory-check-links-error">
@@ -269,6 +283,7 @@
             >
               <Input
                 v-model="selectedTeamId"
+                :aria-label="$t('components.DirectoryCheckPanel.team_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-link-team-id"
@@ -279,6 +294,7 @@
           <Field id="directory-check-link-group-id" :label="$t('components.DirectoryCheckPanel.group_id')">
             <Input
               v-model="selectedGroupId"
+              :aria-label="$t('components.DirectoryCheckPanel.group_id')"
               type="text"
               autocomplete="off"
               data-testid="directory-check-link-group-id"
@@ -302,7 +318,11 @@
           {{ $t('components.DirectoryCheckPanel.save_group_links') }}
         </Button>
 
-        <h3 class="mt-6 text-base font-semibold">{{ $t('components.DirectoryCheckPanel.check_heading') }}</h3>
+        <CardHeader
+          class="mt-6"
+          :title="$t('components.DirectoryCheckPanel.check_heading')"
+          heading-level="h3"
+        />
         <p class="mt-1 text-sm text-muted-foreground">{{ $t('components.DirectoryCheckPanel.check_help') }}</p>
 
         <div class="mt-3">
@@ -426,7 +446,9 @@ import AppSelect from './shared/AppSelect.vue'
 import ErrorAlert from './shared/ErrorAlert.vue'
 import FormDialog from './shared/FormDialog.vue'
 import Notice from './shared/Notice.vue'
+import BaseCard from './ui/BaseCard.vue'
 import Button from './ui/Button.vue'
+import CardHeader from './ui/CardHeader.vue'
 import DataCard from './ui/DataCard.vue'
 import Field from './ui/Field.vue'
 import Input from './ui/Input.vue'
@@ -449,6 +471,7 @@ interface ApiResult<T> {
 const POLL_INTERVAL_MS = 3000
 const MAX_POLL_ATTEMPTS = 40
 const MAX_GROUP_LINKS = 200
+const TEAMS_PAGE_SIZE = 100
 const GROUP_ID_PATTERN = /^[A-Za-z0-9-]{1,100}$/
 
 const { t, te } = useI18n()
@@ -532,14 +555,32 @@ function applyConnectionForm(conn: ConnectionResponse | null) {
   form.credential = ''
 }
 
+async function fetchAllTeams(): Promise<Team[]> {
+  const collected: Team[] = []
+  let page = 1
+  let total = 0
+  do {
+    const res = await api.GET('/api/v1/teams', {
+      params: { query: { page, page_size: TEAMS_PAGE_SIZE } },
+    })
+    if (res.error) return []
+    const items = res.data?.items ?? []
+    collected.push(...items)
+    total = res.data?.total ?? collected.length
+    if (items.length < TEAMS_PAGE_SIZE) break
+    page += 1
+  } while (collected.length < total)
+  return collected
+}
+
 async function load() {
   loadError.value = ''
   try {
-    const [connectionRes, linksRes, latestRes, teamsRes] = await Promise.all([
+    const [connectionRes, linksRes, latestRes, allTeams] = await Promise.all([
       api.GET('/api/v1/admin/directory-check/connection'),
       api.GET('/api/v1/admin/directory-check/group-links'),
       api.GET('/api/v1/admin/directory-check/runs/latest'),
-      api.GET('/api/v1/teams', { params: { query: { page_size: 100 } } }),
+      fetchAllTeams(),
     ])
     if ([connectionRes, linksRes, latestRes].some(isUnavailable)) {
       available.value = false
@@ -554,7 +595,7 @@ async function load() {
     connection.value = connectionRes.data ?? null
     applyConnectionForm(connection.value)
     draftLinks.value = linksRes.data?.items ?? []
-    teams.value = teamsRes.error ? [] : (teamsRes.data?.items ?? [])
+    teams.value = allTeams
     run.value = latestRes.data?.run ?? null
     if (run.value?.status === 'running') {
       pollAttempts = 0
@@ -609,6 +650,7 @@ async function saveConnection() {
   connectionFlash.value = ''
   const body = buildConnectionRequest()
   if (!body) return
+  const previousProvider = configuredConnection.value?.provider ?? null
   saving.value = true
   try {
     const res = await api.PUT('/api/v1/admin/directory-check/connection', { body })
@@ -622,6 +664,9 @@ async function saveConnection() {
     }
     connection.value = res.data
     applyConnectionForm(res.data)
+    if (previousProvider !== res.data.provider) {
+      draftLinks.value = []
+    }
     connectionFlash.value = t('components.DirectoryCheckPanel.connection_saved')
   } catch (err) {
     connectionError.value = formatApiError(err)

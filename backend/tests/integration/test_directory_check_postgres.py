@@ -32,12 +32,12 @@ _SELECT_IDS: dict[str, str] = {
     "directory_check_runs": "SELECT id FROM directory_check_runs",
 }
 
-_INSERT_ORG = "INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)"
-_INSERT_ACCOUNT = "INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES (:id, :email, :name, 'local', true, 'hash')"
-_INSERT_TEAM = "INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings) VALUES (:id, :oid, :name, :aid, '[]'::json, '{}'::json)"
-_INSERT_CONNECTION = "INSERT INTO directory_connections (id, organisation_id, provider, tenant_id, client_id, credential_ciphertext, match_attribute) VALUES (:id, :oid, 'entra', :tenant_id, :client_id, :credential, 'id')"
-_INSERT_LINK = "INSERT INTO directory_group_links (id, organisation_id, team_id, group_id) VALUES (:id, :oid, :tid, :gid)"
-_INSERT_RUN = "INSERT INTO directory_check_runs (id, organisation_id, status, started_at, counts_json, findings_json) VALUES (:id, :oid, :status, now(), '{}'::json, '[]'::json)"
+_INSERT_ORG = text("INSERT INTO organisations (id, name, slug, settings_json) VALUES (:id, :name, :slug, '{}'::json)")
+_INSERT_ACCOUNT = text("INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES (:id, :email, :name, 'local', true, 'hash')")
+_INSERT_TEAM = text("INSERT INTO teams (id, organisation_id, name, account_id, notification_endpoints, settings) VALUES (:id, :oid, :name, :aid, '[]'::json, '{}'::json)")
+_INSERT_CONNECTION = text("INSERT INTO directory_connections (id, organisation_id, provider, tenant_id, client_id, credential_ciphertext, match_attribute) VALUES (:id, :oid, 'entra', :tenant_id, :client_id, :credential, 'id')")
+_INSERT_LINK = text("INSERT INTO directory_group_links (id, organisation_id, team_id, group_id) VALUES (:id, :oid, :tid, :gid)")
+_INSERT_RUN = text("INSERT INTO directory_check_runs (id, organisation_id, status, started_at, counts_json, findings_json) VALUES (:id, :oid, :status, now(), '{}'::json, '[]'::json)")
 
 
 async def _seed_org_with_directory_rows(engine: AsyncEngine, label: str) -> dict[str, uuid.UUID]:
