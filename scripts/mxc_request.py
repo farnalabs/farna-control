@@ -174,9 +174,12 @@ def run_probe_for_platform(pin: dict[str, Any], platform_id: str, executor: str,
 
     Windows: ``wxc-exec --probe`` JSON object. Linux: ``lxc-exec
     --available-backends`` (must report bubblewrap) plus a trivial ``--config``
-    execution probe. macOS: a trivial ``--config`` execution probe only. The
-    raw probe output is written to *out_path*; any non-zero executor exit,
-    invalid output or missing marker raises :class:`shared.ProbeError`.
+    execution probe. macOS: a trivial ``--config`` execution probe only, whose
+    pass proves the ``seatbelt`` tier (matching the product adapter's
+    ``_probe_macos``). The raw probe output is written to *out_path*; any
+    non-zero executor exit, invalid output or missing marker raises
+    :class:`shared.ProbeError`. Every platform's summary carries the proven
+    ``tier``.
     """
     platform = mxc_gates.platform_by_id(pin, platform_id)
     containment = mxc_gates.platform_containment(platform)
@@ -209,6 +212,7 @@ def run_probe_for_platform(pin: dict[str, Any], platform_id: str, executor: str,
         summary["execution_exit"] = execution.returncode
         if not capability_argv:
             raw_output = execution.stdout
+            summary["tier"] = containment
 
     try:
         out_path.parent.mkdir(parents=True, exist_ok=True)
