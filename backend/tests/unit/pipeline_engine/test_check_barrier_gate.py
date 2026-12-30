@@ -11,17 +11,31 @@ from __future__ import annotations
 
 import copy
 import uuid
-from typing import Any
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from langgraph.graph import END, StateGraph
 
 from farna.core.check_engine import CheckBlockedError, CheckEngine
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.pipeline_engine.graph_cache import (
+    _COMPLETED_NODES_KEY,
+    _ROUTE_INACTIVE,
+    _ROUTE_PENDING,
+    _CompileTrace,
+    _completed_sequence,
+    _install_router,
+    _join_activation_ready,
+    _join_graph_adjacencies,
+    _join_waiter_preds,
+    _JoinTopology,
+    _make_join_wait_fn,
+    _window_route_status,
+    _wrap_node_completion,
     build_graph_from_json,
     check_barrier_owned_node_ids,
 )
@@ -1848,6 +1862,123 @@ async def test_conditional_switch_loop_failing_barrier_on_a_final_iteration_bloc
         await _run_compiled(compiled, thread_id="conditional-switch-loop-a-fail")
     assert runs == ["start", "cond", "a", "join", "cond", "b", "join", "cond", "a"]
     assert "downstream" not in runs
+
+
+# ---------------------------------------------------------------------------
+# Join-waiter window tracking helpers
+# ---------------------------------------------------------------------------
+
+
+def _join_topology(
+    *,
+    status_parents: dict[str, tuple[str, ...]] | None = None,
+    relay_owner: dict[str, str] | None = None,
+    relays_by_owner: dict[str, tuple[str, ...]] | None = None,
+    loop_counter_owners: frozenset[str] = frozenset(),
+    loop_exit_relays: dict[str, str] | None = None,
+) -> _JoinTopology:
+    return _JoinTopology(
+        status_parents=status_parents or {},
+        relay_owner=relay_owner or {},
+        relays_by_owner=relays_by_owner or {},
+        loop_counter_owners=loop_counter_owners,
+        loop_exit_relays=loop_exit_relays or {},
+    )
+
+
+async def test_wrap_node_completion_handles_none_scalar_and_existing_marker() -> None:
+    none_wrapped = _wrap_node_completion("n", lambda _state: None)
+    assert await none_wrapped({}) == {_COMPLETED_NODES_KEY: ["n"]}
+    scalar_wrapped = _wrap_node_completion("n", lambda _state: "scalar")
+    assert await scalar_wrapped({}) == "scalar"
+    dict_wrapped = _wrap_node_completion("n", lambda _state: {_COMPLETED_NODES_KEY: "stale", "output": {}})
+    assert await dict_wrapped({}) == {_COMPLETED_NODES_KEY: ["n"], "output": {}}
+
+
+def test_completed_sequence_normalises_supported_shapes() -> None:
+    assert _completed_sequence({_COMPLETED_NODES_KEY: ["a", "b"]}) == ["a", "b"]
+    assert _completed_sequence({_COMPLETED_NODES_KEY: ("a",)}) == ["a"]
+    assert _completed_sequence({_COMPLETED_NODES_KEY: {"a"}}) == ["a"]
+    assert _completed_sequence({}) == []
+    assert _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"}) == []
+
+
+def test_window_route_status_memoises_and_reports_a_cycle_as_pending() -> None:
+    memo: dict[str, str] = {}
+    topology = _join_topology(status_parents={"a": ("b",), "b": ("a",)})
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert memo["a"] == _ROUTE_PENDING
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
+
+
+def test_window_route_status_propagates_an_inactive_owner_to_its_relay() -> None:
+    topology = _join_topology(
+        status_parents={"branch": ("relay_b",), "owner": ("branch",)},
+        relay_owner={"relay_a": "router", "relay_b": "router", "relay": "owner"},
+        relays_by_owner={"router": ("relay_a", "relay_b"), "owner": ("relay",)},
+    )
+    status = _window_route_status("relay", ["router", "relay_a"], 0, topology, {}, set())
+    assert status == _ROUTE_INACTIVE
+
+
+def test_window_route_status_handles_root_nodes_before_and_outside_window() -> None:
+    topology = _join_topology()
+    assert _window_route_status("root", ["root"], 1, topology, {}, set()) == _ROUTE_INACTIVE
+    assert _window_route_status("orphan", [], 0, topology, {}, set()) == _ROUTE_PENDING
+
+
+def test_join_activation_ready_requires_incoming_preds() -> None:
+    topology = _join_topology()
+    ready = _join_activation_ready((), ("trigger",), (), (), topology, ["target", "trigger"], 0)
+    assert ready is False
+
+
+async def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
+    topology = _join_topology()
+    wait_id = "__join_wait_target"
+    wait_fn = _make_join_wait_fn(wait_id, "target", ("pred",), (), (), (), topology)
+    result = await wait_fn(
+        {
+            _COMPLETED_NODES_KEY: ["target"],
+            f"__join_wait_dispatched_{wait_id}": 2,
+        }
+    )
+    assert result == {f"__join_wait_signal_{wait_id}": False}
+
+
+def test_join_graph_adjacencies_ignores_end_edges() -> None:
+    graph: StateGraph[Any] = StateGraph(dict)
+    graph.add_node("a", lambda _state: {})
+    graph.add_node("b", lambda _state: {})
+    graph.add_edge("a", "b")
+    graph.add_edge("a", END)
+    parents, _acyclic, _full = _join_graph_adjacencies(graph, _CompileTrace())
+    assert parents == {"b": ("a",)}
+
+
+def test_join_waiter_preds_returns_none_without_a_barrier_descendant() -> None:
+    result = _join_waiter_preds("join", ("pred-a", "pred-b"), set(), {}, set(), {})
+    assert result is None
+
+
+async def test_install_router_relays_a_list_of_chosen_targets() -> None:
+    runs: list[str] = []
+
+    def _merge_state(left: dict[str, Any], right: dict[str, Any]) -> dict[str, Any]:
+        return {**left, **right}
+
+    graph: StateGraph[Any] = StateGraph(Annotated[dict[str, Any], _merge_state])
+    graph.add_node("source", lambda _state: {})
+    graph.add_node("a", lambda _state: runs.append("a") or {})
+    graph.add_node("b", lambda _state: runs.append("b") or {})
+    trace = _CompileTrace()
+    target_ids: set[str] = set()
+    _install_router(graph, "source", lambda _state: ["a", "b"], ["a", "b"], target_ids, trace)
+    graph.set_entry_point("source")
+    compiled = graph.compile()
+    await compiled.ainvoke({})
+    assert sorted(runs) == ["a", "b"]
+    assert len(trace.relays_by_owner["source"]) == 2
 
 
 # ---------------------------------------------------------------------------

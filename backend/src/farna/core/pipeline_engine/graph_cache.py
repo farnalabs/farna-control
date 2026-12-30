@@ -1762,10 +1762,10 @@ def _add_loop_edges(
         if trace is not None:
             trace.loop_counter_owners.add(counter_id)
             for relay_id in trace.relays_by_owner.get(counter_id, ()):
-                relay_target = trace.relay_targets.get(relay_id)
+                relay_target = trace.relay_targets[relay_id]
                 if relay_target == target:
                     trace.loop_back_edges.add((relay_id, target))
-                elif relay_target is not None:
+                else:
                     trace.loop_exit_relays[relay_id] = relay_target
         target_ids.add(target)
         target_ids.add(default_target_str)
