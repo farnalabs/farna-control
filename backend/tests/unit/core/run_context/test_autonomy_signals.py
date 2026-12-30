@@ -2081,6 +2081,28 @@ class TestEnforcedDemotion:
         assert "autonomy_signals.notification_init_failed" in caplog.text
 
     @pytest.mark.asyncio
+    async def test_notification_builder_cancellation_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
+        report = _report(decision, signals, triggering)
+
+        def _cancelled(_settings: Any) -> Any:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr("farna.core.alert_dispatch.build_notifier", _cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            await sig._notify_autonomy_demoted(report, org_id=_ORG, notifier=None)
+
+    @pytest.mark.asyncio
+    async def test_notification_dispatch_cancellation_propagates(self) -> None:
+        signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
+        report = _report(decision, signals, triggering)
+        notifier = AsyncMock()
+        notifier.dispatch_event.side_effect = asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await sig._notify_autonomy_demoted(report, org_id=_ORG, notifier=notifier)
+
+    @pytest.mark.asyncio
     async def test_demotion_write_returning_none_returns_none(self, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
         now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
         maker = async_sessionmaker(engine, expire_on_commit=False)
