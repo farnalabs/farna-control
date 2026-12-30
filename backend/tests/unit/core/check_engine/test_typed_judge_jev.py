@@ -341,9 +341,7 @@ class TestProbe:
 
         assert result.ok is False
         assert result.error_code == JudgeErrorCode.JUDGE_CONFIGURATION.value
-        assert "farna-control[jev]" in result.detail
-        assert result.detail.startswith("The optional 'jev' extra is not installed; install it with farna-control[jev]")
-        assert "typesafe-sdk==0.7.6" in result.detail
+        assert result.detail == (f"The optional 'jev' extra is not installed; install it with farna-control[jev], which provides typesafe-sdk=={JEV_SDK_VERSION}.")
         assert _SECRET_KEY not in result.detail
 
     async def test_probe_success_lists_models_and_closes_the_client(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -796,9 +794,7 @@ class TestJudgeQuestionsWithJev:
         error = exc_info.value
         assert error.code is JudgeErrorCode.JUDGE_CONFIGURATION
         assert error.judge == identity
-        assert "farna-control[jev]" in error.detail
-        assert error.detail.startswith("The optional 'jev' extra is not installed; install it with farna-control[jev]")
-        assert "typesafe-sdk==0.7.6" in error.detail
+        assert error.detail == (f"The optional 'jev' extra is not installed; install it with farna-control[jev], which provides typesafe-sdk=={JEV_SDK_VERSION}.")
         assert _SECRET_KEY not in error.detail
 
     async def test_one_call_aggregates_the_recorded_oracle_fixture(self, monkeypatch: pytest.MonkeyPatch) -> None:
