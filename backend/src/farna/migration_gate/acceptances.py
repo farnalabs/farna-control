@@ -21,6 +21,7 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0393_snapshot_agent_pins": "the single-transaction migration cannot build concurrently; the index backs the snapshot composite FK",
     "0399_farna_agent_schema": "the single-transaction migration cannot build concurrently; the indexes back the agents and mcp_servers composite FKs and agent lookups",
     "0408_runs_reconcile_candidate_page_index": "the single-transaction migration cannot build concurrently; the partial index serves the every-tick reconcile candidate page pending an online build path",
+    "0412_assistant_context_sources_personal_unique": "the single-transaction migration dedupes personal and org context sources before building the partial unique indexes; these indexes back the dedupe invariants",
 }
 
 
