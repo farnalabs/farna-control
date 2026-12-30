@@ -361,6 +361,7 @@ _COMPLETED_NODES_KEY = "__completed_nodes"
 _ROUTE_DONE = "done"
 _ROUTE_PENDING = "pending"
 _ROUTE_INACTIVE = "inactive"
+_ROUTE_CYCLE = "cycle"
 
 
 @dataclasses.dataclass
@@ -504,17 +505,33 @@ def _window_route_status(
     still active, INACTIVE only when every parent is inactive. A node completed
     before the window is not treated as done in this iteration.
     """
+    result = _window_route_status_raw(node_id, sequence, window_start, topology, memo, visiting)
+    if result == _ROUTE_CYCLE:
+        memo[node_id] = _ROUTE_PENDING
+        return _ROUTE_PENDING
+    return result
+
+
+def _window_route_status_raw(
+    node_id: str,
+    sequence: list[str],
+    window_start: int,
+    topology: _JoinTopology,
+    memo: dict[str, str],
+    visiting: set[str],
+) -> str:
     if _last_completion_index(sequence, node_id) >= window_start:
         return _ROUTE_DONE
     if node_id in memo:
         return memo[node_id]
     if node_id in visiting:
-        return _ROUTE_PENDING
+        return _ROUTE_CYCLE
     visiting.add(node_id)
     owner = topology.relay_owner.get(node_id)
     result = _window_relay_status(node_id, owner, sequence, window_start, topology, memo, visiting) if owner is not None else _window_node_status(node_id, sequence, window_start, topology, memo, visiting)
     visiting.discard(node_id)
-    memo[node_id] = result
+    if result != _ROUTE_CYCLE:
+        memo[node_id] = result
     return result
 
 
@@ -527,9 +544,11 @@ def _window_relay_status(
     memo: dict[str, str],
     visiting: set[str],
 ) -> str:
-    owner_status = _window_route_status(owner, sequence, window_start, topology, memo, visiting)
+    owner_status = _window_route_status_raw(owner, sequence, window_start, topology, memo, visiting)
     if owner_status == _ROUTE_INACTIVE:
         return _ROUTE_INACTIVE
+    if owner_status == _ROUTE_CYCLE:
+        return _ROUTE_CYCLE
     if owner_status != _ROUTE_DONE:
         return _ROUTE_PENDING
     if owner in topology.loop_counter_owners and relay_id in topology.loop_exit_relays:
@@ -555,10 +574,12 @@ def _window_node_status(
         # A root completed in an earlier iteration is not re-activated this
         # window; a root that never completed is still pending.
         return _ROUTE_INACTIVE if _last_completion_index(sequence, node_id) >= 0 else _ROUTE_PENDING
-    statuses = [_window_route_status(parent, sequence, window_start, topology, memo, visiting) for parent in parents]
-    if any(status != _ROUTE_INACTIVE for status in statuses):
+    statuses = [_window_route_status_raw(parent, sequence, window_start, topology, memo, visiting) for parent in parents]
+    if any(status in (_ROUTE_DONE, _ROUTE_PENDING) for status in statuses):
         return _ROUTE_PENDING
-    return _ROUTE_INACTIVE
+    if any(status != _ROUTE_CYCLE for status in statuses):
+        return _ROUTE_INACTIVE
+    return _ROUTE_CYCLE
 
 
 def _completed_sequence(state: dict[str, Any]) -> list[str]:
@@ -681,7 +702,7 @@ def _make_join_wait_fn(
     dispatched_key = f"__join_wait_dispatched_{wait_id}"
     signal_key = f"__join_wait_signal_{wait_id}"
 
-    async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
+    def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
         sequence = _completed_sequence(state)
         target_completions = sequence.count(target)
         raw_dispatched = state.get(dispatched_key)
@@ -738,7 +759,7 @@ def _join_graph_adjacencies(
     trace: _CompileTrace,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, list[str]], dict[str, list[str]]]:
     raw_parents: dict[str, list[str]] = {}
-    for source, target in list(graph.edges):
+    for source, target in graph.edges:
         if END in (source, target):
             continue
         raw_parents.setdefault(target, []).append(source)

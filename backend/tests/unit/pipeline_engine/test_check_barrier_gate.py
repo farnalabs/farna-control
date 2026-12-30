@@ -22,6 +22,7 @@ from langgraph.graph import END, StateGraph
 from farna.core.check_engine import CheckBlockedError, CheckEngine
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.pipeline_engine.executor_parts.support import _NodeExecutionPolicy
 from farna.core.pipeline_engine.graph_cache import (
     _COMPLETED_NODES_KEY,
     _ROUTE_INACTIVE,
@@ -753,7 +754,7 @@ async def _stream_graph_status(
         completed_node_outputs={},
         check_definitions_by_node=check_defs,
         node_type_map=dict.fromkeys(node_ids, "agent"),
-        block_check_owned_nodes=owned,
+        node_policy=_NodeExecutionPolicy(block_check_owned_nodes=owned),
     )
     return status, code
 
@@ -850,7 +851,7 @@ async def test_post_node_seam_skips_barrier_owned_block_but_runs_warn() -> None:
             completed_node_outputs={},
             check_definitions_by_node={"source": [block, warn]},
             node_type_map={"source": "agent"},
-            block_check_owned_nodes=frozenset({"source"}),
+            node_policy=_NodeExecutionPolicy(block_check_owned_nodes=frozenset({"source"})),
         )
 
     assert status == "complete"
@@ -920,7 +921,9 @@ async def test_existing_hitl_gate_does_not_get_post_node_block_second_evaluation
             completed_node_outputs={},
             check_definitions_by_node={"source": [check]},
             node_type_map={"source": "agent", "next": "agent"},
-            block_check_owned_nodes=check_barrier_owned_node_ids(graph, {"source": [check]}),
+            node_policy=_NodeExecutionPolicy(
+                block_check_owned_nodes=check_barrier_owned_node_ids(graph, {"source": [check]}),
+            ),
         )
 
     assert status == "complete"
@@ -1398,6 +1401,63 @@ async def test_conditional_branch_skipping_does_not_deadlock_join() -> None:
     await _run_compiled(compiled, thread_id="conditional-skip-join")
     assert "a" in runs
     assert "b" not in runs
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
+async def test_skipped_conditional_branch_with_loop_does_not_stall_join() -> None:
+    """A skipped conditional branch containing a loop must not keep the join pending.
+
+    The loop-back relay closes a parent cycle back to the skipped loop node;
+    that back-edge must resolve inactive rather than pending so the join and
+    downstream still run once the taken branch completes.
+    """
+    graph = {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "plain", "role": None},
+            {"id": "loopy", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "plain",
+                "type": "conditional",
+                "condition_expression": "route == 'plain'",
+                "default_target": "plain",
+            },
+            {
+                "source": "cond",
+                "target": "loopy",
+                "type": "conditional",
+                "condition_expression": "route == 'loopy'",
+                "default_target": "plain",
+            },
+            {
+                "source": "loopy",
+                "target": "loopy",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "join",
+            },
+            {"source": "plain", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        graph,
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN, "plain": "ok", "loopy": "ok"},
+        state_fields={"cond": {"route": "plain"}},
+    )
+    await _run_compiled(compiled, thread_id="conditional-skip-loop-join")
+    assert "plain" in runs
+    assert "loopy" not in runs
     assert runs.count("join") == 1
     assert runs.count("downstream") == 1
 
@@ -2110,11 +2170,11 @@ def test_join_activation_ready_treats_unowned_completed_loop_relay_as_static() -
     assert ready is True
 
 
-async def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
+def test_join_wait_suppresses_duplicate_dispatch_before_target_completes() -> None:
     topology = _join_topology()
     wait_id = "__join_wait_target"
     wait_fn = _make_join_wait_fn(wait_id, "target", ("pred",), (), (), (), topology)
-    result = await wait_fn(
+    result = wait_fn(
         {
             _COMPLETED_NODES_KEY: ["target"],
             f"__join_wait_dispatched_{wait_id}": 2,

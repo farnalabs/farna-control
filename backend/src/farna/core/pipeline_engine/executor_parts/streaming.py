@@ -69,7 +69,7 @@ from farna.core.pipeline_engine.runtime_retry import CompensationFailedError
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
-from .support import _log, _ref, _StreamContext, _StreamState
+from .support import _log, _NodeExecutionPolicy, _ref, _StreamContext, _StreamState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -879,10 +879,9 @@ class StreamingMixin(_ExecutorHost):
         org_id: uuid.UUID | None = None,
         completed_node_outputs: dict[str, Any] | None = None,
         guard: RunawayGuard | None = None,
-        node_token_budgets: dict[str, int] | None = None,
+        node_policy: _NodeExecutionPolicy | None = None,
         check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
         node_type_map: dict[str, str] | None = None,
-        block_check_owned_nodes: frozenset[str] = frozenset(),
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream graph execution, mapping events to broker publishes.
 
@@ -892,12 +891,14 @@ class StreamingMixin(_ExecutorHost):
         If *guard* is provided, runaway run protection checks are enforced
         before each event and on node completion / token usage.
 
-        If *node_token_budgets* is provided (``{node_id: token_budget}``),
+        If *node_policy* carries node token budgets (``{node_id: token_budget}``),
         per-node token budgets are enforced after each LLM call — if a node's
         cumulative tokens exceed its budget a ``RunawayRunError`` is raised.
 
         Returns (final_status, error_code, error_detail, node_token_usage).
         """
+        if node_policy is None:
+            node_policy = _NodeExecutionPolicy()
         state = _StreamState()
         self._terminating_rejected_gates = set()
 
@@ -915,11 +916,11 @@ class StreamingMixin(_ExecutorHost):
             run_id=run_id,
             pipeline_id=pipeline_id,
             org_id=org_id,
-            node_token_budgets=node_token_budgets,
+            node_token_budgets=node_policy.node_token_budgets,
             check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,
             checkpoint_post_node=_checkpoint_post_node,
-            block_check_owned_nodes=block_check_owned_nodes,
+            block_check_owned_nodes=node_policy.block_check_owned_nodes,
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}
         # FAR-198: seed the OTel context with the run's deterministic trace id

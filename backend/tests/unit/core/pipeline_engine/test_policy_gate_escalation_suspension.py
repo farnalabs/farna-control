@@ -49,7 +49,7 @@ from farna.core.pipeline_engine import escalation_claims, node_hitl
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.pipeline_engine.executor_parts.hitl import _GateSubjectContext, resolve_post_node_policy_gate_escalation
-from farna.core.pipeline_engine.executor_parts.support import _StreamContext, _StreamState
+from farna.core.pipeline_engine.executor_parts.support import _NodeExecutionPolicy, _StreamContext, _StreamState
 from farna.core.pipeline_engine.graph_cache import _pipeline_state_reducer
 from farna.core.pipeline_engine.node_hitl import (
     _rejected_human_mode_escalation_dto,
@@ -1360,7 +1360,7 @@ class TestResumeStreamPostNodeEscalation:
             resume_data={"action": "rejected", "review_id": "policy_gate_escalation_post_n1_x"},
             completed_node_outputs={},
             guard=MagicMock(),
-            node_token_budgets={},
+            node_policy=_NodeExecutionPolicy(node_token_budgets={}),
             check_definitions_by_node={},
             node_type_map={},
         )
@@ -1396,7 +1396,7 @@ class TestResumeStreamPostNodeEscalation:
                 resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n1_x"},
                 completed_node_outputs={},
                 guard=MagicMock(),
-                node_token_budgets={},
+                node_policy=_NodeExecutionPolicy(node_token_budgets={}),
                 check_definitions_by_node={},
                 node_type_map={},
             )
@@ -1436,7 +1436,7 @@ class TestResumeStreamPostNodeEscalation:
                 resume_data={"action": "approved", "review_id": "policy_gate_escalation_post_n2_second"},
                 completed_node_outputs={},
                 guard=MagicMock(),
-                node_token_budgets={},
+                node_policy=_NodeExecutionPolicy(node_token_budgets={}),
                 check_definitions_by_node={},
                 node_type_map={},
             )
@@ -1475,7 +1475,7 @@ class TestResumeStreamPostNodeEscalation:
                 resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
                 completed_node_outputs={},
                 guard=MagicMock(),
-                node_token_budgets={},
+                node_policy=_NodeExecutionPolicy(node_token_budgets={}),
                 check_definitions_by_node={},
                 node_type_map={},
             )
@@ -1521,7 +1521,7 @@ class TestResumeStreamPostNodeEscalation:
                 resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
                 completed_node_outputs={},
                 guard=MagicMock(),
-                node_token_budgets={},
+                node_policy=_NodeExecutionPolicy(node_token_budgets={}),
                 check_definitions_by_node={},
                 node_type_map={},
             )
@@ -1557,7 +1557,7 @@ class TestResumeStreamPostNodeEscalation:
                 resume_data={"action": "approved", "review_id": "hitl_review_a_b"},
                 completed_node_outputs={},
                 guard=MagicMock(),
-                node_token_budgets={},
+                node_policy=_NodeExecutionPolicy(node_token_budgets={}),
                 check_definitions_by_node={},
                 node_type_map={},
             )

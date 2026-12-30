@@ -429,6 +429,12 @@ class _CapacitySnapshot(NamedTuple):
 
 
 @dataclass(frozen=True)
+class _NodeExecutionPolicy:
+    node_token_budgets: dict[str, int] | None = None
+    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
+
+
+@dataclass(frozen=True)
 class _RunScope:
     """Immutable per-run identity scalars for ``_prepare_and_stream``.
 
