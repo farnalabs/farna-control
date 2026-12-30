@@ -1,7 +1,7 @@
 {
   "attempt": 6,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "79fd1cd89e19b8f7e3add129e2fbb1604d43114d",
+  "batch_head_sha": "eb00e2897798740058898f792ca1a5dd873b70f1",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -32,14 +32,14 @@
   "continuation_run_id": "21940195-179b-47dd-80d5-cc2c326a2cde",
   "created_at": "2026-12-29T23:04:32Z",
   "deterministic_repair": {
-    "at": "2026-12-30T03:11:09Z",
-    "attempt": 5,
+    "at": "2026-12-30T03:43:07Z",
+    "attempt": 6,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
     "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
-    "run_id": 52666340268,
+    "run_id": 52670571208,
     "status": "fallback",
     "transforms": []
   },
@@ -684,11 +684,44 @@
       "group_total": 3,
       "partial": false,
       "sha": "79fd1cd89e19b8f7e3add129e2fbb1604d43114d"
+    },
+    {
+      "attempt": 6,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: backend non-unit suites",
+      "group_total": 2,
+      "partial": false,
+      "sha": "eb00e2897798740058898f792ca1a5dd873b70f1"
     }
   ],
-  "repair_commit": "79fd1cd89e19b8f7e3add129e2fbb1604d43114d",
+  "repair_commit": "eb00e2897798740058898f792ca1a5dd873b70f1",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 3/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 3/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: backend non-unit suites"
+    ],
+    "run_id": 52670571208
+  },
   "run_id": 52670571208,
-  "updated_at": "2026-12-30T03:42:27Z",
+  "updated_at": "2026-12-30T03:52:25Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
