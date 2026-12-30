@@ -93,10 +93,10 @@ shows, in order:
    replaces the whole user and does not send `PATCH` for a profile update).
    `PUT` returns `200`, and a following `GET` shows the updated
    `userName`/`name`.
-4. Okta deactivates the user (`PATCH active=false`, `200`); a following `GET`
-   shows `active` `false`.
-5. Okta reactivates the user (`PATCH active=true`, `200`); a following `GET`
-   shows `active` `true`.
+4. Okta deactivates the user (path-less `replace` with `active: false`, `200`);
+   a following `GET` shows `active` `false`.
+5. Okta reactivates the user (path-less `replace` with `active: true`, `200`);
+   a following `GET` shows `active` `true`.
 6. Okta never sends `DELETE` for a user. Deleting a user in Okta deactivates
    them instead (a path-less `replace` with `active: false`); the user stays
    present with `active` `false` and a following `GET` returns `200` showing
@@ -203,10 +203,11 @@ them case-insensitively, and rejects an unknown path with `invalidPath`.
 
 **Observation that passes.**
 
-1. User deactivation with `{"op": "replace", "path": "active", "value": false}`
-   (Okta form) returns `200`, and a following `GET` shows `active` `false`.
-2. The same operation with `{"op": "Replace", ...}` (Entra form) returns `200`
-   and has the same effect.
+1. User deactivation with a path-less `replace` whose value object carries
+   `active`: `{"op": "replace", "value": {"active": false}}` (Okta form)
+   returns `200`, and a following `GET` shows `active` `false`.
+2. User deactivation with `{"op": "Replace", "path": "active", "value": false}`
+   (Entra form) returns `200` and has the same effect.
 3. `{"op": "Add", ...}` and `{"op": "Remove", ...}` are accepted in any
    letter case (`add`, `Add`, `ADD`; `remove`, `Remove`, `REMOVE`), and an
    unsupported verb (for example `"merge"`) returns `400` with
