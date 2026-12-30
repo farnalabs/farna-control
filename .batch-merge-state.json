@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "bf93bfb86410a41d0367820f9e1f7b1ac5e37d02",
+  "batch_head_sha": "8b280e522e35726d7399fdfb136939e71e06e8b7",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -492,9 +492,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "bf93bfb86410a41d0367820f9e1f7b1ac5e37d02"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 3,
+      "group_key": "file:backend/tests/architecture/test_module_side_effects.py",
+      "group_total": 14,
+      "partial": false,
+      "sha": "8b280e522e35726d7399fdfb136939e71e06e8b7"
     }
   ],
-  "repair_commit": "bf93bfb86410a41d0367820f9e1f7b1ac5e37d02",
+  "repair_commit": "8b280e522e35726d7399fdfb136939e71e06e8b7",
   "repair_progress": {
     "groups": [
       {
@@ -626,12 +635,13 @@
     ],
     "groups_done": [
       "file:backend/tests/architecture/test_brand_consistency.py",
-      "file:backend/tests/architecture/test_duplicate_validation_predicates.py"
+      "file:backend/tests/architecture/test_duplicate_validation_predicates.py",
+      "file:backend/tests/architecture/test_module_side_effects.py"
     ],
     "run_id": 52852546360
   },
   "run_id": 52852546360,
-  "updated_at": "2026-12-30T22:56:08Z",
+  "updated_at": "2026-12-30T22:57:11Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
