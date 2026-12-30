@@ -285,8 +285,16 @@ def test_okta_scenario_uses_real_okta_shapes_and_never_deletes_a_user() -> None:
     put_updates = [transaction for transaction in transactions if transaction["name"] == "users.put.update-name"]
     assert len(put_updates) == 1
     assert put_updates[0]["request"]["method"] == "PUT"
-    assert "users.repost-same-external-id" in names
-    assert "users.patch.final-deactivate" in names
+    expected_active_by_step = {
+        "users.patch.deactivate": False,
+        "users.patch.reactivate": True,
+        "users.patch.final-deactivate": False,
+    }
+    for step, active in expected_active_by_step.items():
+        patch = next(transaction for transaction in transactions if transaction["name"] == step)
+        assert patch["request"]["method"] == "PATCH"
+        assert json.loads(patch["request"]["body"])["Operations"] == [{"op": "replace", "value": {"active": active}}]
+    assert names.index("users.patch.final-deactivate") < names.index("users.repost-same-external-id")
     assert not any(name.startswith("users.delete") for name in names)
     assert not any(transaction["request"] is not None and transaction["request"]["method"] == "DELETE" and transaction["request"]["path"].startswith("/scim/v2/Users") for transaction in transactions)
 
