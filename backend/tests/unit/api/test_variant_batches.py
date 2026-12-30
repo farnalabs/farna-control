@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.api.routes import variant_batches as vb
 from farna.api.routes.variant_batches import (
     _compute_batch_status,
     _run_to_variant_run,
@@ -209,6 +210,38 @@ class TestRunToVariantRun:
         run = _make_run(status="pending", node_token_usage=None)
         result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["node_token_usage"] is None
+
+
+@pytest.mark.asyncio
+async def test_load_batch_detail_carries_degraded_summary() -> None:
+    batch_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    run = _make_run(status="complete")
+    summary = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("approval",),
+    )
+    state = MagicMock()
+    state.name = "Batch"
+    state.pipeline_id = run.pipeline_id
+    state.created_at = datetime.now(UTC)
+    state.updated_at = datetime.now(UTC)
+    session = make_session_mock()
+
+    with (
+        patch.object(vb, "get_batch_state", AsyncMock(return_value=state)),
+        patch.object(vb, "get_batch_runs", AsyncMock(return_value=[run])),
+        patch.object(vb, "_batch_load_check_stats", AsyncMock(return_value={})),
+        patch.object(vb, "_batch_load_check_results", AsyncMock(return_value={})),
+        patch.object(vb, "summarize_capture_degradation_for_runs", AsyncMock(return_value={run.id: summary})),
+        patch.object(vb, "_load_run_blobs", AsyncMock(return_value=None)),
+    ):
+        detail = await vb._load_batch_detail(session, batch_id=batch_id, org_id=org_id)
+
+    assert detail["runs"][0]["capture_degraded"] is True
+    assert detail["runs"][0]["degraded_capture_count"] == 2
+    assert detail["runs"][0]["degraded_capture_classes"] == ["approval"]
 
 
 @pytest.mark.asyncio
