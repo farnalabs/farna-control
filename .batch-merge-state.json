@@ -1,5 +1,304 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-30T06:38:32Z",
+  "attempt": 0,
+  "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
+  "batch_head_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
+  "batch_id": "1798612896-1b131374",
+  "branch": "batch/1798612896-1b131374",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-30T06:41:36Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "a929e4de6591cdaf1858794e490a288f32d588e7",
+      "number": 4958,
+      "reason": "not approved",
+      "title": "feat(FAR-3726): ship separate Reviewer Starter bundle and review recipe"
+    },
+    {
+      "head_sha": "a59d035cf96ad617b1737d3cb48e2b2141f41dba",
+      "number": 4964,
+      "reason": "not approved",
+      "title": "feat(FAR-1626): per-pipeline lost-run requeue policy with truthful worker-loss failure code"
+    },
+    {
+      "head_sha": "93cea5c3f504b4847d30054a0e6d8a29e38e4791",
+      "number": 4985,
+      "reason": "not approved",
+      "title": "feat(FAR-3735) [partial]: report-only directory membership checks (Okta and Entra)"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 18,
+    "max_batch_size": 100
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-3397-first-run-wizard",
+      "head_sha": "3939f35659727aeaa2b99efb118655df117cd264",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4926,
+      "title": "feat(FAR-3397): add first-run wizard over the Beta reference stack"
+    },
+    {
+      "head_ref": "deliver/far-3678-workspace-core",
+      "head_sha": "aff1466c4c94ba92215386294a8278f197b7942b",
+      "labels": [
+        "agent-generated",
+        "needs-review",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4963,
+      "title": "feat(FAR-3678): workspace core entity, seeding, pipeline workspace_id and API"
+    },
+    {
+      "head_ref": "fix/far-3566-goal-switch-followup",
+      "head_sha": "f962b8baa17c0261f6dd9c3f6f55153b6f08fafb",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: frontend"
+      ],
+      "number": 4967,
+      "title": "fix(FAR-3566): reload pull requests when the goal switches to review"
+    },
+    {
+      "head_ref": "deliver/far-3747-copy-leftovers",
+      "head_sha": "81a8588fb81c3b7b5072e5e754e6d0d3ec79a60a",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4968,
+      "title": "fix(FAR-3747): rename leftover execution-space and Instance rules copy"
+    },
+    {
+      "head_ref": "deliver/far-3661-scim-acceptance-gaps",
+      "head_sha": "ff749ca714f409ab73ffd07f2ef9945d1bb20ac2",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs"
+      ],
+      "number": 4970,
+      "title": "fix(FAR-3661): close SCIM acceptance contract gaps"
+    },
+    {
+      "head_ref": "fix/far-3743-run-dialog-error",
+      "head_sha": "932ec6a3bbf7c8036c2bec80af2fe3732b08a3e7",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: frontend"
+      ],
+      "number": 4971,
+      "title": "fix(FAR-3743): show run creation errors in the pipeline editor run dialog"
+    },
+    {
+      "head_ref": "fix/far-3745-library-wizard-followups",
+      "head_sha": "643ae1b8be00a8a9178a825e7605dca3c698557c",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4972,
+      "title": "fix(FAR-3745): surface model backend list errors and paginate in the library wizard"
+    },
+    {
+      "head_ref": "far-2042-judge-backend-registry",
+      "head_sha": "f00effac0bcc8f6b36d52979d08d2ceb65e3b2ce",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 4973,
+      "title": "feat(FAR-2042): judge backend registry and Jev decision-model backing"
+    },
+    {
+      "head_ref": "deliver/far-3694-hitl-revision-snapshot",
+      "head_sha": "a81b90bd85aa5916b1e912ea0ead536257f3a979",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "risk: high",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4974,
+      "title": "fix(FAR-3694): bind HITL approval revision to the run's governance snapshot content"
+    },
+    {
+      "head_ref": "deliver/far-3711-migration-gate-index",
+      "head_sha": "3d4f34d85f0faefb2f88d9396c0ec7d9342ef527",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4975,
+      "title": "fix(FAR-3711): close the migration-gate raw SQL CREATE INDEX hole"
+    },
+    {
+      "head_ref": "deliver/far-3744-backend-init-error",
+      "head_sha": "30c5405d50f67f355babb0b8878d51ba16a39473",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend"
+      ],
+      "number": 4976,
+      "title": "fix(FAR-3744): report model backend init failure cause in run error detail"
+    },
+    {
+      "head_ref": "fix/far-3658-scim-group-lastmodified",
+      "head_sha": "a3f8ff4b8584207a90309edd012bbcdb5ccf2f0d",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "duplicate-delivery"
+      ],
+      "number": 4977,
+      "title": "fix(FAR-3658): advance SCIM group meta.lastModified on membership change"
+    },
+    {
+      "head_ref": "renovate/javascript-dependencies",
+      "head_sha": "f30d810510a1e2c8d0178ddb8b7063b9c8795ed3",
+      "labels": [
+        "area: frontend"
+      ],
+      "number": 4978,
+      "title": "chore(deps): update javascript dependencies"
+    },
+    {
+      "head_ref": "fix/far-3661-scim-contract-gaps",
+      "head_sha": "a9433d912a78841d33f6c55d07977ae9afe0ab0d",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: frontend",
+        "area: ci",
+        "area: docs",
+        "duplicate-delivery"
+      ],
+      "number": 4979,
+      "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
+    },
+    {
+      "head_ref": "fix/branch-fixer-c2fc0834-afea-4cf9-acef-d3107a53710c",
+      "head_sha": "7011e62a199eec994eaaa93cc5ea130f6be230d1",
+      "labels": [
+        "agent-generated",
+        "area: backend"
+      ],
+      "number": 4981,
+      "title": "fix: Remove the explanatory comment added in the fixture change to satisfy the repository comment ban."
+    },
+    {
+      "head_ref": "fix/far-3748-login-redis",
+      "head_sha": "1cc5852d3573913bfdd5d7d6fd9707005f619237",
+      "labels": [
+        "agent-generated",
+        "changelog: fix",
+        "area: backend",
+        "area: docs"
+      ],
+      "number": 4982,
+      "title": "fix(FAR-3748): fail closed with 503 when the auth rate-limit store is unavailable"
+    },
+    {
+      "head_ref": "deliver/far-3739-run-priority",
+      "head_sha": "d561d84e76bbb418739ab6a1be19fdc009be51d0",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "db: migrations",
+        "risk: high",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4983,
+      "title": "feat(FAR-3739): pipeline run priority in the capacity queue"
+    },
+    {
+      "head_ref": "deliver/far-3441-assistant-screen-context",
+      "head_sha": "36c84998c074eac245a3b19ae53ab8f057d47bb0",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 4984,
+      "title": "feat(FAR-3441): attach typed bounded page context to assistant messages"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-30T06:41:36Z",
   "version": 1
 }
