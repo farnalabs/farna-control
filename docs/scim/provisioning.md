@@ -7,8 +7,9 @@
 > behaviour built on this branch for review; it is not a launch statement.
 
 This is the operator guide for the SCIM 2.0 provisioning surface. SCIM is an
-API-only, machine-to-machine surface: there is no admin UI. Identity providers
-push users and groups into one explicitly configured organisation.
+machine-to-machine surface. Identity providers push users and groups into one
+explicitly configured organisation. The only admin UI is for managing
+[OAuth client credentials](oauth-client-credentials.md).
 
 Related documents:
 
@@ -34,8 +35,10 @@ Related documents:
 SCIM 2.0 provisioning is **self-hosted and single-organisation only**. It is not
 a multi-tenant or shared-deployment feature.
 
-- One shared bearer token (`FARNA_CONTROL_SCIM_TOKEN`) authenticates every
-  request. There is no per-tenant token and no per-connection identity.
+- A request authenticates with the shared bearer token
+  (`FARNA_CONTROL_SCIM_TOKEN`) or with an access token from an
+  [OAuth 2.0 client credentials](oauth-client-credentials.md) client. Both
+  reach the same single organisation; there is no per-tenant token.
 - One explicitly configured target organisation receives every write. The
   organisation is named by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`. There is no
   first-organisation fallback: an enabled request without the setting fails
@@ -46,8 +49,8 @@ a multi-tenant or shared-deployment feature.
 - A SCIM Group maps to one Farna Control team in the target organisation.
   Group membership is org-scoped; there is no per-IdP-group fan-out to multiple
   teams.
-- There is no SCIM admin UI. Provisioning is driven entirely by the identity
-  provider.
+- Provisioning is driven entirely by the identity provider. The admin UI only
+  manages OAuth clients (created and rotated by system administrators only).
 
 ## Protected accounts
 
@@ -235,6 +238,8 @@ The conformance matrix records the full capability set. Summary:
   `WWW-Authenticate: Bearer`. Non-ASCII credentials produce the same clean
   `401`, never an uncaught server error.
 - `FARNA_CONTROL_SCIM_TOKEN` unset: `501` `SCIM is not configured`.
+- An invalid, expired, revoked or rotated OAuth access token: `401`
+  `Invalid or expired SCIM access token`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` missing when SCIM is enabled: `500` with
   the explicit configuration message. A malformed UUID is also `500`.
 - Plan without the `scim` entitlement: `402` with the SCIM error envelope
@@ -346,7 +351,8 @@ Group attributes:
 - `displayName` (required, server-unique within the organisation).
 - `members`: `value` (required), `$ref` and `type` are returned; `display` is
   accepted on writes but neither stored nor returned.
-- `externalId` and `meta`.
+- `externalId` and `meta`. A group's `meta.lastModified` advances when its
+  `displayName` changes and when a member is added or removed.
 
 ### `externalId` idempotency
 

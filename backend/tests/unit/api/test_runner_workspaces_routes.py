@@ -306,7 +306,7 @@ async def test_capability_route_invalid_default_path_error_is_path_free(
     from farna.core.workspace_paths import WorkspacePathValidationError
 
     async def _raise(*_args: object, **_kwargs: object) -> list[object]:
-        raise WorkspacePathValidationError("workspace_path_not_found", "Workspace folder '/secret/host/path' does not exist on this host.")
+        raise WorkspacePathValidationError("workspace_path_not_found", "Run directory '/secret/host/path' does not exist on this host.")
 
     monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
     resp = await operator_client.get("/api/v1/runners/workspaces/capability")
@@ -380,7 +380,7 @@ async def test_list_route_maps_default_folder_validation_error_to_500(
     monkeypatch.setattr(runners_routes, "list_runner_workspace_folders", _raise)
     resp = await admin_client.get("/api/v1/runners/workspaces")
     assert resp.status_code == 500
-    assert "Default workspace folder configuration is invalid" in resp.json()["detail"]
+    assert "Default run directory configuration is invalid" in resp.json()["detail"]
 
 
 async def test_list_route_maps_missing_org_to_404(admin_client: AsyncClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -573,7 +573,7 @@ async def test_env_profile_test_refuses_removed_workspace_and_audits_refusal(
     body = await _collect_test_stream(profile)
 
     assert '"event": "failed"' in body
-    assert "not in this organisation's runner workspace allowlist" in body
+    assert "not in this organisation's run directory allowlist" in body
     assert '"event": "provisioned"' not in body
     provider.create_workspace.assert_not_awaited()
     assert len(audit.events) == 1
@@ -601,7 +601,7 @@ async def test_env_profile_test_unsupported_provider_selection_is_refused_and_au
     body = await _collect_test_stream(profile)
 
     assert '"event": "failed"' in body
-    assert "does not support host workspace selection" in body
+    assert "does not support host run directory selection" in body
     assert '"event": "provisioned"' not in body
     assert not hub_calls
     assert len(audit.events) == 1

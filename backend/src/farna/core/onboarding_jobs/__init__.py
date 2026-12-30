@@ -23,6 +23,8 @@ from farna.core.onboarding_jobs.contracts import (
     CredentialScopeError,
     JobKind,
     allowed_scopes_for,
+    required_capabilities_for,
+    required_credential_scopes_for,
     validate_credential_scopes,
 )
 from farna.core.onboarding_jobs.deliver_ticket import (
@@ -55,6 +57,11 @@ from farna.core.onboarding_jobs.policy import (
     OnboardingJobPolicy,
     OnboardingJobPolicyError,
     parse_onboarding_job_policy,
+)
+from farna.core.onboarding_jobs.preflight import (
+    RunnerPreflightRequest,
+    RunnerPreflightResponse,
+    build_runner_preflight,
 )
 from farna.core.onboarding_jobs.untrusted import (
     DATA_END,
@@ -93,6 +100,8 @@ __all__ = [
     "OnboardingJobPolicy",
     "OnboardingJobPolicyError",
     "OperationRecord",
+    "RunnerPreflightRequest",
+    "RunnerPreflightResponse",
     "allowed_scopes_for",
     "assert_changed_paths_in_scope",
     "assert_changed_paths_not_forbidden",
@@ -103,6 +112,7 @@ __all__ = [
     "assert_valid_ref_name",
     "build_audit_event",
     "build_prompt_input",
+    "build_runner_preflight",
     "data_boundary",
     "execute_deliver_job",
     "generate_branch_name",
@@ -111,6 +121,8 @@ __all__ = [
     "parse_onboarding_job_policy",
     "redact_secrets",
     "reject_duplicate",
+    "required_capabilities_for",
+    "required_credential_scopes_for",
     "validate_agent_claims",
     "validate_credential_scopes",
     "validate_deliver_input",

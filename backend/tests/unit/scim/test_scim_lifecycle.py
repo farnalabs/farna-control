@@ -35,6 +35,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -821,6 +822,102 @@ def test_group_add_rejects_a_deactivated_member(
     }
     response = client.patch(f"/scim/v2/Groups/{_TEAM_1_ID}", json=body, headers=AUTH_HEADERS)
     assert_scim_error(response, 400, scim_type="invalidValue")
+
+
+# ── Group membership updates advance meta.lastModified ──────────────
+
+
+def _group_patch(client: TestClient, group_id: uuid.UUID, operation: dict[str, Any]) -> dict[str, Any]:
+    body = {
+        "schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"],
+        "Operations": [operation],
+    }
+    response = client.patch(f"/scim/v2/Groups/{group_id}", json=body, headers=AUTH_HEADERS)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _assert_group_last_modified_advanced(resource: dict[str, Any]) -> datetime:
+    meta = resource["meta"]
+    created = datetime.fromisoformat(meta["created"])
+    modified = datetime.fromisoformat(meta["lastModified"])
+    assert modified != created
+    assert modified > created
+    return modified
+
+
+def test_group_member_add_patch_advances_meta_last_modified(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """FAR-3658: adding a member advances the group's meta.lastModified."""
+    client, _engine = real_client
+    added = _group_patch(
+        client,
+        _TEAM_1_ID,
+        {"op": "add", "path": "members", "value": [{"value": str(_LIVE_1_ID)}]},
+    )
+    assert [member["value"] for member in added["members"]] == [str(_LIVE_1_ID)]
+    added_modified = _assert_group_last_modified_advanced(added)
+
+    fetched = client.get(f"/scim/v2/Groups/{_TEAM_1_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["meta"]["lastModified"] == added["meta"]["lastModified"]
+
+    # Adding an existing member changes nothing, so lastModified does not advance.
+    repeated = _group_patch(
+        client,
+        _TEAM_1_ID,
+        {"op": "add", "path": "members", "value": [{"value": str(_LIVE_1_ID)}]},
+    )
+    assert datetime.fromisoformat(repeated["meta"]["lastModified"]) == added_modified
+
+
+def test_group_member_remove_patch_advances_meta_last_modified(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """FAR-3658: removing a member advances the group's meta.lastModified."""
+    client, _engine = real_client
+    added = _group_patch(
+        client,
+        _TEAM_1_ID,
+        {"op": "add", "path": "members", "value": [{"value": str(_LIVE_1_ID)}]},
+    )
+    added_modified = _assert_group_last_modified_advanced(added)
+
+    removed = _group_patch(
+        client,
+        _TEAM_1_ID,
+        {"op": "remove", "path": f'members[value eq "{_LIVE_1_ID}"]'},
+    )
+    assert not removed["members"]
+    removed_modified = _assert_group_last_modified_advanced(removed)
+    assert removed_modified > added_modified
+
+    fetched = client.get(f"/scim/v2/Groups/{_TEAM_1_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["meta"]["lastModified"] == removed["meta"]["lastModified"]
+
+
+def test_group_member_replace_patch_advances_meta_last_modified(
+    real_client: tuple[TestClient, AsyncEngine],
+) -> None:
+    """FAR-3658: replace of members advances the group's meta.lastModified."""
+    client, _engine = real_client
+    replaced = _group_patch(
+        client,
+        _TEAM_1_ID,
+        {
+            "op": "replace",
+            "path": "members",
+            "value": [{"value": str(_LIVE_1_ID)}, {"value": str(_LIVE_2_ID)}],
+        },
+    )
+    assert {member["value"] for member in replaced["members"]} == {str(_LIVE_1_ID), str(_LIVE_2_ID)}
+    _assert_group_last_modified_advanced(replaced)
+
+    fetched = client.get(f"/scim/v2/Groups/{_TEAM_1_ID}", headers=AUTH_HEADERS)
+    assert fetched.status_code == 200, fetched.text
+    assert fetched.json()["meta"]["lastModified"] == replaced["meta"]["lastModified"]
 
 
 # ── listing and pagination truth ─────────────────────────────────────

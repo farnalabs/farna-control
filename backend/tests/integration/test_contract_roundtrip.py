@@ -387,6 +387,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "run_attempt",
     },
     {
+        # FAR-1397 exposes the run-frozen authored parameter values a check can
+        # read, sourced only from the run's immutable snapshot.
+        "path": "/api/v1/runs/{run_id}/authored-values",
+        "method": "get",
+        "operation_id": "get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get",
+        "seed": "run",
+    },
+    {
         "path": "/api/v1/runs/{run_id}/agent-activity",
         "method": "get",
         "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
@@ -618,6 +626,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
     },
     {
+        "path": "/api/v1/onboarding/runner-preflight",
+        "method": "post",
+        "operation_id": "runner_preflight_api_v1_onboarding_runner_preflight_post",
+    },
+    {
         # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
         # invitation and consumes it, so the wire shape is pinned
         # deterministically against ``AcceptInviteResponse``.
@@ -775,6 +788,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     # ``SAMPLED_ROUTES``) after merging main, so it must not also appear here -
     # the two sample sets are disjoint
     # (``test_the_two_sample_sets_are_not_conflated``).
+    {
+        # FAR-3683 added the created_after time-window filter to the runs list.
+        # The handler answers an inline mapping, so its list envelope wire shape
+        # is pinned deterministically against the inline response type.
+        "path": "/api/v1/runs",
+        "method": "get",
+        "operation_id": "list_runs_endpoint_api_v1_runs_get",
+    },
     {
         "path": "/api/v1/runs",
         "method": "post",
@@ -1595,6 +1616,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "post", "operation_id": "create_policy_gate_api_v1_checks__check_id__policy_gate_post"},
     {"path": "/api/v1/feedback/proposals/{record_id}/publish", "method": "post", "operation_id": "publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"},
     {"path": "/api/v1/feedback/{record_id}/detect-gap", "method": "post", "operation_id": "detect_check_gap_api_v1_feedback__record_id__detect_gap_post"},
+    {
+        "path": "/api/v1/feedback/inbox/{record_id}/review",
+        "method": "post",
+        "operation_id": "review_feedback_api_v1_feedback_inbox__record_id__review_post",
+    },
     {"path": "/api/v1/guardrails/config/apply", "method": "post", "operation_id": "apply_guardrail_config_api_v1_guardrails_config_apply_post"},
     {"path": "/api/v1/guardrails/config/drift/check", "method": "post", "operation_id": "post_guardrail_drift_check_api_v1_guardrails_config_drift_check_post"},
     {"path": "/api/v1/guardrails/config/import", "method": "post", "operation_id": "import_guardrail_config_api_v1_guardrails_config_import_post"},
@@ -1829,6 +1855,65 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
     {
+        # FAR-3668 added the credential-scope call inside these handlers; the
+        # reads need a seeded composite template / schema / run row, so the
+        # wire shapes are pinned deterministically against the response models.
+        "path": "/api/v1/composite-templates",
+        "method": "get",
+        "operation_id": "list_composite_templates_endpoint_api_v1_composite_templates_get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}",
+        "method": "get",
+        "operation_id": "get_composite_template_endpoint_api_v1_composite_templates__template_id__get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "get",
+        "operation_id": "get_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/work-items/enrichment",
+        "method": "get",
+        "operation_id": "get_run_work_item_enrichment_api_v1_runs__run_id__work_items_enrichment_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/schema-enforcement",
+        "method": "get",
+        "operation_id": "get_run_schema_enforcement_api_v1_runs__run_id__schema_enforcement_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "get",
+        "operation_id": "list_schemas_endpoint_api_v1_schemas_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "post",
+        "operation_id": "create_schema_endpoint_api_v1_schemas_post",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}",
+        "method": "patch",
+        "operation_id": "update_schema_endpoint_api_v1_schemas__schema_id__patch",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "get",
+        "operation_id": "list_schema_versions_endpoint_api_v1_schemas__schema_id__versions_get",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "post",
+        "operation_id": "create_schema_version_endpoint_api_v1_schemas__schema_id__versions_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/clone",
+        "method": "post",
+        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
+        "status": "201",
+    },
+    {
         # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
         # failed SCIM request, so the wire shapes are pinned deterministically.
         "path": "/api/v1/admin/scim/rejected-writes",
@@ -1844,6 +1929,34 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge",
         "method": "post",
         "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
+    },
+    {
+        "path": "/api/v1/connectors",
+        "method": "post",
+        "operation_id": "create_connector_endpoint_api_v1_connectors_post",
+    },
+    {
+        # SCIM OAuth client management: SCIM is off by default, so the live
+        # tier cannot mint a client; the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/clients",
+        "method": "get",
+        "operation_id": "list_clients_api_v1_admin_scim_clients_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients",
+        "method": "post",
+        "operation_id": "create_client_api_v1_admin_scim_clients_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}/rotate",
+        "method": "post",
+        "operation_id": "rotate_client_api_v1_admin_scim_clients__client_row_id__rotate_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}",
+        "method": "delete",
+        "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
 )
 
@@ -1913,6 +2026,21 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "advisories": [],
 }
 
+_CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000d1",
+    "organisation_id": "00000000-0000-0000-0000-000000000001",
+    "name": "Contract Roundtrip Connector",
+    "connector_type_id": "github",
+    "has_credentials": True,
+    "config_json": {},
+    "allowed_operations": [],
+    "status": "active",
+    "visibility": "org",
+    "tier": "native",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+}
+
 _SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
     "id": "00000000-0000-0000-0000-000000000051",
     "resource_type": "Group",
@@ -1933,10 +2061,35 @@ _SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
     "acknowledged_at": None,
 }
 
+_SCIM_CLIENT_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000061",
+    "client_id": "scim_000000000000000000000000",
+    "name": "Entra",
+    "created_at": "2026-01-02T03:04:05Z",
+    "secret_rotated_at": None,
+    "last_token_issued_at": None,
+    "revoked_at": None,
+    "minted_by_email": "admin@example.com",
+    "minted_by_authorised": True,
+}
+
+_SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
     "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
+    "/api/v1/admin/scim/clients": {
+        "scim_enabled": True,
+        "is_target_organisation": True,
+        "can_mint": True,
+        "token_endpoint": "https://farna.example.com/scim/oauth/token",
+        "scim_base_url": "https://farna.example.com/scim/v2",
+        "clients": [_SCIM_CLIENT_SAMPLE],
+    },
+    "post /api/v1/admin/scim/clients": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}/rotate": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}": _SCIM_CLIENT_SAMPLE,
     # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
     # the sample carries every required ``ReadinessResponse`` key.
     "/healthz/ready": {
@@ -2178,6 +2331,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    "/api/v1/onboarding/runner-preflight": {
+        "state": "ready",
+        "profile_id": "00000000-0000-0000-0000-000000000031",
+        "profile_name": "Local runner",
+        "provider_type": "local",
+        "runner": "Local runner",
+        "workspace": {
+            "selected": True,
+            "folder_id": "00000000-0000-0000-0000-000000000032",
+            "name": "Project",
+            "read_only": False,
+            "is_default": False,
+        },
+        "capabilities": ["workspace.exec"],
+        "missing_capabilities": [],
+        "source": {"ref": "main", "sha": "abc123", "state": "supplied_unverified"},
+        "model": {"id": "00000000-0000-0000-0000-000000000033", "status": "active", "provider": "openai"},
+        "error_code": None,
+        "detail": None,
+    },
     "/api/v1/onboarding/repository-probe": {
         "outcome": "decline",
         "stack_id": "python-uv-pytest",
@@ -2424,6 +2597,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
         "execution_attempt_count": 0,
+    },
+    # FAR-3683: the runs LIST read answers a keyset-paginated envelope, distinct
+    # from the POST trigger response above on the same path.
+    "get /api/v1/runs": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
     },
     "/api/v1/pipelines/{pipeline_id}/triggers": {
         "id": "00000000-0000-0000-0000-000000000010",
@@ -2688,6 +2871,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "feedback_status": "pending",
         "feedback_handler_type": "human",
         "check_gap": None,
+        "correction_run_id": None,
+    },
+    "/api/v1/feedback/inbox/{record_id}/review": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "feedback_status": "resolved",
         "correction_run_id": None,
     },
     "/api/v1/variant-groups/{group_id}/restore": {
@@ -2974,6 +3162,21 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "total": 1,
     },
+    "/api/v1/runs/{run_id}/authored-values": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a2",
+        "snapshot_id": "00000000-0000-0000-0000-0000000000a3",
+        "snapshot_version": 1,
+        "provenance": "run_snapshot",
+        "nodes": {
+            "00000000-0000-0000-0000-0000000000a4": {
+                "agent_id": "00000000-0000-0000-0000-0000000000a5",
+                "parameter_schema_id": "00000000-0000-0000-0000-0000000000a6",
+                "parameter_set_id": "00000000-0000-0000-0000-0000000000a7",
+                "resolved_values": {"allowed_files": ["README.md"]},
+            }
+        },
+    },
     "/api/v1/runs/{run_id}/agent-activity": {
         "run_id": "00000000-0000-0000-0000-0000000000a1",
         "capture_scope": "metadata_and_configuration",
@@ -3125,6 +3328,8 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
     },
+    "/api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
+    "post /api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
     "/api/v1/model-backends/presets": {
         "items": [
             {
@@ -3290,7 +3495,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "folders": [
             {
                 "id": "00000000-0000-0000-0000-0000000000e1",
-                "name": "Default workspace",
+                "name": "Default run directory",
                 "path": "/home/runner/.farna-control/workspace",
                 "read_only": False,
                 "is_default": True,
@@ -3309,7 +3514,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "folders": [
                 {
                     "id": "00000000-0000-0000-0000-0000000000e1",
-                    "name": "Default workspace",
+                    "name": "Default run directory",
                     "read_only": False,
                     "is_default": True,
                 }
@@ -3336,7 +3541,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "folders": [
             {
                 "id": "00000000-0000-0000-0000-0000000000e1",
-                "name": "Default workspace",
+                "name": "Default run directory",
                 "read_only": False,
                 "is_default": True,
             }
@@ -4664,6 +4869,144 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "updated_at": "2026-01-02T03:04:05Z",
         }
     ],
+    # FAR-3668 contract-only samples for the handlers it changed.
+    "get /api/v1/composite-templates": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Template",
+                "description": None,
+                "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+                "parameter_ports_json": [],
+                "input_schema_id": None,
+                "output_schema_id": None,
+                "parameter_schema_id": None,
+                "version": "1.0.0",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/composite-templates/{template_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Template",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
+    "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/schemas": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000d1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Schema",
+                "description": None,
+                "abstract_name": None,
+                "folder_id": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "deprecated": False,
+                "deprecated_at": None,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}/versions": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "schema_id": "00000000-0000-0000-0000-0000000000d1",
+                "version": "1.0.0",
+                "version_number": 1,
+                "definition_json": {"type": "object"},
+                "published": False,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas/{schema_id}/versions": {
+        "id": "00000000-0000-0000-0000-0000000000e1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "schema_id": "00000000-0000-0000-0000-0000000000d1",
+        "version": "1.0.0",
+        "version_number": 1,
+        "definition_json": {"type": "object"},
+        "published": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/pipelines/{pipeline_id}/clone": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Clone",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
 }
 
 
@@ -5230,7 +5573,8 @@ def api_inventory() -> list[ApiRoute]:
 #: routes are therefore a documented, structurally-guarded exemption rather than
 #: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
 #: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
-#: if a non-SCIM route is added here.
+#: if a non-SCIM route is added here. The OAuth token endpoint that issues the
+#: SCIM access token is gated the same way.
 MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
     {
         "delete /scim/v2/Groups/{group_id}",
@@ -5247,6 +5591,7 @@ MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
         "patch /scim/v2/Groups/{group_id}",
         "patch /scim/v2/Users/{user_id}",
         "post /scim/v2/Groups",
+        "post /scim/oauth/token",
         "post /scim/v2/Users",
         "put /scim/v2/Groups/{group_id}",
         "put /scim/v2/Users/{user_id}",
@@ -6031,7 +6376,7 @@ def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
     inventory = {route.route_id for route in api_inventory()}
     problems: list[str] = []
     for route_id in sorted(MACHINE_ONLY_ROUTES):
-        if " /scim/v2/" not in route_id:
+        if " /scim/v2/" not in route_id and route_id != "post /scim/oauth/token":
             problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
             continue
         if route_id not in inventory:
@@ -6661,6 +7006,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["items"][0]["terminal_reason"] == "stall"
         assert body["items"][0]["error_code"] == "agent.stall"
 
+    if sample["path"] == "/api/v1/runs/{run_id}/authored-values":
+        assert body["provenance"] == "run_snapshot"
+        assert body["snapshot_id"]
+        assert body["snapshot_version"] >= 1
+        assert isinstance(body["nodes"], dict)
+
     if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
         # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
         # with reported provenance and attaches no prevention claim.
@@ -6772,10 +7123,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 
 
 # ---------------------------------------------------------------------------
-# Shaped responses: lists, empty 204 bodies and event streams (FAR-2923)
+# Shaped responses: lists, empty 204 bodies, event streams and binary downloads
+# (FAR-2923, FAR-2922)
 # ---------------------------------------------------------------------------
-# The cases above all describe a single JSON object. These three shapes need
-# their own rules:
+# The cases above all describe a single JSON object. These shapes need their
+# own rules:
 #
 # * ``list``: the generated frontend type keeps its array, the response is a
 #   non-empty JSON array (an empty one would check no item at all) and every
@@ -6786,6 +7138,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 #   the live response carries that content type, and every frame is one declared
 #   ``event:`` line plus one ``data:`` JSON object with exactly the declared
 #   keys. The live case never calls a model: ``fake_stream_model`` replaces it.
+# * ``binary``: both contracts declare only the sample's ``media_type`` (for
+#   example ``application/zip``), OpenAPI types it as ``string``/``binary`` and
+#   the generated frontend type maps it to ``string``; the live response carries
+#   that content type and a non-empty body beginning with ``binary_magic_hex``
+#   when declared.
 #
 # A sample declares ``path``, ``method``, ``operation_id`` and
 # ``response_shape``; ``request_path`` and ``request_json`` as above (POST, PUT
@@ -6932,6 +7289,20 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "tag",
     },
+    {
+        # FAR-2922 added the release-scoped signed evidence pack download. The
+        # success body is binary zip bytes rather than a JSON document, so it is
+        # a shaped ``binary`` case. The live case seeds a signed
+        # ``release_evidence_records`` row in the fresh write_org and downloads
+        # that row's stored pack.
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": "application/zip",
+        "binary_magic_hex": "504b0304",
+        "seed": "release_evidence_pack",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -7014,10 +7385,27 @@ def _stream_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any]
     return problems
 
 
+def _binary_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any], generated: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    media_type = sample.get("media_type")
+    if not isinstance(media_type, str) or not media_type:
+        return ["binary: the sample must declare its media_type"]
+    if set(declared) != {media_type}:
+        problems.append(f"binary: the OpenAPI success response must declare only {media_type}, it declares {sorted(declared)}")
+    node = declared.get(media_type, {}).get("schema", {})
+    if node.get("type") != "string" or node.get("format") != "binary":
+        problems.append(f"binary: the OpenAPI {media_type} schema must be a binary string (string/binary), it declares {node!r}")
+    if set(generated) != {media_type}:
+        problems.append(f"binary: the generated frontend type must declare only {media_type}, it declares {sorted(generated)}")
+    elif generated.get(media_type) != "string":
+        problems.append(f"binary: the generated frontend type for {media_type} must be string, it is {generated.get(media_type)!r}")
+    return problems
+
+
 def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way a shaped sample disagrees with what the two contracts declare."""
     shape = sample.get("response_shape")
-    if shape not in {"list", "empty", "stream"}:
+    if shape not in {"list", "empty", "stream", "binary"}:
         return [f"unknown response_shape {shape!r}"]
     method = sample["method"]
     operation = app_schema["paths"].get(sample["path"], {}).get(method)
@@ -7044,6 +7432,8 @@ def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any
         problems.extend(_list_contract_mismatches(app_schema, declared, generated))
     elif shape == "stream":
         problems.extend(_stream_contract_mismatches(sample, declared, generated))
+    elif shape == "binary":
+        problems.extend(_binary_contract_mismatches(sample, declared, generated))
     else:
         if declared:
             problems.append(f"empty: the OpenAPI 204 response declares content {sorted(declared)}")
@@ -7092,6 +7482,18 @@ def sse_mismatches(sample: dict[str, Any], body: str) -> list[str]:
     return problems
 
 
+def _binary_response_mismatches(sample: dict[str, Any], response: Any) -> list[str]:
+    problems: list[str] = []
+    if not response.content:
+        problems.append("binary: the body is empty")
+    magic_hex = sample.get("binary_magic_hex")
+    if magic_hex:
+        magic = bytes.fromhex(magic_hex)
+        if not response.content.startswith(magic):
+            problems.append(f"binary: the body does not start with the declared magic {magic_hex}")
+    return problems
+
+
 def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way an ``httpx.Response`` disagrees with a shaped sample's contract.
 
@@ -7105,11 +7507,18 @@ def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema
         return [f"empty: the 204 response carried a body ({response.content!r})"] if response.content else []
 
     media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    expected_media_type = _EVENT_STREAM if shape == "stream" else _JSON
+    if shape == "binary":
+        expected_media_type = str(sample.get("media_type", ""))
+    elif shape == "stream":
+        expected_media_type = _EVENT_STREAM
+    else:
+        expected_media_type = _JSON
     if media_type != expected_media_type:
         return [f"{shape}: expected content type {expected_media_type}, got {media_type!r}"]
     if shape == "stream":
         return sse_mismatches(sample, response.text)
+    if shape == "binary":
+        return _binary_response_mismatches(sample, response)
 
     try:
         body = response.json()
@@ -7134,6 +7543,9 @@ def _representative_response(sample: dict[str, Any]) -> Any:
         return Response(status_code, json=sample["sample_response"])
     if sample["response_shape"] == "stream":
         return Response(status_code, content=sample["sample_response"].encode(), headers={"content-type": f"{_EVENT_STREAM}; charset=utf-8"})
+    if sample["response_shape"] == "binary":
+        magic = bytes.fromhex(sample.get("binary_magic_hex", ""))
+        return Response(status_code, content=magic + b"contract-roundtrip", headers={"content-type": sample["media_type"]})
     return Response(status_code)
 
 
@@ -7204,10 +7616,30 @@ export interface operations {
             };
         };
     };
+    download_pack: {
+        responses: {
+            /** @description Successful Response */
+            200: {
+                content: {
+                    "application/zip": string;
+                };
+            };
+        };
+    };
 }
 """
 
 _ITEM_REF = {"$ref": "#/components/schemas/Item"}
+_BINARY_MEDIA_TYPE = "application/zip"
+_BINARY_MAGIC_HEX = "504b0304"
+_BINARY_SHAPE: dict[str, Any] = {
+    "path": "/items/pack",
+    "method": "get",
+    "operation_id": "download_pack",
+    "response_shape": "binary",
+    "media_type": _BINARY_MEDIA_TYPE,
+    "binary_magic_hex": _BINARY_MAGIC_HEX,
+}
 
 
 def _shape_app_schema() -> dict[str, Any]:
@@ -7216,6 +7648,7 @@ def _shape_app_schema() -> dict[str, Any]:
             "/items": {"get": {"operationId": "list_items", "responses": {"200": {"content": {_JSON: {"schema": {"type": "array", "items": _ITEM_REF}}}}}}},
             "/items/{item_id}": {"delete": {"operationId": "delete_item", "responses": {"204": {"description": "Successful Response"}}}},
             "/items/stream": {"post": {"operationId": "stream_items", "responses": {"200": {"content": {_EVENT_STREAM: {"schema": {"type": "string"}}}}}}},
+            "/items/pack": {"get": {"operationId": "download_pack", "responses": {"200": {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}}}},
         },
         "components": {"schemas": {"Item": {"type": "object", "required": ["id", "count"], "properties": {"id": {"type": "string"}, "count": {"type": "integer"}}}}},
     }
@@ -7238,7 +7671,7 @@ _STREAM_SHAPE: dict[str, Any] = {
 }
 
 
-@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE], ids=["list", "empty", "stream"])
+@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE, _BINARY_SHAPE], ids=["list", "empty", "stream", "binary"])
 def test_shape_rules_accept_a_right_response(sample: dict[str, Any]) -> None:
     schema = _shape_app_schema()
     assert not shaped_contract_mismatches(sample, schema, _SHAPE_TS)
@@ -7304,13 +7737,32 @@ def test_stream_rule_rejects_a_wrong_response(content_type: str, body: str, expe
 
 
 @pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("application/json", b"{}", "expected content type application/zip"),
+        (_BINARY_MEDIA_TYPE, b"", "binary: the body is empty"),
+        (_BINARY_MEDIA_TYPE, b"not-a-zip", "does not start with the declared magic"),
+    ],
+    ids=["content-type", "empty-body", "wrong-magic"],
+)
+def test_binary_rule_rejects_a_wrong_response(content_type: str, body: bytes, expected: str) -> None:
+    from httpx import Response
+
+    response = Response(200, content=body, headers={"content-type": content_type})
+    problems = shaped_response_mismatches(_BINARY_SHAPE, response, _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
     ("sample", "old", "new", "expected"),
     [
         (_LIST_SHAPE, '["Item"][];', '["Item"];', "not an array of a named schema"),
         (_EMPTY_SHAPE, "content?: never;", 'content: {\n                    "application/json": unknown;\n                };', "frontend type declares content"),
         (_STREAM_SHAPE, '"text/event-stream": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/zip": number;', "must be string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-wrong-type"],
 )
 def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: str, new: str, expected: str) -> None:
     problems = shaped_contract_mismatches(sample, _shape_app_schema(), _SHAPE_TS.replace(old, new))
@@ -7323,8 +7775,10 @@ def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: 
         (_LIST_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "not a JSON array"),
         (_EMPTY_SHAPE, "204", {_JSON: {"schema": _ITEM_REF}}, "204 response declares content"),
         (_STREAM_SHAPE, "200", {_JSON: {"schema": {}}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_BINARY_MEDIA_TYPE: {"schema": {"type": "string"}}}, "must be a binary string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-not-binary-schema"],
 )
 def test_shape_rules_reject_a_wrong_openapi_declaration(sample: dict[str, Any], status_code: str, content: dict[str, Any], expected: str) -> None:
     schema = _shape_app_schema()
@@ -7341,10 +7795,20 @@ def test_shape_rules_read_the_real_generated_contract() -> None:
     ts_text = _frontend_schema_text()
     listing = {"path": "/api/v1/me/assistant/skills", "method": "get", "operation_id": "list_user_skills_api_v1_me_assistant_skills_get", "response_shape": "list"}
     deletion = {"path": "/api/v1/me/assistant/skills/{skill_id}", "method": "delete", "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete", "response_shape": "empty"}
+    pack = {
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": _BINARY_MEDIA_TYPE,
+        "binary_magic_hex": _BINARY_MAGIC_HEX,
+    }
 
     assert not shaped_contract_mismatches(listing, app_schema, ts_text)
     assert not shaped_contract_mismatches(deletion, app_schema, ts_text)
+    assert not shaped_contract_mismatches(pack, app_schema, ts_text)
     assert _ts_response_content(ts_text, listing["operation_id"], 200) == {_JSON: 'components["schemas"]["SkillResponse"][]'}
+    assert _ts_response_content(ts_text, pack["operation_id"], 200) == {_BINARY_MEDIA_TYPE: "string"}
 
 
 class _FakeStreamModel:
@@ -7367,10 +7831,28 @@ def fake_stream_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(assistant, "_build_backend", lambda *_args, **_kwargs: _FakeStreamModel())
 
 
+async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid.UUID:
+    """Insert one signed release-evidence record carrying a stored zip pack."""
+    record_id = uuid.uuid4()
+    pack = bytes.fromhex(_BINARY_MAGIC_HEX) + b"contract-roundtrip-release-pack"
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO release_evidence_records (id, organisation_id, from_ref, to_ref, head_sha, outcome, "
+                "detail, policy, signer_identity, commit_shas, tickets, run_count, pack_size, pack_zip) "
+                "VALUES (:id, :oid, 'v0.1.0', 'v0.2.0', :head, 'signed', 'contract round-trip', 'refuse_author', "
+                "'integration-test@example.com', '[]'::jsonb, '[]'::jsonb, 0, :size, :pack)",
+            ),
+            {"id": str(record_id), "oid": str(org_id), "head": "a" * 40, "size": len(pack), "pack": pack},
+        )
+    return record_id
+
+
 @pytest.mark.parametrize("sample", SHAPED_SAMPLED_ROUTES, ids=[route["operation_id"] for route in SHAPED_SAMPLED_ROUTES])
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
+    db_engine: Any,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -7508,6 +7990,9 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "release_evidence_pack":
+        record_id = await _seed_release_evidence_pack(db_engine, org_id)
+        url = url.replace("{release_id}", str(record_id))
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

@@ -242,6 +242,7 @@ def _governance_binding_snapshot(run: Run) -> dict[str, Any]:
                 "model_identity_provenance": {},
                 "binding_config": {
                     "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                    "egress_mediation": {"mode": "required", "mediated": False, "network": None, "error": None},
                     "conformance_agents": [
                         {
                             "agent_id": "11111111-1111-4111-8111-111111111111",

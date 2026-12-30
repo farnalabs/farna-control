@@ -105,6 +105,33 @@ class TestWipUpFrontRefusal:
         assert any(call.kwargs.get("result") == "concurrency_limit_reached" for call in events)
 
 
+class TestBudgetReservationRefusal:
+    @pytest.mark.asyncio
+    async def test_refusal_logs_event_and_returns_skip(self) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        exc = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        create_run = AsyncMock(side_effect=exc)
+        outcome = await _call(in_progress=0, selector=_selector(wip_limit=2), records=_records(1), create_run=create_run)
+
+        result = outcome["result"]
+        assert result["status"] == "skipped"
+        assert result["reason"] == "budget_reservation_exceeded"
+        events = outcome["log_event"].await_args_list
+        assert any(call.kwargs.get("result") == "spend_limit_reached" for call in events)
+
+
 class TestAdmittedWork:
     @pytest.mark.asyncio
     async def test_creates_one_run_per_admitted_item_with_provenance(self) -> None:

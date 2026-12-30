@@ -201,7 +201,7 @@ def test_response_text_and_json_extraction_variants(monkeypatch: pytest.MonkeyPa
         _extract_json_object("no json here")
     with pytest.raises(DeliverValidationError, match="not valid JSON"):
         _extract_json_object("{not valid}")
-    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime.json.loads", lambda _text: [1, 2])
+    monkeypatch.setattr("farna.core.onboarding_jobs.agent_reply.json.loads", lambda _text: [1, 2])
     with pytest.raises(DeliverValidationError, match="must be a JSON object"):
         _extract_json_object('{"a": 1}')
 
@@ -434,7 +434,7 @@ async def test_resolve_deliver_agent_invokes_backend_and_resolves_active_fallbac
             org_id=VALID_ORG_ID,
             session_factory=_scripted_factory([_result(one=agent), _result(one=declared)]),
             model_backend_hub=hub,
-            graph_json={"nodes": [{"id": "n", "agent_id": str(agent_id)}]},
+            graph_json={"nodes": [{"id": "n0", "agent_id": 42}, {"id": "n", "agent_id": str(agent_id)}]},
         )
         result = await invoke("PROMPT")
     assert result == {"changes": [], "checks": []}
@@ -699,6 +699,30 @@ async def test_materialize_forge_workspace_pages_and_skips_bad_entries(tmp_path:
     odd_adapter.list_files = _list_repeating_cursor  # type: ignore[method-assign]
     await _materialize_forge_workspace(cast("Any", odd_adapter), "main", root)
     assert calls == 2
+
+
+async def test_materialize_forge_workspace_rejects_file_over_bound(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._MAX_WORKSPACE_FILE_BYTES", 10)
+    adapter = _ForgeReadAdapter(
+        pages=[_Page([{"path": "src/large.py"}], None)],
+        responses={"src/large.py": {"content": "x" * 100}},
+    )
+    with pytest.raises(DeliverJobError, match="materialisation bounds") as excinfo:
+        await _materialize_forge_workspace(cast("Any", adapter), "main", root)
+    assert excinfo.value.error_code == "deliver_validation_failed"
+
+
+async def test_materialize_forge_workspace_enforces_time_budget(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = (tmp_path / "root").resolve()
+    root.mkdir()
+    monkeypatch.setattr("farna.core.onboarding_jobs.deliver_ticket_runtime._now", lambda: 10.0)
+    adapter = _ForgeReadAdapter(pages=[], responses={})
+    with pytest.raises(DeliverJobError, match="time budget") as excinfo:
+        await _materialize_forge_workspace(cast("Any", adapter), "main", root, started_at=0.0, max_runtime_seconds=1)
+    assert excinfo.value.error_code == "budget_exceeded"
+    assert not adapter.calls
 
 
 def test_render_agent_prompt_preserves_source_identifiers_while_masking_secret_values(tmp_path: Path) -> None:
@@ -1127,7 +1151,7 @@ async def test_executor_dispatch_reaches_deliver_job_end_to_end(tmp_path: Path, 
     org_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
     node_id = "deliver-ticket"
-    graph_json = {"nodes": [{"id": node_id, "node_type": "manual"}], "edges": []}
+    graph_json = {"nodes": [{"id": node_id, "node_type": "manual", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA}], "edges": []}
     snapshot = SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG), policy_gate_pins_json=None)
     run = SimpleNamespace(
         id=run_id,
@@ -1258,7 +1282,7 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
         "run_id": uuid.uuid4(),
         "org_id": uuid.uuid4(),
         "pipeline_id": uuid.uuid4(),
-        "graph_json": {"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
+        "graph_json": {"nodes": [{"id": "deliver-ticket", "node_type": "manual", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA}], "edges": []},
         "input_payload": {},
         "node_type_map": {},
         "model_backend_hub": None,
@@ -1316,18 +1340,19 @@ def test_resolve_onboarding_placeholder_node_accepts_only_single_manual_placehol
     from farna.core.onboarding_jobs.deliver_ticket import DELIVER_INPUT_SCHEMA
     from farna.core.pipeline_engine.executor_parts.run_execute import _resolve_onboarding_placeholder_node
 
-    assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n1", "node_type": "manual"}], "edges": []}) == "n1"
     assert _resolve_onboarding_placeholder_node({"nodes": [{"id": "n2", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]}) == "n2"
     bad_graphs: list[Any] = [
         None,
         {"nodes": "not-a-list"},
         {"nodes": [], "edges": []},
-        {"nodes": [{"id": "a", "node_type": "manual"}, {"id": "b", "node_type": "manual"}], "edges": []},
-        {"nodes": [{"id": "a", "node_type": "manual"}], "edges": [{"id": "e"}]},
+        {"nodes": [{"id": "a", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}, {"id": "b", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}], "edges": []},
+        {"nodes": [{"id": "a", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}], "edges": [{"id": "e"}]},
         {"nodes": ["not-a-node"]},
-        {"nodes": [{"node_type": "manual"}]},
-        {"nodes": [{"id": "   ", "node_type": "manual"}]},
-        {"nodes": [{"id": "a", "node_type": "agent"}]},
+        {"nodes": [{"node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]},
+        {"nodes": [{"id": "   ", "node_type": "manual", "input_schema_json": DELIVER_INPUT_SCHEMA}]},
+        {"nodes": [{"id": "a", "node_type": "agent", "input_schema_json": DELIVER_INPUT_SCHEMA}]},
+        {"nodes": [{"id": "a", "node_type": "manual"}]},
+        {"nodes": [{"id": "a", "node_type": "manual", "input_schema_json": None}]},
         {"nodes": [{"id": "a", "node_type": "manual", "input_schema_json": {"type": "object"}}]},
     ]
     for graph in bad_graphs:
@@ -1358,8 +1383,8 @@ async def test_executor_onboarding_refuses_multi_node_graph() -> None:
     bad_graphs: list[Any] = [
         {
             "nodes": [
-                {"id": "a", "node_type": "manual"},
-                {"id": "b", "node_type": "agent"},
+                {"id": "a", "node_type": "manual", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA},
+                {"id": "b", "node_type": "agent", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA},
             ],
             "edges": [{"id": "e", "source": "a", "target": "b", "type": "default"}],
         },
@@ -1788,7 +1813,7 @@ async def test_executor_onboarding_loads_and_persists_operation_records_and_retr
             run_id=run_id,
             org_id=org_id,
             pipeline_id=pipeline_id,
-            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
+            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA}], "edges": []},
             snapshot=snapshot,
             input_payload={},
             node_type_map={"deliver-ticket": "manual"},
@@ -1839,7 +1864,7 @@ async def test_executor_onboarding_publishes_run_failed_terminal_event() -> None
             run_id=run_id,
             org_id=org_id,
             pipeline_id=pipeline_id,
-            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual"}], "edges": []},
+            graph_json={"nodes": [{"id": "deliver-ticket", "node_type": "manual", "input_schema_json": bundle.DELIVER_INPUT_SCHEMA}], "edges": []},
             snapshot=SimpleNamespace(config_json=dict(bundle.ONBOARDING_JOB_CONFIG)),
             input_payload={},
             node_type_map={},
@@ -1878,6 +1903,7 @@ async def test_load_onboarding_operation_records_reads_previous_outputs(monkeypa
             ]
         },
         "node-2": {"operation_records": "not-a-list"},
+        "node-3": "not-a-mapping",
     }
 
     def _fake_ref(name: str) -> Any:
@@ -1895,3 +1921,22 @@ async def test_load_onboarding_operation_records_reads_previous_outputs(monkeypa
         ("k1", "branch.push", "branch-1"),
         ("k2", "pr.create", None),
     ]
+    assert not run_execute._operation_records_from_blobs(SimpleNamespace(outputs="not-a-mapping"))
+
+
+def test_connector_checklist_skips_optional_agent_refs() -> None:
+    from farna.core.library_service.install import _build_connector_checklist
+
+    checklist = _build_connector_checklist(
+        {
+            "agents": [
+                {
+                    "connector_type_refs": [
+                        {"connector_type_id": "github", "optional": True},
+                        {"connector_type_id": "gitlab"},
+                    ]
+                }
+            ]
+        }
+    )
+    assert [entry["connector_type_id"] for entry in checklist] == ["gitlab"]

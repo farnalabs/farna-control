@@ -1,4 +1,4 @@
-"""Read-only Workspace rules view assembly on the rules-projection composition root.
+"""Read-only Instance rules view assembly on the rules-projection composition root.
 
 This module is the only view assembler allowed to call the concrete
 rules-projection adapter. It evaluates the four named drift states between
@@ -151,7 +151,7 @@ def build_workspace_rules_view(
     pinned_digest: str | None,
     compiled_at: datetime | None,
 ) -> dict[str, Any]:
-    """Build the read-only Workspace rules response view for one organisation state."""
+    """Build the read-only Instance rules response view for one organisation state."""
     adapter = build_rules_projection_adapter()
     source = _source_mapping(source_files)
     compiled_mapping = _compiled_mapping(compiled_artefact)

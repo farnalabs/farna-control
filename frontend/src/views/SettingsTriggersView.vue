@@ -522,16 +522,17 @@
               data-testid="settings-triggers-form-ongoing-spend"
             />
           </Field>
-          <Field id="settingstriggersview-ongoing-snapshot" :label="$t('views.SettingsTriggersView.snapshot_id')">
-            <Input
-              v-model="form.snapshot_id"
-              type="text"
-              class="input-base font-mono"
-              :placeholder="$t('views.SettingsTriggersView.snapshot_id_placeholder')"
-              data-testid="settings-triggers-form-ongoing-snapshot"
-            />
-          </Field>
         </template>
+
+        <Field v-if="pinCapable" id="settingstriggersview-snapshot" :label="$t('views.SettingsTriggersView.snapshot_id')">
+          <Input
+            v-model="form.snapshot_id"
+            type="text"
+            class="input-base font-mono"
+            :placeholder="$t('views.SettingsTriggersView.snapshot_id_placeholder')"
+            data-testid="settings-triggers-form-snapshot"
+          />
+        </Field>
 
         <div class="flex items-center gap-2">
           <Checkbox
@@ -581,7 +582,7 @@ import Dialog from 'primevue/dialog'
 import { api } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { formatApiError } from '../lib/api/formatError'
-import { useTriggerForm } from '../composables/useTriggerForm'
+import { useTriggerForm, SNAPSHOT_PIN_TRIGGER_TYPES } from '../composables/useTriggerForm'
 import type { components } from '../lib/api/client'
 import PageHeader from '../components/shared/PageHeader.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -767,6 +768,8 @@ const {
   openEditDialog,
   saveTrigger,
 } = useTriggerForm({ reload: loadTriggers })
+
+const pinCapable = computed(() => SNAPSHOT_PIN_TRIGGER_TYPES.has(form.value.trigger_type))
 
 // `defaultForm` is the canonical empty form the create dialog is seeded from
 // (it lives with the form logic in `useTriggerForm`, and `resetForm` is the only

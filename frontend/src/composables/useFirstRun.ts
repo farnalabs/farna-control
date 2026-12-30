@@ -56,6 +56,25 @@ export interface FirstRunOptions {
   maxPolls?: number
 }
 
+function newRunIdempotencyKey(): string {
+  // crypto.randomUUID only exists in a secure context, so a self-hosted
+  // plain-HTTP instance falls back to a v4 UUID built from CSPRNG bytes.
+  // There is no predictable-PRNG fallback: without Web Crypto there is no
+  // safe idempotency key, so fail closed rather than risk a colliding key.
+  if (typeof crypto === 'undefined' || typeof crypto.getRandomValues !== 'function') {
+    throw new TypeError('A secure random source is required to start a first run')
+  }
+  if (typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+  const uuid = `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+  return `onboarding-${uuid}`
+}
+
 export function useFirstRun(options: FirstRunOptions = {}) {
   const pollIntervalMs = options.pollIntervalMs ?? 2000
   const maxPolls = options.maxPolls ?? 150
@@ -102,6 +121,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
   let pollTimer: ReturnType<typeof setTimeout> | null = null
   let pollAttempts = 0
   let disposed = false
+  let runIdempotencyKey: string | null = null
+  let runIdempotencyPayload: string | null = null
 
   function clearPollTimer(): void {
     if (pollTimer !== null) {
@@ -238,6 +259,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       await loadRunResult(id)
       await loadRunAudit(id)
       await loadRunChecks(id)
+      runIdempotencyKey = null
+      runIdempotencyPayload = null
       phase.value = 'done'
       return
     }
@@ -319,11 +342,17 @@ export function useFirstRun(options: FirstRunOptions = {}) {
       }
 
       phase.value = 'running'
+      const payloadFingerprint = `${materialised.pipeline_id}:${specText.trim()}`
+      if (runIdempotencyKey === null || runIdempotencyPayload !== payloadFingerprint) {
+        runIdempotencyKey = newRunIdempotencyKey()
+        runIdempotencyPayload = payloadFingerprint
+      }
       const { data: run, error: runErr } = await api.POST('/api/v1/runs', {
         body: {
           pipeline_id: materialised.pipeline_id,
           input_payload: { spec: specText.trim() },
         },
+        headers: { 'Idempotency-Key': runIdempotencyKey },
       })
       if (runErr || !run) {
         phase.value = 'error'
@@ -355,6 +384,8 @@ export function useFirstRun(options: FirstRunOptions = {}) {
     readiness.value = null
     pipelineId.value = null
     pipelineName.value = null
+    runIdempotencyKey = null
+    runIdempotencyPayload = null
   }
 
   function dispose(): void {

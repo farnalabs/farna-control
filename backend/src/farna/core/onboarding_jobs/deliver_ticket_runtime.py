@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from typing import Any, cast
 
@@ -29,6 +30,9 @@ from farna.connectors.code_source import (
 from farna.core.connector_hub import ConnectorNotFoundError
 from farna.core.cost_controller.breakdown.params import INPUT_TOKEN_RATE, OUTPUT_TOKEN_RATE
 from farna.core.library_service.onboarding_deliver_ticket import LOCAL_CONNECTOR_TYPE
+from farna.core.onboarding_jobs.agent_reply import GIT_QUIET as _GIT_QUIET
+from farna.core.onboarding_jobs.agent_reply import extract_json_object as _extract_json_object_impl
+from farna.core.onboarding_jobs.agent_reply import response_text as _response_text
 from farna.core.onboarding_jobs.branch_safety import (
     BranchSafetyError,
     assert_changed_paths_in_scope,
@@ -71,7 +75,6 @@ from farna.db.models.model_backend import ModelBackend
 _log = logging.getLogger(__name__)
 
 _GIT_TIMEOUT_SECONDS = 60.0
-_GIT_QUIET = "--quiet"
 _MAX_COMMAND_OUTPUT_BYTES = 4096
 _MAX_CHECK_COMMANDS = 20
 _MAX_CHECK_COMMAND_LENGTH = 500
@@ -108,37 +111,7 @@ class _LocalCodeSourceAdapter(CodeSourceAdapter):
         self.provider = CodeSourceProvider.LOCAL
 
 
-def _response_text(message: Any) -> str:
-    content = getattr(message, "content", message)
-    if isinstance(content, str):
-        return content
-    if isinstance(content, list):
-        parts: list[str] = []
-        for item in content:
-            if isinstance(item, str):
-                parts.append(item)
-            elif isinstance(item, Mapping) and isinstance(item.get("text"), str):
-                parts.append(str(item["text"]))
-        return "".join(parts)
-    return str(content)
-
-
-def _extract_json_object(text: str) -> dict[str, Any]:
-    cleaned = text.strip()
-    if cleaned.startswith("```"):
-        lines = [line for line in cleaned.splitlines() if not line.strip().startswith("```")]
-        cleaned = "\n".join(lines).strip()
-    start = cleaned.find("{")
-    end = cleaned.rfind("}")
-    if start == -1 or end <= start:
-        raise DeliverValidationError("agent reply did not contain a JSON object")
-    try:
-        parsed = json.loads(cleaned[start : end + 1])
-    except json.JSONDecodeError as exc:
-        raise DeliverValidationError(f"agent reply was not valid JSON: {exc}") from exc
-    if not isinstance(parsed, dict):
-        raise DeliverValidationError("agent reply must be a JSON object")
-    return parsed
+_extract_json_object = partial(_extract_json_object_impl, error_type=DeliverValidationError)
 
 
 def _apply_policy_payload(input_payload: Mapping[str, Any], policy: OnboardingJobPolicy) -> dict[str, Any]:
@@ -176,7 +149,7 @@ async def _resolve_selected_workspace(
     for folder in folders:
         if folder.path == str(candidate):
             if folder.read_only:
-                raise DeliverRepositoryContextError("the selected local workspace folder is read-only", reason="workspace_read_only")
+                raise DeliverRepositoryContextError("the selected local run directory is read-only", reason="workspace_read_only")
             return SelectedWorkspaceFolder(
                 id=folder.id,
                 name=folder.name,
@@ -184,7 +157,7 @@ async def _resolve_selected_workspace(
                 read_only=folder.read_only,
                 is_default=folder.is_default,
             )
-    raise DeliverRepositoryContextError("local workspace is not in the organization runner workspace allowlist", reason="workspace_not_allowlisted")
+    raise DeliverRepositoryContextError("local run directory is not in the organization run directory allowlist", reason="workspace_not_allowlisted")
 
 
 def _visible_connector_rows(rows: Sequence[Any], *, pipeline_owner_team_id: uuid.UUID | None) -> list[Any]:
@@ -568,7 +541,7 @@ def _safe_target(root: Path, path: str) -> Path:
         raise DeliverValidationError(f"changed path must not be a symlink: {path!r}")
     resolved = target.resolve()
     if resolved != base and base not in resolved.parents:
-        raise DeliverValidationError(f"path escapes the workspace: {path!r}")
+        raise DeliverValidationError(f"path escapes the run directory: {path!r}")
     current = base
     for part in path.split("/")[:-1]:
         current = current / part
@@ -675,7 +648,7 @@ async def _materialize_forge_item(
         return written, total_bytes
     encoded_size = len(content.encode("utf-8"))
     if encoded_size > _MAX_WORKSPACE_FILE_BYTES or written >= _MAX_WORKSPACE_FILES or total_bytes + encoded_size > _MAX_WORKSPACE_TOTAL_BYTES:
-        raise DeliverJobError("forge workspace exceeds the materialisation bounds", error_code="deliver_validation_failed")
+        raise DeliverJobError("forge run directory exceeds the materialisation bounds", error_code="deliver_validation_failed")
     target = _safe_target(root, path)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content, encoding="utf-8")
@@ -704,7 +677,7 @@ async def _materialize_forge_workspace(
     total_bytes = 0
     while True:
         if started_at is not None and max_runtime_seconds is not None and _now() - started_at > max_runtime_seconds:
-            raise DeliverJobError("workspace preparation exceeded the time budget", error_code="budget_exceeded")
+            raise DeliverJobError("run directory preparation exceeded the time budget", error_code="budget_exceeded")
         page = await adapter.list_files(ref=ref, limit=100, cursor=cursor)
         raw_items = getattr(page, "items", None)
         items = raw_items if isinstance(raw_items, list) else []
@@ -846,15 +819,15 @@ class _WorkspaceDeliverSandbox:
             return DeliverWorkspacePreparation(clean=True, worktree_path=None)
         code, stdout, _stderr = await self._git("rev-parse", "--is-inside-work-tree")
         if code != 0 or stdout.strip() != "true":
-            raise DeliverJobError("the local workspace is not a git repository", error_code="deliver_workspace_not_git")
+            raise DeliverJobError("the local run directory is not a git repository", error_code="deliver_workspace_not_git")
         code, toplevel, _stderr = await self._git("rev-parse", "--show-toplevel")
         top_path = await asyncio.to_thread(Path, toplevel.strip()) if toplevel.strip() else None
         resolved_top = await asyncio.to_thread(top_path.resolve) if top_path is not None else None
         if code != 0 or resolved_top != self._root:
-            raise DeliverJobError("the local workspace must be the repository root", error_code="deliver_workspace_not_git")
+            raise DeliverJobError("the local run directory must be the repository root", error_code="deliver_workspace_not_git")
         code, status, _stderr = await self._git("status", "--porcelain")
         if code != 0:
-            raise DeliverJobError("could not inspect workspace status", error_code="deliver_git_failed")
+            raise DeliverJobError("could not inspect run directory status", error_code="deliver_git_failed")
         if status.strip():
             return DeliverWorkspacePreparation(clean=False, worktree_path=str(self._root))
         try:
@@ -1009,7 +982,7 @@ async def run_deliver_ticket_onboarding_job(
     try:
         if local:
             if selected_workspace is None:
-                raise DeliverRepositoryContextError("a local code source requires a selected allowlisted workspace", reason="workspace_not_allowlisted")
+                raise DeliverRepositoryContextError("a local code source requires a selected allowlisted run directory", reason="workspace_not_allowlisted")
             root = Path(selected_workspace.path)
         else:
             temp_dir = tempfile.TemporaryDirectory(prefix="farna-deliver-")

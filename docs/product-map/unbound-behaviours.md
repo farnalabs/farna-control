@@ -10,7 +10,7 @@ the stale-entry check until the entry is removed from the baseline.
 A behaviour whose intended test genuinely does not exist is a real coverage gap, not a
 paperwork gap. Write the test and bind it; do not delete the behaviour.
 
-Bound today: 935 of 1139 ticked behaviours (558 node, 150 feature, 227 module strength).
+Bound today: 946 of 1150 ticked behaviours (569 node, 150 feature, 227 module strength).
 Weak bindings (module-only): 227. This count is ratcheted shrink-only in the baseline.
 
 ## docs/product-map/admin/product-analytics.md
@@ -579,7 +579,7 @@ Every clean binding is one of three strengths:
 - `feature` - a registered BDD feature file whose scenarios execute; scenario-level proof.
 - `module` - the test module as a whole; the weak form, tolerated while backfilling.
 
-Node: 558  Feature: 150  Module (weak): 227
+Node: 569  Feature: 150  Module (weak): 227
 
 ### Weak (module-only) bindings
 
@@ -968,7 +968,7 @@ test. The list is ratcheted shrink-only in the baseline: it may not grow.
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
 - `snapshot-versioning-12` - Snapshots carry FAR-402 P6 live-edit history + release-channel tagging:
   - refs: backend/tests/unit/api/test_pipeline_snapshot_gating.py
-- `snapshot-versioning-13` - A trigger bound to a routable channel (`stable`/`canary` in its
+- `snapshot-versioning-13` - Release channels are a snapshot tag plus an unwired resolver hook
   - refs: backend/tests/unit/db/crud/test_snapshot_versioning_far402.py
 - `support-diagnostics-03` - `farna-control support` builds the redacted bundle and prints the
   - refs: backend/tests/unit/cli/test_support_command.py

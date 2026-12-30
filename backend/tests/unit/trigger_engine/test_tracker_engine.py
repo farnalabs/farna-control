@@ -453,3 +453,35 @@ async def test_log_event_resolves_trigger_type(
         assert event.stored_trigger_type == expected
     session.add.assert_called_once_with(event)
     session.flush.assert_awaited_once()
+
+
+async def test_tracker_delivery_budget_reservation_refusal_records_event_and_raises_409() -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    delivery = _github_delivery()
+    trigger = _make_trigger(delivery.provider)
+    session = _make_session(trigger)
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+    create_run = AsyncMock(side_effect=exc)
+
+    with _patched_engine(create_run), pytest.raises(BudgetReservationHTTPError) as raised:
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    assert raised.value.status_code == 409
+    assert raised.value.detail_payload["error"] == "budget.reservation_exceeded"
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "spend_limit_reached"
+    assert "scope=organisation" in events[0].error_detail

@@ -169,6 +169,18 @@ _CODE_EGRESS_PROVIDER_CREDENTIAL = "egress.provider_credential_in_container"
 _CODE_EGRESS_BROKER_UNAVAILABLE = "egress.broker_unavailable"
 _CODE_EGRESS_TOKEN_DENIED = "egress.broker_token_denied"
 _CODE_EGRESS_BINDING_UNSUPPORTED = "egress.broker_binding_unsupported"
+# FLOOR-04: policy decision point, policy enforcement point or egress mediator
+# absence fails closed at mint or dispatch with a named failure code and one
+# sentence. The codes are raised by ``FloorComponentAbsentError`` (its
+# instance ``error_code`` resolves before the class-name MRO walk), so a run
+# refused for an absent floor component never collapses to ``harness.unknown``.
+_CODE_FLOOR_POLICY_DECISION_POINT_ABSENT = "floor.policy_decision_point_absent"
+_CODE_FLOOR_POLICY_ENFORCEMENT_POINT_ABSENT = "floor.policy_enforcement_point_absent"
+_CODE_FLOOR_EGRESS_MEDIATOR_ABSENT = "floor.egress_mediator_absent"
+_CODE_EGRESS_MEDIATION_MISCONFIGURED = "egress.mediation_misconfigured"
+_CODE_EGRESS_MEDIATOR_UNAVAILABLE = "egress.mediator_unavailable"
+_CODE_EGRESS_NETWORK_UNMEDIATED = "egress.workspace_network_unmediated"
+_CODE_EGRESS_UNMEDIATED_PATH = "egress.unmediated_path"
 _CODE_CAPACITY_ORG = "capacity.org"
 # FAR-410: a connector write was cancelled mid-send (per-attempt timeout), so
 # the upstream side-effect state is unknowable. This is a DISTINCT terminal
@@ -812,6 +824,50 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance=("A runner binding cannot be mediated through the egress broker (script mode or an unsupported provider endpoint). Bind a supported provider credential or remove the binding."),
     ),
+    # FLOOR-04: required policy-floor components. Absence fails closed at mint
+    # or dispatch; the component must be restored before any run can proceed.
+    _CODE_FLOOR_POLICY_DECISION_POINT_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The control-plane policy decision point is absent, so no run can be authorised to dispatch. Restore the policy decision point component before creating runs."),
+    ),
+    _CODE_FLOOR_POLICY_ENFORCEMENT_POINT_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The policy enforcement point is absent, so no run can be dispatched under the policy floor. Restore the policy enforcement point component before dispatching runs."),
+    ),
+    _CODE_FLOOR_EGRESS_MEDIATOR_ABSENT: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance=("The egress mediator is absent, so no run can be dispatched without unmediated egress. Restore the egress mediator component before creating or dispatching runs."),
+    ),
+    _CODE_EGRESS_MEDIATION_MISCONFIGURED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The egress mediation settings are not valid, so correct them and re-run.",
+    ),
+    _CODE_EGRESS_MEDIATOR_UNAVAILABLE: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The egress mediator is missing or unhealthy, so start it and re-run.",
+    ),
+    _CODE_EGRESS_NETWORK_UNMEDIATED: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The environment profile names a custom workspace network that would bypass the egress mediator, so remove it from the profile and re-run.",
+    ),
+    _CODE_EGRESS_UNMEDIATED_PATH: ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The job would have had a network path around the egress mediator, so make the job network internal and re-run.",
+    ),
     # --- node guard codes ------------------------------------------------
     _CODE_NODE_TIMEOUT: ErrorCodeSpec(
         error_class="node",
@@ -966,6 +1022,60 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         retryable=True,
         alert_severity="warning",
         guidance="Connector network failure.",
+    ),
+    "credential.identity_missing": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="A short-lived connector credential requires a recorded agent identity, but the node had none.",
+    ),
+    "credential.mint_failed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The connector could not mint a short-lived credential; verify the connector credential issuer configuration.",
+    ),
+    "github_scope_invalid": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub App credential scope configuration is invalid.",
+    ),
+    "github_scope_unresolvable": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="A GitHub App installation token scope could not be derived from the node operation, resources or repository.",
+    ),
+    "github_scope_outside_allowed": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="critical",
+        guidance="The node repository is outside capability_scope.allowed_repositories.",
+    ),
+    "github_token_malformed": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub returned a malformed installation token response.",
+    ),
+    "github_app_auth_failed": ErrorCodeSpec(
+        error_class="security",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub rejected the GitHub App JWT or installation token request (HTTP 401/403).",
+    ),
+    "github_app_token_failed": ErrorCodeSpec(
+        error_class="connector",
+        retryable=False,
+        alert_severity="critical",
+        guidance="GitHub rejected the installation token request.",
+    ),
+    "github_app_missing": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="GitHub App credentials are not configured for this connector.",
     ),
     # --- provider (model backend) codes -----------------------------------
     # Raw exception class names that executor's generic catch publishes
@@ -1224,6 +1334,180 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
         alert_severity="warning",
         guidance="Agent node references an agent with no model backend configured.",
     ),
+    "find_fix.error": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix onboarding job failed; inspect error_detail for the typed cause.",
+    ),
+    "find_fix.validation_failed": ErrorCodeSpec(
+        error_class="contract",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix proposal or observed output failed validation.",
+    ),
+    "find_fix.invalid_input": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job input is invalid.",
+    ),
+    "find_fix.failing_test_did_not_fail": ErrorCodeSpec(
+        error_class="contract",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The proposed test did not fail before applying the fix.",
+    ),
+    "find_fix.verification_failed": ErrorCodeSpec(
+        error_class="contract",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The proposed fix did not pass the failing test or checks.",
+    ),
+    "find_fix.budget_exceeded": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job exceeded its time or cost budget.",
+    ),
+    "find_fix.publish_failed": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Publishing the find-and-fix branch or pull request failed.",
+    ),
+    "find_fix.branch_safety_refused": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job refused an unsafe branch operation.",
+    ),
+    "find_fix.credential_scope_exceeded": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix request exceeded (or fell short of) the permitted credential scopes.",
+    ),
+    "find_fix.workspace_unavailable": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job requires a local checkout workspace.",
+    ),
+    "find_fix.workspace_invalid": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The selected find-and-fix workspace path is invalid.",
+    ),
+    "find_fix.workspace_read_only": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The selected find-and-fix workspace folder is read-only; choose a writable allowlisted folder.",
+    ),
+    "find_fix.workspace_not_allowed": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The selected find-and-fix workspace is not an allowlisted folder.",
+    ),
+    "find_fix.connector_unavailable": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="No active connector is available for the selected find-and-fix forge.",
+    ),
+    "find_fix.connector_forbidden": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="warning",
+        guidance="No connector usable by this pipeline's team visibility is available for the selected find-and-fix forge.",
+    ),
+    "find_fix.model_backend_unavailable": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="No active model backend is available for the find-and-fix agent.",
+    ),
+    "find_fix.model_backend_forbidden": ErrorCodeSpec(
+        error_class="scope",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The selected find-and-fix model backend is private to another team.",
+    ),
+    "find_fix.invalid_run_id": ErrorCodeSpec(
+        error_class="config",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix run id cannot be mapped to persisted operation records.",
+    ),
+    "find_fix.git_timeout": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="A git operation in the find-and-fix sandbox timed out.",
+    ),
+    "find_fix.git_failed": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="A git operation in the find-and-fix sandbox failed.",
+    ),
+    "find_fix.sandbox_unavailable": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The OS-sandboxed local runner could not execute the find-and-fix test/check command (executor missing, unusable, or the sandbox failed); the command was refused rather than run unsandboxed.",
+    ),
+    "find_fix.sandbox_violation": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix sandbox boundary was violated: repository git config is unsafe or a sandboxed command modified git metadata; the job refused to continue.",
+    ),
+    "find_fix.invalid_branch": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job was given an unsafe branch or base ref.",
+    ),
+    "find_fix.prepare_failed": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job could not prepare the dedicated branch in the workspace.",
+    ),
+    "find_fix.wrong_branch": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The workspace HEAD was not on the prepared dedicated branch; the commit was refused.",
+    ),
+    "find_fix.nothing_to_commit": ErrorCodeSpec(
+        error_class="contract",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job found no changed files to commit.",
+    ),
+    "find_fix.commit_failed": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix job could not stage or commit the changed files.",
+    ),
+    "find_fix.recovery_error": ErrorCodeSpec(
+        error_class="sandbox",
+        retryable=False,
+        alert_severity="warning",
+        guidance="Recorded find-and-fix recovery unexpectedly attempted to invoke the agent.",
+    ),
+    "find_fix.lookup_failed": ErrorCodeSpec(
+        error_class="connector",
+        retryable=False,
+        alert_severity="warning",
+        guidance="The find-and-fix connector branch or pull-request lookup exceeded its page or time bound.",
+    ),
     "onboarding.checks_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket checks failed; the branch and diff are preserved."),
     "onboarding.publish_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket branch push failed; changed files and diff digest are recorded."),
     "onboarding.pr_create_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket pull request creation failed; the branch is preserved."),
@@ -1231,10 +1515,10 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     "onboarding.input_invalid": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket input is invalid."),
     "onboarding.missing_repository_context": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket repository context is missing."),
     "onboarding.ambiguous_repository_context": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket repository context is ambiguous."),
-    "onboarding.invalid_workspace_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace path is invalid."),
-    "onboarding.workspace_not_allowlisted": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is not in the organisation allowlist."),
-    "onboarding.workspace_read_only": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is read-only."),
-    "onboarding.missing_worktree_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace preparation returned no worktree path."),
+    "onboarding.invalid_workspace_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local run directory path is invalid."),
+    "onboarding.workspace_not_allowlisted": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local run directory is not in the organisation allowlist."),
+    "onboarding.workspace_read_only": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local run directory is read-only."),
+    "onboarding.missing_worktree_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local run directory preparation returned no worktree path."),
     "onboarding.invalid_worktree_path": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local worktree path is invalid."),
     "onboarding.validation_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket output or path failed validation."),
     "onboarding.job_error": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket job failed."),
@@ -1246,7 +1530,7 @@ ERROR_CODE_REGISTRY: dict[str, ErrorCodeSpec] = {
     "onboarding.invalid_branch": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket branch or ref name is unsafe."),
     "onboarding.branch_prepare_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket could not prepare the local branch."),
     "onboarding.commit_failed": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket could not commit local changes."),
-    "onboarding.workspace_not_git": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local workspace is not a git repository."),
+    "onboarding.workspace_not_git": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket local run directory is not a git repository."),
     "onboarding.connector_unavailable": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket has no usable code-source connector."),
     "onboarding.connector_ambiguous": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket found multiple active code-source connectors."),
     "onboarding.tracker_unavailable": ErrorCodeSpec(error_class="onboarding", retryable=False, alert_severity="warning", guidance="Deliver a Ticket has no usable tracker connector."),
@@ -1436,6 +1720,10 @@ LEGACY_ALIASES: dict[str, str] = {
     # other broker-token denials rather than as harness.unknown.
     "EgressTokenMintDeniedError": _CODE_EGRESS_TOKEN_DENIED,
     "EgressBrokerBindingUnsupportedError": _CODE_EGRESS_BINDING_UNSUPPORTED,
+    "EgressMediationMisconfiguredError": _CODE_EGRESS_MEDIATION_MISCONFIGURED,
+    "EgressMediatorUnavailableError": _CODE_EGRESS_MEDIATOR_UNAVAILABLE,
+    "EgressWorkspaceNetworkRefusedError": _CODE_EGRESS_NETWORK_UNMEDIATED,
+    "EgressUnmediatedPathError": _CODE_EGRESS_UNMEDIATED_PATH,
     # FAR-1784: the air-gap substrate refusal is a ``SandboxDispatchUnboundError``
     # subclass raised at dispatch by ``runner_dispatch`` when a pipeline-bound
     # profile's substrate is not permitted in air-gap mode. The executor's

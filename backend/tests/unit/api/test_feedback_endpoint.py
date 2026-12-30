@@ -24,6 +24,7 @@ from farna.core.feedback_manager.exceptions import (
     InvalidTransitionError,
 )
 from farna.db.models.feedback_record import FeedbackRecord
+from farna.floor_components import FloorComponent, FloorComponentAbsentError
 from farna.ports import UnboundSlotError
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
@@ -139,6 +140,60 @@ class TestCreateFeedback:
         assert body["feedback_status"] == "pending"
         assert body["review_id"] == "gate-1"
 
+    def test_create_feedback_ai_correction_budget_refusal_returns_409_and_unwinds(self, client: TestClient) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        session = _make_mock_session()
+
+        async def override_session() -> AsyncGenerator[AsyncMock, None]:
+            yield session
+
+        app.dependency_overrides[get_db_session] = override_session
+        error = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.set_rls_user_context", new_callable=AsyncMock),
+            patch("farna.api.routes.feedback.enforce_run_start_team_gate", new_callable=AsyncMock),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock) as mock_create,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock) as spawn,
+            patch("farna.core.audit_logger.append_audit_event", new_callable=AsyncMock) as audit,
+        ):
+            mock_create.side_effect = error
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "ai_correction",
+                },
+            )
+
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "budget.reservation_exceeded"
+        assert "scope=organisation" in body["detail"]
+        mock_create.assert_awaited_once()
+        assert mock_create.await_args.kwargs["feedback_handler_type"] == "ai_correction"
+        spawn.assert_not_awaited()
+        created_events = [call for call in audit.await_args_list if call.kwargs.get("event_type") == "feedback.created"]
+        assert not created_events
+        exit_args = session.begin.return_value.__aexit__.await_args.args
+        assert exit_args[0] is BudgetReservationExceededError
+        assert exit_args[1] is error
+
     def test_creates_feedback_unbound_slot_returns_409_naming_slot_and_requirement(self, client: TestClient) -> None:
         error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
         with (
@@ -160,6 +215,38 @@ class TestCreateFeedback:
         detail = resp.json()["detail"]
         assert error.slot in detail
         assert error.requirement in detail
+
+    def test_creates_feedback_floor_component_absent_returns_409_naming_code(self, client: TestClient) -> None:
+        from farna.api.routes import feedback as feedback_routes
+
+        error = FloorComponentAbsentError(FloorComponent.POLICY_DECISION_POINT)
+        recorded: list[BaseException] = []
+        orig_mint = feedback_routes.mint_refusal_http
+
+        def _record(exc: BaseException) -> HTTPException:
+            recorded.append(exc)
+            return orig_mint(exc)
+
+        with (
+            patch("farna.api.routes.feedback.mint_refusal_http", new=_record),
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.create_feedback_record", new_callable=AsyncMock, side_effect=error),
+        ):
+            resp = client.post(
+                f"/api/v1/runs/{_RUN_ID}/feedback",
+                json={
+                    "review_id": "gate-1",
+                    "rejection_reason": "Wrong output",
+                    "rejected_output": {"result": "bad"},
+                    "producing_node_id": "node-b",
+                    "feedback_handler_type": "human",
+                },
+            )
+
+        assert resp.status_code == 409
+        assert resp.json()["detail"] == str(error)
+        assert error.error_code in resp.json()["detail"]
+        assert recorded == [error]
 
     def test_creates_feedback_emits_feedback_created_audit(self, client: TestClient) -> None:
         mock_record = _make_mock_record()
@@ -1995,3 +2082,84 @@ def test_create_correction_run_unbound_slot_returns_409_naming_slot_and_requirem
     detail = resp.json()["detail"]
     assert error.slot in detail
     assert error.requirement in detail
+
+
+class TestFeedbackBudgetReservationRefusal:
+    @staticmethod
+    def _budget_error() -> Exception:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        return BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+
+    def test_create_correction_run_budget_refusal_returns_structured_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record") as mock_get,
+            patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run") as mock_spawn,
+        ):
+            mock_get.return_value = _make_mock_record(feedback_status="pending")
+            mock_spawn.side_effect = self._budget_error()
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "create_correction_run"},
+            )
+
+        assert resp.status_code == 409
+        body = resp.json()
+        assert body["code"] == "budget.reservation_exceeded"
+        assert "scope=organisation" in body["detail"]
+        mock_spawn.assert_called_once_with(_RECORD_ID)
+
+    def test_review_feedback_budget_refusal_returns_structured_409(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.feedback.set_rls_org"),
+            patch("farna.api.routes.feedback._apply_review_action", new_callable=AsyncMock) as apply_action,
+        ):
+            apply_action.side_effect = self._budget_error()
+            resp = client.post(
+                f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+                json={"action": "mark_reviewed"},
+            )
+
+        assert resp.status_code == 409
+        assert resp.json()["code"] == "budget.reservation_exceeded"
+        apply_action.assert_awaited_once()
+
+
+def test_create_correction_run_floor_component_absent_returns_409_naming_code(client: TestClient) -> None:
+    from farna.api.routes import feedback as feedback_routes
+
+    error = FloorComponentAbsentError(FloorComponent.EGRESS_MEDIATOR)
+    recorded: list[BaseException] = []
+    orig_mint = feedback_routes.mint_refusal_http
+
+    def _record(exc: BaseException) -> HTTPException:
+        recorded.append(exc)
+        return orig_mint(exc)
+
+    with (
+        patch("farna.api.routes.feedback.mint_refusal_http", new=_record),
+        patch("farna.api.routes.feedback.set_rls_org"),
+        patch("farna.api.routes.feedback.FeedbackManager.get_feedback_record", return_value=_make_mock_record(feedback_status="pending")),
+        patch("farna.api.routes.feedback.FeedbackManager.spawn_correction_run", new_callable=AsyncMock, side_effect=error),
+    ):
+        resp = client.post(
+            f"/api/v1/feedback/inbox/{_RECORD_ID}/review",
+            json={"action": "create_correction_run"},
+        )
+
+    assert resp.status_code == 409
+    assert resp.json()["detail"] == str(error)
+    assert error.error_code in resp.json()["detail"]
+    assert recorded == [error]

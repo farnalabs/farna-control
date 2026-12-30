@@ -101,6 +101,7 @@ def _binding_snapshot(run: Run) -> dict[str, Any]:
                 "slot": "execution_environment",
                 "binding_config": {
                     "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                    "egress_mediation": {"mode": "required", "mediated": False, "network": None, "error": None},
                     "conformance_agents": [
                         {
                             "agent_id": _AGENT_ID,

@@ -152,6 +152,9 @@ function warnChecked(wrapper: ViewWrapper) {
 function blockChecked(wrapper: ViewWrapper) {
   return (wrapper.find('[data-testid="policy-gate-action-block"]').element as HTMLInputElement).checked
 }
+function escalateChecked(wrapper: ViewWrapper) {
+  return (wrapper.find('[data-testid="policy-gate-action-escalate"]').element as HTMLInputElement).checked
+}
 
 describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => {
   beforeEach(() => {
@@ -180,6 +183,7 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
 
     expect(wrapper.find('[data-testid="policy-gate-heading"]').text()).toBe('Policy Gate')
     expect(warnChecked(wrapper)).toBe(true)
+    expect(escalateChecked(wrapper)).toBe(false)
     expect(blockChecked(wrapper)).toBe(false)
     expect(wrapper.text()).toContain('Log and continue')
   })
@@ -196,6 +200,7 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
 
     expect(apiGET).toHaveBeenCalledWith(GATE_URL, { params: { path: { check_id: 'check-1' } } })
     expect(blockChecked(wrapper)).toBe(true)
+    expect(escalateChecked(wrapper)).toBe(false)
     expect(warnChecked(wrapper)).toBe(false)
     // exists=true → the delete affordance is present
     expect(wrapper.find('[data-testid="policy-gate-delete"]').exists()).toBe(true)
@@ -601,15 +606,19 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     // strings (which would indicate a missing $t() key or a hardcoded fallback).
     // The locale file defines actionWarnLabel="Warn" and actionBlockLabel="Block".
     const warnRadio = wrapper.find('[data-testid="policy-gate-action-warn"]')
+    const escalateRadio = wrapper.find('[data-testid="policy-gate-action-escalate"]')
     const blockRadio = wrapper.find('[data-testid="policy-gate-action-block"]')
     expect(warnRadio.exists()).toBe(true)
+    expect(escalateRadio.exists()).toBe(true)
     expect(blockRadio.exists()).toBe(true)
 
     // The parent <label> contains the text node from $t().  Vue test-utils
     // wraps each element, so we walk up via the element's parentElement.
     const warnLabel = warnRadio.element.parentElement!
+    const escalateLabel = escalateRadio.element.parentElement!
     const blockLabel = blockRadio.element.parentElement!
     expect(warnLabel.textContent?.trim()).toBe('Warn')
+    expect(escalateLabel.textContent?.trim()).toBe('Escalate')
     expect(blockLabel.textContent?.trim()).toBe('Block')
 
     // Structural proof: the component template uses $t() for these labels.
@@ -624,8 +633,10 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     // The source must contain $t() calls for the radio labels, not literal
     // <span>Warn</span> or <span>Block</span>.
     expect(source).toContain("policyGate.actionWarnLabel")
+    expect(source).toContain("policyGate.actionEscalateLabel")
     expect(source).toContain("policyGate.actionBlockLabel")
     expect(source).not.toMatch(/<span>\s*Warn\s*<\/span>/)
+    expect(source).not.toMatch(/<span>\s*Escalate\s*<\/span>/)
     expect(source).not.toMatch(/<span>\s*Block\s*<\/span>/)
   })
 
@@ -643,8 +654,191 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
 
     const reason = wrapper.find('[data-testid="policy-gate-reason"]')
     expect(reason.exists()).toBe(true)
+    expect(reason.attributes('required')).toBeDefined()
     expect(reason.attributes('placeholder')).toBe('Reason for weakening this gate to warn')
     expect(wrapper.find('label[for="policy-gate-reason"]').text()).toBe('Reason')
+  })
+
+  // FAR-1694: escalate is a first-class policy-gate action (warn < escalate < block).
+  it('renders the escalate option description from $t() when selected', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'escalate', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    expect(escalateChecked(wrapper)).toBe(true)
+    expect(wrapper.text()).toContain('Suspend the run for a human decision')
+    expect(wrapper.text()).toContain('one-shot exemption')
+  })
+
+  it('sends action escalate in the policy-gate payload when raising a warn gate', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
+    await flush()
+
+    const gatePuts = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)
+    expect(gatePuts).toHaveLength(1)
+    expect(gatePuts[0][1].body).toEqual({ action: 'escalate', reason: undefined })
+  })
+
+  it('shows a required weaken-reason field for block to escalate and escalate to warn', async () => {
+    // block -> escalate
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    const blockWrapper = mountView()
+    await flush()
+    await selectPipeline(blockWrapper)
+    await flush()
+    await openEditor(blockWrapper, 'check-1')
+    await blockWrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+
+    const blockReason = blockWrapper.find('[data-testid="policy-gate-reason"]')
+    expect(blockReason.exists()).toBe(true)
+    expect(blockReason.attributes('required')).toBeDefined()
+    expect(blockReason.attributes('placeholder')).toBe('Reason for weakening this gate to escalate')
+
+    // escalate -> warn
+    checksList = [checkItem({ id: 'check-2' })]
+    gateResponses['check-2'] = ok({ id: 'g2', action: 'escalate', version: 1 })
+    const escalateWrapper = mountView()
+    await flush()
+    await selectPipeline(escalateWrapper)
+    await flush()
+    await openEditor(escalateWrapper, 'check-2')
+    await escalateWrapper.find('[data-testid="policy-gate-action-warn"]').setValue(true)
+    await nextTick()
+
+    const escalateReason = escalateWrapper.find('[data-testid="policy-gate-reason"]')
+    expect(escalateReason.exists()).toBe(true)
+    expect(escalateReason.attributes('required')).toBeDefined()
+    expect(escalateReason.attributes('placeholder')).toBe('Reason for weakening this gate to warn')
+  })
+
+  it('hides and clears the weaken-reason field for raising and unchanged moves', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'warn', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+    expect(wrapper.find('[data-testid="policy-gate-reason"]').exists()).toBe(false)
+
+    // Raise warn -> escalate: no reason field.
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="policy-gate-reason"]').exists()).toBe(false)
+
+    // Raise escalate -> block: still no reason field.
+    await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="policy-gate-reason"]').exists()).toBe(false)
+  })
+
+  it('clears a typed weaken reason when the move is no longer a weakening', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    const reason = wrapper.find('[data-testid="policy-gate-reason"]')
+    expect(reason.exists()).toBe(true)
+    await reason.setValue('audit reason')
+
+    // Move back to block (raise from escalate): field hidden.
+    await wrapper.find('[data-testid="policy-gate-action-block"]').setValue(true)
+    await nextTick()
+    expect(wrapper.find('[data-testid="policy-gate-reason"]').exists()).toBe(false)
+
+    // Return to escalate (weakening): the stale reason was cleared.
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    const reopened = wrapper.find('[data-testid="policy-gate-reason"]')
+    expect(reopened.exists()).toBe(true)
+    expect((reopened.element as HTMLInputElement).value).toBe('')
+  })
+
+  it('sends the typed weaken reason in the payload for a block to escalate move', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    await wrapper.find('[data-testid="policy-gate-reason"]').setValue('lowering per incident 42')
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Renamed Check')
+    await nextTick()
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
+    await flush()
+
+    const gatePuts = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)
+    expect(gatePuts).toHaveLength(1)
+    expect(gatePuts[0][1].body).toEqual({ action: 'escalate', reason: 'lowering per incident 42' })
+  })
+
+  it('re-sends the weaken reason when retrying a failed block to escalate update', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'block', version: 2 })
+    responders.gatePut = fail(500, 'gate write failed')
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-action-escalate"]').setValue(true)
+    await nextTick()
+    await wrapper.find('[data-testid="policy-gate-reason"]').setValue('lowering per incident 43')
+    await nextTick()
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
+    await flush()
+    expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(true)
+
+    responders.gatePut = ok({ id: 'g1', action: 'escalate', version: 3 })
+    await wrapper.find('[data-testid="policy-gate-retry"]').trigger('click')
+    await flush()
+
+    const gatePuts = apiPUT.mock.calls.filter((c) => c[0] === GATE_URL)
+    expect(gatePuts).toHaveLength(2)
+    expect(gatePuts[1][1].body).toEqual({ action: 'escalate', reason: 'lowering per incident 43' })
+    expect(wrapper.find('[data-testid="policy-gate-error"]').exists()).toBe(false)
+  })
+
+  it('shows the escalate warning in the delete confirmation', async () => {
+    checksList = [checkItem({ id: 'check-1' })]
+    gateResponses['check-1'] = ok({ id: 'g1', action: 'escalate', version: 1 })
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-1')
+
+    await wrapper.find('[data-testid="policy-gate-delete"]').trigger('click')
+    await nextTick()
+    expect(wrapper.text()).toContain('Are you sure you want to delete this policy gate?')
+    expect(wrapper.text()).toContain('This gate is set to escalate runs for a human decision. Deleting it will stop escalating runs.')
   })
 
   // Finding 2: Focus returns to the delete button on cancel.
@@ -1602,6 +1796,32 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     expect(calls[0][1].body).toEqual({ enabled: false })
     expect(wrapper.find('[data-testid="policy-gate-toggle-confirm-dialog"]').exists()).toBe(false)
     expect(toggle.attributes('aria-checked')).toBe('false')
+  })
+
+  it('requires confirmation before disabling an ESCALATE gate (FAR-1694)', async () => {
+    const wrapper = await openWithGate({
+      id: 'gate-1',
+      action: 'escalate',
+      version: 1,
+      enabled: true,
+      enabled_at: '2026-01-01T00:00:00Z',
+      disabled_at: null,
+    })
+    const toggle = wrapper.find('[data-testid="policy-gate-toggle"]')
+
+    await toggle.trigger('click')
+    await nextTick()
+    expect(wrapper.find('[data-testid="policy-gate-toggle-confirm-dialog"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('This gate is set to escalate runs for a human decision. Disabling it will stop escalating runs until re-enabled.')
+    expect(togglePatchCalls()).toHaveLength(0)
+
+    responders.gateToggle = ok({ enabled: false, enabled_at: null, disabled_at: '2026-02-02T00:00:00Z' })
+    await wrapper.find('[data-testid="policy-gate-confirm-toggle-disable"]').trigger('click')
+    await flush()
+
+    const calls = togglePatchCalls()
+    expect(calls).toHaveLength(1)
+    expect(calls[0][1].body).toEqual({ enabled: false })
   })
 
   it('cancelling the block-gate disable confirmation issues no PATCH (F9)', async () => {

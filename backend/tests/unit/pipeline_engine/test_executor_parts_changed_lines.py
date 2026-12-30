@@ -1101,3 +1101,124 @@ async def test_flush_and_close_broker_skips_flush_for_a_non_broker_double() -> N
         await _flush_and_close_broker(run_id)
 
     registry.close.assert_called_once_with(run_id)
+
+
+# ---------------------------------------------------------------------------
+# terminal-verdict credential lifecycle + _graph_node_def helper
+# ---------------------------------------------------------------------------
+
+
+class _VerdictConnector:
+    def __init__(
+        self,
+        *,
+        credential_class: str = "static",
+        credential: Any = None,
+    ) -> None:
+        self.credential_class = credential_class
+        self._credential = credential
+        self.identities: list[Any] = []
+        self.requests: list[Any] = []
+        self.revoked: list[Any] = []
+        self.issued: Any = None
+        self.writes: list[Any] = []
+
+    def with_agent_identity(self, identity: Any) -> _VerdictConnector:
+        self.identities.append(identity)
+        return self
+
+    async def issue_connector_credential(self, request: Any) -> Any:
+        self.requests.append(request)
+        return self._credential
+
+    def with_issued_credential(self, credential: Any) -> _VerdictConnector:
+        self.issued = credential
+        return self
+
+    async def revoke_connector_credential(self, credential: Any) -> bool:
+        self.revoked.append(credential)
+        return True
+
+    async def write(self, payload: Any) -> dict[str, Any]:
+        self.writes.append(payload)
+        return {}
+
+
+class _VerdictHub:
+    def __init__(self, connector: Any) -> None:
+        self._connector = connector
+
+    def get(self, _instance_id: Any) -> Any:
+        return self._connector
+
+
+def _terminal_verdict_snapshot_with_ids() -> MagicMock:
+    snapshot = _verdict_snapshot()
+    snapshot.organisation_id = uuid.UUID("11111111-1111-4111-8111-111111111111")
+    snapshot.pipeline_id = uuid.UUID("22222222-2222-4222-8222-222222222222")
+    return snapshot
+
+
+def test_graph_node_def_handles_missing_shapes_and_matches() -> None:
+    from farna.core.pipeline_engine.executor_parts import hubs as hubs_mod
+
+    assert not hubs_mod._graph_node_def(None, "n")
+    assert not hubs_mod._graph_node_def({"nodes": "nope"}, "n")
+    assert not hubs_mod._graph_node_def({"nodes": ["bad", {"id": "other"}]}, "n")
+    node = {"id": "n", "node_type": "connector"}
+    assert hubs_mod._graph_node_def({"nodes": [node]}, "n") == node
+
+
+async def test_publish_terminal_verdict_stamps_identity_on_static_connector() -> None:
+    connector = _VerdictConnector()
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+
+    _teardown, _log = await _drive_publisher(
+        executor,
+        snapshot=_terminal_verdict_snapshot_with_ids(),
+        hub=_VerdictHub(connector),
+    )
+
+    assert connector.identities
+    assert connector.identities[0].node_id == "publish-verdict"
+    assert connector.requests
+    assert connector.requests[0].operation == "write"
+    assert connector.requests[0].resources == ("commit_status",)
+    assert len(connector.writes) == 1
+    assert connector.writes[0].resource == "commit_status"
+
+
+async def test_publish_terminal_verdict_mints_and_revokes_short_lived_credential() -> None:
+    from farna.connectors.credential_issuance import IssuedConnectorCredential
+
+    credential = IssuedConnectorCredential(
+        issuer="github_app",
+        credential_class="short_lived",
+        secret="ghs_test",
+        scopes={"repositories": [], "permissions": {"statuses": "write"}},
+    )
+    connector = _VerdictConnector(credential_class="short_lived", credential=credential)
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+
+    await _drive_publisher(
+        executor,
+        snapshot=_terminal_verdict_snapshot_with_ids(),
+        hub=_VerdictHub(connector),
+    )
+
+    assert connector.issued is credential
+    assert connector.revoked == [credential]
+    assert len(connector.writes) == 1
+
+
+async def test_publish_terminal_verdict_logs_credential_failure_and_skips_write() -> None:
+    connector = _VerdictConnector(credential_class="short_lived", credential=None)
+    snapshot = _verdict_snapshot()
+    snapshot.organisation_id = None
+    snapshot.pipeline_id = None
+    executor = PipelineExecutor.__new__(PipelineExecutor)
+
+    _teardown, log = await _drive_publisher(executor, snapshot=snapshot, hub=_VerdictHub(connector))
+
+    assert log.error.call_args.args[0] == "pipeline.terminal_verdict_credential_failed"
+    assert not connector.writes

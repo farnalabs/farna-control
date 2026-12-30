@@ -31,7 +31,7 @@ SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 # They are deliberately exact paths, NOT env-configurable: a deploy can never
 # silently un-exempt the OAuth token/refresh exchange and break every MCP
 # client. The configurable prefix list (triggers/auth) stays audited separately.
-_HARDCODED_EXEMPT_PATHS: frozenset[str] = frozenset({"/mcp/oauth/token", "/mcp/oauth/refresh"})
+_HARDCODED_EXEMPT_PATHS: frozenset[str] = frozenset({"/mcp/oauth/token", "/mcp/oauth/refresh", "/scim/oauth/token"})
 
 
 class CsrfMiddleware(BaseHTTPMiddleware):

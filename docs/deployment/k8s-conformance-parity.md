@@ -113,7 +113,7 @@ job would read as green.
 ```sh
 kind create cluster --name modulo-conformance --wait 180s
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
-# The suite's pods run the runtime provider's default workspace image
+# The suite's pods run the runtime provider's default sandbox image
 # (`python:3.13-slim`, `core/runtime_provider/k8s.py::_DEFAULT_IMAGE`). CI
 # pre-loads it into the kind node to sidestep Docker Hub pull limits; do the
 # same locally, otherwise every pod waits on a registry pull.

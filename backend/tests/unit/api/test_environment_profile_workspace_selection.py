@@ -228,7 +228,7 @@ class TestCreateProfileWorkspaceValidation:
         assert resp.status_code == 422
         body = resp.json()
         assert body["code"] == "workspace_selection_unsupported"
-        assert "does not support host workspace selection" in body["detail"]
+        assert "does not support host run directory selection" in body["detail"]
         assert str(tmp_path) not in resp.text
 
     async def test_read_only_folder_is_rejected_for_local_runner(
@@ -252,7 +252,7 @@ class TestCreateProfileWorkspaceValidation:
         assert resp.status_code == 422
         body = resp.json()
         assert body["code"] == "workspace_read_only_unsupported"
-        assert "cannot enforce a read-only host workspace" in body["detail"]
+        assert "cannot enforce a read-only host run directory" in body["detail"]
 
     async def test_removed_folder_is_rejected(
         self,
