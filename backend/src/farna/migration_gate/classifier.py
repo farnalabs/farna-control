@@ -175,6 +175,54 @@ def _skip_nested_block_comment(sql: str, i: int) -> int:
     return j if depth == 0 else -1
 
 
+def _copy_quoted_literal(sql: str, i: int, out: list[str]) -> int:
+    """Copy one single- or double-quoted literal, returning the next index."""
+    quote = sql[i]
+    out.append(quote)
+    i += 1
+    length = len(sql)
+    while i < length:
+        out.append(sql[i])
+        if sql[i] == quote:
+            if i + 1 < length and sql[i + 1] == quote:
+                out.append(sql[i + 1])
+                i += 2
+                continue
+            i += 1
+            break
+        i += 1
+    return i
+
+
+def _copy_dollar_quoted(sql: str, i: int, out: list[str], dollar: re.Match[str]) -> int:
+    """Copy one dollar-quoted block, returning the next index."""
+    tag = dollar.group(0)
+    end = sql.find(tag, dollar.end())
+    if end == -1:
+        out.append(sql[i:])
+        return len(sql)
+    out.append(sql[i : end + len(tag)])
+    return end + len(tag)
+
+
+def _strip_line_comment(sql: str, i: int, out: list[str]) -> int:
+    """Replace one line comment with a space; return the next index."""
+    end = sql.find("\n", i)
+    if end == -1:
+        return len(sql)
+    out.append(" ")
+    return end + 1
+
+
+def _strip_block_comment(sql: str, i: int, out: list[str]) -> int:
+    """Replace one block comment with a space; return the next index."""
+    end = _skip_nested_block_comment(sql, i)
+    if end == -1:
+        return len(sql)
+    out.append(" ")
+    return end
+
+
 def _strip_sql_comments(sql: str) -> str:
     """Remove SQL line and block comments outside quoted literals."""
     out: list[str] = []
@@ -183,43 +231,17 @@ def _strip_sql_comments(sql: str) -> str:
     while i < length:
         char = sql[i]
         if char in ("'", '"'):
-            quote = char
-            out.append(char)
-            i += 1
-            while i < length:
-                out.append(sql[i])
-                if sql[i] == quote:
-                    if i + 1 < length and sql[i + 1] == quote:
-                        out.append(sql[i + 1])
-                        i += 2
-                        continue
-                    i += 1
-                    break
-                i += 1
+            i = _copy_quoted_literal(sql, i, out)
             continue
         dollar = _DOLLAR_QUOTE_RE.match(sql, i)
         if dollar is not None:
-            tag = dollar.group(0)
-            end = sql.find(tag, dollar.end())
-            if end == -1:
-                out.append(sql[i:])
-                break
-            out.append(sql[i : end + len(tag)])
-            i = end + len(tag)
+            i = _copy_dollar_quoted(sql, i, out, dollar)
             continue
         if sql.startswith("--", i):
-            end = sql.find("\n", i)
-            if end == -1:
-                break
-            out.append(" ")
-            i = end + 1
+            i = _strip_line_comment(sql, i, out)
             continue
         if sql.startswith("/*", i):
-            end = _skip_nested_block_comment(sql, i)
-            if end == -1:
-                break
-            out.append(" ")
-            i = end
+            i = _strip_block_comment(sql, i, out)
             continue
         out.append(char)
         i += 1
@@ -541,6 +563,35 @@ def _raw_created_tables(sql: str) -> set[str]:
     return tables
 
 
+_UNRESOLVED_INDEX_HEAD_RE = re.compile(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\b", re.IGNORECASE)
+
+
+def _raw_create_outcome(stripped: str, tables: set[str]) -> tuple[str | None, bool]:
+    """Classify one stripped CREATE statement for the raw blocking-index scan.
+
+    Returns ``(blocking_table, unresolved)``. A ``CREATE TABLE`` without
+    ``IF NOT EXISTS`` is added to *tables* so a later index in the same text is
+    treated as new; it yields no index outcome.
+    """
+    table_match = _parse_create_table(stripped)
+    if table_match is not None:
+        created_table, if_not_exists = table_match
+        if not if_not_exists:
+            tables.add(created_table)
+        return None, False
+    parsed = _parse_create_index(stripped)
+    if parsed is None:
+        return None, _UNRESOLVED_INDEX_HEAD_RE.match(stripped) is not None
+    concurrent, index_table = parsed
+    if concurrent:
+        return None, False
+    if index_table is None:
+        return None, True
+    if index_table in tables:
+        return None, False
+    return index_table, False
+
+
 def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
     """Find a raw non-concurrent index build on an existing table in *sql*.
 
@@ -556,25 +607,11 @@ def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str |
         stripped = _strip_sql_comments(statement).strip()
         if _first_keyword(stripped) != "CREATE":
             continue
-        table_match = _parse_create_table(stripped)
-        if table_match is not None:
-            created_table, if_not_exists = table_match
-            if not if_not_exists:
-                tables.add(created_table)
-            continue
-        parsed = _parse_create_index(stripped)
-        if parsed is None:
-            if re.match(r"^CREATE\s+(?:UNIQUE\s+)?INDEX\b", stripped, re.IGNORECASE) is not None:
-                unresolved = True
-            continue
-        concurrent, index_table = parsed
-        if concurrent:
-            continue
-        if index_table is None:
+        blocking, statement_unresolved = _raw_create_outcome(stripped, tables)
+        if statement_unresolved:
             unresolved = True
-            continue
-        if index_table not in tables and blocking_table is None:
-            blocking_table = index_table
+        elif blocking is not None and blocking_table is None:
+            blocking_table = blocking
     if unresolved:
         return True, None
     if blocking_table is not None:
