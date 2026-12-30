@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "170e64e5da9f054ae39818bd68be119af016188f",
-  "batch_head_sha": "59c659fff64e6f87e65888ba7dda548b8fc61891",
+  "batch_head_sha": "549794a2875c33a54fa4dd79fcf291fcabfbc2bf",
   "batch_id": "1798585471-74911175",
   "branch": "batch/1798585471-74911175",
   "checkpointed_at": "2026-12-29T23:04:58Z",
@@ -677,9 +677,18 @@
       "group_total": 7,
       "partial": false,
       "sha": "59c659fff64e6f87e65888ba7dda548b8fc61891"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 6,
+      "group_key": "job:Validation: integration shard 4/4",
+      "group_total": 7,
+      "partial": false,
+      "sha": "549794a2875c33a54fa4dd79fcf291fcabfbc2bf"
     }
   ],
-  "repair_commit": "59c659fff64e6f87e65888ba7dda548b8fc61891",
+  "repair_commit": "549794a2875c33a54fa4dd79fcf291fcabfbc2bf",
   "repair_progress": {
     "groups": [
       {
@@ -744,12 +753,13 @@
       "job:Validation: backend non-unit suites",
       "job:Validation: backend unit (shard 6/6)",
       "job:Validation: bdd (full suite)",
-      "job:Validation: frontend e2e slices"
+      "job:Validation: frontend e2e slices",
+      "job:Validation: integration shard 4/4"
     ],
     "run_id": 52654726968
   },
   "run_id": 52654726968,
-  "updated_at": "2026-12-30T02:34:13Z",
+  "updated_at": "2026-12-30T02:36:06Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4980,
   "version": 1
