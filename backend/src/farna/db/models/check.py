@@ -22,6 +22,7 @@ _VALID_CHECK_TYPES = (
     "custom_function",
     "guardrail",
     "human_set",
+    "diff_policy",
 )
 
 # Public alias (FAR-2971): the library install path validates a pinned check's

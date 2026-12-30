@@ -9,6 +9,9 @@ blocking finding and the cross-route edge is exactly the cycle this avoids.
 
 from __future__ import annotations
 
+import hashlib
+import uuid
+
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
@@ -78,3 +81,30 @@ async def _dialect_name(session: AsyncSession | AsyncConnection) -> str:
     if isinstance(session, AsyncConnection):
         return session.dialect.name
     return await get_dialect_name(session)
+
+
+def org_cost_state_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
+    """Per-org advisory-lock keys for the org cost-state gate+accrual."""
+    digest = hashlib.md5(f"modulo:org-cost-state:v1:{org_id}".encode(), usedforsecurity=False).digest()
+    key1 = int.from_bytes(digest[:4], "big", signed=True)
+    key2 = int.from_bytes(digest[4:8], "big", signed=True)
+    return (key1, key2)
+
+
+async def lock_org_cost_state(session: AsyncSession, org_id: uuid.UUID) -> None:
+    """Take the per-org cost-state advisory lock for the rest of the transaction.
+
+    Serialises the ceiling set/clear path against the finalize gate+accrual
+    path, using the blocking ``pg_advisory_xact_lock`` after
+    :func:`set_mutation_row_lock_timeout` so a contended wait degrades through
+    the transaction-scoped lock timeout instead of hanging unbounded. Callers
+    must acquire it before mutating any ORM row, in particular an
+    ``organisations`` row, to keep the advisory-before-row lock order uniform.
+    """
+    from farna.db.crud.run import get_dialect_name as _get_dialect_name
+
+    await set_mutation_row_lock_timeout(session)
+    if await _get_dialect_name(session) != "postgresql":
+        return
+    k1, k2 = org_cost_state_lock_keys(org_id)
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k1, :k2)"), {"k1": k1, "k2": k2})

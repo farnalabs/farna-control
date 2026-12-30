@@ -62,7 +62,7 @@ status: partial
 Check definitions, the check engine that scores node outputs, check suites
 with regression alerting, pipeline coverage gap analysis, leaderboards, and the
 check-proposals queue. A check is a typed definition (`model_judge`, `regex`,
-`json_schema`, `custom_function`, or `human_set`) carrying an engine-internal
+`json_schema`, `custom_function`, `human_set`, `guardrail`, or `diff_policy`) carrying an engine-internal
 `failure_behaviour` of `warn`, `escalate` or `block` (retired from the public REST/MCP
 surface + generated types on 2026-09-26 – FAR-1103 chunk 5a; it is no longer
 writable/readable through the API or the generated frontend types); blocked
@@ -74,19 +74,21 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 ## Behaviors
 
-- [x] Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
+- [x] Six check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate
       output against JSON Schema), `custom_function` (user-defined function or
       a shipped built-in deterministic operator resolved by name, such as
-      `set_relation`), and `human_set` (registered, versioned, human-authored
-      check sets – the deterministic trustworthy path)
+      `set_relation`), `human_set` (registered, versioned, human-authored
+      check sets – the deterministic trustworthy path), and `diff_policy`
+      (deterministic path policy over the platform-resolved changed set:
+      observed over reported, with evaluated provenance recorded)
       <!-- behaviour: evals-01 | tests: none -->
 - [x] Check outputs are evaluated against delimited `---BEGIN/END EVALUATED
       CONTENT---` framing with a data-not-instructions guard instruction, a
       content-length cap, and an embedded-judge-injection + ReDoS guard on
       regex patterns
       <!-- behaviour: evals-02 | tests: none -->
-- [x] Each check carries an internal-only `failure_behaviour` (`warn` | `block`);
+- [x] Each check carries an internal-only `failure_behaviour` (`warn` | `escalate` | `block`);
       a blocked check raises `CheckBlockedError` which terminalizes the run as
       `check_failed`, and check-generated guardrail blocks surface in the run
       detail UI
@@ -94,7 +96,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 - [x] Policy-gate decision records (`PolicyGateDecision`, FAR-1060 / FAR-1102):
       the check loop persists one decision-record row per policy-gate evaluation,
       built by `build_decision_row` (`core/check_engine/policy_gate.py`) with the
-      six payload columns `resolved_action` (`continue`|`warn`|`block`) /
+      six payload columns `resolved_action` (`continue`|`warn`|`escalate`|`block`) /
       `error_detail` / `node_id` / `check_result_id` / `run_id` /
       `policy_gate_version`; writes go fail-open through
       `check_persist_order.py` (transient vs referential failure classified,

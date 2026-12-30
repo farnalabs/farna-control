@@ -16,10 +16,37 @@ correctness path.
 | `model_judge` | An LLM grades the output | **Soft** quality/similarity signal | No – circular + injection-prone |
 | `guardrail` | Deterministic data-safety check on input | **Input safety** (regex/json_schema on input payload) | N/A – not routed through CheckEngine |
 | `human_set` | A registered, versioned, **human-authored** assertion set | **Correctness** (semantic invariants + business rules) | **Yes** |
+| `diff_policy` | Deterministic path policy over the platform-resolved changed set (allow/deny/forbidden globs + executable-risk paths) | **Change scope** (what files the change touched) | **Yes** |
 
 `model_judge` is the canonical check-type name. It was renamed from `llm_judge`
 (ADR 066 D2), and the check create/update API accepts only `model_judge`; a
 legacy `llm_judge` row is migrated to `model_judge` by the schema migration.
+
+### `diff_policy`: path policy over the resolved changed set
+
+`diff_policy` is a deterministic, non-model-mediated check over the run's
+changed files. The set it evaluates is resolved on the platform
+(`core/check_engine/changed_sets.py`):
+
+* the **observed** set comes from the organisation's GitHub connector at
+  pinned commit SHAs taken from the run's GitHub payload: the PR's changed set
+  from its merge-base to the pinned head (`compare_files`) when
+  `pull_request.base.sha` is present, or the pinned head commit's own diff
+  (`commit_files`) when it is not. It wins when present;
+* the **reported** set is the agent-emitted `changed_files` on the node output
+  and is the evaluated fallback only when no observed set is available.
+
+The evaluated provenance (`observed` or `reported`), the drift between the two
+sets and the policy outcome are recorded as `changed_set_*` Evidence facts.
+A `diff_policy` check with no resolved changed set, or with a malformed config,
+fails closed as an engine error.
+
+`config_json` accepts: `allow` (glob list a path must match when non-empty),
+`deny` (glob list that fails the check), `forbidden` (paths that must never
+change), `flag_agent_config` (default `true`: surface executable-risk paths
+such as `.claude/**`, `.github/workflows/**`, `CLAUDE.md`, `.mcp.json`) and
+`agent_config_is_violation` (default `false`: make those risk paths fail the
+check).
 
 ## Why checks must be non-circular
 

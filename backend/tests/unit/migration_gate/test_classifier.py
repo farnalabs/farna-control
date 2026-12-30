@@ -213,6 +213,91 @@ def test_data_only_with_non_dml_statement_is_rejected(tmp_path: Path) -> None:
     assert "not DML" in violations[0].detail
 
 
+def test_expand_check_annotation_allows_a_not_valid_check_replacement(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "widen_check.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.drop_constraint("ck_t", "t", type_="check")  # migration-gate: expand-check
+    op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
+""",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_expand_check_annotation_without_not_valid_recreate_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "unpaired_check.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.drop_constraint("ck_t", "t", type_="check")  # migration-gate: expand-check
+    op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')")
+""",
+    )
+    violations = gate.classify_file(path)
+    assert [violation.operation for violation in violations] == ["drop_constraint", "create_check_constraint"]
+
+
+def test_unannotated_check_drop_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "plain_check.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.drop_constraint("ck_t", "t", type_="check")
+    op.create_check_constraint("ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
+""",
+    )
+    violations = gate.classify_file(path)
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+
+
+def test_expand_check_annotation_on_execute_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "execute_annotation.py",
+        """
+from alembic import op
+
+
+def upgrade() -> None:
+    op.execute("SELECT 1")  # migration-gate: expand-check
+""",
+    )
+    violations = gate.classify_file(path)
+    assert "expand-check is only valid on drop_constraint" in violations[0].detail
+
+
+def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -> None:
+    path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check\n")
+    annotated = {"filename": str(path), "lineno": 1}
+    create_valid = _op("create_check_constraint", "ck_t", "t", "x IN ('a')", postgresql_not_valid=True)
+    assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid], {})
+    assert gate._is_expand_check_replacement(
+        _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
+        [_op("execute", "SELECT 1"), create_valid],
+        {},
+    )
+    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid], {})
+    assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid], {})
+    assert not gate._is_expand_check_replacement(
+        _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
+        [_op("create_check_constraint", "ck_other", "t", "x IN ('a')", postgresql_not_valid=True)],
+        {},
+    )
+
+
 # ---------------------------------------------------------------------------
 # Raw SQL DDL classification (runtime-managed DDL, e.g. the checkpointer)
 # ---------------------------------------------------------------------------

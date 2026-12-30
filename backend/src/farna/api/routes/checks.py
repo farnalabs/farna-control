@@ -136,7 +136,7 @@ _PERMISSION_GATE_CREATE = "gate.create"
 _PERMISSION_GATE_EDIT = "gate.edit"
 _PERMISSION_GATE_RAISE = "gate.enforcement.raise"
 _PERMISSION_GATE_WEAKEN = "gate.enforcement.weaken"
-_CHECK_TYPE_PATTERN = r"^(model_judge|regex|json_schema|custom_function|guardrail|human_set)$"
+_CHECK_TYPE_PATTERN = r"^(model_judge|regex|json_schema|custom_function|guardrail|human_set|diff_policy)$"
 _POLICY_GATE_ACTION_PATTERN = r"^(warn|escalate|block)$"
 # FAR-939 chunk 12 — gate evaluation-mode vocabulary (migration 0316 CHECK).
 _POLICY_GATE_EVALUATION_MODE_PATTERN = r"^(automatic|human)$"

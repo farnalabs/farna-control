@@ -420,7 +420,7 @@ async def reserve_run_budget(
     # commit spend between this admission's ledger read and its commit. The
     # organisations row is NOT locked: that reintroduced the FAR-1624/FAR-1833
     # org-row lock cycle against concurrent finalisations and org-row writers.
-    from farna.core.runner_capacity import lock_org_cost_state
+    from farna.db.crud.row_lock import lock_org_cost_state
 
     await lock_org_cost_state(session, org_id)
     # Re-read under the lock so a concurrent limit change cannot slip between

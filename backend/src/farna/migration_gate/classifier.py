@@ -22,7 +22,7 @@ from typing import Any
 
 from .model import RecordedOp, Violation
 
-_ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
+_ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql|expand-check)\b")
 
 #: First significant keyword a statement declared ``data-only`` must start with.
 _DML_FIRST_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "WITH", "SELECT", "MERGE"})
@@ -426,6 +426,16 @@ def _classify_execute(op: RecordedOp, annotation_cache: dict[str, list[str]]) ->
             lineno=op.lineno,
         )
 
+    if annotation == "expand-check":
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail="expand-check is only valid on drop_constraint paired with a NOT VALID check constraint",
+            remedy="pair the drop_constraint with a same-name NOT VALID create_check_constraint and mark the drop call",
+            lineno=op.lineno,
+        )
+
     if annotation == "data-only":
         return _data_only_violation(op, label, sql)
 
@@ -454,13 +464,36 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
     )
 
 
+def _constraint_identity(op: RecordedOp) -> tuple[str | None, str | None]:
+    name = op.args[0] if op.args else op.kwargs.get("constraint_name")
+    table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
+    return (name if isinstance(name, str) else None, table if isinstance(table, str) else None)
+
+
+def _is_expand_check_replacement(op: RecordedOp, remaining_ops: list[RecordedOp], annotation_cache: dict[str, list[str]]) -> bool:
+    if op.name != "drop_constraint" or op.kwargs.get("type_") != "check":
+        return False
+    if _annotation_for(op.filename, op.lineno, annotation_cache) != "expand-check":
+        return False
+    name, table = _constraint_identity(op)
+    if name is None or table is None:
+        return False
+    for candidate in remaining_ops:
+        if candidate.name != "create_check_constraint":
+            continue
+        candidate_name, candidate_table = _constraint_identity(candidate)
+        if candidate_name == name and candidate_table == table and candidate.kwargs.get("postgresql_not_valid") is True:
+            return True
+    return False
+
+
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = {op.args[0] for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
-    for op in ops:
+    for index, op in enumerate(ops):
         result: Violation | None
         if op.name == "create_table":
             result = None  # a new table is empty; its indexes and constraints are safe
@@ -474,6 +507,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_create_constraint(op, created_tables)
         elif op.name in {"execute", "bind.execute"}:
             result = _classify_execute(op, annotation_cache)
+        elif _is_expand_check_replacement(op, ops[index + 1 :], annotation_cache):
+            result = None
         elif op.name in {"drop_column", "drop_table", "drop_index", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,

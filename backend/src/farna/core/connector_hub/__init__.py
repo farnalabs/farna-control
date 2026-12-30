@@ -757,6 +757,26 @@ class ConnectorHub:
             self._acls[connector_id].check(operation)
         return connector
 
+    def connector_ids_of_type(self, connector_type: str) -> list[uuid.UUID]:
+        """IDs of initialised connectors whose connector type matches *connector_type*.
+
+        Read-only lookup so a platform-side helper (for example the
+        ``diff_policy`` observed changed-set lookup) can find the
+        organisation's connector of a type without a node binding. Access still
+        goes through :meth:`get`, so air-gap refusal and the per-connector ACL
+        apply unchanged. Empty before initialise.
+        """
+        if not self._initialised:
+            return []
+        target = connector_type.strip().lower()
+        ids: list[uuid.UUID] = []
+        for connector_id, connector in self._connectors.items():
+            registered_type = str(self._connector_types.get(connector_id) or "").strip().lower()
+            enum_type = str(getattr(connector.connector_type, "value", "")).strip().lower()
+            if target and target in {registered_type, enum_type}:
+                ids.append(connector_id)
+        return ids
+
     def acl(self, connector_id: uuid.UUID) -> ConnectorACL:
         """Return the ACL for a connector. Raises ConnectorNotFoundError if absent."""
         self._get_or_raise(connector_id)

@@ -163,7 +163,7 @@ See `backend/src/farna/core/pipeline_engine/graph_cache.py` for implementation.
 
 ### Check Engine (`farna/core/check_engine/`)
 
-Post-node automated quality checks. Runs before any HITL gate check on the same edge. Supports six check types (see `docs/checks.md` for the full contract, including which types are trustworthy for correctness claims):
+Post-node automated quality checks. Runs before any HITL gate check on the same edge. Supports seven check types (see `docs/checks.md` for the full contract, including which types are trustworthy for correctness claims):
 
 | Type | Description |
 |------|-------------|
@@ -173,6 +173,7 @@ Post-node automated quality checks. Runs before any HITL gate check on the same 
 | `custom_function` | User-defined Python function or a built-in deterministic operator resolved by name (e.g. `set_relation`) |
 | `guardrail` | Deterministic data-safety check on the input payload (not routed through `CheckEngine`) |
 | `human_set` | Registered, versioned, human-authored assertion set (the trustworthy correctness path) |
+| `diff_policy` | Deterministic path policy over the platform-resolved changed set (observed over reported, with the evaluated provenance recorded) |
 
 Each check has a pass threshold and failure behavior: `warn` (soft – run continues), `escalate` (suspend the run for a human decision through the shared HITL escalation path), or `block` (hard – run fails at this node). Check results feed into the Feedback System.
 
@@ -510,7 +511,7 @@ The reference-integrity guard test (`tests/architecture/test_feature_flag_refere
    c. The agent's Jinja2 prompt is rendered (sandboxed environment) with `run_context` and previous outputs
    d. The LLM is called through the model backend
    e. Output is validated against the output Schema
-   f. CheckEngine runs configured checks (model_judge, regex, json_schema, custom_function, human_set)
+   f. CheckEngine runs configured checks (model_judge, regex, json_schema, custom_function, human_set, diff_policy)
    g. If a check fails with `block` behavior, run enters `failed` state
    h. If the outgoing edge has a HITL gate, `interrupt()` pauses the run
 

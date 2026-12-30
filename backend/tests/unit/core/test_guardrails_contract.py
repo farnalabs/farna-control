@@ -29,7 +29,7 @@ from farna.core.composite_engine.composite_binding import CheckDefinitionConfig
 from farna.core.graph_validator import GraphValidator
 from farna.db.models.check import Check as CheckModel
 
-FULL_UNIVERSE = {"model_judge", "regex", "json_schema", "custom_function", "guardrail", "human_set"}
+FULL_UNIVERSE = {"model_judge", "regex", "json_schema", "custom_function", "guardrail", "human_set", "diff_policy"}
 COMPOSITE_ELIGIBLE = {"regex", "json_schema", "model_judge"}
 
 

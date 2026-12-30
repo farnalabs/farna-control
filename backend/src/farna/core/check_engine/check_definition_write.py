@@ -31,6 +31,7 @@ from farna.core.check_engine.builtin_operators import (
     BuiltinOperatorConfigError,
     get_builtin_operator,
 )
+from farna.core.check_engine.changed_sets import DiffPolicyConfig, DiffPolicyConfigError
 from farna.core.check_engine.policy_gate import (
     validate_binding,
 )
@@ -179,6 +180,30 @@ def validate_guardrail_request(
     _reject_invalid_detection_type(config_json)
     _reject_invalid_detection_envelope(config_json)
     _reject_destroy_without_pepper(config_json)
+
+
+def validate_diff_policy_request(
+    *,
+    check_type: str,
+    config_json: dict[str, Any] | None,
+) -> None:
+    """Reject a malformed ``diff_policy`` config with HTTP 422.
+
+    Mirrors the engine's fail-closed parse (``DiffPolicyConfig.from_mapping``)
+    so a bad definition is refused at authoring rather than discovered as an
+    engine error at run time.
+
+    Raises :class:`fastapi.HTTPException` (422) on violation.
+    """
+    if check_type != "diff_policy":
+        return
+    try:
+        DiffPolicyConfig.from_mapping(config_json if isinstance(config_json, dict) else {})
+    except DiffPolicyConfigError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"diff_policy config is malformed: {exc}",
+        ) from None
 
 
 def validate_builtin_operator_request(
@@ -516,6 +541,7 @@ async def create_or_update_check(
     )
 
     validate_builtin_operator_request(check_type=check_type, config_json=config_json)
+    validate_diff_policy_request(check_type=check_type, config_json=config_json)
 
     # --- Branch on check type BEFORE calling validate_binding ---
     pg_action = _resolve_pg_action(

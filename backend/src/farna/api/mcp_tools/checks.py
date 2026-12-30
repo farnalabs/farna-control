@@ -139,7 +139,7 @@ def _assert_check_type(check_type: str) -> dict[str, Any] | None:
     if not re.fullmatch(_CHECK_TYPE_PATTERN, check_type):
         return {
             "error": "invalid_check_type",
-            "detail": "check_type must be one of: model_judge|regex|json_schema|custom_function|guardrail|human_set",
+            "detail": "check_type must be one of: model_judge|regex|json_schema|custom_function|guardrail|human_set|diff_policy",
         }
     return None
 
