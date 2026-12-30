@@ -191,6 +191,16 @@ def okta_full_cycle(session: CaptureSession) -> None:
 
     if user_id is not None:
         session.call(
+            "users.patch.final-deactivate",
+            "PATCH",
+            f"/scim/v2/Users/{user_id}",
+            body={
+                "schemas": [PATCH_SCHEMA],
+                "Operations": [{"op": "replace", "value": {"active": False}}],
+            },
+        )
+        session.call("users.get.final-active-state", "GET", f"/scim/v2/Users/{user_id}")
+        session.call(
             "users.repost-same-external-id",
             "POST",
             USERS_PATH,
@@ -204,16 +214,6 @@ def okta_full_cycle(session: CaptureSession) -> None:
             },
         )
         session.call("users.get.after-repost", "GET", f"/scim/v2/Users/{user_id}")
-        session.call(
-            "users.patch.final-deactivate",
-            "PATCH",
-            f"/scim/v2/Users/{user_id}",
-            body={
-                "schemas": [PATCH_SCHEMA],
-                "Operations": [{"op": "replace", "value": {"active": False}}],
-            },
-        )
-        session.call("users.get.final-active-state", "GET", f"/scim/v2/Users/{user_id}")
 
     if group_id is not None:
         session.call("groups.delete", "DELETE", f"/scim/v2/Groups/{group_id}")

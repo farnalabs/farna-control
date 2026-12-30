@@ -287,8 +287,19 @@ def test_okta_scenario_uses_real_okta_shapes_and_never_deletes_a_user() -> None:
     assert put_updates[0]["request"]["method"] == "PUT"
     assert "users.repost-same-external-id" in names
     assert "users.patch.final-deactivate" in names
+    assert names.index("users.patch.final-deactivate") < names.index("users.repost-same-external-id")
     assert not any(name.startswith("users.delete") for name in names)
     assert not any(transaction["request"] is not None and transaction["request"]["method"] == "DELETE" and transaction["request"]["path"].startswith("/scim/v2/Users") for transaction in transactions)
+    for step_name, expected_active in (
+        ("users.patch.deactivate", False),
+        ("users.patch.reactivate", True),
+        ("users.patch.final-deactivate", False),
+    ):
+        patch = next(transaction for transaction in transactions if transaction["name"] == step_name)
+        operation = json.loads(patch["request"]["body"])["Operations"][0]
+        assert operation["op"] == "replace"
+        assert "path" not in operation
+        assert operation["value"] == {"active": expected_active}
 
 
 def test_scenarios_command_lists_the_builtin_scenarios(capsys: pytest.CaptureFixture[str]) -> None:
