@@ -98,6 +98,67 @@
       "title": "fix(FAR-3661): close SCIM acceptance-contract gaps"
     }
   ],
+  "failed_at": "2026-12-30T13:04:59Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163273362409,
+      "name": "Validation: frontend e2e slices"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163273362470,
+      "name": "Validation: backend unit (shard 1/6)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163273362591,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163276333469,
+      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163283872317,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 5,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163273362409,
+        "name": "Validation: frontend e2e slices"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163273362470,
+        "name": "Validation: backend unit (shard 1/6)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163273362591,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163276333469,
+        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163283872317,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52752361161
+  },
   "included": [
     {
       "head_ref": "deliver/far-3397-first-run-wizard",
@@ -304,7 +365,7 @@
     "batch_size": 18,
     "max_batch_size": 100
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52737165373,
     52738325332,
@@ -496,7 +557,8 @@
   ],
   "repair_commit": "b931caefe3b699904d84db5eddd79949b561669c",
   "run_id": 52752361161,
-  "updated_at": "2026-12-30T12:43:30Z",
+  "updated_at": "2026-12-30T13:04:59Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
 }
