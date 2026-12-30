@@ -210,19 +210,35 @@ def test_validation_shard_matrices_report_every_failure_in_one_pass() -> None:
             violations.append(f"  merge-validate.yml: job {job_name!r} is missing")
             continue
         strategy = job.get("strategy") or {}
-        if strategy.get("fail-fast") is True:
-            violations.append(f"  merge-validate.yml/{job_name}: strategy.fail-fast is true, so a failing shard cancels its siblings and hides their failures from the same validation pass (FAR-3779)")
+        # GitHub defaults strategy.fail-fast to true when the key is absent, so
+        # the workflow must set it explicitly to false.
+        if strategy.get("fail-fast") is not False:
+            violations.append(f"  merge-validate.yml/{job_name}: strategy.fail-fast is {strategy.get('fail-fast')!r}, expected false so every shard runs and reports its failures in one pass (FAR-3779)")
         matrix = strategy.get("matrix") or {}
         if matrix.get("shard") != shards:
             violations.append(f"  merge-validate.yml/{job_name}: shard matrix changed to {matrix.get('shard')!r}, expected {shards!r}")
 
     backend_unit = jobs.get("backend-unit") or {}
-    run = "\n".join(str(step.get("run") or "") for step in _steps(backend_unit))
-    stop_flags = ("-x", "--exitfirst", "--maxfail")
-    tokens = run.split()
-    for flag in stop_flags:
-        if any(token == flag or token.startswith(f"{flag}=") for token in tokens):
-            violations.append(f"  merge-validate.yml/backend-unit: pytest run passes {flag!r}, so a shard stops at its first failure instead of reporting every failure in one pass (FAR-3779)")
+    command_lines: list[str] = []
+    for step in _steps(backend_unit):
+        run_lines = str(step.get("run") or "").splitlines()
+        for index, line in enumerate(run_lines):
+            if "pytest tests/unit/" not in line:
+                continue
+            parts = [line]
+            while parts[-1].rstrip().endswith("\\") and index + len(parts) < len(run_lines):
+                parts.append(run_lines[index + len(parts)])
+            command_lines = parts
+            break
+        if command_lines:
+            break
+    if not command_lines:
+        violations.append("  merge-validate.yml/backend-unit: no pytest tests/unit/ invocation found")
+    else:
+        for token in " ".join(command_lines).split():
+            cluster_exit_first = token.startswith("-") and not token.startswith("--") and "x" in token[1:]
+            if token in ("-x", "--exitfirst", "--maxfail") or token.startswith("--maxfail=") or cluster_exit_first:
+                violations.append(f"  merge-validate.yml/backend-unit: pytest run passes {token!r}, so a shard stops at its first failure instead of reporting every failure in one pass (FAR-3779)")
     assert not violations, "merge-validate.yml shard matrices no longer report every failure in one pass:\n" + "\n".join(violations)
 
 
