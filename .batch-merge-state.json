@@ -7,7 +7,7 @@
   "checkpointed_at": "2026-12-30T06:41:49Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "93cc4ddd-9151-49c2-ab72-217972f40546",
+  "continuation_run_id": "9af4bdc9-8304-427f-b448-8c76977708fa",
   "created_at": "2026-12-30T06:41:36Z",
   "dispatched_at": null,
   "excluded": [
@@ -302,6 +302,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-30T06:54:34Z",
+  "updated_at": "2026-12-30T06:54:36Z",
   "version": 1
 }
