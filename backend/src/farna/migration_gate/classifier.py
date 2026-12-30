@@ -376,11 +376,11 @@ def _classify_create_constraint(op: RecordedOp, created_tables: set[str]) -> Vio
 
 
 _CREATE_INDEX_NAME_RE = re.compile(
-    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)",
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[A-Z_][\w$.]*)",
     re.IGNORECASE,
 )
 _DROP_INDEX_NAME_RE = re.compile(
-    r"\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(?P<name>[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)",
+    r"\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(?P<name>[A-Z_][\w$.]*)",
     re.IGNORECASE,
 )
 
