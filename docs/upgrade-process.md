@@ -602,7 +602,7 @@ op.execute(_CREATE_IF_MISSING_SQL)
 |---|---|---|
 | `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
 | `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE` |
-| `expand-check` | A CHECK replacement proven wider: the drop line carries `previous="<col> IN (<literal list>)"`; the following same-name/same-table NOT VALID CHECK must use the same column with a literal IN-list containing every old value, then a `VALIDATE CONSTRAINT` for the same table and constraint | The previous or replacement predicate is missing or not an IN-list, the replacement narrows or changes the column, it is not NOT VALID, the following `VALIDATE CONSTRAINT` is missing or names another table/constraint, or `expand-check` is used on any other call |
+| `expand-check` | A CHECK replacement proven wider: the drop line carries `previous="<col> IN (<literal list>)"`; the following same-name/same-table NOT VALID CHECK must use the same column with a literal IN-list containing every old value, then a `VALIDATE CONSTRAINT` for the same table and constraint | The previous or replacement predicate is missing or not an IN-list, the replacement narrows or changes the column, it is not NOT VALID, the following `VALIDATE CONSTRAINT` is missing or names another table/constraint, the target is schema-qualified, or `expand-check` is placed on an `op.execute`/raw-SQL call. Outside the annotated `drop_constraint` it grants no exemption. |
 
 An explicit `expand-check` example:
 
@@ -610,7 +610,7 @@ An explicit `expand-check` example:
 # migration-gate: expand-check previous="kind IN ('a', 'b')"
 op.drop_constraint("ck_kind", "items", type_="check")
 op.create_check_constraint("ck_kind", "items", "kind IN ('a', 'b', 'c')", postgresql_not_valid=True)
-op.execute("ALTER TABLE public.items VALIDATE CONSTRAINT ck_kind")  # migration-gate: additive-sql
+op.execute("ALTER TABLE items VALIDATE CONSTRAINT ck_kind")  # migration-gate: additive-sql
 ```
 
 **Which signal the gate reads.** It imports each added migration and runs

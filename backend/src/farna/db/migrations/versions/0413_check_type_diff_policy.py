@@ -23,7 +23,7 @@ def _replace_type_check(predicate: str) -> None:
     # migration-gate: expand-check previous="check_type IN ('model_judge', 'regex', 'json_schema', 'custom_function', 'guardrail', 'human_set')"
     op.drop_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, type_="check")
     op.create_check_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, predicate, postgresql_not_valid=True)
-    op.execute("ALTER TABLE public.checks VALIDATE CONSTRAINT ck_checks_type")  # migration-gate: additive-sql
+    op.execute("ALTER TABLE checks VALIDATE CONSTRAINT ck_checks_type")  # migration-gate: additive-sql
 
 
 def upgrade() -> None:

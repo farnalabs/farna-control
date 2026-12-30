@@ -27,7 +27,7 @@ _EXPAND_CHECK_PREVIOUS_RE = re.compile(r'\bprevious\s*=\s*"(?P<predicate>[^"]*)"
 _IDENTIFIER_TOKEN = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)'
 _IN_LIST_PREDICATE_RE = re.compile(rf"^\s*(?P<column>{_IDENTIFIER_TOKEN})\s+IN\s*\((?P<values>.*)\)\s*$", re.IGNORECASE | re.DOTALL)
 _VALIDATE_CONSTRAINT_RE = re.compile(
-    rf"^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(?:{_IDENTIFIER_TOKEN}\s*\.\s*)?(?P<table>{_IDENTIFIER_TOKEN})\s+"
+    rf"^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?P<schema>{_IDENTIFIER_TOKEN})\s*\.\s*)?(?P<table>{_IDENTIFIER_TOKEN})\s+"
     rf"VALIDATE\s+CONSTRAINT\s+(?P<constraint>{_IDENTIFIER_TOKEN})\s*;?\s*$",
     re.IGNORECASE | re.DOTALL,
 )
@@ -535,7 +535,7 @@ def _parse_in_list_predicate(sql: str | None) -> tuple[str, frozenset[str]] | No
     return _normalize_identifier(match.group("column")), values
 
 
-def _validate_constraint_target(op: RecordedOp) -> tuple[str, str] | None:
+def _validate_constraint_target(op: RecordedOp) -> tuple[str | None, str, str] | None:
     if op.name not in {"execute", _BIND_EXECUTE}:
         return None
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
@@ -545,7 +545,12 @@ def _validate_constraint_target(op: RecordedOp) -> tuple[str, str] | None:
     match = _VALIDATE_CONSTRAINT_RE.fullmatch(sql)
     if match is None:
         return None
-    return _normalize_identifier(match.group("table")), _normalize_identifier(match.group("constraint"))
+    schema = match.group("schema")
+    return (
+        _normalize_identifier(schema) if schema is not None else None,
+        _normalize_identifier(match.group("table")),
+        _normalize_identifier(match.group("constraint")),
+    )
 
 
 def _matching_not_valid_create(
@@ -567,7 +572,7 @@ def _has_matching_validate(
     table: str,
     following_ops: list[RecordedOp],
 ) -> bool:
-    target = (table, name)
+    target = (None, table, name)
     return any(_validate_constraint_target(candidate) == target for candidate in following_ops)
 
 

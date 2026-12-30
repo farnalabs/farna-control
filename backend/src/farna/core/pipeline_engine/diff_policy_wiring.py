@@ -289,6 +289,80 @@ def _verified_webhook_observation_payload(row: Any, *, run_id: UUID) -> Any:
     return input_payload if isinstance(input_payload, Mapping) else None
 
 
+def _run_owner_and_webhook_probe(row: Any) -> tuple[UUID | None, bool]:
+    owner_team_id = _uuid_or_none(_row_field(row, "owner_team_id", 1))
+    stored_trigger_type = _row_field(row, "stored_trigger_type", 3)
+    alert_provider = _row_field(row, "alert_provider", 4)
+    trigger_id = _uuid_or_none(_row_field(row, "trigger_id", 2))
+    should_probe_webhook = stored_trigger_type == "webhook" and alert_provider is None and trigger_id is not None
+    return owner_team_id, bool(should_probe_webhook)
+
+
+async def _load_webhook_anchor_row(session: Any, *, run_id: UUID, org_id: UUID) -> Any:
+    from farna.db.models.run import Run
+    from farna.db.models.trigger import Trigger
+    from farna.db.models.trigger_event import TriggerEvent
+    from farna.db.models.webhook import WebhookPayload
+
+    webhook_statement = (
+        select(
+            Run.input_payload,
+            Run.owner_team_id,
+            Run.trigger_id,
+            Run.stored_trigger_type,
+            Run.alert_provider,
+            Trigger.id.label("trigger_id_check"),
+            Trigger.stored_trigger_type.label("trigger_stored_trigger_type"),
+            Trigger.alert_provider.label("trigger_alert_provider"),
+            Trigger.config_json.label("trigger_config_json"),
+            TriggerEvent.id.label("trigger_event_id"),
+            TriggerEvent.run_id.label("trigger_event_run_id"),
+            TriggerEvent.trigger_id.label("trigger_event_trigger_id"),
+            TriggerEvent.stored_trigger_type.label("trigger_event_stored_trigger_type"),
+            TriggerEvent.alert_provider.label("trigger_event_alert_provider"),
+            TriggerEvent.validation_result.label("trigger_event_validation_result"),
+            WebhookPayload.raw_payload.label("webhook_raw_payload"),
+            WebhookPayload.id.label("webhook_payload_id"),
+        )
+        .join(Trigger, Trigger.id == Run.trigger_id)
+        .join(
+            TriggerEvent,
+            and_(
+                TriggerEvent.organisation_id == Run.organisation_id,
+                TriggerEvent.trigger_id == Run.trigger_id,
+                TriggerEvent.run_id == Run.id,
+            ),
+        )
+        .outerjoin(
+            WebhookPayload,
+            and_(
+                WebhookPayload.organisation_id == TriggerEvent.organisation_id,
+                WebhookPayload.trigger_event_id == TriggerEvent.id,
+            ),
+        )
+        .where(
+            Run.id == run_id,
+            Run.organisation_id == org_id,
+            Run.stored_trigger_type == "webhook",
+            Run.alert_provider.is_(None),
+            Trigger.organisation_id == org_id,
+            Trigger.stored_trigger_type == "webhook",
+            Trigger.alert_provider.is_(None),
+            TriggerEvent.organisation_id == org_id,
+            TriggerEvent.stored_trigger_type == "webhook",
+            TriggerEvent.alert_provider.is_(None),
+            TriggerEvent.validation_result == "accepted",
+        )
+        .order_by(
+            TriggerEvent.received_at.desc(),
+            TriggerEvent.id.desc(),
+            WebhookPayload.id.desc(),
+        )
+        .limit(1)
+    )
+    return (await session.execute(webhook_statement)).first()
+
+
 async def _load_run_context(
     *,
     run_id: UUID | None,
@@ -298,75 +372,42 @@ async def _load_run_context(
     if run_id is None or org_id is None or session_factory is None:
         return None, None, False
     from farna.db.models.run import Run
-    from farna.db.models.trigger import Trigger
-    from farna.db.models.trigger_event import TriggerEvent
-    from farna.db.models.webhook import WebhookPayload
 
     try:
         async with session_factory() as session, session.begin():
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
-            statement = (
-                select(
-                    Run.input_payload,
-                    Run.owner_team_id,
-                    Run.trigger_id,
-                    Run.stored_trigger_type,
-                    Run.alert_provider,
-                    Trigger.id.label("trigger_id_check"),
-                    Trigger.stored_trigger_type.label("trigger_stored_trigger_type"),
-                    Trigger.alert_provider.label("trigger_alert_provider"),
-                    Trigger.config_json.label("trigger_config_json"),
-                    TriggerEvent.id.label("trigger_event_id"),
-                    TriggerEvent.run_id.label("trigger_event_run_id"),
-                    TriggerEvent.trigger_id.label("trigger_event_trigger_id"),
-                    TriggerEvent.stored_trigger_type.label("trigger_event_stored_trigger_type"),
-                    TriggerEvent.alert_provider.label("trigger_event_alert_provider"),
-                    TriggerEvent.validation_result.label("trigger_event_validation_result"),
-                    WebhookPayload.raw_payload.label("webhook_raw_payload"),
+            run_statement = select(
+                Run.input_payload,
+                Run.owner_team_id,
+                Run.trigger_id,
+                Run.stored_trigger_type,
+                Run.alert_provider,
+                Run.id,
+                Run.organisation_id,
+            ).where(Run.id == run_id, Run.organisation_id == org_id)
+            run_row = (await session.execute(run_statement)).first()
+            if run_row is None:
+                _log.warning("diff_policy.run_context_missing", extra={"run_id": str(run_id)})
+                return None, None, True
+            owner_team_id, should_probe_webhook = _run_owner_and_webhook_probe(run_row)
+            if not should_probe_webhook:
+                return None, owner_team_id, False
+            try:
+                webhook_row = await _load_webhook_anchor_row(session, run_id=run_id, org_id=org_id)
+            except Exception as exc:
+                _log.warning(
+                    "diff_policy.webhook_anchor_read_failed",
+                    extra={"run_id": str(run_id), "error_type": type(exc).__name__},
                 )
-                .join(Trigger, Trigger.id == Run.trigger_id)
-                .join(
-                    TriggerEvent,
-                    and_(
-                        TriggerEvent.organisation_id == Run.organisation_id,
-                        TriggerEvent.trigger_id == Run.trigger_id,
-                        TriggerEvent.run_id == Run.id,
-                    ),
-                )
-                .outerjoin(
-                    WebhookPayload,
-                    and_(
-                        WebhookPayload.organisation_id == TriggerEvent.organisation_id,
-                        WebhookPayload.trigger_event_id == TriggerEvent.id,
-                    ),
-                )
-                .where(
-                    Run.id == run_id,
-                    Run.organisation_id == org_id,
-                    Run.stored_trigger_type == "webhook",
-                    Run.alert_provider.is_(None),
-                    Trigger.organisation_id == org_id,
-                    Trigger.stored_trigger_type == "webhook",
-                    Trigger.alert_provider.is_(None),
-                    TriggerEvent.organisation_id == org_id,
-                    TriggerEvent.stored_trigger_type == "webhook",
-                    TriggerEvent.alert_provider.is_(None),
-                    TriggerEvent.validation_result == "accepted",
-                )
-                .order_by(TriggerEvent.received_at.desc(), TriggerEvent.id.desc())
-                .limit(1)
-            )
-            row = (await session.execute(statement)).first()
+                return None, owner_team_id, False
+            if webhook_row is None:
+                return None, owner_team_id, False
+            observation_payload = _verified_webhook_observation_payload(webhook_row, run_id=run_id)
+            return observation_payload, owner_team_id, False
     except Exception as exc:
         _log.warning("diff_policy.run_context_read_failed", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
         return None, None, True
-    if row is None:
-        _log.warning("diff_policy.run_context_missing", extra={"run_id": str(run_id)})
-        return None, None, True
-    owner_team_id = _uuid_or_none(_row_field(row, "owner_team_id", 1))
-    observation_payload = _verified_webhook_observation_payload(row, run_id=run_id)
-    return observation_payload, owner_team_id, False
 
 
 async def resolve_run_diff_policy_changed_set(

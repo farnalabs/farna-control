@@ -222,6 +222,7 @@ def _expand_migration(
     create_name: str = "ck_t",
     not_valid: bool = True,
     validate: tuple[str, str] | None = ("t", "ck_t"),
+    validate_schema: str | None = None,
     annotation_line: str | None = None,
     extra_call: str | None = None,
 ) -> Path:
@@ -240,7 +241,8 @@ def _expand_migration(
         lines.append(f"    {extra_call}")
     if validate is not None:
         table, constraint = validate
-        lines.append(f'    op.execute("ALTER TABLE public.{table} VALIDATE CONSTRAINT {constraint}")  # migration-gate: additive-sql')
+        qualified_table = f"{validate_schema}.{table}" if validate_schema else table
+        lines.append(f'    op.execute("ALTER TABLE {qualified_table} VALIDATE CONSTRAINT {constraint}")  # migration-gate: additive-sql')
     return _write(tmp_path, "expand_check_case.py", "\n".join(lines) + "\n")
 
 
@@ -259,21 +261,22 @@ def test_expand_check_accepts_escaped_literal_and_duplicate_old_value(tmp_path: 
 
 
 @pytest.mark.parametrize(
-    ("overrides", "needle"),
+    "overrides",
     [
-        ({"replacement": "kind IN ('a')"}, "narrowing"),
-        ({"replacement": "type IN ('a', 'b', 'c')"}, "different column"),
-        ({"replacement": "kind IS NOT NULL"}, "not an IN list"),
-        ({"replacement": "kind IN ('a', 'b', bare)"}, "bare literal"),
-        ({"replacement": "kind IN ('a', 'b', 3)"}, "numeric literal"),
-        ({"replacement": "kind IN ('a', 'b') OR true"}, "trailing predicate"),
-        ({"previous": "kind IS NOT NULL"}, "previous predicate not an IN list"),
-        ({"previous": None}, "missing previous predicate"),
-        ({"validate": None}, "missing VALIDATE CONSTRAINT"),
-        ({"validate": ("t", "ck_other")}, "VALIDATE CONSTRAINT for another name"),
-        ({"validate": ("other", "ck_t")}, "VALIDATE CONSTRAINT for another table"),
-        ({"create_name": "ck_other", "validate": ("t", "ck_other")}, "create CHECK for another name"),
-        ({"create_table": "other", "validate": ("other", "ck_t")}, "create CHECK for another table"),
+        {"replacement": "kind IN ('a')"},
+        {"replacement": "type IN ('a', 'b', 'c')"},
+        {"replacement": "kind IS NOT NULL"},
+        {"replacement": "kind IN ('a', 'b', bare)"},
+        {"replacement": "kind IN ('a', 'b', 3)"},
+        {"replacement": "kind IN ('a', 'b') OR true"},
+        {"previous": "kind IS NOT NULL"},
+        {"previous": None},
+        {"validate": None},
+        {"validate": ("t", "ck_other")},
+        {"validate": ("other", "ck_t")},
+        {"validate": ("t", "ck_t"), "validate_schema": "audit"},
+        {"create_name": "ck_other", "validate": ("t", "ck_other")},
+        {"create_table": "other", "validate": ("other", "ck_t")},
     ],
     ids=[
         "narrowing-list",
@@ -287,6 +290,7 @@ def test_expand_check_accepts_escaped_literal_and_duplicate_old_value(tmp_path: 
         "missing-validate",
         "wrong-validate-name",
         "wrong-validate-table",
+        "schema-qualified-validate",
         "wrong-create-name",
         "wrong-create-table",
     ],
@@ -294,13 +298,11 @@ def test_expand_check_accepts_escaped_literal_and_duplicate_old_value(tmp_path: 
 def test_expand_check_rejects_unprovable_replacements(
     tmp_path: Path,
     overrides: dict[str, object],
-    needle: str,
 ) -> None:
     path = _expand_migration(tmp_path, **overrides)
     violations = gate.classify_file(path)
-    assert violations
-    assert violations[0].operation == "drop_constraint"
-    assert violations[0].detail.startswith("drop_constraint") or "contraction" in violations[0].detail
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+    assert "contraction" in violations[0].detail
 
 
 def test_expand_check_annotation_without_not_valid_recreate_is_rejected(tmp_path: Path) -> None:
@@ -369,7 +371,7 @@ def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -
     path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check\n")
     annotated = {"filename": str(path), "lineno": 1}
     create_valid = _op("create_check_constraint", "ck_t", "t", "x IN ('a')", postgresql_not_valid=True)
-    validate = _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")
+    validate = _op("execute", "ALTER TABLE t VALIDATE CONSTRAINT ck_t")
     assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid, validate], {})
@@ -390,7 +392,7 @@ def test_expand_check_helper_accepts_validate_after_intervening_non_execute(tmp_
     drop = _op("drop_constraint", "ck_t", "t", type_="check", **annotated)
     create = _op("create_check_constraint", "ck_t", "t", "kind IN ('a', 'b')", postgresql_not_valid=True)
     other = _op("execute", "SELECT 1")
-    validate = _op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")
+    validate = _op("execute", "ALTER TABLE t VALIDATE CONSTRAINT ck_t")
     assert gate._is_expand_check_replacement(drop, [other, create, validate], {})
     assert gate._is_expand_check_replacement(drop, [create, other, validate], {})
 
@@ -407,7 +409,13 @@ def test_expand_check_predicate_and_validate_parsers_reject_bad_shapes() -> None
     assert gate._validate_constraint_target(_op("create_check_constraint", "ck_t", "t", "x IN ('a')")) is None
     assert gate._validate_constraint_target(_op("execute", 7)) is None
     assert gate._validate_constraint_target(_op("execute", "ALTER TABLE public.t VALIDATE ck_t")) is None
-    assert gate._validate_constraint_target(_op("execute", "ALTER TABLE public.t VALIDATE CONSTRAINT ck_t")) == ("t", "ck_t")
+    assert gate._validate_constraint_target(_op("execute", "ALTER TABLE t VALIDATE CONSTRAINT ck_t")) == (None, "t", "ck_t")
+    assert gate._validate_constraint_target(_op("execute", "ALTER TABLE audit.t VALIDATE CONSTRAINT ck_t")) == (
+        "audit",
+        "t",
+        "ck_t",
+    )
+    assert not gate._has_matching_validate("ck_t", "t", [_op("execute", "ALTER TABLE audit.t VALIDATE CONSTRAINT ck_t")])
 
 
 # ---------------------------------------------------------------------------

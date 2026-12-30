@@ -9,6 +9,7 @@ check result.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Self
@@ -574,10 +575,122 @@ async def test_default_resolver_manual_run_with_forged_github_payload_never_quer
         set_connector_hub(None)
 
     assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
     assert context.resolved.observed is None
     assert context.resolved.evaluated_provenance == "reported"
     assert context.resolved.evaluated.files == ("src/a.py",)
     assert not connector.queries
+
+
+async def test_default_resolver_webhook_origin_without_violation_keeps_owner_and_evidence(
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=uuid.uuid4(),
+        trigger_event_run_id=run_id,
+        trigger_event_validation_result="rejected",
+    )
+    session = _session_with_row(row)
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
+    set_connector_hub(None)
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            session_factory=_factory(session),
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.observed is None
+    assert context.resolved.evaluated_provenance == "reported"
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+
+
+def _webhook_base_row(run_id: uuid.UUID) -> _Row:
+    return _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=uuid.uuid4(),
+        trigger_event_run_id=run_id,
+    )
+
+
+async def test_default_resolver_missing_webhook_anchor_keeps_owner_and_evidence(
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = uuid.uuid4()
+    base_row = _webhook_base_row(run_id)
+    session = _session_with_row(base_row)
+    session.execute.return_value.first = MagicMock(side_effect=[base_row, None])
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
+    set_connector_hub(None)
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            session_factory=_factory(session),
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.observed is None
+    assert context.resolved.evaluated_provenance == "reported"
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+
+
+async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evidence(
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    run_id = uuid.uuid4()
+    base_row = _webhook_base_row(run_id)
+    session = _session_with_row(base_row)
+    first_result = MagicMock()
+    first_result.first = MagicMock(return_value=base_row)
+    session.execute = AsyncMock(side_effect=[first_result, RuntimeError("anchor read failed")])
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
+    set_connector_hub(None)
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=uuid.uuid4(),
+            session_factory=_factory(session),
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.observed is None
+    assert context.resolved.evaluated_provenance == "reported"
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.webhook_anchor_read_failed" in messages
+    assert "diff_policy.run_context_missing" not in messages
 
 
 async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload(monkeypatch: Any) -> None:
@@ -723,7 +836,9 @@ async def test_default_resolver_ignores_invalid_owner_team(monkeypatch: Any) -> 
     assert context.owner_team_id is None
 
 
-async def test_default_resolver_logs_and_continues_when_run_read_fails() -> None:
+async def test_default_resolver_logs_and_continues_when_run_read_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     class _BrokenSession:
         async def __aenter__(self) -> Self:
             raise RuntimeError("db down")
@@ -734,6 +849,7 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails() -> None
     def _broken_factory() -> _BrokenSession:
         return _BrokenSession()
 
+    caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     context = await resolve_run_diff_policy_changed_set(
         output={"changed_files": ["src/a.py"]},
@@ -745,6 +861,9 @@ async def test_default_resolver_logs_and_continues_when_run_read_fails() -> None
     assert context.owner_team_id is None
     assert context.skip_evidence is True
     assert context.resolved.evaluated_provenance == "reported"
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_read_failed" in messages
+    assert "diff_policy.run_context_missing" not in messages
 
 
 # ---------------------------------------------------------------------------
@@ -933,6 +1052,63 @@ async def test_check_loop_uses_the_default_resolver_when_none_is_injected(monkey
     )
     evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
     assert _evidence_map(evidence_rows)[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+
+
+async def test_check_loop_default_resolver_manual_run_persists_reported_evidence_with_owner(
+    monkeypatch: Any,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _recording_session()
+    run_id = uuid.uuid4()
+    run_row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=uuid.uuid4(),
+        stored_trigger_type="manual",
+        trigger_event_run_id=run_id,
+    )
+    execute_result = MagicMock()
+    execute_result.first = MagicMock(return_value=run_row)
+    session.execute = AsyncMock(return_value=execute_result)
+    monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
+    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    caplog.set_level(logging.WARNING)
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    check_def = _diff_policy_def()
+    try:
+        results = await run_checks_persist_before_decide(
+            check_defs=[check_def],
+            resolve_check_target=lambda _def: {"changed_files": ["src/a.py"]},
+            resolve_model_judge=lambda _def: None,
+            run_id=run_id,
+            org_id=check_def.org_id,
+            session_factory=_factory(session),
+            node_id=check_def.node_id,
+        )
+    finally:
+        set_connector_hub(None)
+
+    result = results["diff-policy-check"]
+    assert result.passed is True
+    assert "provenance=reported" in result.detail
+    evidence_rows = [row for row in session.added_rows if str(getattr(row, "key", "")).startswith("changed_set_")]
+    values = _evidence_map(evidence_rows)
+    assert len(evidence_rows) == 10
+    assert values[f"changed_set_observed_check_{check_def.id}"] is None
+    assert values[f"changed_set_reported_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_check_{check_def.id}"] == ["src/a.py"]
+    assert values[f"changed_set_evaluated_provenance_check_{check_def.id}"] == "reported"
+    assert values[f"changed_set_policy_passed_check_{check_def.id}"] is True
+    assert all(row.owner_team_id == OWNER for row in evidence_rows)
+    assert any(getattr(row, "check_id", None) == check_def.id for row in session.added_rows)
+    assert not connector.queries
+    messages = [record.getMessage() for record in caplog.records]
+    assert "diff_policy.run_context_missing" not in messages
+    assert "check_persist_order.changed_set_evidence_skipped" not in messages
 
 
 async def test_check_loop_scopes_changed_set_evidence_per_check_and_node(monkeypatch: Any) -> None:
