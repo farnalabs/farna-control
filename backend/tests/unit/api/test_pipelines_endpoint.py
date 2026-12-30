@@ -318,7 +318,7 @@ def test_create_pipeline_returns_201(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org") as set_org,
         patch("farna.api.routes.pipelines.set_rls_user_context") as set_user_ctx,
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 201
     assert resp.json()["name"] == "Test Pipeline"
@@ -342,7 +342,7 @@ def test_create_pipeline_name_collision_returns_machine_readable_code(client: Te
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 409
     body = resp.json()
@@ -366,7 +366,7 @@ def test_create_pipeline_unrelated_integrity_error_keeps_generic_409(client: Tes
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 409
     body = resp.json()
@@ -388,7 +388,7 @@ def test_create_pipeline_integrity_error_without_orig_is_not_a_name_conflict(cli
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 409
     body = resp.json()
@@ -408,7 +408,7 @@ def test_create_pipeline_persists_idempotency_key_header(client: TestClient) -> 
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -427,7 +427,7 @@ def test_create_pipeline_without_header_does_not_look_up_idempotency_key(client:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 201
     lookup.assert_not_awaited()
@@ -448,7 +448,7 @@ def test_create_pipeline_fresh_create_emits_success_audit_event(client: TestClie
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -472,7 +472,7 @@ def test_create_pipeline_without_header_integrity_error_reaches_name_conflict_ma
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"})
 
     assert resp.status_code == 409
     assert resp.json()["code"] == "pipeline_name_conflict"
@@ -536,7 +536,7 @@ def test_create_pipeline_replays_original_on_idempotency_key(client: TestClient)
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Retry Name"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Retry Name"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -564,12 +564,12 @@ def test_create_pipeline_different_idempotency_keys_create_distinct_pipelines(cl
     ):
         first_resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "First Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "First Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
         second_resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Second Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Second Pipeline"},
             headers={"Idempotency-Key": "create-key-2"},
         )
 
@@ -600,7 +600,7 @@ def test_create_pipeline_does_not_replay_expired_idempotency_key(client: TestCli
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Fresh Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Fresh Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -630,7 +630,7 @@ def test_create_pipeline_name_conflict_race_replays_idempotency_winner(client: T
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -657,7 +657,7 @@ def test_create_pipeline_name_conflict_without_winner_keeps_named_409(client: Te
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -683,7 +683,7 @@ def test_create_pipeline_replay_denies_non_member_for_team_private_pipeline(oper
     ):
         resp = operator_client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -708,7 +708,7 @@ def test_create_pipeline_replay_denies_another_team_scoped_credential(team_scope
     ):
         resp = team_scoped_client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "create-key-1"},
         )
 
@@ -721,7 +721,7 @@ def test_create_pipeline_rejects_whitespace_idempotency_key(client: TestClient) 
     with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "   "},
         )
 
@@ -734,7 +734,7 @@ def test_create_pipeline_rejects_empty_idempotency_key(client: TestClient) -> No
     with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": ""},
         )
 
@@ -746,7 +746,7 @@ def test_create_pipeline_rejects_overlong_idempotency_key(client: TestClient) ->
     with patch("farna.db.crud.pipeline.get_pipeline_by_idempotency_key") as lookup:
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Test Pipeline"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Test Pipeline"},
             headers={"Idempotency-Key": "x" * 129},
         )
 
@@ -762,7 +762,7 @@ def test_create_pipeline_rejects_zero_max_concurrent_runs(client: TestClient) ->
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Wedged", "max_concurrent_runs": 0})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Wedged", "max_concurrent_runs": 0})
 
     assert resp.status_code == 422
     create.assert_not_awaited()
@@ -774,7 +774,7 @@ def test_create_pipeline_rejects_negative_max_concurrent_runs(client: TestClient
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Wedged", "max_concurrent_runs": -1})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Wedged", "max_concurrent_runs": -1})
 
     assert resp.status_code == 422
     create.assert_not_awaited()
@@ -791,7 +791,7 @@ def test_create_pipeline_default_autonomy_level(client: TestClient) -> None:
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "default_autonomy_level": "notify_on_complete"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "default_autonomy_level": "notify_on_complete"},
         )
 
     assert resp.status_code == 201
@@ -808,7 +808,7 @@ def test_create_pipeline_default_autonomy_default_value(client: TestClient) -> N
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline"})
 
     assert resp.status_code == 201
     assert create.await_args.kwargs["default_autonomy_level"] == "manual_approval"
@@ -825,7 +825,7 @@ def test_create_pipeline_rejects_invalid_default_autonomy_level(client: TestClie
     with patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create:
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "default_autonomy_level": "banana"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "default_autonomy_level": "banana"},
         )
 
     assert resp.status_code == 422
@@ -863,7 +863,7 @@ def test_create_pipeline_normalises_mixed_case_default_autonomy_level(client: Te
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "default_autonomy_level": "Notify_On_Complete"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "default_autonomy_level": "Notify_On_Complete"},
         )
 
     assert resp.status_code == 201
@@ -913,6 +913,7 @@ def test_create_pipeline_passes_max_autonomy_level(client: TestClient) -> None:
         resp = client.post(
             "/api/v1/pipelines",
             json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "name": "Pipeline",
                 "default_autonomy_level": "manual_approval",
                 "max_autonomy_level": "fully_autonomous",
@@ -933,6 +934,7 @@ def test_create_pipeline_rejects_ceiling_below_default(client: TestClient) -> No
         resp = client.post(
             "/api/v1/pipelines",
             json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "name": "Pipeline",
                 "default_autonomy_level": "fully_autonomous",
                 "max_autonomy_level": "manual_approval",
@@ -948,7 +950,7 @@ def test_create_pipeline_rejects_invalid_ceiling_level(client: TestClient) -> No
     with patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create:
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "max_autonomy_level": "banana"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "max_autonomy_level": "banana"},
         )
 
     assert resp.status_code == 422
@@ -967,6 +969,7 @@ def test_create_pipeline_allows_ceiling_equal_to_default(client: TestClient) -> 
         resp = client.post(
             "/api/v1/pipelines",
             json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "name": "Pipeline",
                 "default_autonomy_level": "notify_on_complete",
                 "max_autonomy_level": "notify_on_complete",
@@ -1174,6 +1177,7 @@ def test_create_pipeline_normalises_mixed_case_ceiling(client: TestClient) -> No
         resp = client.post(
             "/api/v1/pipelines",
             json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
                 "name": "Pipeline",
                 "default_autonomy_level": "manual_approval",
                 "max_autonomy_level": "FULLY_AUTONOMOUS",
@@ -1228,7 +1232,7 @@ def test_create_pipeline_passes_stale_run_timeout_minutes(client: TestClient) ->
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Pipeline", "stale_run_timeout_minutes": 45},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "stale_run_timeout_minutes": 45},
         )
 
     assert resp.status_code == 201
@@ -1245,7 +1249,7 @@ def test_create_pipeline_defaults_stale_run_timeout_minutes(client: TestClient) 
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Pipeline"})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline"})
 
     assert resp.status_code == 201
     assert resp.json()["stale_run_timeout_minutes"] == 30
@@ -1253,7 +1257,7 @@ def test_create_pipeline_defaults_stale_run_timeout_minutes(client: TestClient) 
 
 
 def test_create_pipeline_rejects_null_stale_run_timeout(client: TestClient) -> None:
-    resp = client.post("/api/v1/pipelines", json={"name": "Pipeline", "stale_run_timeout_minutes": None})
+    resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Pipeline", "stale_run_timeout_minutes": None})
 
     assert resp.status_code == 422
 
@@ -3411,7 +3415,12 @@ def test_clone_pipeline_returns_201(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_user_context"),
         patch("farna.api.routes.pipelines.append_audit_event", return_value=None),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 201
     body = resp.json()
@@ -3424,6 +3433,7 @@ def test_clone_pipeline_returns_201(client: TestClient) -> None:
         account_id=_USER_ID,
         org_role="admin",
         new_name=None,
+        workspace_id=uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
         # FAR-1276: the in-txn team gate rides in as clone_pipeline's
         # step-(a)-commit hook (it must not lock the source row BEFORE
         # step (a) reads it - see _clone_pipeline_into_org's docstring).
@@ -3450,7 +3460,7 @@ def test_clone_pipeline_with_custom_name(client: TestClient) -> None:
     ):
         resp = client.post(
             f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
-            json={"name": "My Custom Clone"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "My Custom Clone"},
         )
 
     assert resp.status_code == 201
@@ -3462,6 +3472,7 @@ def test_clone_pipeline_with_custom_name(client: TestClient) -> None:
         account_id=_USER_ID,
         org_role="admin",
         new_name="My Custom Clone",
+        workspace_id=uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
         _on_step_a_committed=ANY,
     )
 
@@ -3472,7 +3483,12 @@ def test_clone_pipeline_not_found_returns_404(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{uuid.uuid4()}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{uuid.uuid4()}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 404
 
@@ -4003,7 +4019,7 @@ def test_create_pipeline_rejects_a_non_object_terminal_verdict(client: TestClien
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Verdict", "run_context_defaults": {"terminal_verdict": "publish-verdict"}},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Verdict", "run_context_defaults": {"terminal_verdict": "publish-verdict"}},
         )
 
     assert resp.status_code == 422
@@ -4021,7 +4037,7 @@ def test_create_pipeline_rejects_a_terminal_verdict_with_no_graph_yet(client: Te
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": "Verdict", "run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Verdict", "run_context_defaults": {"terminal_verdict": {"node_id": "publish-verdict"}}},
         )
 
     assert resp.status_code == 422

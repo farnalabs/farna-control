@@ -38,6 +38,7 @@ _EXPECTED_PARAMS = {
     "circuit_breaker_threshold",
     "business_owner_id",
     "reliability_owner_id",
+    "workspace_id",
 }
 
 

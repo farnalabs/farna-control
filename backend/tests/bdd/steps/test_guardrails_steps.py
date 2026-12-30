@@ -319,7 +319,7 @@ def bdd_bound_guardrail(name: str, pattern: str, field: str, ctx: dict[str, Any]
                 visibility="org",
             )
         )
-        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org", environment_profile_id=_PROFILE_ID))
+        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="pipeline", account_id=_ACCOUNT_ID, visibility="org", environment_profile_id=_PROFILE_ID, workspace_id=uuid.uuid4()))
         session.add(
             PipelineSnapshot(
                 id=_SNAPSHOT_ID,

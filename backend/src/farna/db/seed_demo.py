@@ -131,6 +131,11 @@ from farna.settings import get_settings
 
 _log = logging.getLogger(__name__)
 
+
+_STEP_UPDATE_DOCS = "update-docs"
+_DEMO_REVIEW_ID = "demo-review-1"
+_DEPLOY_STAGING_NODE_ID = "deploy-staging"
+
 __all__ = ["_seed_demo_lifecycle_map", "seed_demo", "seed_demo_runtime"]
 
 DEMO_ORG_NAME = "Demo"
@@ -404,7 +409,7 @@ _DEMO_PIPELINES: tuple[_PipelineSpec, ...] = (
                 output_summary="Found 3 files with user-facing API changes.",
             ),
             _NodeSpec(
-                key="update-docs",
+                key=_STEP_UPDATE_DOCS,
                 label="Update Docs",
                 description="Updates the documentation page for each changed file.",
                 x=380,
@@ -425,8 +430,8 @@ _DEMO_PIPELINES: tuple[_PipelineSpec, ...] = (
             ),
         ),
         edges=(
-            _EdgeSpec(key="diff-update-docs", source="diff", target="update-docs"),
-            _EdgeSpec(key="update-docs-validate-links", source="update-docs", target="validate-links"),
+            _EdgeSpec(key="diff-update-docs", source="diff", target=_STEP_UPDATE_DOCS),
+            _EdgeSpec(key="update-docs-validate-links", source=_STEP_UPDATE_DOCS, target="validate-links"),
         ),
     ),
 )
@@ -962,11 +967,15 @@ async def _get_or_create_pipeline(
     # guard keeps that structural if that ever changes.
     reject_declared_policy_gates(graph_nodes, surface="Demo pipeline seed")
 
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(session, org_id=org.id, created_by=account.id)
     result = await session.execute(select(Pipeline).where(Pipeline.organisation_id == org.id, Pipeline.name == name))
     pipeline = result.scalar_one_or_none()
     if pipeline is None:
         pipeline = Pipeline(
             organisation_id=org.id,
+            workspace_id=workspace.id,
             name=name,
             description=description,
             account_id=account.id,
@@ -2276,7 +2285,7 @@ async def _seed_demo_readonly_surfaces(
         FeedbackRecord.organisation_id == org.id,
         or_(
             FeedbackRecord.id == demo_fixture_id(org.id, "feedback:demo-review-1"),
-            FeedbackRecord.review_id == "demo-review-1",
+            FeedbackRecord.review_id == _DEMO_REVIEW_ID,
         ),
     )
     feedback = (await session.execute(feedback_recover_stmt)).scalar_one_or_none()
@@ -2286,18 +2295,18 @@ async def _seed_demo_readonly_surfaces(
             FeedbackRecord(
                 id=demo_fixture_id(org.id, "feedback:demo-review-1"),
                 organisation_id=org.id,
-                review_id="demo-review-1",
+                review_id=_DEMO_REVIEW_ID,
                 **feedback_values,
             ),
             feedback_recover_stmt,
             conflict_event="demo_seed.feedback_recovered_after_conflict",
             created_event="demo_seed.feedback_created",
-            log_extra={"review_id": "demo-review-1"},
+            log_extra={"review_id": _DEMO_REVIEW_ID},
         )
     else:
         # Feedback is durable review provenance.  Once a human or evaluator has
         # edited it, a refresh must adopt the row without rewriting that history.
-        _log.debug("demo_seed.feedback_preserved", extra={"review_id": "demo-review-1"})
+        _log.debug("demo_seed.feedback_preserved", extra={"review_id": _DEMO_REVIEW_ID})
 
     evidence_key = "risk.demo_review_score"
     evidence_values = {
@@ -2451,7 +2460,7 @@ def _lifecycle_map_content(
                 "y": 120,
             },
             {
-                "id": "deploy-staging",
+                "id": _DEPLOY_STAGING_NODE_ID,
                 "name": "Deploy staging",
                 "type": "external",
                 "description": "CI deploys the merged change to staging and runs the end-to-end suite.",
@@ -2487,13 +2496,13 @@ def _lifecycle_map_content(
             {
                 "id": "review-deploy-staging",
                 "source": "review",
-                "target": "deploy-staging",
+                "target": _DEPLOY_STAGING_NODE_ID,
                 "trigger_type": "webhook",
                 "description": "PR merged",
             },
             {
                 "id": "deploy-staging-deploy-prod",
-                "source": "deploy-staging",
+                "source": _DEPLOY_STAGING_NODE_ID,
                 "target": "deploy-prod",
                 "trigger_type": "manual",
                 "description": "Staging checks green",

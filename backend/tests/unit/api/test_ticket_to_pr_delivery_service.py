@@ -96,6 +96,7 @@ async def _seed_pipeline_run(connector_factory: async_sessionmaker[AsyncSession]
                 name="ticket-to-pr-pipeline",
                 account_id=_ACCOUNT,
                 owner_team_id=None,
+                workspace_id=uuid.uuid4(),
             ),
         )
         session.add(

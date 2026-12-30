@@ -173,7 +173,6 @@
     "get /api/v1/parameter-schemas/{schema_id}/sets/{set_id}",
     "get /api/v1/parameter-sets/{set_id}/references",
     "get /api/v1/pipeline-folders",
-    "get /api/v1/pipelines",
     "get /api/v1/pipelines/{pipeline_id}",
     "get /api/v1/pipelines/{pipeline_id}/graph",
     "get /api/v1/pipelines/{pipeline_id}/snapshots",

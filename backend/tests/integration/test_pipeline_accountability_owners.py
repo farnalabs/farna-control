@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.auth.jwt import create_access_token
 from farna.db.crud.pipeline_owner import validate_accountability_owner
+from tests.integration._workspace import default_workspace_id
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -115,6 +116,7 @@ async def owners_data(db_engine: AsyncEngine, test_org: uuid.UUID, test_user: uu
         team2_id = team2.id
 
     return {
+        "workspace_id": str(await default_workspace_id(db_engine, test_org)),
         "eligible": eligible,
         "inactive": inactive,
         "outsider": outsider,
@@ -266,6 +268,7 @@ async def test_api_create_with_both_owners_and_read_back(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": name,
             "business_owner_id": str(owners_data["eligible"]),
             "reliability_owner_id": str(owners_data["out_of_team"]),
@@ -300,6 +303,7 @@ async def test_api_patch_changes_and_clears_owners_with_audit(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": name,
             "business_owner_id": str(owners_data["eligible"]),
             "reliability_owner_id": str(owners_data["eligible"]),
@@ -358,6 +362,7 @@ async def test_api_create_rejects_out_of_org_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-outsider-{uuid.uuid4().hex[:8]}",
             "business_owner_id": str(owners_data["outsider"]),
         },
@@ -379,6 +384,7 @@ async def test_api_create_rejects_inactive_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-inactive-{uuid.uuid4().hex[:8]}",
             "reliability_owner_id": str(owners_data["inactive"]),
         },
@@ -398,6 +404,7 @@ async def test_api_team_pipeline_rejects_out_of_team_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-team-out-{uuid.uuid4().hex[:8]}",
             "visibility": "team",
             "owner_team_id": str(owners_data["team_id"]),
@@ -421,6 +428,7 @@ async def test_api_team_pipeline_accepts_team_member_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-team-ok-{uuid.uuid4().hex[:8]}",
             "visibility": "team",
             "owner_team_id": str(owners_data["team_id"]),
@@ -445,6 +453,7 @@ async def test_api_patch_rejects_out_of_team_owner_on_team_pipeline(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-team-patch-{uuid.uuid4().hex[:8]}",
             "visibility": "team",
             "owner_team_id": str(owners_data["team_id"]),
@@ -488,6 +497,7 @@ async def test_api_patch_owner_team_change_revalidates_stored_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-scope-team-{uuid.uuid4().hex[:8]}",
             "visibility": "team",
             "owner_team_id": str(owners_data["team_id"]),
@@ -535,6 +545,7 @@ async def test_api_patch_visibility_flip_to_team_revalidates_stored_owner(
         "/api/v1/pipelines",
         headers=headers,
         json={
+            "workspace_id": owners_data["workspace_id"],
             "name": f"owners-scope-vis-{uuid.uuid4().hex[:8]}",
             "business_owner_id": str(owners_data["out_of_team"]),
         },

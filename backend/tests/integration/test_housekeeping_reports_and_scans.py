@@ -43,6 +43,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.secret import Secret
+from farna.db.models.workspace import Workspace
 
 pytestmark = pytest.mark.integration
 
@@ -212,7 +213,7 @@ async def _seed_cleanup_batch(db_engine: AsyncEngine, *, slug_prefix: str) -> _C
         # `get_current_tenant_user` requires a live org membership.
         session.add(OrgMembership(id=uuid.uuid4(), account_id=account_id, organisation_id=org_id, role="admin"))
         session.add(Secret(id=secret_id, organisation_id=org_id, key="hk-cleanup-deletable", encrypted_value=b"x"))
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, account_id=account_id, name="hk-cleanup-pipeline"))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, account_id=account_id, name="hk-cleanup-pipeline", workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         session.add(
             PipelineSnapshot(
                 id=snapshot_id,

@@ -203,6 +203,7 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, works
     account_id = uuid.uuid4()
     profile_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     run_ids = tuple(uuid.uuid4() for _ in range(run_count))
     slug = f"cap-{org_id.hex[:8]}"
@@ -228,6 +229,10 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, works
                 "slug": slug,
                 "settings": json.dumps({"sandbox_concurrency_limit": cap}),
             },
+        )
+        await conn.execute(
+            text("INSERT INTO workspaces (id, organisation_id, name, description, visibility) VALUES (:id, :oid, 'Default', 'Default workspace', 'org')"),
+            {"id": str(workspace_id), "oid": str(org_id)},
         )
         await conn.execute(
             text("INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES (:id, :email, :name, 'local', true, 'hash')"),
@@ -256,10 +261,11 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, works
         )
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :aid, :pid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org')"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, max_concurrent_runs, "
+                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                "default_autonomy_level, visibility, workspace_id) "
+                "VALUES (:id, :oid, :name, :aid, :pid, 10, 30, 300, '{}'::json, '[]'::json, "
+                "'manual_approval', 'org', :wid)"
             ),
             {
                 "id": str(pipeline_id),
@@ -267,6 +273,7 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, works
                 "name": "Capacity Proof Pipeline",
                 "aid": str(account_id),
                 "pid": str(profile_id),
+                "wid": str(workspace_id),
             },
         )
         await conn.execute(

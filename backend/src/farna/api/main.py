@@ -168,6 +168,7 @@ from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.routes.workspace_rules import router as workspace_rules_router
+from farna.api.routes.workspaces import router as workspaces_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
 from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
@@ -1253,6 +1254,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
     # seed is a no-op and the default release path behaviour is unchanged.
     await _boot_seed("demo_user", _seed_demo_login(settings))
+
+    # ADR 077 §1 / FAR-3678: every organisation (existing, default-boot, demo)
+    # gets an org-visible Default workspace; idempotent per org.
+    await _boot_seed("default_workspaces", _seed_default_workspaces(settings))
     seeds_timer.finish()
 
     # Initialise the LangGraph checkpointer schema (langgraph.* tables).
@@ -1376,6 +1381,35 @@ async def _teardown_tasks(tasks: dict[str, Any]) -> None:
         with suppress(asyncio.CancelledError):
             await watchdog_task
     await _shutdown_manager.shutdown()
+
+
+async def _seed_default_workspaces(settings: Settings) -> None:
+    """Ensure every organisation has its org-visible Default workspace (ADR 077 §1).
+
+    Covers organisations created outside ``create_organisation`` (sentinel orgs,
+    demo-org specs, restored rows) and legacy databases. Per-org transaction with
+    the RLS context bound so the workspace policy accepts the insert; one org's
+    failure is logged and the remaining orgs continue.
+    """
+    from sqlalchemy import select
+
+    from farna.api.dependencies import get_or_create_engine, get_or_create_session_factory
+    from farna.db.crud.workspace import ensure_default_workspace
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_execution_context, set_rls_org
+
+    engine = get_or_create_engine(settings)
+    factory = get_or_create_session_factory(engine)
+    async with factory() as session, session.begin():
+        org_ids = [row[0] for row in (await session.execute(select(Organisation.id).order_by(Organisation.created_at))).all()]
+    for org_id in org_ids:
+        try:
+            async with factory() as session, session.begin():
+                await set_rls_org(session, org_id)
+                await set_rls_execution_context(session)
+                await ensure_default_workspace(session, org_id=org_id)
+        except Exception:
+            logger.exception("startup.default_workspace_seed_org_failed", extra={"org_id": str(org_id)})
 
 
 async def _seed_cost_components(settings: Settings) -> None:
@@ -1635,6 +1669,7 @@ app.include_router(runs_router)
 app.include_router(agent_activity_router)
 app.include_router(detection_only_router)
 app.include_router(workspace_rules_router)
+app.include_router(workspaces_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)

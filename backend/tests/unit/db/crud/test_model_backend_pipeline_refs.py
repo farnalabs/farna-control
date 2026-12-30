@@ -80,6 +80,7 @@ async def _seed_pipeline(
         account_id=_ACCOUNT,
         graph_nodes_json=graph_nodes or [],
         deleted_at=deleted_at,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()
@@ -251,6 +252,7 @@ async def test_none_graph_nodes(session: AsyncSession) -> None:
         name="null-nodes",
         account_id=_ACCOUNT,
         graph_nodes_json=None,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

@@ -39,6 +39,7 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.team import Team
+from farna.db.models.workspace import Workspace
 from farna.settings import Settings, get_settings
 
 _VALID_PASSWORD = "C0rr3ct-Horse-Battery"
@@ -47,6 +48,7 @@ _TABLES = [
     Account.__table__,
     OrgMembership.__table__,
     Team.__table__,
+    Workspace.__table__,
     EnvironmentProfile.__table__,
     AuditEvent.__table__,
     AuditChainHead.__table__,

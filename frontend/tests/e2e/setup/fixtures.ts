@@ -562,6 +562,80 @@ export async function setupLocalMockApi(page: Page) {
       // reaches here; this is the pipeline list / single-pipeline read.
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ items: [{ id: '1', name: 'Test Pipeline', organisation_id: '1', description: 'A test pipeline', visibility: 'org', status: 'idle', created_at: new Date().toISOString(), updated_at: new Date().toISOString(), archived_at: null }], total: 1 }) })
     }
+    if (new URL(url).pathname === '/api/v1/workspaces' && method === 'GET') {
+      // FAR-3678: the UI resolves the default workspace before creating or
+      // copying a pipeline. Answer with a single Default workspace (and an
+      // envelope shape, not the bare array the folder endpoints return).
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          items: [
+            {
+              id: 'ws-default',
+              organisation_id: '1',
+              name: 'Default',
+              description: 'Default workspace',
+              owner_team_id: null,
+              visibility: 'org',
+              created_by: null,
+              created_at: '2026-01-01T00:00:00Z',
+              updated_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        }),
+      })
+    }
+    if (new URL(url).pathname === '/api/v1/pipelines' && method === 'POST') {
+      const body = route.request().postDataJSON() as { name?: string; description?: string | null; workspace_id?: unknown } | null
+      if (typeof body?.workspace_id !== 'string' || !body.workspace_id) {
+        return route.fulfill({
+          status: 422,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: { error: 'workspace_required', detail: 'workspace_id is required' } }),
+        })
+      }
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'created-pipeline-1',
+          name: body.name ?? 'Untitled pipeline',
+          description: body.description ?? null,
+          visibility: 'org',
+          workspace_id: body.workspace_id,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        }),
+      })
+    }
+    const cloneMatch = /^\/api\/v1\/pipelines\/([^/]+)\/clone$/.exec(new URL(url).pathname)
+    if (cloneMatch && method === 'POST') {
+      const body = route.request().postDataJSON() as { name?: string; workspace_id?: unknown } | null
+      if (typeof body?.workspace_id !== 'string' || !body.workspace_id) {
+        return route.fulfill({
+          status: 422,
+          contentType: 'application/json',
+          body: JSON.stringify({ detail: { error: 'workspace_required', detail: 'workspace_id is required' } }),
+        })
+      }
+      return route.fulfill({
+        status: 201,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          id: 'copied-pipeline-1',
+          name: body.name ?? 'Copy of pipeline',
+          description: null,
+          visibility: 'org',
+          workspace_id: body.workspace_id,
+          created_at: '2026-01-01T00:00:00Z',
+          updated_at: '2026-01-01T00:00:00Z',
+        }),
+      })
+    }
     if (url.includes('/api/v1/plan')) {
       // planStore bootstraps from the caller-scoped GET /api/v1/plan (FAR-1809
       // collapsed the old instance-admin /api/v1/admin/feature-flags reads into

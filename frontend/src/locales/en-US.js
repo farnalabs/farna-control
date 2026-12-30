@@ -7712,6 +7712,12 @@ export default {
     "execution_origin": {
       "dispatched": "Dispatched",
       "dispatched_hint": "This run's graph contains a dispatch node: part of the work ran outside Farna Control rather than being executed by Farna Control directly."
+    },
+    "workspace_resolution": {
+      "workspaces_load_failed": "Could not load workspaces to resolve the default workspace",
+      "workspace_none_available": "No workspace is available",
+      "workspace_ambiguous": "Multiple workspaces exist and none is named Default; cannot choose one",
+      "workspace_multiple_defaults": "Multiple workspaces are named Default; cannot choose one"
     }
   },
   "nav": {

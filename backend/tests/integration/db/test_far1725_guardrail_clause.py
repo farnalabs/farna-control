@@ -69,7 +69,9 @@ async def _seed_org_account_pipeline(engine: AsyncEngine) -> tuple[uuid.UUID, uu
             {"id": str(account_id), "e": f"{slug}@test.com", "n": slug},
         )
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :n, :aid, 10, 30, 300, '{}'::json, '[]'::json)"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :n, :aid, 10, 30, 300, '{}'::json, '[]'::json, test_default_workspace(:oid))"
+            ),
             {"id": str(pipeline_id), "oid": str(org_id), "n": slug, "aid": str(account_id)},
         )
     return org_id, account_id, pipeline_id
