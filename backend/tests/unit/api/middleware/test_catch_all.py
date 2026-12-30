@@ -212,23 +212,64 @@ class TestIngestUnhandledError:
         assert event["context_json"]["user_id"] == "user-1"
         assert event["environment"] == os.environ.get("FARNA_CONTROL_ENV", "development")
 
-    async def test_ingest_skips_ingestion_when_no_org(self) -> None:
+    async def test_ingest_without_org_persists_unattributed(self) -> None:
+        """A pre-auth 500 persists an UNATTRIBUTED record, not a skipped ingest."""
         from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+        from farna.core.logging_config import correlation_id_var
 
-        session, factory, service, ingest_calls = await self._fixtures()
-        set_rls = mock.AsyncMock()
+        _session, factory, _service, _ingest_calls = await self._fixtures()
+        recorded_kwargs: list[dict[str, Any]] = []
 
+        async def fake_record_unattributed(_session: Any, **kwargs: Any) -> None:
+            recorded_kwargs.append(kwargs)
+
+        outcomes: list[str] = []
+        token = correlation_id_var.set("corr-preauth")
+        try:
+            with (
+                mock.patch("farna.api.dependencies.get_or_create_system_session_factory", return_value=factory),
+                mock.patch("farna.db.crud.error_tracking.record_unattributed_error", side_effect=fake_record_unattributed),
+                mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            ):
+                await _ingest_unhandled_error(
+                    _request(method="POST", path="/api/v1/auth/login", user_id="user-1", request_id="req-9"),
+                    RuntimeError("redis down"),
+                )
+        finally:
+            correlation_id_var.reset(token)
+
+        assert len(recorded_kwargs) == 1
+        kwargs = recorded_kwargs[0]
+        assert kwargs["route"] == "/api/v1/auth/login"
+        assert kwargs["method"] == "POST"
+        assert kwargs["status_code"] == 500
+        assert kwargs["error_class"] == "RuntimeError"
+        assert kwargs["message"] == "Unhandled exception: POST /api/v1/auth/login"
+        assert kwargs["context_json"]["correlation_id"] == "corr-preauth"
+        assert kwargs["context_json"]["request_id"] == "req-9"
+        assert outcomes == ["persisted"]
+
+    async def test_unattributed_ingest_failure_is_swallowed_and_logged(
+        self,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A failure in the new persist path never escapes and is logged with reason."""
+        from farna.api.middleware.catch_all import _ingest_unhandled_error
+        from farna.core.error_tracking import metrics as metrics_mod
+
+        outcomes: list[str] = []
         with (
-            mock.patch("farna.api.dependencies.get_or_create_engine"),
-            mock.patch("farna.api.dependencies.get_or_create_session_factory", return_value=factory),
-            mock.patch("farna.settings.get_settings", return_value=SimpleNamespace()),
-            mock.patch("farna.db.rls.set_rls_org", set_rls),
-            mock.patch("farna.core.error_tracking.ErrorIngestionService", return_value=service),
+            mock.patch("farna.api.dependencies.get_or_create_system_session_factory", side_effect=RuntimeError("system db down")),
+            mock.patch.object(metrics_mod, "record_unattributed_error_outcome", outcomes.append),
+            caplog.at_level("ERROR", logger="farna.api.middleware.catch_all"),
         ):
-            await _ingest_unhandled_error(_request(user_id="user-1"))
+            await _ingest_unhandled_error(_request(method="POST", path="/api/v1/auth/login"), RuntimeError("boom"))
 
-        set_rls.assert_awaited_once_with(session, None)
-        assert ingest_calls == []
+        assert outcomes == ["discarded"]
+        messages = [record.message for record in caplog.records]
+        assert any("unattributed_persist_failed" in message for message in messages)
+        assert any("middleware.error_ingest_failed" in message for message in messages)
 
     async def test_ingest_without_user_id(self) -> None:
         from farna.api.middleware.catch_all import _ingest_unhandled_error

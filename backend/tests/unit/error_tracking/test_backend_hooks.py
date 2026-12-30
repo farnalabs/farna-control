@@ -138,13 +138,16 @@ class TestErrorTrackingLogHandler:
         mock_async.assert_not_called()
         assert handler._pending_tasks == 0
 
-    def test_skips_when_no_org_context(self) -> None:
+    async def test_schedules_when_no_org_context(self) -> None:
+        """FAR-3752: a pre-auth record is scheduled for unattributed persistence."""
         from farna.core.logging_config import ErrorTrackingLogHandler
 
         handler = ErrorTrackingLogHandler()
+        record = self._make_record(logging.ERROR, "error msg")
         with patch.object(ErrorTrackingLogHandler, "_async_emit", new_callable=AsyncMock) as mock_async:
-            handler.emit(self._make_record(logging.ERROR, "error msg"))
-        mock_async.assert_not_called()
+            handler.emit(record)
+            await self._drain()
+        mock_async.assert_awaited_once_with(record)
         assert handler._pending_tasks == 0
 
     def test_skips_warning_level(self) -> None:
@@ -448,19 +451,35 @@ class TestAsyncEmitEventData:
         service.assert_awaited_once()
         assert service.await_args.args[2]["stacktrace"] == record.exc_text
 
-    async def test_skips_emit_when_org_context_unset(
+    async def test_emit_when_org_context_unset_uses_unattributed_persist(
         self,
         async_emit_chain: tuple[AsyncMock, AsyncMock, MagicMock],
+        monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A record emitted with no org context never reaches the DB chain."""
+        """No org context routes to unattributed persistence, not org ingest (FAR-3752)."""
+        from farna.api import dependencies as deps_mod
         from farna.core.logging_config import ErrorTrackingLogHandler
+        from farna.db.crud import error_tracking as crud_mod
 
-        service, set_rls, _session = async_emit_chain
+        service, set_rls, session = async_emit_chain
         handler = ErrorTrackingLogHandler()
+
+        def _cm_factory() -> MagicMock:
+            cm = MagicMock()
+            cm.__aenter__ = AsyncMock(return_value=session)
+            cm.__aexit__ = AsyncMock(return_value=False)
+            return cm
+
+        monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", MagicMock(return_value=_cm_factory))
+        record_unattributed = AsyncMock()
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", record_unattributed)
+
         await handler._async_emit(self._make_record(logging.ERROR, "no org"))
 
         service.assert_not_awaited()
         set_rls.assert_not_awaited()
+        record_unattributed.assert_awaited_once()
+        assert record_unattributed.await_args.kwargs["message"] == "no org"
 
     async def test_programming_error_logged_and_suppressed(
         self,

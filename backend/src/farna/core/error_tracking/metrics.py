@@ -38,6 +38,13 @@ _runs_claim_count_histogram: Any = None
 # is observable independently.
 _connector_unknown_total: Any = None
 
+# Unattributed (pre-auth) error retention outcome instrument. Label
+# ``outcome`` distinguishes "persisted" (stored as an unattributed error_event)
+# from "discarded" (the persist path failed / was refused). A regression that
+# silently loses pre-auth errors moves this counter, instead of only logging.
+_unattributed_error_total: Any = None
+_UNATTRIBUTED_ERROR_OUTCOMES: frozenset[str] = frozenset({"persisted", "discarded"})
+
 # The UNKNOWN-outcome error code stamped on the span (error.code / error.type /
 # status description — one value, three attributes of the same code).
 
@@ -152,6 +159,37 @@ def init_runtime_metrics() -> None:
         globals()[_RUNTIME_INSTRUMENT_GLOBALS[name]] = handle
 
     _log.info("metrics.runtime_registered")
+
+
+def _init_unattributed_error_counter() -> None:
+    global _unattributed_error_total
+    if _unattributed_error_total is not None:
+        return
+    try:
+        meter = _get_meter()
+        if meter is None:
+            return
+        _unattributed_error_total = meter.create_counter(
+            name="modulo_unattributed_error_events_total",
+            description="Unattributed (pre-auth) error events by persistence outcome",
+            unit="1",
+        )
+    except Exception:
+        _log.warning("metrics.unattributed_error_counter_failed", exc_info=True)
+
+
+def record_unattributed_error_outcome(outcome: str) -> None:
+    """Record whether an unattributed error was persisted or discarded.
+
+    *outcome* is drawn from a closed vocabulary (``persisted`` / ``discarded``);
+    anything else raises rather than emitting a misleading metric label.
+    """
+    if outcome not in _UNATTRIBUTED_ERROR_OUTCOMES:
+        raise ValueError(f"Unknown unattributed error outcome: {outcome!r}")
+    if _unattributed_error_total is None:
+        _init_unattributed_error_counter()
+    if _unattributed_error_total is not None:
+        _unattributed_error_total.add(1, attributes={"outcome": outcome})
 
 
 def record_error_ingest(level: str, source: str, environment: str | None) -> None:

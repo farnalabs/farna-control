@@ -578,7 +578,17 @@ class TestErrorTrackingLogHandlerEmit:
         handler.emit(_record(level=logging.WARNING))
         assert handler._pending_tasks == 0
 
-    def test_no_org_id_returns_without_task(self) -> None:
+    def test_no_org_id_without_event_loop_records_discarded(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """With no organisation and no running loop the task cannot be scheduled.
+
+        FAR-3752: the record is no longer dropped silently — the discarded
+        outcome is counted so a regression that loses pre-auth records is
+        observable.
+        """
+        from farna.core import logging_config as logging_config_mod
+
+        recorded: list[str] = []
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", recorded.append)
         handler = ErrorTrackingLogHandler()
         token = org_id_var.set(None)
         try:
@@ -586,23 +596,37 @@ class TestErrorTrackingLogHandlerEmit:
         finally:
             org_id_var.reset(token)
         assert handler._pending_tasks == 0
+        assert recorded == ["discarded"]
 
-    def test_no_org_id_drop_is_announced_not_silent(self, caplog: pytest.LogCaptureFixture) -> None:
-        """A record that cannot be persisted must leave a trace (FAR-1417).
-
-        ``error_events.organisation_id`` is NOT NULL with an FK + RLS, so the
-        row genuinely cannot be written without an organisation — but the
-        handler's whole purpose is preserving diagnostics, so the drop is
-        logged instead of being a bare ``return``.
-        """
+    async def test_no_org_id_schedules_the_unattributed_persist_task(self) -> None:
+        """A pre-auth record is scheduled for unattributed persistence (FAR-3752)."""
         handler = ErrorTrackingLogHandler()
+        emitted: list[logging.LogRecord] = []
+
+        async def fake_async_emit(rec: logging.LogRecord) -> None:
+            emitted.append(rec)
+
+        handler._async_emit = fake_async_emit  # type: ignore[method-assign]
         token = org_id_var.set(None)
         try:
-            with caplog.at_level(logging.WARNING, logger="farna.core.logging_config"):
-                handler.emit(_record(level=logging.ERROR))
+            handler.emit(_record(level=logging.ERROR))
+            await asyncio.sleep(0)
+            assert len(emitted) == 1
+            await asyncio.sleep(0)
+            assert handler._pending_tasks == 0
         finally:
             org_id_var.reset(token)
-        assert any("no_org_context" in r.getMessage() for r in caplog.records)
+
+    def test_marked_record_is_skipped_by_the_handler(self) -> None:
+        """CatchAllMiddleware's structured ingest sets ``error_tracking_skip``."""
+        handler = ErrorTrackingLogHandler()
+        record = _record(level=logging.ERROR)
+        record.error_tracking_skip = True  # type: ignore[attr-defined]
+        token = org_id_var.set(None)
+        try:
+            handler.emit(record)
+        finally:
+            org_id_var.reset(token)
         assert handler._pending_tasks == 0
 
     def test_backlog_full_drops_record(self, caplog: pytest.LogCaptureFixture) -> None:
@@ -786,18 +810,89 @@ class TestErrorTrackingLogHandlerAsyncEmit:
         assert any("invalid organisation ID" in r.getMessage() for r in caplog.records)
         service.ingest.assert_not_awaited()
 
-    async def test_none_org_id_returns_early(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_none_org_id_persists_unattributed_not_org_ingest(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """No organisation context takes the unattributed path (FAR-3752).
+
+        The org-scoped ingest is NOT called; an unattributed record is persisted
+        instead and the persisted outcome is counted.
+        """
+        from farna.api import dependencies as deps_mod
+        from farna.core import logging_config as logging_config_mod
+        from farna.db.crud import error_tracking as crud_mod
+
         service = MagicMock()
         service.ingest = AsyncMock()
         session = self._make_session()
         self._patch_deps(monkeypatch, service, session)
+        monkeypatch.setattr(
+            deps_mod,
+            "get_or_create_system_session_factory",
+            MagicMock(return_value=MagicMock(return_value=_AsyncCtx(session))),
+        )
+        record_unattributed = AsyncMock()
+        monkeypatch.setattr(crud_mod, "record_unattributed_error", record_unattributed)
+        outcomes: list[str] = []
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", outcomes.append)
+
+        handler = ErrorTrackingLogHandler()
+        record = _record(level=logging.ERROR, msg="pre-auth boom")
+        record.path = "/api/v1/auth/login"  # type: ignore[attr-defined]
+        record.method = "POST"  # type: ignore[attr-defined]
+        record.status_code = 500  # type: ignore[attr-defined]
+        token = org_id_var.set(None)
+        try:
+            await handler._async_emit(record)
+        finally:
+            org_id_var.reset(token)
+
+        service.ingest.assert_not_awaited()
+        record_unattributed.assert_awaited_once()
+        kwargs = record_unattributed.await_args.kwargs
+        assert kwargs["route"] == "/api/v1/auth/login"
+        assert kwargs["method"] == "POST"
+        assert kwargs["status_code"] == 500
+        assert kwargs["error_class"] == "LogRecord"
+        assert kwargs["message"] == "pre-auth boom"
+        assert outcomes == ["persisted"]
+
+    async def test_unattributed_persist_failure_is_logged_with_reason_and_discarded(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """A failure in the new persist path never raises and logs its reason."""
+        from farna.api import dependencies as deps_mod
+        from farna.core import logging_config as logging_config_mod
+        from farna.db.crud import error_tracking as crud_mod
+
+        session = self._make_session()
+        service = MagicMock()
+        service.ingest = AsyncMock()
+        self._patch_deps(monkeypatch, service, session)
+        monkeypatch.setattr(
+            deps_mod,
+            "get_or_create_system_session_factory",
+            MagicMock(return_value=MagicMock(return_value=_AsyncCtx(session))),
+        )
+        monkeypatch.setattr(
+            crud_mod,
+            "record_unattributed_error",
+            AsyncMock(side_effect=RuntimeError("dedupe store down")),
+        )
+        outcomes: list[str] = []
+        monkeypatch.setattr(logging_config_mod, "_record_unattributed_outcome", outcomes.append)
+
         handler = ErrorTrackingLogHandler()
         token = org_id_var.set(None)
         try:
-            await handler._async_emit(_record(level=logging.ERROR))
+            with caplog.at_level(logging.ERROR, logger="farna.core.logging_config"):
+                await handler._async_emit(_record(level=logging.ERROR, msg="pre-auth boom"))
         finally:
             org_id_var.reset(token)
-        service.ingest.assert_not_awaited()
+
+        assert outcomes == ["discarded"]
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("unattributed_persist_failed" in m and "RuntimeError" in m for m in messages)
 
     async def test_programming_error_is_logged_and_re_raised(
         self,

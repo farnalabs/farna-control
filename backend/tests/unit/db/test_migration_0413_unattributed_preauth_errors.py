@@ -1,0 +1,145 @@
+"""Migration 0413 (unattributed pre-auth errors) shape and metadata-safety tests (FAR-3752)."""
+
+from __future__ import annotations
+
+import importlib.util
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+from alembic import op
+from sqlalchemy import CheckConstraint
+
+from farna.db.models.error_event import (
+    ATTRIBUTION_ORGANISATION,
+    ATTRIBUTION_UNATTRIBUTED,
+    UNATTRIBUTED_EVENT_PREDICATE,
+    ErrorEvent,
+    UnattributedErrorAggregate,
+)
+from farna.migration_gate import classify_file, classify_stop
+from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
+
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0413_unattributed_preauth_errors.py"
+
+
+def _load_migration() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("migration_0413_unattributed_preauth_errors", _MIGRATION_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _check_constraint(table: Any, name: str) -> CheckConstraint:
+    match = next((c for c in table.constraints if isinstance(c, CheckConstraint) and c.name == name), None)
+    assert match is not None, f"missing check constraint {name}"
+    return match
+
+
+def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
+    migration = _load_migration()
+    head = assert_single_linear_head(script_directory())
+    assert head == migration.revision
+    assert migration.down_revision is not None
+    assert script_directory().get_revision(migration.down_revision) is not None
+    assert not classify_file(_MIGRATION_PATH)
+    assert classify_stop(_MIGRATION_PATH) is None
+    assert migration.__doc__
+
+
+def test_error_event_model_matches_the_additive_schema() -> None:
+    migration = _load_migration()
+    table = ErrorEvent.__table__
+    assert table.c.organisation_id.nullable is True
+    assert table.c.attribution.nullable is True
+    assert table.c.attribution.type.length == 20
+
+    attribution_check = _check_constraint(table, "ck_error_events_attribution")
+    assert ATTRIBUTION_ORGANISATION in str(attribution_check.sqltext)
+    assert ATTRIBUTION_UNATTRIBUTED in str(attribution_check.sqltext)
+    consistent = _check_constraint(table, "ck_error_events_attribution_consistent")
+    assert "organisation_id IS NULL" in str(consistent.sqltext)
+
+    index = next(i for i in table.indexes if i.name == migration._INDEX_NAME)
+    assert [column.name for column in index.columns] == ["created_at"]
+    assert index.dialect_options["postgresql"]["where"].text == migration.UNATTRIBUTED_EVENT_PREDICATE
+    assert index.dialect_options["sqlite"]["where"].text == migration.UNATTRIBUTED_EVENT_PREDICATE
+    assert migration.UNATTRIBUTED_EVENT_PREDICATE == UNATTRIBUTED_EVENT_PREDICATE
+
+
+def test_aggregate_model_matches_the_bounded_dedupe_contract() -> None:
+    table = UnattributedErrorAggregate.__table__
+    unique = next((c for c in table.constraints if c.name == "uq_unattributed_error_aggregates_key_window"), None)
+    assert unique is not None
+    assert [column.name for column in unique.columns] == ["dedupe_key", "window_start"]
+    assert table.c.event_id.nullable is True
+    assert table.c.occurrence_count.nullable is False
+    assert table.c.first_seen.nullable is False
+    assert table.c.last_seen.nullable is False
+    assert any(index.name == "ix_unattributed_error_aggregates_last_seen" for index in table.indexes)
+
+
+def test_upgrade_statements_are_metadata_only_and_idempotent() -> None:
+    migration = _load_migration()
+    assert "DROP NOT NULL" in migration._DROP_ORG_NOT_NULL_SQL
+    assert "organisation_id" in migration._DROP_ORG_NOT_NULL_SQL
+    assert "TYPE" not in migration._DROP_ORG_NOT_NULL_SQL
+    assert "ADD COLUMN IF NOT EXISTS attribution" in migration._ADD_ATTRIBUTION_COLUMN_SQL
+    assert "NOT VALID" in migration._ADD_ATTRIBUTION_CHECK_SQL
+    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CHECK_SQL
+    assert "NOT VALID" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert migration._CREATE_INDEX_SQL.startswith("CREATE INDEX IF NOT EXISTS ix_error_events_unattributed_created_at")
+    assert migration._CREATE_INDEX_SQL.endswith(f"WHERE {migration.UNATTRIBUTED_EVENT_PREDICATE}")
+    assert migration._ENABLE_AGGREGATE_RLS_SQL == "ALTER TABLE public.unattributed_error_aggregates ENABLE ROW LEVEL SECURITY"
+
+
+def test_upgrade_creates_table_only_when_absent(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _load_migration()
+    executed: list[str] = []
+    created: list[str] = []
+
+    fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
+    fake_bind.execute = lambda *_a, **_k: type("_Res", (), {"scalar": lambda self: None})()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
+    monkeypatch.setattr(op, "execute", executed.append)
+    monkeypatch.setattr(op, "create_table", lambda name, *_a, **_k: created.append(name))
+    monkeypatch.setattr(op, "create_index", lambda *_a, **_k: None)
+
+    migration.upgrade()
+
+    assert created == [migration._AGGREGATE_TABLE]
+    assert migration._DROP_ORG_NOT_NULL_SQL in executed
+    assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed
+    assert migration._CREATE_INDEX_SQL in executed
+    for statement in executed:
+        assert "ALTER COLUMN" not in statement or "DROP NOT NULL" in statement or "SET NOT NULL" not in statement
+        assert " TYPE " not in statement.upper()
+        assert "UPDATE " not in statement.upper()
+
+
+def test_upgrade_is_idempotent_when_aggregate_table_already_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _load_migration()
+    executed: list[str] = []
+    created: list[str] = []
+
+    class _Res:
+        def scalar(self) -> str:
+            return "unattributed_error_aggregates"
+
+    fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
+    fake_bind.execute = lambda *_a, **_k: _Res()  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
+    monkeypatch.setattr(op, "execute", executed.append)
+    monkeypatch.setattr(op, "create_table", lambda name, *_a, **_k: created.append(name))
+
+    migration.upgrade()
+
+    assert not created
+    assert migration._DROP_ORG_NOT_NULL_SQL in executed
+    assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed

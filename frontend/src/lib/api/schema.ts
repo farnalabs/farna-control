@@ -12392,6 +12392,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/errors/unattributed": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Unattributed Error Events
+         * @description List unattributed (pre-auth) error records — system admin only.
+         */
+        get: operations["list_unattributed_error_events_api_v1_errors_unattributed_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/errors/unattributed/{aggregate_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Unattributed Error Detail
+         * @description Read one unattributed (pre-auth) error record — system admin only.
+         */
+        get: operations["get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/errors/{error_id}": {
         parameters: {
             query?: never;
@@ -28224,6 +28264,67 @@ export interface components {
             passed: number;
             /** Failed */
             failed: number;
+        };
+        /**
+         * UnattributedErrorEvent
+         * @description One deduped unattributed (pre-auth) error record.
+         *
+         *     Every field is explicit about provenance: ``attribution`` is always
+         *     ``unattributed`` and there is no organisation id — the record is visibly
+         *     unattributed, never attributed to a tenant.
+         */
+        UnattributedErrorEvent: {
+            /** Id */
+            id: string;
+            /** Event Id */
+            event_id?: string | null;
+            /** Attribution */
+            attribution: string;
+            /** Route */
+            route: string;
+            /** Method */
+            method?: string | null;
+            /** Status Code */
+            status_code: number;
+            /** Error Class */
+            error_class: string;
+            /** Level */
+            level: string;
+            /** Message */
+            message: string;
+            /** Stacktrace */
+            stacktrace?: string | null;
+            /** Context Json */
+            context_json?: {
+                [key: string]: unknown;
+            } | null;
+            /** Source */
+            source?: string | null;
+            /** Environment */
+            environment?: string | null;
+            /** Version */
+            version?: string | null;
+            /** Correlation Id */
+            correlation_id?: string | null;
+            /** Occurrence Count */
+            occurrence_count: number;
+            /** First Seen */
+            first_seen: string;
+            /** Last Seen */
+            last_seen: string;
+            /** Created At */
+            created_at: string;
+        };
+        /** UnattributedErrorListResponse */
+        UnattributedErrorListResponse: {
+            /** Items */
+            items: components["schemas"]["UnattributedErrorEvent"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /**
          * UnavailableEvidence
@@ -55737,6 +55838,74 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorEventListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_unattributed_error_events_api_v1_errors_unattributed_get: {
+        parameters: {
+            query?: {
+                route?: string | null;
+                error_class?: string | null;
+                limit?: number;
+                offset?: number;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnattributedErrorListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path: {
+                aggregate_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnattributedErrorEvent"];
                 };
             };
             /** @description Validation Error */

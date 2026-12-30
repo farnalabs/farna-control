@@ -1,4 +1,4 @@
-"""FAR-1484 — the health surface resolves no organisation; its drop must stay announced.
+"""FAR-1484 / FAR-3752 — the health surface resolves no organisation; its ERROR is retained as unattributed.
 
 ``/healthz`` and ``/healthz/ready`` are DEPLOYMENT-scoped, unauthenticated
 probes (ADR 043): there is no principal and no tenant on them, so the ERROR
@@ -6,18 +6,18 @@ records they emit (the migration-divergence guard's
 ``health._check_migrations divergence check failed``, plus any
 ``handle_db_errors`` arm) have no organisation to attribute. Binding
 ``org_id_var`` here would mean inventing an org — the verdict for this surface
-is therefore to KEEP the announced ``no_org_context`` drop (the
-system/unknown-org persistence question is an owner design decision reported
-under FAR-1484).
+is therefore to persist it as an UNATTRIBUTED error event (FAR-3752) —
+never to fabricate a tenant organisation.
 
 This test drives the REAL ``_check_migrations`` with a real failing
 ``check_migration_divergence`` — a real ERROR record — through the REAL
-``ErrorTrackingLogHandler``, and asserts the drop is announced rather than
-silent. It never sets ``org_id_var`` itself.
+``ErrorTrackingLogHandler``, and asserts it is forwarded with NO organisation
+(and never a fabricated one). It never sets ``org_id_var`` itself.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -95,12 +95,12 @@ def _engine_double() -> MagicMock:
     return engine
 
 
-async def test_divergence_guard_failure_is_dropped_with_an_announced_no_org_context(
+async def test_divergence_guard_failure_is_retained_as_unattributed(
     capture: object,
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A real ERROR from the real health check: no org exists, so the drop is announced."""
+    """A real ERROR from the real health check: no org exists, so it is unattributed."""
     with (
         patch.object(health, "get_settings", return_value=_make_settings()),
         patch("farna.db.session.get_shared_engine", return_value=_engine_double()),
@@ -108,14 +108,17 @@ async def test_divergence_guard_failure_is_dropped_with_an_announced_no_org_cont
         patch.object(health, "check_migration_divergence", side_effect=RuntimeError("guard boom")),
     ):
         result = await health._check_migrations()
+        for _ in range(3):
+            await asyncio.sleep(0)
 
     # The check itself ran its real ERROR path and degraded (never claimed clean).
     assert result.status == "degraded"
     assert result.detail is not None
     assert "divergence check could not run" in result.detail
     assert any("health._check_migrations divergence check failed" in record.getMessage() for record in caplog.records)
-    # No organisation is resolvable on a deployment-scoped probe: nothing is
-    # forwarded (the record stays stdout-only) and the drop leaves a trace.
-    assert not sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    # No organisation is resolvable on a deployment-scoped probe: FAR-3752
+    # retains the ERROR as unattributed (never fabricated as a tenant org).
+    assert any("health._check_migrations divergence check failed" in message for message in sink.messages)
+    assert sink.orgs == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

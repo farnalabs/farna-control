@@ -27,9 +27,45 @@ correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", defaul
 #: resolution dependencies (``farna.auth.dependencies.bind_principal_context``,
 #: plus its catch-all re-bind in ``api/middleware/catch_all.py``) and the SAQ
 #: worker's ``before_process`` hook (``core/saq_worker.py``). A record logged
-#: while this is ``None`` cannot be persisted (``error_events.organisation_id``
-#: is NOT NULL, FK + RLS), so it is dropped with a WARNING — never silently.
+#: while this is ``None`` is persisted as an UNATTRIBUTED error event
+#: (``organisation_id`` NULL, ``attribution='unattributed'``) through the
+#: bounded pre-auth dedupe store — never dropped.
 org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
+
+
+def _record_unattributed_outcome(outcome: str) -> None:
+    """Emit the persisted/discarded counter for an unattributed error (best effort)."""
+    try:
+        from farna.core.error_tracking.metrics import record_unattributed_error_outcome
+
+        record_unattributed_error_outcome(outcome)
+    except Exception:
+        _log.debug("ErrorTrackingLogHandler.unattributed_metric_failed", exc_info=True)
+
+
+def _error_class_from_record(record: logging.LogRecord) -> str:
+    """Best-effort exception class name for an unattributed log record."""
+    exc_info = record.exc_info
+    if exc_info and exc_info[0] is not None:
+        return str(exc_info[0].__name__)
+    declared = getattr(record, "error_class", None)
+    if isinstance(declared, str) and declared:
+        return declared
+    return "LogRecord"
+
+
+def _status_code_from_record(record: logging.LogRecord) -> int:
+    """Best-effort HTTP status carried on a log record (0 when not applicable)."""
+    raw = getattr(record, "status_code", None)
+    if isinstance(raw, bool):
+        return 0
+    if isinstance(raw, int):
+        return raw
+    try:
+        return int(raw) if raw is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
 
 _log = logging.getLogger(__name__)
 
@@ -145,33 +181,29 @@ class ErrorTrackingLogHandler(logging.Handler):
     def emit(self, record: logging.LogRecord) -> None:
         if record.levelno < self.level:
             return
-
-        org_id = org_id_var.get()
-        if org_id is None:
-            # No resolvable organisation: ``error_events.organisation_id`` is
-            # NOT NULL with an FK to ``organisations`` (plus RLS), so the row
-            # cannot be written. The record still reaches the stdout JSON
-            # handler, but this handler exists precisely to preserve
-            # diagnostics — dropping it must leave a trace. Residual (FAR-1417):
-            # pre-auth / boot / HMAC-webhook errors logged before any principal
-            # is resolved are stdout-only; persisting them would need a
-            # system/unknown organisation (schema decision, reported).
-            _log.warning(
-                "ErrorTrackingLogHandler.no_org_context — record not persisted to error_events",
-                extra={"record_name": record.name, "record_level": record.levelname},
-            )
+        # A producer that persists the record itself (CatchAllMiddleware's
+        # structured 500 ingest) sets this marker so the handler does not
+        # double-count the same failure.
+        if getattr(record, "error_tracking_skip", False):
             return
 
+        org_id = org_id_var.get()
         limit = getattr(self, "_backlog_limit", 20)
         if self._pending_tasks >= limit:
             _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record")
+            if org_id is None:
+                _record_unattributed_outcome("discarded")
             return
 
-        now = _time.time()
-        last = self._last_write_time.get(org_id, 0.0)
-        if now - last < 5.0:
-            return
-        self._last_write_time[org_id] = now
+        if org_id is not None:
+            # Per-org write throttle (existing behaviour for attributed errors).
+            now = _time.time()
+            last = self._last_write_time.get(org_id, 0.0)
+            if now - last < 5.0:
+                return
+            self._last_write_time[org_id] = now
+        # Unattributed (pre-auth) records are NOT throttled here: volume is
+        # bounded by the DB-level dedupe window (see crud.error_tracking).
 
         try:
             loop = asyncio.get_running_loop()
@@ -180,13 +212,20 @@ class ErrorTrackingLogHandler(logging.Handler):
             task.add_done_callback(self._decrement_pending)
             self._pending_tasks += 1
         except RuntimeError:
-            pass
+            if org_id is None:
+                _record_unattributed_outcome("discarded")
 
     def _decrement_pending(self, _future: asyncio.Task[None]) -> None:
         self._pending_tasks -= 1
 
     async def _async_emit(self, record: logging.LogRecord) -> None:
-        """Async emit — creates a DB session and calls ErrorIngestionService."""
+        """Async emit — creates a DB session and persists the record.
+
+        With an organisation context the existing org-scoped ingestion path runs
+        unchanged. Without one (pre-auth), the record is persisted as an
+        unattributed error event through the bounded dedupe store — never
+        dropped.
+        """
         try:
             from farna.api.dependencies import (
                 get_or_create_engine,
@@ -198,25 +237,7 @@ class ErrorTrackingLogHandler(logging.Handler):
             from farna.version import get_version
 
             settings = get_settings()
-            engine = get_or_create_engine(settings)
-            factory = get_or_create_session_factory(engine)
-
             org_id = org_id_var.get()
-            if org_id is None:
-                # Defensive re-read inside the forwarding task: the value was
-                # non-None when emit() scheduled it (the task copies emit's
-                # context), so this is only reachable by a direct call. Never
-                # swallow it silently — see emit()'s no-org branch.
-                _log.warning(
-                    "ErrorTrackingLogHandler.no_org_context — record not persisted to error_events",
-                    extra={"record_name": record.name, "record_level": record.levelname},
-                )
-                return
-            try:
-                org_uuid = uuid.UUID(org_id)
-            except ValueError:
-                _log.warning("Ignoring log event with invalid organisation ID")
-                return
 
             message = record.getMessage()
             level = "error"
@@ -249,6 +270,19 @@ class ErrorTrackingLogHandler(logging.Handler):
                 "version": get_version(),
             }
 
+            if org_id is None:
+                await self._persist_unattributed(record, event_data)
+                return
+
+            try:
+                org_uuid = uuid.UUID(org_id)
+            except ValueError:
+                _log.warning("Ignoring log event with invalid organisation ID")
+                return
+
+            engine = get_or_create_engine(settings)
+            factory = get_or_create_session_factory(engine)
+
             service = ErrorIngestionService()
             async with factory() as session:
                 try:
@@ -260,8 +294,55 @@ class ErrorTrackingLogHandler(logging.Handler):
 
                     raise
 
-        except Exception:
+        except Exception as exc:
+            # An unattributed persist failure must be logged WITH THE REASON and
+            # never break the (already failing) response path; the metric marks
+            # the discarded record so a silent regression is observable.
+            if org_id_var.get() is None:
+                _record_unattributed_outcome("discarded")
+                _log.error(
+                    "ErrorTrackingLogHandler.unattributed_persist_failed reason=%s: %s",
+                    type(exc).__name__,
+                    exc,
+                    exc_info=True,
+                )
             _log.exception("ErrorTrackingLogHandler.ingest_failed")
+
+    async def _persist_unattributed(self, record: logging.LogRecord, event_data: dict[str, Any]) -> None:
+        """Persist one pre-auth log record as an unattributed error event.
+
+        Uses the system (BYPASSRLS) session because the tenant app role has no
+        organisation context (RLS cannot authorise a NULL-organisation write).
+        Raises on failure; ``_async_emit`` logs the reason and marks the record
+        discarded.
+        """
+        from farna.api.dependencies import get_or_create_system_session_factory
+        from farna.db.crud.error_tracking import record_unattributed_error
+
+        declared_route = getattr(record, "route", None) or getattr(record, "path", None)
+        route = declared_route if isinstance(declared_route, str) and declared_route else record.name
+        declared_method = getattr(record, "method", None)
+        method = declared_method if isinstance(declared_method, str) else None
+        status_code = _status_code_from_record(record)
+        error_class = _error_class_from_record(record)
+
+        factory = get_or_create_system_session_factory()
+        async with factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route=route,
+                status_code=status_code,
+                error_class=error_class,
+                message=event_data["message"],
+                method=method,
+                stacktrace=event_data.get("stacktrace"),
+                context_json=event_data.get("context_json"),
+                level=event_data["level"],
+                source="backend",
+                environment=event_data.get("environment"),
+                version=event_data.get("version"),
+            )
+        _record_unattributed_outcome("persisted")
 
 
 _PYTEST_HANDLER_MODULE_PREFIX = "_pytest."

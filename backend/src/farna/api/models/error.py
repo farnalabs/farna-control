@@ -147,3 +147,39 @@ class SchedulerStarvationResponse(BaseModel):
     items: list[SchedulerStarvationItem]
     total: int
     threshold_minutes: int
+
+
+class UnattributedErrorEvent(BaseModel):
+    """One deduped unattributed (pre-auth) error record.
+
+    Every field is explicit about provenance: ``attribution`` is always
+    ``unattributed`` and there is no organisation id — the record is visibly
+    unattributed, never attributed to a tenant.
+    """
+
+    id: str
+    event_id: str | None = None
+    attribution: str
+    route: str
+    method: str | None = None
+    status_code: int
+    error_class: str
+    level: str
+    message: str
+    stacktrace: str | None = None
+    context_json: dict[str, Any] | None = None
+    source: str | None = None
+    environment: str | None = None
+    version: str | None = None
+    correlation_id: str | None = None
+    occurrence_count: int
+    first_seen: str
+    last_seen: str
+    created_at: str
+
+
+class UnattributedErrorListResponse(BaseModel):
+    items: list[UnattributedErrorEvent]
+    total: int
+    limit: int
+    offset: int

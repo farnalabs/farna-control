@@ -67,6 +67,11 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # deliberately has no RLS.
         "schema_release",
         "login_lockouts",
+        # unattributed_error_aggregates (FAR-3752) is the instance-global
+        # dedupe counter for pre-auth (unattributed) errors: it carries no
+        # organisation_id, RLS is enabled with no tenant policy so the app role
+        # is denied, and only the system-role system-admin read touches it.
+        "unattributed_error_aggregates",
     }
 )
 
@@ -98,6 +103,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "system_audit_events",
         "system_config",
         "tier_catalog",
+        "unattributed_error_aggregates",
     ]
 
 
@@ -238,6 +244,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "trigger_event_findings",
         "trigger_events",
         "triggers",
+        "unattributed_error_aggregates",
         "variant_batch_state",
         "variant_groups",
         "webhook_dedup_hashes",

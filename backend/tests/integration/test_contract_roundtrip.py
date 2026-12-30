@@ -616,6 +616,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3752 added the system-admin unattributed (pre-auth) error reads.
+        # A live call needs a seeded unattributed error row plus a system-admin
+        # principal, so pin the wire shapes deterministically against
+        # ``UnattributedErrorEvent`` / ``UnattributedErrorListResponse``.
+        "path": "/api/v1/errors/unattributed",
+        "method": "get",
+        "operation_id": "list_unattributed_error_events_api_v1_errors_unattributed_get",
+    },
+    {
+        "path": "/api/v1/errors/unattributed/{aggregate_id}",
+        "method": "get",
+        "operation_id": "get_unattributed_error_detail_api_v1_errors_unattributed__aggregate_id__get",
+    },
+    {
         # FAR-3527 made ``get_agent_endpoint`` return the current-version
         # metadata (version no/status/digest/parent/harness and used_by_count).
         # The read needs an existing agent row, which the fixed-sample harness
@@ -3673,6 +3687,61 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "total": 1,
         "limit": 20,
         "offset": 0,
+    },
+    "/api/v1/errors/unattributed": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000f1",
+                "event_id": "00000000-0000-0000-0000-0000000000f2",
+                "attribution": "unattributed",
+                "route": "/api/v1/auth/login",
+                "method": "POST",
+                "status_code": 500,
+                "error_class": "RuntimeError",
+                "level": "error",
+                "message": "Unhandled exception: POST /api/v1/auth/login",
+                "stacktrace": "Traceback (most recent call last): ...",
+                "context_json": {
+                    "correlation_id": "contract-correlation-id",
+                    "method": "POST",
+                },
+                "source": "backend",
+                "environment": "production",
+                "version": "1.0.0",
+                "correlation_id": "contract-correlation-id",
+                "occurrence_count": 3,
+                "first_seen": "2026-01-02T03:04:05Z",
+                "last_seen": "2026-01-02T03:04:10Z",
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "limit": 20,
+        "offset": 0,
+    },
+    "/api/v1/errors/unattributed/{aggregate_id}": {
+        "id": "00000000-0000-0000-0000-0000000000f1",
+        "event_id": "00000000-0000-0000-0000-0000000000f2",
+        "attribution": "unattributed",
+        "route": "/api/v1/auth/login",
+        "method": "POST",
+        "status_code": 500,
+        "error_class": "RuntimeError",
+        "level": "error",
+        "message": "Unhandled exception: POST /api/v1/auth/login",
+        "stacktrace": "Traceback (most recent call last): ...",
+        "context_json": {
+            "correlation_id": "contract-correlation-id",
+            "method": "POST",
+        },
+        "source": "backend",
+        "environment": "production",
+        "version": "1.0.0",
+        "correlation_id": "contract-correlation-id",
+        "occurrence_count": 3,
+        "first_seen": "2026-01-02T03:04:05Z",
+        "last_seen": "2026-01-02T03:04:10Z",
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/errors/instance/{error_id}/events": {
         "items": [

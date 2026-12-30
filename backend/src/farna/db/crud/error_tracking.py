@@ -5,27 +5,65 @@ All functions enforce org scoping via organisation_id filter.
 
 from __future__ import annotations
 
+import hashlib
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.crud.run import CAPACITY_MARKERS
-from farna.db.models.error_event import ErrorEvent
+from farna.db.models.error_event import (
+    ATTRIBUTION_ORGANISATION,
+    ATTRIBUTION_UNATTRIBUTED,
+    ErrorEvent,
+    UnattributedErrorAggregate,
+)
 from farna.db.models.error_group import ErrorGroup
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
 from farna.db.models.trigger_event import TriggerEvent
 
+#: Tumbling dedupe window for unattributed (pre-auth) errors. Internet-facing
+#: pre-auth routes make one-row-per-hit a self-inflicted incident, so hits for
+#: the same (route, status_code, error_class) collapse into a single aggregate
+#: row per window. CEILING: at most one new aggregate row per distinct
+#: (route, status_code, error_class) per window; the UNIQUE(dedupe_key,
+#: window_start) constraint enforces it at the database. Beyond that, the row's
+#: occurrence_count simply rises (bounded storage; no extra rows).
+UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS = 60
+
+
+def unattributed_window_start(now: datetime) -> datetime:
+    """Start of the tumbling dedupe window containing *now* (UTC)."""
+    epoch = int(now.timestamp())
+    bucket = epoch - (epoch % UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS)
+    return datetime.fromtimestamp(bucket, tz=UTC)
+
+
+def unattributed_dedupe_key(route: str, status_code: int, error_class: str) -> str:
+    """Stable dedupe key for an unattributed error: SHA-256 of route|status|class."""
+    raw = f"{route}|{status_code}|{error_class}"
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _dialect_insert(session: Any, model: Any) -> Any:
+    """Dialect-appropriate INSERT (Postgres runtime, SQLite test-only)."""
+    dialect_name = getattr(getattr(getattr(session, "bind", None), "dialect", None), "name", "")
+    if dialect_name == "sqlite":
+        return sqlite_insert(model)
+    return pg_insert(model)
+
 
 async def create_error_event(
     session: AsyncSession,
     *,
-    org_id: uuid.UUID,
+    org_id: uuid.UUID | None,
     fingerprint: str,
     level: str,
     message: str,
@@ -34,10 +72,14 @@ async def create_error_event(
     context_json: dict[str, Any] | None = None,
     environment: str | None = None,
     version: str | None = None,
+    attribution: str | None = None,
 ) -> ErrorEvent:
     scrubbed_context: dict[str, Any] | None = None
     if context_json is not None:
         scrubbed_context, _changed = scrub_credentials(context_json, sentinel=REDACTED_VALUE, scrub_keys=True)
+    effective_attribution = attribution
+    if effective_attribution is None:
+        effective_attribution = ATTRIBUTION_UNATTRIBUTED if org_id is None else ATTRIBUTION_ORGANISATION
     event = ErrorEvent(
         organisation_id=org_id,
         fingerprint=fingerprint,
@@ -48,10 +90,176 @@ async def create_error_event(
         context_json=scrubbed_context,
         environment=environment,
         version=version,
+        attribution=effective_attribution,
     )
     session.add(event)
     await session.flush()
     return event
+
+
+async def record_unattributed_error(
+    session: AsyncSession,
+    *,
+    route: str,
+    status_code: int,
+    error_class: str,
+    message: str,
+    method: str | None = None,
+    stacktrace: str | None = None,
+    context_json: dict[str, Any] | None = None,
+    level: str = "error",
+    source: str = "backend",
+    environment: str | None = None,
+    version: str | None = None,
+    now: datetime | None = None,
+) -> UnattributedErrorAggregate:
+    """Persist one unattributed (pre-auth) error, deduped per window.
+
+    Caller owns the transaction. The first hit in a window creates the single
+    unattributed ``error_events`` row (``organisation_id`` NULL,
+    ``attribution='unattributed'``) and the aggregate bucket; subsequent hits
+    increment the bucket's ``occurrence_count`` and ``last_seen`` only — the
+    append-only error event is never rewritten.
+    """
+    observed_at = now or datetime.now(UTC)
+    safe_route = (route or "unknown")[:512]
+    safe_error_class = (error_class or "Exception")[:255]
+    window_start = unattributed_window_start(observed_at)
+    dedupe_key = unattributed_dedupe_key(safe_route, status_code, safe_error_class)
+
+    claim_stmt = (
+        _dialect_insert(session, UnattributedErrorAggregate)
+        .values(
+            id=uuid.uuid4(),
+            dedupe_key=dedupe_key,
+            route=safe_route,
+            status_code=status_code,
+            error_class=safe_error_class,
+            window_start=window_start,
+            occurrence_count=1,
+            first_seen=observed_at,
+            last_seen=observed_at,
+            created_at=observed_at,
+            updated_at=observed_at,
+        )
+        .on_conflict_do_nothing(index_elements=["dedupe_key", "window_start"])
+        .returning(UnattributedErrorAggregate.id)
+    )
+    claimed_id = (await session.execute(claim_stmt)).scalar_one_or_none()
+
+    if claimed_id is not None:
+        event_context = dict(context_json or {})
+        event_context.setdefault("route", safe_route)
+        if method is not None:
+            event_context.setdefault("method", method)
+        event_context.setdefault("status_code", status_code)
+        event_context.setdefault("error_class", safe_error_class)
+        event = await create_error_event(
+            session=session,
+            org_id=None,
+            fingerprint=dedupe_key,
+            level=level,
+            message=message or f"Unattributed error on {safe_route}",
+            source=source,
+            stacktrace=stacktrace,
+            context_json=event_context,
+            environment=environment,
+            version=version,
+            attribution=ATTRIBUTION_UNATTRIBUTED,
+        )
+        await session.execute(update(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id).values(event_id=event.id, updated_at=observed_at))
+        query = select(UnattributedErrorAggregate).where(UnattributedErrorAggregate.id == claimed_id)
+    else:
+        await session.execute(
+            update(UnattributedErrorAggregate)
+            .where(
+                UnattributedErrorAggregate.dedupe_key == dedupe_key,
+                UnattributedErrorAggregate.window_start == window_start,
+            )
+            .values(
+                occurrence_count=UnattributedErrorAggregate.occurrence_count + 1,
+                last_seen=observed_at,
+                updated_at=observed_at,
+            )
+        )
+        query = select(UnattributedErrorAggregate).where(
+            UnattributedErrorAggregate.dedupe_key == dedupe_key,
+            UnattributedErrorAggregate.window_start == window_start,
+        )
+
+    aggregate = await session.scalar(query.execution_options(populate_existing=True))
+    if aggregate is None:
+        raise RuntimeError("unattributed error aggregate row missing after upsert")
+    return aggregate
+
+
+def _unattributed_events_query() -> Any:
+    """Join the aggregate to its unattributed ErrorEvent, filtering the exact
+    partial-index predicate (``attribution='unattributed' AND organisation_id IS
+    NULL``) so tenant-less records are the only rows this surface can return."""
+    return (
+        select(UnattributedErrorAggregate, ErrorEvent)
+        .join(ErrorEvent, ErrorEvent.id == UnattributedErrorAggregate.event_id)
+        .where(
+            ErrorEvent.attribution == ATTRIBUTION_UNATTRIBUTED,
+            ErrorEvent.organisation_id.is_(None),
+        )
+    )
+
+
+async def list_unattributed_errors(
+    session: AsyncSession,
+    *,
+    route: str | None = None,
+    error_class: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> list[tuple[UnattributedErrorAggregate, ErrorEvent]]:
+    """System-admin read of unattributed aggregates ordered by most recent hit."""
+    q = _unattributed_events_query()
+    if route is not None:
+        q = q.where(UnattributedErrorAggregate.route == route)
+    if error_class is not None:
+        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+    q = q.order_by(UnattributedErrorAggregate.last_seen.desc(), UnattributedErrorAggregate.id).offset(offset).limit(limit)
+    result = await session.execute(q)
+    return [(row[0], row[1]) for row in result.all()]
+
+
+async def count_unattributed_errors(
+    session: AsyncSession,
+    *,
+    route: str | None = None,
+    error_class: str | None = None,
+) -> int:
+    q = (
+        select(func.count(UnattributedErrorAggregate.id))
+        .select_from(UnattributedErrorAggregate)
+        .join(ErrorEvent, ErrorEvent.id == UnattributedErrorAggregate.event_id)
+        .where(
+            ErrorEvent.attribution == ATTRIBUTION_UNATTRIBUTED,
+            ErrorEvent.organisation_id.is_(None),
+        )
+    )
+    if route is not None:
+        q = q.where(UnattributedErrorAggregate.route == route)
+    if error_class is not None:
+        q = q.where(UnattributedErrorAggregate.error_class == error_class)
+    result = await session.execute(q)
+    return result.scalar_one() or 0
+
+
+async def get_unattributed_error(
+    session: AsyncSession,
+    *,
+    aggregate_id: uuid.UUID,
+) -> tuple[UnattributedErrorAggregate, ErrorEvent] | None:
+    q = _unattributed_events_query().where(UnattributedErrorAggregate.id == aggregate_id)
+    result = await session.execute(q)
+    row = result.first()
+    if row is None:
+        return None
+    return (row[0], row[1])
 
 
 async def get_error_group_by_fingerprint(

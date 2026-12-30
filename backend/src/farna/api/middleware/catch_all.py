@@ -1,6 +1,7 @@
 import logging
 import os
 import threading
+import traceback as tb_module
 from collections.abc import Awaitable, Callable
 from contextvars import Token
 from typing import Any
@@ -18,6 +19,22 @@ logger = logging.getLogger(__name__)
 
 _unhandled_exception_count: int = 0
 _unhandled_count_lock = threading.Lock()
+
+
+def _record_unattributed_outcome(outcome: str) -> None:
+    """Metric for the unattributed persistence outcome (best effort)."""
+    try:
+        from farna.core.error_tracking.metrics import record_unattributed_error_outcome
+
+        record_unattributed_error_outcome(outcome)
+    except Exception:
+        logger.debug("middleware.unattributed_metric_failed", exc_info=True)
+
+
+def _format_exception(exc: BaseException | None) -> str | None:
+    if exc is None:
+        return None
+    return "".join(tb_module.format_exception(type(exc), exc, exc.__traceback__))
 
 
 def _bind_request_org(request: Request) -> Token[str | None] | None:
@@ -47,13 +64,14 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
         except HTTPException:
             raise
-        except Exception:
+        except Exception as exc:
             global _unhandled_exception_count
             with _unhandled_count_lock:
                 _unhandled_exception_count += 1
 
             rid = getattr(request.state, "request_id", None)
             org_token = _bind_request_org(request)
+            pre_auth = getattr(request.state, "organisation_id", None) is None
             try:
                 logger.exception(
                     "middleware.unhandled_exception",
@@ -61,11 +79,17 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
                         "method": request.method,
                         "path": str(request.url.path),
                         "request_id": rid,
+                        "status_code": 500,
+                        # For a pre-auth failure the structured ingest below owns
+                        # the unattributed persistence; stop the logging handler
+                        # double-counting the same failure. An org-attributed
+                        # record keeps its existing handler path.
+                        "error_tracking_skip": pre_auth,
                         "total_unhandled": _unhandled_exception_count,
                     },
                 )
                 try:
-                    await _ingest_unhandled_error(request)
+                    await _ingest_unhandled_error(request, exc)
                 except Exception:
                     # Best-effort ingest must never abort the 500 response. The helper
                     # swallows most failures internally, but this guard guarantees the
@@ -78,9 +102,52 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
                     org_id_var.reset(org_token)
 
 
-async def _ingest_unhandled_error(request: Request) -> None:
-    """Best-effort ingest of unhandled exceptions to error tracking."""
+async def _ingest_unhandled_error(request: Request, exc: BaseException | None = None) -> None:
+    """Best-effort ingest of unhandled exceptions to error tracking.
+
+    With an organisation context this is the existing org-attributed ingest.
+    Without one (pre-auth) the failure is persisted as an UNATTRIBUTED error
+    event through the bounded pre-auth dedupe store — never dropped.
+    """
     try:
+        org_id = getattr(request.state, "organisation_id", None)
+        user_id = getattr(request.state, "user_id", None)
+        correlation_id = correlation_id_var.get()
+        route = str(request.url.path)
+        request_id = getattr(request.state, "request_id", None)
+        environment = os.environ.get("FARNA_CONTROL_ENV", "development")
+        version = get_version()
+
+        if org_id is None:
+            from farna.api.dependencies import get_or_create_system_session_factory
+            from farna.db.crud.error_tracking import record_unattributed_error
+
+            system_factory = get_or_create_system_session_factory()
+            error_class = type(exc).__name__ if exc is not None else "UnhandledException"
+            async with system_factory() as session, session.begin():
+                await record_unattributed_error(
+                    session,
+                    route=route,
+                    status_code=500,
+                    error_class=error_class,
+                    message=f"Unhandled exception: {request.method} {route}",
+                    method=request.method,
+                    stacktrace=_format_exception(exc),
+                    context_json={
+                        "method": request.method,
+                        "path": route,
+                        "correlation_id": correlation_id,
+                        "request_id": request_id,
+                        "user_id": str(user_id) if user_id else None,
+                    },
+                    level="error",
+                    source="backend",
+                    environment=environment,
+                    version=version,
+                )
+            _record_unattributed_outcome("persisted")
+            return
+
         from farna.api.dependencies import (
             get_or_create_engine,
             get_or_create_session_factory,
@@ -93,30 +160,32 @@ async def _ingest_unhandled_error(request: Request) -> None:
         engine = get_or_create_engine(settings)
         factory = get_or_create_session_factory(engine)
 
-        org_id = getattr(request.state, "organisation_id", None)
-        user_id = getattr(request.state, "user_id", None)
-        correlation_id = correlation_id_var.get()
-
         event_data: dict[str, Any] = {
             "level": "error",
-            "message": f"Unhandled exception: {request.method} {request.url.path}",
+            "message": f"Unhandled exception: {request.method} {route}",
             "source": "backend",
             "context_json": {
                 "method": request.method,
-                "path": str(request.url.path),
+                "path": route,
                 "correlation_id": correlation_id,
                 "user_id": str(user_id) if user_id else None,
             },
-            "environment": os.environ.get("FARNA_CONTROL_ENV", "development"),
-            "version": get_version(),
+            "environment": environment,
+            "version": version,
         }
 
         service = ErrorIngestionService()
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
-            if org_id is not None:
-                await service.ingest(session, org_id, event_data)
-    except Exception:
+            await service.ingest(session, org_id, event_data)
+    except Exception as error:
+        if getattr(request.state, "organisation_id", None) is None:
+            _record_unattributed_outcome("discarded")
+            logger.exception(
+                "middleware.unattributed_persist_failed reason=%s: %s",
+                type(error).__name__,
+                error,
+            )
         logger.exception("middleware.error_ingest_failed")
 
 

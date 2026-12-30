@@ -22,7 +22,13 @@ from farna.api.constants import (
     MSG_UNEXPECTED_ERROR_OCCURRED_WHILE,
 )
 from farna.api.db_error_handling import handle_db_errors, raise_session_contract_error
-from farna.api.dependencies import get_db_session, require_feature, require_permission, require_system_permission
+from farna.api.dependencies import (
+    get_db_session,
+    get_system_db_session,
+    require_feature,
+    require_permission,
+    require_system_permission,
+)
 from farna.api.models.error import (
     ErrorEventInput,
     ErrorEventListResponse,
@@ -34,6 +40,8 @@ from farna.api.models.error import (
     ErrorListResponse,
     SchedulerStarvationResponse,
     SessionKeyResponse,
+    UnattributedErrorEvent,
+    UnattributedErrorListResponse,
 )
 from farna.api.pagination_params import MAX_PAGE
 from farna.auth.dependencies import get_current_tenant_user
@@ -43,10 +51,13 @@ from farna.core.error_tracking import ErrorIngestionService, SessionKeyStore
 from farna.db.crud.error_tracking import (
     count_error_events_by_group,
     count_error_groups,
+    count_unattributed_errors,
     get_error_events_by_group,
     get_error_group,
     get_error_groups,
     get_scheduler_starvation_pipelines,
+    get_unattributed_error,
+    list_unattributed_errors,
     update_error_group,
 )
 from farna.db.models.error_event import ErrorEvent
@@ -648,6 +659,44 @@ def _serialize_error_event_detail(e: ErrorEvent) -> dict[str, Any]:
     }
 
 
+def _iso(value: Any) -> str:
+    """Render a datetime-ish value as ISO text (empty string for None)."""
+    if value is None:
+        return ""
+    if hasattr(value, "isoformat"):
+        return str(value.isoformat())
+    return str(value)
+
+
+def _serialize_unattributed_error(aggregate: Any, event: ErrorEvent | None) -> dict[str, Any]:
+    """Render one unattributed aggregate + its error event with provenance explicit."""
+    context = (event.context_json if event is not None else None) or {}
+    correlation_id = context.get("correlation_id")
+    method = context.get("method")
+    event_attribution = getattr(event, "attribution", None) if event is not None else None
+    return {
+        "id": str(aggregate.id),
+        "event_id": str(event.id) if event is not None else None,
+        "attribution": event_attribution if isinstance(event_attribution, str) and event_attribution else "unattributed",
+        "route": aggregate.route,
+        "method": method if isinstance(method, str) else None,
+        "status_code": aggregate.status_code,
+        "error_class": aggregate.error_class,
+        "level": event.level if event is not None else "error",
+        "message": event.message if event is not None else "",
+        "stacktrace": event.stacktrace if event is not None else None,
+        "context_json": event.context_json if event is not None else None,
+        "source": event.source if event is not None else None,
+        "environment": event.environment if event is not None else None,
+        "version": event.version if event is not None else None,
+        "correlation_id": correlation_id if isinstance(correlation_id, str) else None,
+        "occurrence_count": aggregate.occurrence_count,
+        "first_seen": _iso(aggregate.first_seen),
+        "last_seen": _iso(aggregate.last_seen),
+        "created_at": _iso(event.created_at if event is not None else aggregate.created_at),
+    }
+
+
 async def _fetch_sample_event(session: AsyncSession, org_id: uuid.UUID, group: ErrorGroup) -> ErrorEvent | None:
     if group.sample_event_id is None:
         return None
@@ -887,11 +936,10 @@ async def get_scheduler_starvation(
 # ---------------------------------------------------------------------------
 # Instance-scope read — the SYSTEM_ORG_ID sentinel partition (FAR-1547)
 #
-# The public error-ingest path and (per FAR-1484) org-less backend ERRORs
-# write instance-level / unattributed rows into the SYSTEM_ORG_ID partition,
-# which every tenant-scoped route is structurally unable to see (they all
-# pin ``principal.organisation_id``). These read routes expose that partition
-# to a SYSTEM ADMIN ONLY: the gate is the route-level
+# The public error-ingest path writes instance-level rows into the SYSTEM_ORG_ID
+# sentinel partition, which every tenant-scoped route is structurally unable to
+# see (they all pin ``principal.organisation_id``). These read routes expose
+# that partition to a SYSTEM ADMIN ONLY: the gate is the route-level
 # ``require_system_permission("errors.resolve_instance")`` dependency, which
 # is evaluated BEFORE the handler, so a tenant principal — with or without a
 # forged parameter — is refused 403 rather than silently served its own
@@ -975,6 +1023,74 @@ async def list_instance_error_events(
 ) -> dict[str, Any]:
     """List the raw events of one instance-scope error group — system admin only."""
     return await _error_group_events_body(session, SYSTEM_ORG_ID, error_id, limit=limit, offset=offset)
+
+
+# ---------------------------------------------------------------------------
+# Unattributed (pre-auth) error records
+#
+# Pre-auth failures have no organisation, so they are stored as error_events
+# with ``organisation_id IS NULL`` and ``attribution='unattributed'`` (deduped
+# per window by unattributed_error_aggregates). They are instance-level, never
+# part of an organisation's list: every tenant route pins the tenant org (DB RLS
+# hides the NULL-organisation rows), and this surface is gated by the SAME
+# strict system-admin permission as the instance-scope reads
+# (``errors.resolve_instance`` via ``require_system_permission``), evaluated
+# before the handler. Reads run on the system (BYPASSRLS) session and filter
+# ONLY the unattributed rows (attribution='unattributed' AND organisation_id IS
+# NULL — the partial-index predicate), so no other tenant's data can surface.
+# ---------------------------------------------------------------------------
+
+
+@router.get(
+    "/unattributed",
+    response_model=UnattributedErrorListResponse,
+    dependencies=[
+        require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
+        require_feature("error_tracking"),
+    ],
+)
+@handle_db_errors("errors.list_unattributed_error_events")
+async def list_unattributed_error_events(
+    route: str | None = Query(None),
+    error_class: str | None = Query(None),
+    limit: int = Query(20, ge=1, le=100),
+    offset: int = Query(0, ge=0, le=MAX_PAGE),
+    session: AsyncSession = Depends(get_system_db_session),
+) -> dict[str, Any]:
+    """List unattributed (pre-auth) error records — system admin only."""
+    async with session.begin():
+        rows = await list_unattributed_errors(
+            session,
+            route=route,
+            error_class=error_class,
+            limit=limit,
+            offset=offset,
+        )
+        total = await count_unattributed_errors(session, route=route, error_class=error_class)
+    items = [_serialize_unattributed_error(aggregate, event) for aggregate, event in rows]
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
+
+
+@router.get(
+    "/unattributed/{aggregate_id}",
+    response_model=UnattributedErrorEvent,
+    dependencies=[
+        require_system_permission(_CODE_ERRORS_RESOLVE_INSTANCE),
+        require_feature("error_tracking"),
+    ],
+)
+@handle_db_errors("errors.get_unattributed_error_detail")
+async def get_unattributed_error_detail(
+    aggregate_id: uuid.UUID,
+    session: AsyncSession = Depends(get_system_db_session),
+) -> dict[str, Any]:
+    """Read one unattributed (pre-auth) error record — system admin only."""
+    async with session.begin():
+        row = await get_unattributed_error(session, aggregate_id=aggregate_id)
+    if row is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Unattributed error not found")
+    aggregate, event = row
+    return _serialize_unattributed_error(aggregate, event)
 
 
 @router.get("/{error_id}", response_model=ErrorGroupDetail, dependencies=[require_feature("error_tracking")])
