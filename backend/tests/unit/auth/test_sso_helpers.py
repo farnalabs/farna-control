@@ -165,6 +165,7 @@ async def test_apply_group_mappings_adds_new_member():
     team_id = uuid.uuid4()
     with (
         patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=None)) as get_mem,
+        patch("farna.auth.sso.get_team", new=AsyncMock(return_value=None)),
         patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
     ):
         await apply_group_mappings(

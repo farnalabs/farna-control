@@ -77,7 +77,7 @@ from farna.db.crud.account import get_account_by_email, get_account_by_id
 from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
-from farna.db.crud.team import create_team, delete_team, get_team, update_team
+from farna.db.crud.team import create_team, delete_team, get_team, get_team_for_update, update_team
 from farna.db.crud.team_membership import (
     add_team_member,
     get_membership_by_team_and_account,
@@ -986,6 +986,9 @@ async def scim_update_group(
         updates["scim_external_id"] = external_id
     if not updates:
         return team
+    locked = await get_team_for_update(session, team.id)
+    if locked is None:
+        return None
     updates["scim_managed"] = True
     updated = await update_team(session, team.id, updates)
     if updated is not None:
@@ -998,12 +1001,18 @@ async def scim_update_group(
 
 async def scim_mark_group_managed(session: AsyncSession, team: Team) -> None:
     """Record that SCIM manages this team, e.g. after a members-only PATCH."""
-    team.scim_managed = True
+    locked = await get_team_for_update(session, team.id)
+    if locked is None:
+        return
+    locked.scim_managed = True
     await session.flush()
-    await session.refresh(team)
+    await session.refresh(locked)
 
 
 async def scim_delete_group_by_id(session: AsyncSession, team_id: uuid.UUID) -> bool:
+    locked = await get_team_for_update(session, team_id)
+    if locked is None:
+        return False
     return await delete_team(session, team_id)
 
 
@@ -1071,6 +1080,7 @@ async def scim_add_group_member(
     and matches ``add_team_member``'s own default; no SCIM caller supplies a
     role (it is never taken from the IdP payload).
     """
+    await get_team_for_update(session, team_id)
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing
@@ -1080,6 +1090,7 @@ async def scim_add_group_member(
 
 
 async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, user_id: uuid.UUID) -> bool:
+    await get_team_for_update(session, team_id)
     membership = await get_membership_by_team_and_account(session, team_id, user_id)
     if membership is None:
         return False

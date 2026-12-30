@@ -42,6 +42,7 @@ from farna.db.crud.team import (
     delete_team,
     get_team,
     get_team_by_name,
+    get_team_for_update,
     list_teams,
     reassign_team_resources_to_org,
     update_team,
@@ -209,7 +210,7 @@ async def _add_team_member_checked(
                 detail=f"Cannot grant role '{role}' above your own team role '{caller_membership.role}'",
             )
 
-    team = await get_team(session, team_id)
+    team = await get_team_for_update(session, team_id)
     if team is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=team):
         _refuse_scim_managed_team()
 
@@ -259,7 +260,7 @@ async def _remove_member_checked(
                 detail=(f"Cannot remove member with role '{membership.role}' — your role is '{caller_membership.role}'"),
             )
 
-    team = await get_team(session, team_id)
+    team = await get_team_for_update(session, team_id)
     if team is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=team):
         _refuse_scim_managed_team()
 
@@ -682,7 +683,7 @@ async def update_team_endpoint(
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
-            current = await get_team(session, team_id)
+            current = await get_team_for_update(session, team_id)
             scim_locked = current is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=current)
             if current is not None and scim_locked and "name" in updates and updates["name"] != current.name:
                 _refuse_scim_managed_team()
@@ -790,7 +791,7 @@ async def delete_team_endpoint(
             from farna.db.models.model_backend import ModelBackend
             from farna.db.models.pipeline import Pipeline
 
-            current = await get_team(session, team_id)
+            current = await get_team_for_update(session, team_id)
             if current is not None and await team_is_scim_locked(session, get_settings(), org_id=current_user.organisation_id, team=current):
                 _refuse_scim_managed_team()
 
@@ -1222,7 +1223,7 @@ async def change_member_role_endpoint(
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
-            team = await get_team(session, team_id)
+            team = await get_team_for_update(session, team_id)
             if team is None:
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_TEAM_NOT_FOUND)
 

@@ -415,12 +415,14 @@ class TestListServiceAccountsQuery:
 # ---------------------------------------------------------------------------
 
 
-def _decommission_execute_side_effect(revoked: int, team_memberships: list[Any]) -> Any:
+def _decommission_execute_side_effect(revoked: int, team_memberships: list[Any], locked_team_ids: list[Any] | None = None) -> Any:
     update_result = MagicMock()
     update_result.rowcount = revoked
     select_result = MagicMock()
     select_result.scalars.return_value = iter(team_memberships)
-    return [update_result, select_result]
+    locked_result = MagicMock()
+    locked_result.scalars.return_value = iter(locked_team_ids or [])
+    return [update_result, select_result, locked_result]
 
 
 class TestDecommission:

@@ -39,7 +39,10 @@ from farna.core.feature_flags import license_claims_org, resolve_effective_licen
 from farna.core.license import REASON_MALFORMED, LicenseValidation, refresh_persisted_system_license
 from farna.core.principals import is_service_account
 from farna.core.scim_managed import (
+    SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
+    account_has_scim_locked_team_membership,
+    account_is_scim_managed_anywhere,
     is_scim_marked_user,
     scim_marks_shown,
     user_is_scim_locked,
@@ -538,6 +541,8 @@ async def _resolve_account(
     req: CreateOrgUserRequest,
     pw_hash: str,
     existing: Any,
+    *,
+    settings: Settings | None = None,
 ) -> Any:
     """Reuse the account when safe (SSO/SCIM JIT), otherwise create a new one."""
     if existing is not None:
@@ -547,6 +552,11 @@ async def _resolve_account(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=_MSG_EMAIL_ACCOUNT_EXISTS,
+            )
+        if await account_is_scim_managed_anywhere(session, settings or get_settings(), existing):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=SCIM_MANAGED_USER_DETAIL,
             )
         existing.password_hash = pw_hash
         return existing
@@ -581,6 +591,7 @@ async def admin_create_org_user(
     req: CreateOrgUserRequest,
     _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(_CODE_SYSTEM_ORG_MANAGE)],
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> CreateOrgUserResponse:
     _validate_org_role(req.org_role)
     _validate_password(req)
@@ -604,7 +615,7 @@ async def admin_create_org_user(
             await _existing_membership_conflict(session, existing, org_id)
 
             pw_hash = hash_password(req.password)
-            account = await _resolve_account(session, req, pw_hash, existing)
+            account = await _resolve_account(session, req, pw_hash, existing, settings=settings)
 
             membership = await create_membership(
                 session,
@@ -876,6 +887,8 @@ async def admin_delete_org_member(
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=_MSG_ORG_MEMBER_NOT_FOUND)
             _reject_non_human_member(account)
             await _refuse_scim_managed_member(session, settings, org_id, account, membership)
+            if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account_id=account_id):
+                raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
             await assert_not_last_admin(
                 session,
                 org_id=org_id,

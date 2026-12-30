@@ -8,6 +8,10 @@ Turning SCIM off (or removing the token) therefore lifts every lock, so a record
 can never be stranded with no one able to change it. The marker is kept, so the
 locks return when SCIM does.
 
+A membership of a SCIM-managed team is also protected from hand removal
+(deactivation / organisation removal) while SCIM is enforced, and a SCIM-managed
+account cannot have a local password set by reset or adoption.
+
 System-admin and break-glass accounts are never locked: SCIM cannot write them.
 There is no override.
 """
@@ -17,15 +21,21 @@ from __future__ import annotations
 import uuid
 from typing import Any, Final
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.feature_flags import resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.organisation import get_organisation
+from farna.db.crud.team import get_team_for_update
+from farna.db.models.org_membership import OrgMembership
+from farna.db.models.team_membership import TeamMembership
+from farna.db.rls import bootstrap_read
 from farna.settings import Settings
 
 SCIM_MANAGED_USER_DETAIL: Final = "scim_managed: This user is managed by SCIM. Change their status, name, email and membership in your identity provider."
 SCIM_MANAGED_TEAM_DETAIL: Final = "scim_managed: This team is managed by SCIM. Rename it, delete it and change its members in your identity provider."
+SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL: Final = "scim_managed: This user belongs to a SCIM-managed team. Remove them from that team in your identity provider first."
 
 
 def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
@@ -72,3 +82,50 @@ async def user_is_scim_locked(
 
 async def team_is_scim_locked(session: AsyncSession, settings: Settings, *, org_id: uuid.UUID, team: Any) -> bool:
     return is_scim_marked_team(team) and await scim_enforced_for_org(session, settings, org_id)
+
+
+async def scim_locked_team_ids_for_account(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> set[uuid.UUID]:
+    """Lock every team *account_id* belongs to, returning the SCIM-locked team ids.
+
+    Locks are taken through :func:`get_team_for_update` in ascending team-id
+    order so concurrent removals and SCIM writes serialise without deadlocking.
+    """
+    rows = await session.execute(
+        select(TeamMembership.team_id).where(
+            TeamMembership.account_id == account_id,
+            TeamMembership.organisation_id == org_id,
+        )
+    )
+    locked: set[uuid.UUID] = set()
+    for team_id in sorted(set(rows.scalars())):
+        team = await get_team_for_update(session, team_id)
+        if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            locked.add(team_id)
+    return locked
+
+
+async def account_has_scim_locked_team_membership(
+    session: AsyncSession,
+    settings: Settings,
+    *,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> bool:
+    """Whether *account_id* is a member of any SCIM-locked team in *org_id*."""
+    return bool(await scim_locked_team_ids_for_account(session, settings, org_id=org_id, account_id=account_id))
+
+
+async def account_is_scim_managed_anywhere(session: AsyncSession, settings: Settings, account: Any) -> bool:
+    """Whether *account* is a SCIM-marked user in any organisation where SCIM is enforced."""
+    async with bootstrap_read(session):
+        rows = list((await session.execute(select(OrgMembership).where(OrgMembership.account_id == account.id))).scalars())
+    for membership in rows:
+        if is_scim_marked_user(account, membership) and await scim_enforced_for_org(session, settings, membership.organisation_id):
+            return True
+    return False

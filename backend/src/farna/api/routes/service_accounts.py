@@ -37,6 +37,7 @@ Shape decisions, each traceable to the ADRs:
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -72,6 +73,7 @@ from farna.auth.team_rbac import VALID_ORG_ROLES, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.principals import KIND_SERVICE, clamp_service_role, is_service_account
+from farna.core.scim_managed import scim_locked_team_ids_for_account
 from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import create_service_account, get_account_by_id
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
@@ -80,6 +82,9 @@ from farna.db.models.api_key import OrgApiKey
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.settings import Settings, get_settings
+
+logger = logging.getLogger(__name__)
 
 _CODE_CREATE = "service_accounts.create_service_account_endpoint"
 _CODE_LIST = "service_accounts.list_service_accounts_endpoint"
@@ -478,6 +483,7 @@ async def decommission_service_account_endpoint(
     service_account_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = Depends(get_current_tenant_user),
+    settings: Settings = Depends(get_settings),
 ) -> ServiceAccountDecommissionResponse:
     """Explicitly retire a service principal: tombstone, revoke keys, drop teams.
 
@@ -485,8 +491,10 @@ async def decommission_service_account_endpoint(
     death): the timestamp is durable, the membership tombstone makes every
     live-role read return None (so any surviving credential dies immediately),
     and every live ``mk_`` key owned by the principal is bulk-revoked in the
-    same transaction. The human user surface refuses service targets, so the
-    membership tombstone can never be cleared behind this endpoint's back.
+    same transaction. Team memberships are removed except on teams whose
+    membership SCIM owns (preserved and counted in the audit payload). The human
+    user surface refuses service targets, so the membership tombstone can never
+    be cleared behind this endpoint's back.
     """
     _require_org_admin(principal, "decommission service accounts")
 
@@ -523,12 +531,31 @@ async def decommission_service_account_endpoint(
                 TeamMembership.organisation_id == principal.organisation_id,
             )
         )
+        team_memberships = list(team_rows.scalars())
+        locked_team_ids = await scim_locked_team_ids_for_account(
+            session,
+            settings,
+            org_id=principal.organisation_id,
+            account_id=account.id,
+        )
         team_memberships_removed = 0
-        for team_membership in team_rows.scalars():
+        team_memberships_preserved_scim_managed = 0
+        for team_membership in team_memberships:
+            if team_membership.team_id in locked_team_ids:
+                team_memberships_preserved_scim_managed += 1
+                continue
             await session.delete(team_membership)
             team_memberships_removed += 1
         await session.flush()
 
+    logger.info(
+        "service_account.decommissioned",
+        extra={
+            "service_account_id": str(account.id),
+            "team_memberships_removed": team_memberships_removed,
+            "team_memberships_preserved_scim_managed": team_memberships_preserved_scim_managed,
+        },
+    )
     await append_audit_event_isolated(
         session,
         principal,
@@ -539,6 +566,7 @@ async def decommission_service_account_endpoint(
             "name": account.display_name,
             "revoked_keys": revoked_keys,
             "team_memberships_removed": team_memberships_removed,
+            "team_memberships_preserved_scim_managed": team_memberships_preserved_scim_managed,
         },
         log_key=_MSG_AUDIT_DECOMMISSION_FAILED,
     )

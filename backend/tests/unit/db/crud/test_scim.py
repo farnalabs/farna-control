@@ -17,7 +17,11 @@ _DB_VALID_TEAM_ROLES = frozenset({"viewer", "runner", "operator"})
 
 @pytest.fixture
 def mock_session() -> AsyncMock:
-    return AsyncMock(spec=AsyncSession)
+    session = AsyncMock(spec=AsyncSession)
+    result = MagicMock()
+    result.scalar_one_or_none.return_value = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+    return session
 
 
 def _make_account(**overrides: Any) -> MagicMock:
@@ -659,7 +663,7 @@ class TestScimGroupOperations:
             from farna.db.crud.scim import scim_update_group
 
             result = await scim_update_group(mock_session, team, name="Renamed")
-        update_team.assert_awaited_once_with(mock_session, team.id, {"name": "Renamed"})
+        update_team.assert_awaited_once_with(mock_session, team.id, {"name": "Renamed", "scim_managed": True})
         mock_session.refresh.assert_awaited_once_with(renamed)
         assert result is renamed
 
@@ -1288,9 +1292,9 @@ class TestScimExternalIdCrud:
 
             result = await scim_update_group(mock_session, team, external_id="grp-new")
             assert result is updated
-            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": "grp-new"})
+            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": "grp-new", "scim_managed": True})
 
             update_team.reset_mock()
             result = await scim_update_group(mock_session, team, external_id=None)
             assert result is updated
-            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": None})
+            update_team.assert_awaited_once_with(mock_session, team.id, {"scim_external_id": None, "scim_managed": True})

@@ -66,7 +66,10 @@ from farna.core.runtime_config import (
 from farna.core.runtime_config.key_bridge import get_public_url
 from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_DETAIL,
+    SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
+    account_has_scim_locked_team_membership,
+    account_is_scim_managed_anywhere,
     is_scim_marked_team,
     is_scim_marked_user,
     scim_marks_shown,
@@ -131,6 +134,7 @@ from farna.db.crud.team import (
     delete_team,
     get_team,
     get_team_by_name,
+    get_team_for_update,
     list_teams,
     reassign_team_resources_to_org,
     update_team_if_unchanged,
@@ -308,6 +312,16 @@ async def _refuse_scim_managed_user(
 ) -> None:
     if await user_is_scim_locked(session, settings, org_id=org_id, account=account, membership=membership):
         _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
+
+
+async def _refuse_scim_managed_team_membership(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> None:
+    if await account_has_scim_locked_team_membership(session, settings, org_id=org_id, account_id=account_id):
+        _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
 
 
 def _require_org_admin(current_user: TenantPrincipal, action: str) -> None:
@@ -980,6 +994,8 @@ async def _create_or_adopt_account(
     existing: Any | None,
     pw_hash: str,
     current_user: TenantPrincipal,
+    *,
+    settings: Settings | None = None,
 ) -> tuple[Any, Any]:
     """Create a new account (or adopt ``existing``) and grant org membership.
 
@@ -1007,6 +1023,8 @@ async def _create_or_adopt_account(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=("EMAIL_ACCOUNT_EXISTS: An account with this email exists in another organisation. Password-based adoption is not allowed."),
                 )
+            if await account_is_scim_managed_anywhere(session, settings or get_settings(), account):
+                _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
             account.password_hash = pw_hash
         else:
             account = await account_crud.create_account(
@@ -1063,6 +1081,7 @@ async def admin_create_user(
     req: CreateUserRequest,
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> CreateUserResponse:
     _require_org_admin(current_user, "create users")
     _assert_create_user_role(req)
@@ -1086,6 +1105,7 @@ async def admin_create_user(
             existing,
             pw_hash,
             current_user,
+            settings=settings,
         )
 
         return CreateUserResponse(
@@ -1927,6 +1947,7 @@ async def admin_deactivate_user(
             _reject_service_account_target(account)
             _reject_system_admin_target(account, current_user)
             await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
+            await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, user_id)
 
             await assert_not_last_admin(
                 session,
@@ -2117,6 +2138,7 @@ async def admin_reset_password(
     user_id: uuid.UUID,
     current_user: TenantPrincipal = Depends(get_current_tenant_user),
     session: AsyncSession = Depends(get_db_session),
+    settings: Settings = Depends(get_settings),
 ) -> AdminResetPasswordResponse:
     _require_org_admin(current_user, "reset passwords")
 
@@ -2149,6 +2171,7 @@ async def admin_reset_password(
             _reject_service_account_target(account)
             _reject_system_admin_target(account, current_user)
             _reject_shared_account_reset(shared_account, current_user, user_id)
+            await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
 
             temporary_password = secrets.token_urlsafe(18)[:24]
             account.password_hash = hash_password(temporary_password)
@@ -2579,7 +2602,7 @@ async def _update_team_or_raise(
         await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
         # the identity provider owns a SCIM team's name, not its description.
-        current = await get_team(session, team_id)
+        current = await get_team_for_update(session, team_id)
         scim_locked = current is not None and await team_is_scim_locked(session, settings, org_id=current_user.organisation_id, team=current)
         if current is not None and scim_locked and "name" in updates and updates["name"] != current.name:
             _raise_scim_managed(SCIM_MANAGED_TEAM_DETAIL)
@@ -2786,7 +2809,7 @@ async def admin_delete_team(
             await set_rls_org(session, current_user.organisation_id)
             await set_rls_user_context(session, current_user.account_id, current_user.org_role)
 
-            current = await get_team(session, team_id)
+            current = await get_team_for_update(session, team_id)
             if current is not None and await team_is_scim_locked(session, settings, org_id=current_user.organisation_id, team=current):
                 _raise_scim_managed(SCIM_MANAGED_TEAM_DETAIL)
 

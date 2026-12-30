@@ -402,7 +402,7 @@ def test_change_member_role_assert_error_matrix(client: tuple[TestClient, AsyncM
         json_body={"role": "viewer"},
         patch_target="_change_member_role_checked",
         expected={(_INTEGRITY, 409), (_PROG, 501), (_SQL, 503), (_RUNTIME, 500)},
-        extra_patches=(("get_team", {"new": AsyncMock(return_value=MagicMock())}),),
+        extra_patches=(("get_team_for_update", {"new": AsyncMock(return_value=MagicMock())}),),
     )
 
 

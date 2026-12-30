@@ -88,17 +88,35 @@ marked record is locked against the changes the identity provider owns:
 - **User (organisation membership).** `PUT /api/v1/admin/users/{user_id}`
   refuses a changed `is_active`; `POST /api/v1/admin/users/{user_id}/deactivate`
   and `POST /api/v1/admin/users/{user_id}/reactivate` are refused; inviting a
-  deactivated SCIM-managed user back is refused; and the system-admin
+  deactivated SCIM-managed user back is refused; `POST
+  /api/v1/admin/users/{user_id}/reset-password` is refused (the local password
+  stays untouched); and the system-admin
   `DELETE /api/v1/admin/orgs/{org_id}/members/{account_id}` and
   `POST /api/v1/admin/orgs/{org_id}/members/{account_id}/restore` routes are
-  refused. Each refusal is `409` with a `scim_managed:` detail. SSO sign-in and
-  invitation acceptance cannot reactivate a deactivated SCIM-managed membership.
-  The organisation role stays editable.
+  refused. Adopting a SCIM-managed account into another organisation (setting a
+  local password through `POST /api/v1/admin/users` or `POST
+  /api/v1/admin/orgs/{org_id}/users`) is refused in the same way, whichever
+  organisation's SCIM is enforcing the lock. Each refusal is `409` with a
+  `scim_managed:` detail. SSO sign-in and invitation acceptance cannot
+  reactivate a deactivated SCIM-managed membership. The organisation role stays
+  editable.
 - **Team (SCIM Group).** Renaming it (a changed `name` on
   `PUT /api/v1/teams/{team_id}` or `PUT /api/v1/admin/teams/{team_id}`),
   deleting it, and adding or removing a member are refused with `409` (a
   `scim_managed:` detail), and SSO group mappings do not add members to it. Its
   description and its members' team roles stay editable.
+- **Members of a SCIM-managed team.** While SCIM is enforced, an account that
+  belongs to a SCIM-managed team cannot be deactivated or removed from the
+  organisation by hand (`POST /api/v1/admin/users/{user_id}/deactivate`, `DELETE
+  /api/v1/admin/orgs/{org_id}/members/{account_id}`), nor by another membership
+  removal path: `409` with a `scim_managed:` team-membership detail. Service
+  account decommission is still allowed (it revokes keys and tombstones the
+  account) and preserves any team membership on a SCIM-managed team, reporting
+  how many were kept in the audit payload.
+
+Team mutations (both hand edits and SCIM writes) take the team row lock before
+checking the lock or applying the change, so a concurrent SCIM write and hand
+edit serialise instead of racing past each other.
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report

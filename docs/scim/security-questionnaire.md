@@ -315,18 +315,24 @@ Evidence: `docs/scim/baseline.md`;
 A: Not while SCIM is operating for the organisation. An org admin is refused
 `409` (a `scim_managed:` detail) on deactivating or reactivating a SCIM-managed
 user (including a changed `is_active` on the user update route and re-inviting a
-deactivated SCIM-managed user), on removing or restoring the membership through
-the system-admin organisation member routes, and on renaming, deleting or adding
-or removing a member of a SCIM-managed team. SSO sign-in and invitation
-acceptance cannot reactivate a deactivated SCIM-managed membership, and SSO
-group mappings do not add members to a SCIM-managed team. The user's
-organisation role, a team's description and its members' team roles stay
-editable. The lock lifts whenever SCIM is not operating for the organisation
-(disabled, token removed, another organisation is the target, or the plan lacks
-`scim`) and there is no override; system-admin and break-glass accounts are
-never locked. The admin user list, team reads and the system-admin org member
-list report `scim_managed` only while the lock applies, and the admin UI badges
-those records and disables the matching controls.
+deactivated SCIM-managed user), on resetting that user's password, on adopting a
+SCIM-managed account into another organisation through user creation, on
+removing or restoring the membership through the system-admin organisation
+member routes, and on renaming, deleting or adding or removing a member of a
+SCIM-managed team. An account that is a member of a SCIM-managed team cannot be
+deactivated or removed from the organisation by hand (`409` team-membership
+detail); service account decommission still runs but preserves those team
+memberships. SSO sign-in and invitation acceptance cannot reactivate a
+deactivated SCIM-managed membership, and SSO group mappings do not add members
+to a SCIM-managed team. Team mutations take the team row lock before checking
+the lock or writing, so SCIM and hand edits cannot race. The user's organisation
+role, a team's description and its members' team roles stay editable. The lock
+lifts whenever SCIM is not operating for the organisation (disabled, token
+removed, another organisation is the target, or the plan lacks `scim`) and there
+is no override; system-admin and break-glass accounts are never locked. The
+admin user list, team reads and the system-admin org member list report
+`scim_managed` only while the lock applies, and the admin UI badges those
+records and disables the matching controls.
 
 Evidence: `backend/src/farna/core/scim_managed.py`;
 `backend/tests/unit/scim/test_scim_managed_lock.py`;
