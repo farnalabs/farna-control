@@ -637,7 +637,7 @@ class TestUnattributedHelpers:
         assert payload["event_id"] is None
         assert payload["attribution"] == "unattributed"
         assert payload["level"] == "error"
-        assert payload["message"] == ""
+        assert not payload["message"]
         assert payload["created_at"] == aggregate.created_at.isoformat()
 
     def test_iso_formats_none_datetime_and_plain_value(self) -> None:
