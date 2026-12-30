@@ -414,7 +414,8 @@ async def _do_get_otel_endpoint(
     except asyncio.CancelledError:
         raise
     except Exception:
-        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)  # nosemgrep: python-duplicate-string-literal - existing log keys; the regex span crossed changed code
+        # nosemgrep: python-duplicate-string-literal - existing log keys; the regex span crossed changed code
+        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
         return ""
 
 
@@ -2111,11 +2112,16 @@ async def trigger_run(
     "/{run_id}/rerun",
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        404: {"description": "Not Found"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI description; the regex span crossed changed code
-        409: {"description": "Conflict"},  # nosemgrep: python-duplicate-string-literal
-        500: {"description": "Internal Server Error"},  # nosemgrep: python-duplicate-string-literal
-        501: {"description": "Not Implemented"},  # nosemgrep: python-duplicate-string-literal
-        503: {"description": "Service Unavailable"},  # nosemgrep: python-duplicate-string-literal
+        # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; the regex span crossed changed code
+        404: {"description": "Not Found"},
+        # nosemgrep: python-duplicate-string-literal
+        409: {"description": "Conflict"},
+        # nosemgrep: python-duplicate-string-literal
+        500: {"description": "Internal Server Error"},
+        # nosemgrep: python-duplicate-string-literal
+        501: {"description": "Not Implemented"},
+        # nosemgrep: python-duplicate-string-literal
+        503: {"description": "Service Unavailable"},
     },
     dependencies=[Depends(audited("run_rerun_triggered", "run", principal_dep=get_current_tenant_user_or_api_key))],
 )

@@ -201,6 +201,31 @@ class TestTriggerRefusalRollsBackSnapshot(_Ctx):
         assert snapshots == 0
         assert pins == 0
 
+    async def test_environment_profile_binding_refusal_returns_validation_failed_and_rolls_back(
+        self,
+        sqlite_factory: async_sessionmaker[AsyncSession],
+    ) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        error = EnvironmentProfileBindingError(
+            "node profile binding invalid",
+            error_code="node_environment_profile_invalid",
+        )
+        create_run = AsyncMock(side_effect=error)
+        with ExitStack() as stack:
+            for patcher in _patches(sqlite_factory, create_run):
+                stack.enter_context(patcher)
+            result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+
+        assert result == {
+            "error": "validation_failed",
+            "error_code": "node_environment_profile_invalid",
+            "detail": str(error),
+        }
+        snapshots, pins = await _committed_row_counts(sqlite_factory)
+        assert snapshots == 0
+        assert pins == 0
+
     async def test_empty_graph_refusal_commits_no_snapshot_or_pin_rows(
         self,
         sqlite_factory: async_sessionmaker[AsyncSession],

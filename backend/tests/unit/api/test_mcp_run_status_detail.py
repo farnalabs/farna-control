@@ -19,11 +19,15 @@ reads are patched at the MCP module boundary.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import (
     _MCP_INPUT_PAYLOAD_MAX_DEPTH,
@@ -502,3 +506,35 @@ async def test_load_capture_degradations_skips_a_non_session_double() -> None:
 
     skipped = await mcp_runs._load_capture_degradations(AsyncMock(), [_RUN_ID])
     assert not skipped
+
+
+@pytest.mark.parametrize("exc_type", [asyncio.CancelledError, ProgrammingError])
+async def test_load_capture_degradation_reraises_control_and_programming_errors(exc_type: type[BaseException]) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    error = exc_type("stmt", {}, "boom") if exc_type is ProgrammingError else exc_type()
+    with (
+        patch.object(mcp_runs, "summarize_run_capture_degradation", new=AsyncMock(side_effect=error)),
+        pytest.raises(exc_type),
+    ):
+        await mcp_runs._load_capture_degradation(session, _RUN_ID)
+
+
+@pytest.mark.parametrize("exc_type", [asyncio.CancelledError, ProgrammingError])
+async def test_load_capture_degradations_reraises_control_and_programming_errors(exc_type: type[BaseException]) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    error = exc_type("stmt", {}, "boom") if exc_type is ProgrammingError else exc_type()
+    with (
+        patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=error)),
+        pytest.raises(exc_type),
+    ):
+        await mcp_runs._load_capture_degradations(session, [_RUN_ID])

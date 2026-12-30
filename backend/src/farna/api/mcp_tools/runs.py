@@ -104,7 +104,8 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)  # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
+    # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
     return {
         "id": str(r.id),
         "pipeline_id": str(r.pipeline_id),
@@ -411,7 +412,8 @@ async def trigger_pipeline(
         # structured validation error (never a generic tool failure). Caught at the
         # tool level so the enclosing _session transaction rolls back the snapshot.
         _log.warning("trigger_pipeline refused — environment profile binding invalid code=%s", exc.error_code)
-        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}  # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
+        # nosemgrep: python-duplicate-string-literal - existing response key; the regex span crossed changed code
+        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
         return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
