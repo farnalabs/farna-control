@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "55e569ba236d33b5aaf1db661cad14367a2de235",
-  "batch_head_sha": "bf2932a29f5729ecf4876c229509be687851b8f3",
+  "batch_head_sha": "847e92312318acf47978bae948cbc32da4beb5b3",
   "batch_id": "1798612896-1b131374",
   "branch": "batch/1798612896-1b131374",
   "checkpointed_at": "2026-12-30T06:41:49Z",
@@ -10,150 +10,14 @@
   "continuation_run_id": "89533d08-420c-44d2-bac7-d4cdcc269c21",
   "created_at": "2026-12-30T06:41:36Z",
   "deterministic_repair": {
-    "at": "2026-12-30T11:10:27Z",
-    "attempt": 1,
-    "attempted_transforms": [
-      "ruff"
-    ],
+    "at": "2026-12-30T11:35:11Z",
+    "attempt": 2,
+    "attempted_transforms": [],
     "changed_paths": [],
-    "commands": [
-      {
-        "args": [
-          "ruff",
-          "--version"
-        ],
-        "detail": "ruff: not found",
-        "returncode": 127,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "python3",
-          "-m",
-          "ruff",
-          "--version"
-        ],
-        "detail": "/usr/local/bin/python3: No module named ruff",
-        "returncode": 1,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "--version"
-        ],
-        "detail": "uvx 0.12.21 (x86_64-unknown-linux-gnu)",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "--version"
-        ],
-        "detail": "ruff 0.15.18\nDownloading ruff (11.0MiB)\n Downloaded ruff\nInstalled 1 package in 1ms",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "check",
-          "--fix",
-          "backend/src/farna/api/constants.py",
-          "backend/src/farna/api/main.py",
-          "backend/src/farna/api/mcp_tools/pipelines.py",
-          "backend/src/farna/api/mcp_tools/runs.py",
-          "backend/src/farna/api/middleware/rate_limiter.py",
-          "backend/src/farna/api/routes/admin_runtime_config.py",
-          "backend/src/farna/api/routes/assistant.py",
-          "backend/src/farna/api/routes/auth.py",
-          "backend/src/farna/api/routes/judge_backends.py",
-          "backend/src/farna/api/routes/onboarding.py",
-          "backend/src/farna/api/routes/onboarding_reference.py",
-          "backend/src/farna/api/routes/pipelines.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/api/routes/scim.py",
-          "backend/src/farna/api/routes/setup.py",
-          "backend/src/farna/api/routes/workspaces.py",
-          "backend/src/farna/api/scim/errors.py",
-          "backend/src/farna/api/scim/refusal_audit.py",
-          "backend/src/farna/api/services/ticket_to_pr_delivery.py",
-          "backend/src/farna/api/team_scope.py",
-          "backend/src/farna/auth/permissions.py",
-          "backend/src/farna/auth/scim_auth.py",
-          "backend/src/farna/cli/apply/models.py",
-          "backend/src/farna/cli/apply/pipeline_apply.py",
-          "backend/src/farna/core/assistant/page_context.py",
-          "backend/src/farna/core/assistant/skill_loader.py",
-          "backend/src/farna/core/audit_coverage.py",
-          "backend/src/farna/core/audit_logger/__init__.py",
-          "backend/src/farna/core/bundled_runner/runner_dispatch.py",
-          "backend/src/farna/core/check_engine/check_definition_write.py",
-          "backend/src/farna/core/check_engine/suite_run_judge.py",
-          "backend/src/farna/core/check_engine/typed_judge/config.py",
-          "backend/src/farna/core/check_engine/typed_judge/naming.py",
-          "backend/src/farna/core/check_engine/typed_judge_backends.py",
-          "backend/src/farna/core/check_engine/typed_judge_jev.py",
-          "backend/src/farna/core/cron_helpers.py"
-        ],
-        "detail": "All checks passed!\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-        "returncode": 0,
-        "timed_out": false
-      },
-      {
-        "args": [
-          "uvx",
-          "ruff@0.15.18",
-          "format",
-          "backend/src/farna/api/constants.py",
-          "backend/src/farna/api/main.py",
-          "backend/src/farna/api/mcp_tools/pipelines.py",
-          "backend/src/farna/api/mcp_tools/runs.py",
-          "backend/src/farna/api/middleware/rate_limiter.py",
-          "backend/src/farna/api/routes/admin_runtime_config.py",
-          "backend/src/farna/api/routes/assistant.py",
-          "backend/src/farna/api/routes/auth.py",
-          "backend/src/farna/api/routes/judge_backends.py",
-          "backend/src/farna/api/routes/onboarding.py",
-          "backend/src/farna/api/routes/onboarding_reference.py",
-          "backend/src/farna/api/routes/pipelines.py",
-          "backend/src/farna/api/routes/runs.py",
-          "backend/src/farna/api/routes/scim.py",
-          "backend/src/farna/api/routes/setup.py",
-          "backend/src/farna/api/routes/workspaces.py",
-          "backend/src/farna/api/scim/errors.py",
-          "backend/src/farna/api/scim/refusal_audit.py",
-          "backend/src/farna/api/services/ticket_to_pr_delivery.py",
-          "backend/src/farna/api/team_scope.py",
-          "backend/src/farna/auth/permissions.py",
-          "backend/src/farna/auth/scim_auth.py",
-          "backend/src/farna/cli/apply/models.py",
-          "backend/src/farna/cli/apply/pipeline_apply.py",
-          "backend/src/farna/core/assistant/page_context.py",
-          "backend/src/farna/core/assistant/skill_loader.py",
-          "backend/src/farna/core/audit_coverage.py",
-          "backend/src/farna/core/audit_logger/__init__.py",
-          "backend/src/farna/core/bundled_runner/runner_dispatch.py",
-          "backend/src/farna/core/check_engine/check_definition_write.py",
-          "backend/src/farna/core/check_engine/suite_run_judge.py",
-          "backend/src/farna/core/check_engine/typed_judge/config.py",
-          "backend/src/farna/core/check_engine/typed_judge/naming.py",
-          "backend/src/farna/core/check_engine/typed_judge_backends.py",
-          "backend/src/farna/core/check_engine/typed_judge_jev.py",
-          "backend/src/farna/core/cron_helpers.py",
-          "backend/src/farna/core/dispatch.py"
-        ],
-        "detail": "443 files left unchanged\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
-        "returncode": 0,
-        "timed_out": false
-      }
-    ],
-    "outcome": "unchanged",
-    "reason": "deterministic transforms produced no changes",
-    "run_id": 52737165373,
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend unit parity (4 workers)')",
+    "run_id": 52738325332,
     "status": "fallback",
     "transforms": []
   },
@@ -584,11 +448,108 @@
       "group_total": 1,
       "partial": false,
       "sha": "bf2932a29f5729ecf4876c229509be687851b8f3"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+      "group_total": 10,
+      "partial": false,
+      "sha": "847e92312318acf47978bae948cbc32da4beb5b3"
     }
   ],
-  "repair_commit": "bf2932a29f5729ecf4876c229509be687851b8f3",
+  "repair_commit": "847e92312318acf47978bae948cbc32da4beb5b3",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runners, 1 engine, one org cap)"
+        ],
+        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: bdd (full suite)"
+        ],
+        "key": "job:Validation: bdd (full suite)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: container images build (Node frontend stage)"
+        ],
+        "key": "job:Validation: container images build (Node frontend stage)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "job:Validation: frontend checks and build",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend e2e slices"
+        ],
+        "key": "job:Validation: frontend e2e slices",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 2/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 2/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit parity (4 workers)"
+        ],
+        "key": "job:Validation: frontend unit parity (4 workers)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 3/4"
+        ],
+        "key": "job:Validation: integration shard 3/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Two-worker capacity proof (2 runne~bebe98148b03"
+    ],
+    "run_id": 52738325332
+  },
   "run_id": 52738325332,
-  "updated_at": "2026-12-30T11:34:28Z",
+  "updated_at": "2026-12-30T11:38:38Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 4992,
   "version": 1
