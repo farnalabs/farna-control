@@ -779,7 +779,7 @@ function rowActions(u: UserItem) {
     key: 'reset-password',
     label: t('views.AdminUsersView.reset_password'),
     onClick: () => resetPassword(u),
-    disabled: actionLoading.value[u.id],
+    disabled: u.scim_managed || actionLoading.value[u.id],
   })
   if (u.is_active) {
     actions.push({

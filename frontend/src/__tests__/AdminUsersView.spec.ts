@@ -1098,6 +1098,25 @@ describe('AdminUsersView — SCIM-managed users', () => {
     expect(rows[1].find('[data-testid="table-action-reactivate"]').attributes('disabled')).toBeDefined()
   })
 
+  it('disables the reset-password action for a SCIM-managed user', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const scimRow = wrapper.findAll('table tbody tr')[0]
+    const resetAction = scimRow.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-scim/reset-password')
+
+    const plainRow = wrapper.findAll('table tbody tr')[2]
+    const plainReset = plainRow.find('[data-testid="table-action-reset-password"]')
+    expect(plainReset.attributes('disabled')).toBeUndefined()
+  })
+
   it('leaves an unmanaged user unmarked with deactivate enabled', async () => {
     mockUsersResponse(SCIM_USERS_RESPONSE)
     const wrapper = mountView()
