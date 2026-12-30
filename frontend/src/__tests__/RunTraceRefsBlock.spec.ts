@@ -103,6 +103,21 @@ describe('RunTraceRefsBlock (FAR-3765)', () => {
     expect(wrapper.find('[data-testid="run-detail-trace-ref-open"]').exists()).toBe(true)
   })
 
+  it('omits the confirmation time when a confirmed ref has no confirmed_at', () => {
+    const wrapper = mountBlock([traceRef({ status: 'confirmed', confirmed_at: null })], 'complete')
+    const row = wrapper.get('[data-testid="run-detail-trace-ref-row"]')
+    expect(row.text()).toContain('Confirmed in Langfuse')
+    expect(row.find('time').exists()).toBe(false)
+  })
+
+  it('omits an unparseable confirmation time instead of rendering a date placeholder', () => {
+    const wrapper = mountBlock([traceRef({ status: 'confirmed', confirmed_at: 'not-a-date' })], 'complete')
+    const row = wrapper.get('[data-testid="run-detail-trace-ref-row"]')
+    expect(row.text()).toContain('Confirmed in Langfuse')
+    expect(row.find('time').exists()).toBe(false)
+    expect(row.text()).not.toContain('Invalid Date')
+  })
+
   it.each(['absent', 'unverifiable', 'stale', 'pending'])(
     'keeps the exact tag and asks the user to search for a %s ref with no dead link',
     (status) => {

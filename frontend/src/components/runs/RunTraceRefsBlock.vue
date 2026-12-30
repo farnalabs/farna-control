@@ -22,9 +22,9 @@
             <span class="ml-2 font-normal text-muted-foreground">{{ $t('views.RunDetailView.agent_trace_attempt_label', { attempt: row.ref.attempt }) }}</span>
           </p>
           <p v-if="row.statusKey" class="text-xs text-muted-foreground">{{ $t(row.statusKey) }}</p>
-          <p v-if="row.confirmedText" class="text-xs text-muted-foreground">
+          <p v-if="row.isConfirmed" class="text-xs text-muted-foreground">
             {{ $t('views.RunDetailView.agent_trace_confirmed') }}
-            <time :datetime="row.ref.confirmed_at ?? undefined">{{ row.confirmedText }}</time>
+            <time v-if="row.confirmedText" :datetime="row.confirmedAt">{{ row.confirmedText }}</time>
           </p>
           <a
             v-if="row.openHref"
@@ -138,7 +138,9 @@ interface DisplayRow {
   openHref: string | null
   statusKey: string | null
   noteKey: string | null
-  confirmedText: string | null
+  isConfirmed: boolean
+  confirmedAt: string
+  confirmedText: string
 }
 
 function hasTarget(ref: TraceRef): boolean {
@@ -167,7 +169,13 @@ function noLinkNoteKey(ref: TraceRef): string {
     : 'views.RunDetailView.agent_trace_no_target'
 }
 
-function describeStatus(ref: TraceRef, isTerminal: boolean): Pick<DisplayRow, 'statusKey' | 'noteKey' | 'confirmedText'> {
+function confirmedDisplay(confirmedAt: string | null | undefined): { at: string; text: string } {
+  if (!confirmedAt) return { at: '', text: '' }
+  if (!toDate(confirmedAt)) return { at: '', text: '' }
+  return { at: confirmedAt, text: formatDateShortWithTime(confirmedAt) }
+}
+
+function describeStatus(ref: TraceRef, isTerminal: boolean): Pick<DisplayRow, 'statusKey' | 'noteKey' | 'isConfirmed' | 'confirmedAt' | 'confirmedText'> {
   const openHref = linkHref(ref)
   if (ref.status === 'configured') {
     return {
@@ -175,29 +183,33 @@ function describeStatus(ref: TraceRef, isTerminal: boolean): Pick<DisplayRow, 's
         ? 'views.RunDetailView.agent_trace_configured_terminal'
         : 'views.RunDetailView.agent_trace_configured_live',
       noteKey: null,
-      confirmedText: null,
+      isConfirmed: false,
+      confirmedAt: '',
+      confirmedText: '',
     }
   }
   if (ref.status === 'session_seen') {
     return {
       statusKey: 'views.RunDetailView.agent_trace_session_seen',
       noteKey: openHref === null ? noLinkNoteKey(ref) : null,
-      confirmedText: null,
+      isConfirmed: false,
+      confirmedAt: '',
+      confirmedText: '',
     }
   }
   if (ref.status === 'confirmed') {
-    const confirmedText = ref.confirmed_at && toDate(ref.confirmed_at)
-      ? formatDateShortWithTime(ref.confirmed_at)
-      : null
+    const confirmed = confirmedDisplay(ref.confirmed_at)
     return {
       statusKey: null,
       noteKey: openHref === null ? noLinkNoteKey(ref) : null,
-      confirmedText,
+      isConfirmed: true,
+      confirmedAt: confirmed.at,
+      confirmedText: confirmed.text,
     }
   }
   // absent, unverifiable, stale, pending and any unknown status: keep the tag
   // and ask the user to search for it, never a dead link.
-  return { statusKey: null, noteKey: noLinkNoteKey(ref), confirmedText: null }
+  return { statusKey: null, noteKey: noLinkNoteKey(ref), isConfirmed: false, confirmedAt: '', confirmedText: '' }
 }
 
 const rows = computed<DisplayRow[]>(() => {
