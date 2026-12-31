@@ -17,28 +17,28 @@
 ## 1. Method (reproducible enumeration)
 
 > **FAR-1825 re-derivation (this branch).** §1's commands were re-run against the
-> branch tip, not trusted from the previous snapshot: **77**
-> `.with_for_update(` + **4** `with_for_update=` = **81** SQLAlchemy call sites
-> (+2 raw SQL = **83** runtime row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`, and FAR-3546 added C31 `_lock_org_settings`). The kwarg grep returns **5** lines, but one
-> (`cron_helpers.py:7947`) is the FAR-1914 docstring mention, not a call site, so 4
+> branch tip, not trusted from the previous snapshot: **80**
+> `.with_for_update(` + **4** `with_for_update=` = **84** SQLAlchemy call sites
+> (+2 raw SQL = **86** runtime row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`, and FAR-3546 added C31 `_lock_org_settings`). The kwarg grep returns **5** lines, but one
+> (`cron_helpers.py:7953`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:393`, `account.py:207`,
-> `cron_helpers.py:6732`, `cron_helpers.py:8089`). The prior 73-call-site snapshot
+> `cron_helpers.py:6733`, `cron_helpers.py:8090`). The prior 73-call-site snapshot
 > missed four locks already on the branch tip (D23-D26: two login-lockout locks and
 > two budget-reservation locks); FAR-3646 adds four category-D SCIM access-control
-> serialisation guards (D19-D22), bringing the measured totals to **81** SQLAlchemy
+> serialisation guards (D19-D22), bringing the measured totals to **84** SQLAlchemy
 > call sites. The +5 since the FAR-1833
 > cutover are **new sites landed by other work**, neither category C:
 >
 > - `api/mcp_tools/pipelines.py::_replace_pipeline_graph_txn` (A19; self-bounds with
 >   `set_mutation_row_lock_timeout` before its first lock, FAR-1361).
 > - `core/cron_helpers.py::_fail_node_deadline_run` (D15; `session.get(Run,
->   with_for_update=True)` at `5849`, bounded by the reconcile org transaction's
+>   with_for_update=True)` at `6733`, bounded by the reconcile org transaction's
 >   bound at `cron_helpers.py:9305`, FAR-1601).
 > - `core/cron_helpers.py::_write_terminal_triage_marker` (D16; the
->   `.with_for_update()` call at `6009`, best-effort marker write in the caller's
+>   `.with_for_update()` call at `6891`, best-effort marker write in the caller's
 >   bounded sweep transaction).
 > - `core/cron_helpers.py::_terminalize_aged_nodeless_zombies` (D17; the FAR-1914
->   `session.get(Run, with_for_update=True)` locked re-read at `7021`, same
+>   `session.get(Run, with_for_update=True)` locked re-read at `8090`, same
 >   reconcile transaction bound).
 > - `core/checks/finding_resolver.py::apply_mute_policy` (D18; the
 >   `.with_for_update()` call at `299`, serializing concurrent mute-policy
@@ -66,11 +66,11 @@ grep -rn 'with_for_update='  backend/src/farna --include='*.py' | wc -l   #  5  
 grep -rn 'FOR UPDATE' backend/src/farna --include='*.py' \
   | grep -E '"[^"]*FOR UPDATE|sql_text\(' | grep -v '^\s*#'
 # 7 hits (re-measured at this branch tip): 2 runtime LOCKING DML sites
-# (core/runner_capacity.py:492, core/pipeline_engine/node_runner.py:979),
+# (core/runner_capacity.py:425, core/pipeline_engine/node_runner.py:979),
 # 1 migration-only locking DML site (db/migrations/versions/0395_secret_use_grandfather.py:269),
 # and 4 docstring/prose mentions (db/crud/account.py:185,
 # core/trigger_engine/__init__.py:2018, the FAR-1914 premise docstring in
-# core/cron_helpers.py:7947, and the core/runner_capacity.py:489 docstring above
+# core/cron_helpers.py:7953, and the core/runner_capacity.py:422 docstring above
 # the locking site). The non-locking RLS policy DDL clause (§4) is tracked
 # separately and does not match this quoted-string filter.
 ```
@@ -278,9 +278,9 @@ unrelated writer or is held across non-lock work.
 | D11 | `core/cost_controller/__init__.py:270` | `get_or_create_daily_count` | FOR UPDATE | caller txn | Daily-count row RMW with `begin_nested()` IntegrityError re-read. | no. |
 | D12 | `core/audit_logger/__init__.py:337` | `_get_chain_head_locked` | FOR UPDATE | caller txn | Per-org audit-chain head; prevents forked appends. | watch – held for the append; A13 appends an audit event inside its pipeline lock, stacking two locks (see §7). |
 | D13 | `core/hitl_manager/__init__.py:588` | `_assert_team_member_for_claim` | FOR UPDATE | caller txn | Locks the HITL gate row so the team check is serialized with the claim UPDATE. | no. |
-| D15 | `core/cron_helpers.py:5849` | `_fail_node_deadline_run` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (`cron_helpers.py:9305`, FAR-1601) | FAR-1999 node-deadline reaper: locks the run row, re-checks every premise on the locked row, then terminal-fails it. Background reconciliation only (no request path). | no – single-run fence. |
-| D16 | `core/cron_helpers.py:6009` | `_write_terminal_triage_marker` | FOR UPDATE | own savepoint inside the caller's sweep txn, **bounded** by `_TERMINAL_TRIAGE_PERSIST_TIMEOUT` (`asyncio.wait_for`) and the reconcile org transaction's bound (`cron_helpers.py:9305`) | FAR-704-family terminal-triage marker: locked read-merge-write of the run's triage marker so the delete-absent half never drops a concurrent writer's key (same contract as `node_runner._write_raw_output_marker`). Best-effort observability only. | no – single-run marker fence. |
-| D17 | `core/cron_helpers.py:7021` | `_terminalize_aged_nodeless_zombies` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (same bound at `cron_helpers.py:9305`) | FAR-1329/FAR-1914 age-bound nodeless router: locks the run row so the premise re-check (`_locked_row_disproves_nodeless_premise`) and the terminal write share ONE lock; defers (fails closed) when the locked row is unreadable. Background reconciliation only. | no – single-run fence. |
+| D15 | `core/cron_helpers.py:6733` | `_fail_node_deadline_run` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (`cron_helpers.py:9305`, FAR-1601) | FAR-1999 node-deadline reaper: locks the run row, re-checks every premise on the locked row, then terminal-fails it. Background reconciliation only (no request path). | no – single-run fence. |
+| D16 | `core/cron_helpers.py:6891` | `_write_terminal_triage_marker` | FOR UPDATE | own savepoint inside the caller's sweep txn, **bounded** by `_TERMINAL_TRIAGE_PERSIST_TIMEOUT` (`asyncio.wait_for`) and the reconcile org transaction's bound (`cron_helpers.py:9305`) | FAR-704-family terminal-triage marker: locked read-merge-write of the run's triage marker so the delete-absent half never drops a concurrent writer's key (same contract as `node_runner._write_raw_output_marker`). Best-effort observability only. | no – single-run marker fence. |
+| D17 | `core/cron_helpers.py:8090` | `_terminalize_aged_nodeless_zombies` | FOR UPDATE (`session.get`) | caller txn, **bounded** by the reconcile org transaction (same bound at `cron_helpers.py:9305`) | FAR-1329/FAR-1914 age-bound nodeless router: locks the run row so the premise re-check (`_locked_row_disproves_nodeless_premise`) and the terminal write share ONE lock; defers (fails closed) when the locked row is unreadable. Background reconciliation only. | no – single-run fence. |
 | D18 | `core/checks/finding_resolver.py:299` | `apply_mute_policy` | FOR UPDATE | caller txn | FAR-2028 serializes concurrent mute-policy evaluations for one Check definition while the acceptance-rate read and muted-state transition execute in the same transaction. This is a check/guardrail background and API service path; the caller owns the transaction. | no. |
 | D19 | `db/crud/org_membership.py:32` | `get_membership_by_account_and_org` (`for_update=True`) | FOR UPDATE + `populate_existing` | caller txn | FAR-3646 access-control serialisation guard: locks the target organisation-membership row before a hand-admin/SCIM/invitation/SSO membership read or write guard and mutation. Canonical order: membership rows by ascending `organisation_id`, then team rows by ascending `team_id`, then the last-admin advisory lock. | watch – cross-table guard lock, short-lived inside the caller's mutation transaction. Postgres deadlock verification is CI-only. |
 | D20 | `db/crud/org_membership.py:60` | `lock_memberships_for_account` | FOR UPDATE + `populate_existing`, ordered by `organisation_id` | caller txn, inside the bootstrap read where cross-org locking is required | FAR-3646 target-membership serialisation: locks every target membership row in ascending organisation-id order before team row locks and the last-admin advisory lock; used by cross-org SCIM/admin deactivation guards and SCIM mutation CRUD. | watch – cross-table guard lock, short-lived in the caller's mutation transaction; ordered org-id locking is what avoids inverted lock acquisition. Postgres deadlock verification is CI-only. |
@@ -307,8 +307,8 @@ unrelated writer or is held across non-lock work.
 
 | # | file:line | enclosing function | category | context | assessment |
 |---|---|---|---|---|---|
-| R1 | `core/runner_capacity.py:555` | `acquire_runner_dispatch_slot` (the `"FOR UPDATE"` fragment of the own-row `SELECT claim_count … FOR UPDATE`) | **D** | `async with session_factory() as session, session.begin()`; **bounded** by a transaction-scoped `SET LOCAL lock_timeout` set unconditionally *before* the lock (FAR-1601), then an optional per-org `pg_advisory_xact_lock`, then a claim-token-fenced marker `UPDATE`. | Well-bounded claim-token fence on the hot `runs` row. The lock is deliberate and the wait is capped in both feature-flag states. **no** over-serialization. |
-| R2 | `core/pipeline_engine/node_runner.py:3046` | `_read_connector_idempotency_gate_state` (raw `SELECT id, idempotency_key FROM runs … FOR UPDATE`) | **A** | `async with session_factory() as session, session.begin()`; **bounded client-side** by `asyncio.wait_for(_read(), _IDEMPOTENCY_GATE_READ_TIMEOUT)` (3 s), failing **open** to `(None, None)` with a WARNING. | Correctly bounded and fail-open so a contended run-row lock never blocks a connector write. The docstring is explicit that the residual concurrent-double-write window is *intentional* (a `write_started` lease would fail-closed and block legitimate recovery). **no** over-serialization, but note as an accepted semantic risk. |
+| R1 | `core/runner_capacity.py:425` | `acquire_runner_dispatch_slot` (the `"FOR UPDATE"` fragment of the own-row `SELECT claim_count … FOR UPDATE`) | **D** | `async with session_factory() as session, session.begin()`; **bounded** by a transaction-scoped `SET LOCAL lock_timeout` set unconditionally *before* the lock (FAR-1601), then an optional per-org `pg_advisory_xact_lock`, then a claim-token-fenced marker `UPDATE`. | Well-bounded claim-token fence on the hot `runs` row. The lock is deliberate and the wait is capped in both feature-flag states. **no** over-serialization. |
+| R2 | `core/pipeline_engine/node_runner.py:979` | `_read_connector_idempotency_gate_state` (raw `SELECT id, idempotency_key FROM runs … FOR UPDATE`) | **A** | `async with session_factory() as session, session.begin()`; **bounded client-side** by `asyncio.wait_for(_read(), _IDEMPOTENCY_GATE_READ_TIMEOUT)` (3 s), failing **open** to `(None, None)` with a WARNING. | Correctly bounded and fail-open so a contended run-row lock never blocks a connector write. The docstring is explicit that the residual concurrent-double-write window is *intentional* (a `write_started` lease would fail-closed and block legitimate recovery). **no** over-serialization, but note as an accepted semantic risk. |
 
 ### Non-locking occurrence (not counted)
 
@@ -864,5 +864,5 @@ for the new ordering is CI-only (the local workstation has no Docker/Postgres).
 Category C remains **28** sites because these guards do not issue
 `set_mutation_row_lock_timeout` or map SQLSTATE 55P03. The new files are added to
 `_ROW_LOCK_FILES` in the FAR-1825 structural guard. With these four additions the
-measured totals are **77** `.with_for_update(` + **4** kwarg = **81** SQLAlchemy
-call sites (+2 runtime raw SQL = **83** runtime row-lock sites).
+measured totals are **80** `.with_for_update(` + **4** kwarg = **84** SQLAlchemy
+call sites (+2 runtime raw SQL = **86** runtime row-lock sites).

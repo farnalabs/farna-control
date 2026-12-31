@@ -15,7 +15,7 @@ transaction). On polling EXHAUSTION the guard raises an error that surfaces as
 
 import asyncio
 import uuid
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Iterable
 from typing import Any
 
 from sqlalchemy import func, select, text
@@ -74,6 +74,20 @@ async def _acquire_org_lock(session: AsyncSession, org_id: uuid.UUID) -> None:
         if asyncio.get_running_loop().time() >= deadline:
             raise LastAdminLockoutUnavailableError(org_id=org_id)
         await asyncio.sleep(_POLL_INTERVAL)
+
+
+async def acquire_last_admin_org_locks(session: AsyncSession, org_ids: Iterable[uuid.UUID]) -> None:
+    """Acquire last-admin advisory locks for every org in ascending id order.
+
+    Postgres only. Reuses :func:`_acquire_org_lock` and its key derivation so
+    the later per-org ``assert_not_last_admin`` call and the SECURITY DEFINER's
+    advisory locks are re-entrant no-ops. The lock wait stays bounded by
+    ``_LOCK_TIMEOUT_SECONDS``.
+    """
+    if await _dialect_name(session) != "postgresql":
+        return
+    for org_id in sorted(set(org_ids)):
+        await _acquire_org_lock(session, org_id)
 
 
 async def assert_not_last_admin(

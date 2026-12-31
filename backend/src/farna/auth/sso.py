@@ -781,17 +781,10 @@ async def _provision_membership(
 # ---------------------------------------------------------------------------
 
 
-async def apply_group_mappings(
-    session: AsyncSession,
-    account: Account,
-    org_id: uuid.UUID,
+def _match_group_mappings(
     idp_groups: list[str],
     group_mappings: list[dict[str, str]],
-    *,
-    settings: Settings | None = None,
-) -> None:
-    """Apply SSO group-to-team mappings for a JIT-provisioned account."""
-    resolved_settings = settings or get_settings()
+) -> list[tuple[uuid.UUID, str]]:
     matched: list[tuple[uuid.UUID, str]] = []
     for mapping in group_mappings:
         if not isinstance(mapping, dict):
@@ -806,26 +799,51 @@ async def apply_group_mappings(
             _log.warning("sso.invalid_team_mapping", extra={"error": str(exc)})
             continue
         matched.append((team_id, mapping.get("team_role", "viewer")))
+    return matched
 
+
+async def _apply_group_mapping(
+    session: AsyncSession,
+    account: Account,
+    org_id: uuid.UUID,
+    team_id: uuid.UUID,
+    team_role: str,
+    settings: Settings,
+) -> None:
+    # SCIM owns a SCIM team's membership; a group mapping never adds to it.
+    existing = await get_membership_by_team_and_account(session, team_id, account.id)
+    if existing is None:
+        team = await get_team_for_update(session, team_id)
+        if team is not None and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            _log.warning("sso.scim_managed_team_mapping_skipped", extra={"team_id": str(team_id)})
+            return
+    if existing is not None:
+        if existing.role != team_role:
+            await update_member_role(session, existing.id, team_role)
+        return
+    await add_team_member(
+        session,
+        org_id=org_id,
+        team_id=team_id,
+        account_id=account.id,
+        role=team_role,
+    )
+
+
+async def apply_group_mappings(
+    session: AsyncSession,
+    account: Account,
+    org_id: uuid.UUID,
+    idp_groups: list[str],
+    group_mappings: list[dict[str, str]],
+    *,
+    settings: Settings | None = None,
+) -> None:
+    """Apply SSO group-to-team mappings for a JIT-provisioned account."""
+    resolved_settings = settings or get_settings()
+    matched = _match_group_mappings(idp_groups, group_mappings)
     for team_id, team_role in sorted(matched, key=lambda item: item[0]):
-        # SCIM owns a SCIM team's membership; a group mapping never adds to it.
-        existing = await get_membership_by_team_and_account(session, team_id, account.id)
-        if existing is None:
-            team = await get_team_for_update(session, team_id)
-            if team is not None and await team_is_scim_locked(session, resolved_settings, org_id=org_id, team=team):
-                _log.warning("sso.scim_managed_team_mapping_skipped", extra={"team_id": str(team_id)})
-                continue
-        if existing is not None:
-            if existing.role != team_role:
-                await update_member_role(session, existing.id, team_role)
-        else:
-            await add_team_member(
-                session,
-                org_id=org_id,
-                team_id=team_id,
-                account_id=account.id,
-                role=team_role,
-            )
+        await _apply_group_mapping(session, account, org_id, team_id, team_role, resolved_settings)
 
 
 async def _lookup_provider_by_client_id(session: AsyncSession, client_id: str, org_id: uuid.UUID) -> SsoProvider | None:

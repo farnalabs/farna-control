@@ -40,6 +40,7 @@ from farna.core.scim_managed import (
     account_has_scim_locked_team_membership,
     account_is_scim_exempt,
     account_is_scim_managed_anywhere,
+    accounts_scim_managed_anywhere,
     scim_enforced_for_org,
     scim_locked_team_ids_for_account,
 )
@@ -52,6 +53,8 @@ from farna.db.models.base import Base
 from farna.db.models.invitation import Invitation
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.scim_oauth_client import ScimOAuthClient
+from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
@@ -66,6 +69,7 @@ _OTHER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _SERVICE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a5")
 _OTHER_TEAM_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a6")
 _KEY_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a7")
+_OAUTH_MINTER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a8")
 _STRONG_PASSWORD = "Correct-Horse-Battery-Staple-42!"
 _PATCH_SCHEMA = "urn:ietf:params:scim:api:messages:2.0:PatchOp"
 _USER_URL = f"/api/v1/admin/users/{_MEMBER_ID}"
@@ -81,6 +85,8 @@ _TABLES = [
     Invitation.__table__,
     OrgApiKey.__table__,
     TokenFamily.__table__,
+    ScimOAuthClient.__table__,
+    SystemConfig.__table__,
 ]
 
 
@@ -106,6 +112,36 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(OrgMembership(organisation_id=ORG_ID, account_id=_MEMBER_ID, role="runner"))
         session.add(Team(id=_TEAM_ID, organisation_id=ORG_ID, name="Platform", account_id=_ADMIN_ID))
         session.add(TeamMembership(id=_MEMBERSHIP_ID, organisation_id=ORG_ID, team_id=_TEAM_ID, account_id=_MEMBER_ID, role="viewer"))
+
+
+async def _add_oauth_client(database: _Database) -> None:
+    async with database.maker() as session, session.begin():
+        session.add(
+            Account(
+                id=_OAUTH_MINTER_ID,
+                email="oauth-minter@example.com",
+                display_name="OAuth Minter",
+                kind="human",
+                auth_provider="local",
+                preferences={},
+                active=True,
+                must_change_password=False,
+                is_system_admin=True,
+                is_break_glass=False,
+            )
+        )
+        session.add(OrgMembership(organisation_id=ORG_ID, account_id=_OAUTH_MINTER_ID, role="admin"))
+        session.add(
+            ScimOAuthClient(
+                id=uuid.uuid4(),
+                organisation_id=ORG_ID,
+                client_id="oauth-client-1",
+                client_secret_hash="0" * 64,
+                name="IdP",
+                generation=1,
+                account_id=_OAUTH_MINTER_ID,
+            )
+        )
 
 
 class _Database:
@@ -247,6 +283,7 @@ def test_the_user_list_flags_managed_users(client: TestClient, database: _Databa
 
     assert response.status_code == 200, response.text
     assert {item["id"]: item["scim_managed"] for item in response.json()["items"]} == {str(_ADMIN_ID): False, str(_MEMBER_ID): True}
+    assert {item["id"]: item["scim_managed_anywhere"] for item in response.json()["items"]} == {str(_ADMIN_ID): False, str(_MEMBER_ID): True}
 
 
 @pytest.mark.parametrize(
@@ -280,6 +317,93 @@ def test_the_lock_lifts_when_scim_is_not_operating(
     assert response.status_code == 200, response.text
     assert database.member().deactivated_at is None
     assert database.member().scim_managed is True
+
+
+def test_oauth_only_install_enforces_scim_locks_and_flags(
+    client: TestClient,
+    database: _Database,
+    config: dict[str, Any],
+) -> None:
+    asyncio.run(_add_oauth_client(database))
+    database.manage()
+    config["settings"] = _settings(scim_token="")
+
+    _refused(client.put(_USER_URL, json={"is_active": False}), SCIM_MANAGED_USER_DETAIL)
+    listed = client.get("/api/v1/admin/users")
+    by_id = {item["id"]: item for item in listed.json()["items"]}
+
+    assert by_id[str(_MEMBER_ID)]["scim_managed"] is True
+    assert by_id[str(_MEMBER_ID)]["scim_managed_anywhere"] is True
+    assert database.member().deactivated_at is None
+
+
+@pytest.mark.parametrize("change", ["revoked", "demoted"], ids=["revoked-client", "minter-unauthorised"])
+def test_oauth_only_lock_lifts_when_client_revoked_or_minter_unauthorised(
+    client: TestClient,
+    database: _Database,
+    config: dict[str, Any],
+    change: str,
+) -> None:
+    asyncio.run(_add_oauth_client(database))
+    database.manage()
+    config["settings"] = _settings(scim_token="")
+    if change == "revoked":
+        database.execute(update(ScimOAuthClient).values(revoked_at=datetime.now(UTC)))
+    else:
+        database.execute(update(Account).where(Account.id == _OAUTH_MINTER_ID).values(is_system_admin=False))
+    database.deactivate_member()
+
+    listed = client.get("/api/v1/admin/users", params={"include_deactivated": True})
+    response = client.post(f"{_USER_URL}/reactivate")
+    member_item = next(item for item in listed.json()["items"] if item["id"] == str(_MEMBER_ID))
+
+    assert member_item["scim_managed"] is False
+    assert member_item["scim_managed_anywhere"] is False
+    assert response.status_code == 200, response.text
+    assert database.member().deactivated_at is None
+    assert database.member().scim_managed is True
+
+
+def test_accounts_scim_managed_anywhere_batches_target_org_and_restores_rls(database: _Database) -> None:
+    asyncio.run(_add_other_org_memberships(database))
+    database.execute(update(OrgMembership).where(OrgMembership.account_id == _MEMBER_ID, OrgMembership.organisation_id == _OTHER_ORG_ID).values(scim_managed=True))
+
+    async def _check(session: AsyncSession) -> tuple[set[uuid.UUID], Any]:
+        result = await accounts_scim_managed_anywhere(
+            session,
+            _settings(scim_default_org_id=str(_OTHER_ORG_ID)),
+            {_ADMIN_ID, _MEMBER_ID},
+        )
+        return result, session.info.get("org_id")
+
+    with patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())):
+        result, rls_org_after = database.run(_check)
+
+    assert result == {_MEMBER_ID}
+    assert rls_org_after is None
+
+
+def test_accounts_scim_managed_anywhere_returns_empty_when_scim_disabled(database: _Database) -> None:
+    async def _check(session: AsyncSession) -> set[uuid.UUID]:
+        return await accounts_scim_managed_anywhere(session, _settings(scim_enabled=False), {_MEMBER_ID})
+
+    assert not database.run(_check)
+
+
+def test_user_list_reports_other_org_managed_account(
+    client: TestClient,
+    database: _Database,
+    config: dict[str, Any],
+) -> None:
+    asyncio.run(_add_other_org_memberships(database))
+    database.execute(update(OrgMembership).where(OrgMembership.account_id == _MEMBER_ID, OrgMembership.organisation_id == _OTHER_ORG_ID).values(scim_managed=True))
+    config["settings"] = _settings(scim_default_org_id=str(_OTHER_ORG_ID))
+
+    listed = client.get("/api/v1/admin/users")
+    member_item = next(item for item in listed.json()["items"] if item["id"] == str(_MEMBER_ID))
+
+    assert member_item["scim_managed"] is False
+    assert member_item["scim_managed_anywhere"] is True
 
 
 def test_a_system_admin_is_never_locked(client: TestClient, database: _Database) -> None:
@@ -599,7 +723,7 @@ def test_system_admin_deactivation_preserves_managed_team_memberships(database: 
             return await admin_routes.admin_deactivate_user(
                 _MEMBER_ID,
                 principal,
-                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]
+                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]  # test double implements the subset used
                 settings=config["settings"],
             )
 
@@ -977,39 +1101,62 @@ def test_deactivation_loop_rechecks_locked_teams_sorted(config: dict[str, Any]) 
     remove.assert_awaited_once_with(session, membership_low.id)
 
 
-def test_admin_member_removal_rechecks_team_lock_after_precheck_and_rolls_back(database: _Database, config: dict[str, Any]) -> None:
+def test_admin_member_removal_prelocks_teams_before_advisory_and_leaves_new_membership(
+    database: _Database,
+    config: dict[str, Any],
+) -> None:
     async def _add_second_team() -> None:
         async with database.maker() as session, session.begin():
             session.add(Team(id=_OTHER_TEAM_ID, organisation_id=ORG_ID, name="Second", account_id=_ADMIN_ID))
-            session.add(TeamMembership(id=uuid.uuid4(), organisation_id=ORG_ID, team_id=_OTHER_TEAM_ID, account_id=_MEMBER_ID, role="viewer"))
 
     asyncio.run(_add_second_team())
-    database.execute(update(Team).where(Team.id == _OTHER_TEAM_ID).values(scim_managed=True))
-    order: list[uuid.UUID] = []
-    original_get_team_for_update = admin_orgs.get_team_for_update
+    order: list[Any] = []
+    original_guard = admin_orgs.assert_not_last_admin
 
-    async def _record_lock(session: Any, team_id: uuid.UUID) -> Any:
-        order.append(team_id)
-        return await original_get_team_for_update(session, team_id)
+    async def _record_lock(_session: Any, team_id: uuid.UUID) -> Any:
+        order.append(("team-lock", team_id))
+        return await get_team_for_update(_session, team_id)
+
+    async def _guard_then_add_membership(session: Any, **kwargs: Any) -> None:
+        order.append("advisory")
+        await original_guard(session, **kwargs)
+        session.add(
+            TeamMembership(
+                id=uuid.uuid4(),
+                organisation_id=ORG_ID,
+                team_id=_OTHER_TEAM_ID,
+                account_id=_MEMBER_ID,
+                role="viewer",
+            )
+        )
+        await session.flush()
 
     async def _remove() -> None:
         async with database.maker() as session:
-            await admin_orgs.admin_delete_org_member(ORG_ID, _MEMBER_ID, MagicMock(account_id=uuid.uuid4()), session=session, settings=config["settings"])
+            await admin_orgs.admin_delete_org_member(
+                ORG_ID,
+                _MEMBER_ID,
+                MagicMock(account_id=uuid.uuid4()),
+                session=session,
+                settings=config["settings"],
+            )
 
     with (
         patch.object(admin_orgs, "RESERVED_ORG_IDS", frozenset()),
-        patch.object(admin_orgs, "account_has_scim_locked_team_membership", new=AsyncMock(return_value=False)),
-        patch.object(admin_orgs, "get_team_for_update", new=_record_lock),
+        patch.object(admin_orgs, "assert_not_last_admin", new=_guard_then_add_membership),
+        patch("farna.core.scim_managed.get_team_for_update", new=_record_lock),
         patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())),
-        pytest.raises(HTTPException) as refused,
     ):
         asyncio.run(_remove())
 
-    assert refused.value.status_code == 409
-    assert refused.value.detail == SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL
-    assert order == sorted([_TEAM_ID, _OTHER_TEAM_ID])
-    assert database.member().deactivated_at is None
-    assert database.scalar(select(func.count()).select_from(TeamMembership)) == 2
+    assert order == [("team-lock", _TEAM_ID), "advisory"]
+    assert database.member().deactivated_at is not None
+
+    async def _remaining_team_ids(session: AsyncSession) -> list[uuid.UUID]:
+        rows = await session.execute(select(TeamMembership.team_id).where(TeamMembership.account_id == _MEMBER_ID))
+        return list(rows.scalars())
+
+    assert database.run(_remaining_team_ids) == [_OTHER_TEAM_ID]
 
 
 def test_invitation_cannot_set_a_password_on_a_scim_managed_account(database: _Database, config: dict[str, Any]) -> None:
@@ -1115,6 +1262,131 @@ def test_scim_deactivation_locks_memberships_before_last_admin_guard(database: _
 
     assert account is not None
     assert calls == ["memberships", "advisory"]
+
+
+def test_admin_deactivation_acquires_advisory_locks_before_guard_and_definer(
+    database: _Database,
+    config: dict[str, Any],
+) -> None:
+    calls: list[Any] = []
+
+    async def _acquire(_session: Any, org_ids: list[uuid.UUID]) -> None:
+        calls.append(("advisory_locks", tuple(org_ids)))
+
+    async def _guard(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("guard")
+
+    async def _deactivate(*_args: Any, **_kwargs: Any) -> str:
+        calls.append("definer")
+        return "runner"
+
+    async def _run() -> None:
+        async with database.maker() as session:
+            await admin_routes.admin_deactivate_user(
+                _MEMBER_ID,
+                _org_admin(),
+                session=session,
+                settings=config["settings"],
+            )
+
+    with (
+        patch.object(admin_routes, "acquire_last_admin_org_locks", new=_acquire),
+        patch.object(admin_routes, "assert_not_last_admin", new=_guard),
+        patch.object(admin_routes, "_deactivate_target_membership", new=_deactivate),
+        patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())),
+    ):
+        asyncio.run(_run())
+
+    assert calls == [("advisory_locks", (ORG_ID,)), "guard", "definer"]
+
+
+def test_admin_deactivation_prelocks_teams_before_advisory_and_leaves_new_membership(
+    database: _Database,
+    config: dict[str, Any],
+) -> None:
+    async def _add_second_team() -> None:
+        async with database.maker() as session, session.begin():
+            session.add(Team(id=_OTHER_TEAM_ID, organisation_id=ORG_ID, name="Second", account_id=_ADMIN_ID))
+
+    asyncio.run(_add_second_team())
+    order: list[Any] = []
+    original_guard = admin_routes.acquire_last_admin_org_locks
+
+    async def _record_team_lock(session: Any, team_id: uuid.UUID) -> Any:
+        order.append(("team-lock", team_id))
+        return await get_team_for_update(session, team_id)
+
+    async def _advisory_then_add_membership(session: Any, org_ids: list[uuid.UUID]) -> None:
+        order.append("advisory")
+        session.add(
+            TeamMembership(
+                id=uuid.uuid4(),
+                organisation_id=ORG_ID,
+                team_id=_OTHER_TEAM_ID,
+                account_id=_MEMBER_ID,
+                role="viewer",
+            )
+        )
+        await session.flush()
+        await original_guard(session, org_ids)
+
+    async def _deactivate() -> None:
+        async with database.maker() as session:
+            await admin_routes.admin_deactivate_user(
+                _MEMBER_ID,
+                _org_admin(),
+                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]  # test double implements the subset used
+                settings=config["settings"],
+            )
+
+    with (
+        patch.object(admin_routes, "acquire_last_admin_org_locks", new=_advisory_then_add_membership),
+        patch("farna.core.scim_managed.get_team_for_update", new=_record_team_lock),
+        patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())),
+        patch("farna.core.audit_logger.append_audit_event", new=AsyncMock()),
+    ):
+        asyncio.run(_deactivate())
+
+    async def _remaining_team_ids(session: AsyncSession) -> list[uuid.UUID]:
+        rows = await session.execute(select(TeamMembership.team_id).where(TeamMembership.account_id == _MEMBER_ID))
+        return list(rows.scalars())
+
+    assert order == [("team-lock", _TEAM_ID), "advisory"]
+    assert database.run(_remaining_team_ids) == [_OTHER_TEAM_ID]
+
+
+def test_scim_deactivation_acquires_advisory_locks_before_guard_and_definer(database: _Database) -> None:
+    calls: list[Any] = []
+    membership = MagicMock(organisation_id=ORG_ID, deactivated_at=None)
+
+    async def _lock(*_args: Any, **_kwargs: Any) -> list[Any]:
+        calls.append("memberships")
+        return [membership]
+
+    async def _acquire(_session: Any, org_ids: list[uuid.UUID]) -> None:
+        calls.append(("advisory_locks", tuple(org_ids)))
+
+    async def _guard(*_args: Any, **_kwargs: Any) -> None:
+        calls.append("guard")
+
+    async def _definer(*args: Any, **_kwargs: Any) -> Any:
+        calls.append("definer")
+        return await args[0].get(Account, _MEMBER_ID)
+
+    async def _run() -> Any:
+        async with database.maker() as session, session.begin():
+            return await scim_routes._deactivate_scim_user(session, ORG_ID, _MEMBER_ID)
+
+    with (
+        patch.object(scim_routes, "_resolve_scim_admin_caller", new=AsyncMock(return_value=_ADMIN_ID)),
+        patch.object(scim_routes, "lock_scim_target_memberships", new=_lock),
+        patch.object(scim_routes, "acquire_last_admin_org_locks", new=_acquire),
+        patch.object(scim_routes, "assert_not_last_admin", new=_guard),
+        patch.object(scim_routes, "scim_deactivate_user", new=_definer),
+    ):
+        asyncio.run(_run())
+
+    assert calls == ["memberships", ("advisory_locks", (ORG_ID,)), "guard", "definer"]
 
 
 @pytest.mark.parametrize(("is_system_admin", "is_break_glass"), [(True, False), (False, True)], ids=["system-admin", "break-glass"])
@@ -1339,9 +1611,9 @@ def test_get_membership_for_update_locks_and_refreshes_the_row() -> None:
     membership = MagicMock()
     session = _RecordingSession(membership)
 
-    found = asyncio.run(get_membership_for_update(session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_membership_for_update(session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]  # test double implements the subset used
     missing_session = _RecordingSession(None)
-    missing = asyncio.run(get_membership_for_update(missing_session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]
+    missing = asyncio.run(get_membership_for_update(missing_session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert found is membership
     assert missing is None
@@ -1356,9 +1628,9 @@ def test_lock_memberships_for_account_orders_by_org_and_locks_rows() -> None:
     second = MagicMock(organisation_id=_OTHER_ORG_ID)
     session = _RecordingSession(None, rows=[first, second])
 
-    found = asyncio.run(lock_memberships_for_account(session, _MEMBER_ID, organisation_ids={ORG_ID, _OTHER_ORG_ID}))  # type: ignore[arg-type]
+    found = asyncio.run(lock_memberships_for_account(session, _MEMBER_ID, organisation_ids={ORG_ID, _OTHER_ORG_ID}))  # type: ignore[arg-type]  # test double implements the subset used
     empty_session = _RecordingSession(None)
-    empty = asyncio.run(lock_memberships_for_account(empty_session, _MEMBER_ID, organisation_ids=set()))  # type: ignore[arg-type]
+    empty = asyncio.run(lock_memberships_for_account(empty_session, _MEMBER_ID, organisation_ids=set()))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert found == [first, second]
     assert not empty
@@ -1376,7 +1648,7 @@ def test_get_org_member_for_update_locks_membership_row() -> None:
     session = _RecordingSession(None)
     session.result.first.return_value = (membership, account)
 
-    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID, for_update=True))  # type: ignore[arg-type]
+    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID, for_update=True))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert found == (membership, account)
     statement = session.statements[0]
@@ -1391,7 +1663,7 @@ def test_get_org_member_without_update_does_not_lock() -> None:
     session = _RecordingSession(None)
     session.result.first.return_value = (membership, account)
 
-    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert found == (membership, account)
     statement = session.statements[0]
@@ -1405,8 +1677,8 @@ def test_scim_membership_marks_take_the_membership_lock() -> None:
     membership = MagicMock()
     session = _RecordingSession(membership)
 
-    asyncio.run(scim_mark_user_managed(session, org_id=ORG_ID, account_id=_MEMBER_ID))  # type: ignore[arg-type]
-    asyncio.run(scim_set_user_external_id(session, org_id=ORG_ID, account_id=_MEMBER_ID, external_id="idp-lock"))  # type: ignore[arg-type]
+    asyncio.run(scim_mark_user_managed(session, org_id=ORG_ID, account_id=_MEMBER_ID))  # type: ignore[arg-type]  # test double implements the subset used
+    asyncio.run(scim_set_user_external_id(session, org_id=ORG_ID, account_id=_MEMBER_ID, external_id="idp-lock"))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert len(session.statements) == 2
     for statement in session.statements:
@@ -1421,9 +1693,9 @@ def test_get_team_for_update_locks_and_refreshes_the_row() -> None:
     team = MagicMock()
     session = _RecordingSession(team)
 
-    found = asyncio.run(get_team_for_update(session, _TEAM_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_team_for_update(session, _TEAM_ID))  # type: ignore[arg-type]  # test double implements the subset used
     missing_session = _RecordingSession(None)
-    missing = asyncio.run(get_team_for_update(missing_session, _TEAM_ID))  # type: ignore[arg-type]
+    missing = asyncio.run(get_team_for_update(missing_session, _TEAM_ID))  # type: ignore[arg-type]  # test double implements the subset used
 
     assert found is team
     assert missing is None

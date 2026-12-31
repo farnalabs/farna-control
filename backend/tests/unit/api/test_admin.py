@@ -302,6 +302,10 @@ class TestUserDeactivateAuthorization:
                 AsyncMock(return_value=[membership_one, membership_two]),
             ),
             patch(
+                "farna.api.routes.admin.scim_team_locks_for_account",
+                AsyncMock(return_value=({membership_one.team_id, membership_two.team_id}, set())),
+            ),
+            patch(
                 "farna.api.routes.admin.remove_team_member",
                 AsyncMock(return_value=True),
             ) as remove_member,

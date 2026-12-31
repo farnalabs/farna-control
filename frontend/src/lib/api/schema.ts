@@ -12875,7 +12875,13 @@ export interface paths {
         /** List Messages */
         get: operations["list_messages_api_v1_assistant_sessions__session_id__messages_get"];
         put?: never;
-        /** Append Message */
+        /**
+         * Append Message
+         * @description Persist a transcript message only; it does not run a model turn.
+         *
+         *     Chat messages use ``POST /sessions/{id}/stream``, the only endpoint that
+         *     accepts and processes ``page_context``.
+         */
         post: operations["append_message_api_v1_assistant_sessions__session_id__messages_post"];
         delete?: never;
         options?: never;
@@ -29172,6 +29178,11 @@ export interface components {
              * @default false
              */
             scim_managed: boolean;
+            /**
+             * Scim Managed Anywhere
+             * @default false
+             */
+            scim_managed_anywhere: boolean;
             /** Auth Provider */
             auth_provider: string;
             /** Created At */
