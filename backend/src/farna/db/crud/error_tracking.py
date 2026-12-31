@@ -265,7 +265,8 @@ def _unattributed_filtered_query(
     if error_class is not None:
         q = q.where(UnattributedErrorAggregate.error_class == error_class)
     if search is not None:
-        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{search}%"))
+        escaped = search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{escaped}%", escape="\\"))
     return q
 
 

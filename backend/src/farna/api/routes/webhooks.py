@@ -164,6 +164,27 @@ _trigger_engine = TriggerEngine()
 
 
 def _bind_webhook_org_context(request: Request, org_id: uuid.UUID) -> None:
+    """Publish the trigger's organisation where ERROR capture can see it (FAR-1484).
+
+    Webhook ingress resolves its organisation ONLY at the trigger bootstrap
+    (``load_trigger_and_org_global``) — the unauthenticated HMAC path has no
+    principal at all — so without this bind every ERROR logged from that point
+    on (the HMAC-secret decrypt failure, snapshot/DB errors, the
+    ``db_transient`` 503s of the 2026-09-04 incident) would have no
+    organisation to attribute it to.
+
+    Both carriers, same contract as ``bind_principal_context`` (FAR-1417):
+
+    * ``org_id_var`` — read synchronously by the handler inside this request's
+      task context, covering the route body AND the ``handle_db_errors``
+      wrapper that logs escaping errors.
+    * ``request.state.organisation_id`` — the ASGI scope is shared with every
+      middleware layer, so an OUTER ``CatchAllMiddleware`` can re-bind from it
+      after an unhandled failure.
+
+    Failures BEFORE the bootstrap (bad JSON, system-role fallback, trigger
+    not found) have no organisation to resolve and are retained unattributed.
+    """
     org = str(org_id)
     org_id_var.set(org)
     request.state.organisation_id = org

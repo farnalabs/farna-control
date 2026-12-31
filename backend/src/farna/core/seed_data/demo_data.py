@@ -267,6 +267,17 @@ async def seed_demo_org(
 
 
 async def _resolve_demo_org_id(factory: async_sessionmaker[AsyncSession], slug: str | None) -> uuid.UUID | None:
+    """Resolve *slug*'s org id AFTER the failed per-spec transaction rolled back.
+
+    FAR-1539: ``seed_demo_orgs`` logs its per-org ERROR once the spec's
+    transaction has already unwound, so the id held inside ``seed_demo_org`` is
+    gone. Re-read it by slug: an idempotent re-run finds the row an earlier
+    boot committed (the caller then binds and attributes), while a first-run
+    failure has rolled back its own insert and returns ``None``; the caller
+    retains the record as unattributed. A failure to resolve
+    degrades to ``None`` with a log: resolving must never mask the original
+    seed failure.
+    """
     if not slug:
         return None
     try:
@@ -308,8 +319,12 @@ async def seed_demo_orgs(factory: async_sessionmaker[AsyncSession]) -> None:
                 )
         except (ValueError, IntegrityError):
             # FAR-1539: attribute ``demo_org.seed_failed`` to the demo org when
+            # a row survives the rollback (idempotent re-run).
+            # ``_bound_org`` resets in finally, so the next spec's tick and the
+            # caller's context never inherit the binding.
             org_id = await _resolve_demo_org_id(factory, slug)
             if org_id is None:
+                # No surviving organisation to attribute; retain the record unattributed.
                 _log.exception("demo_org.seed_failed", extra={"slug": slug})
                 continue
             async with _bound_org(org_id):

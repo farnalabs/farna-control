@@ -681,6 +681,51 @@ class TestUnattributedReads:
         assert count_by_status == 1
         assert count_by_search == 1
 
+    async def test_search_escapes_like_wildcards(self, sqlite_db: _SqliteDb) -> None:
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route="/api/v1/one",
+                status_code=500,
+                error_class="RuntimeError",
+                message="progress 50% done",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/two",
+                status_code=500,
+                error_class="RuntimeError",
+                message="progress 50X done",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/three",
+                status_code=500,
+                error_class="RuntimeError",
+                message="worker_id failed",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/four",
+                status_code=500,
+                error_class="RuntimeError",
+                message="workerXid failed",
+                now=now,
+            )
+        async with sqlite_db.factory() as session, session.begin():
+            percent = await list_unattributed_errors(session, search="50%")
+            percent_count = await count_unattributed_errors(session, search="50%")
+            underscore = await list_unattributed_errors(session, search="worker_id")
+            underscore_count = await count_unattributed_errors(session, search="worker_id")
+        assert [row.message for row in percent] == ["progress 50% done"]
+        assert percent_count == 1
+        assert [row.message for row in underscore] == ["worker_id failed"]
+        assert underscore_count == 1
+
     def test_unattributed_route_rejects_non_numeric_status(self) -> None:
         with TestClient(_make_route_app(is_system_admin=True)) as client:
             resp = client.get("/api/v1/errors/instance?scope=unattributed&status=new")
