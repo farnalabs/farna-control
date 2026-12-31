@@ -344,9 +344,7 @@ resolution strictly org-scoped and truthful.
       boot-time token); failed auth is tracked per IP and token identity, a
       locked identity is refused before the route runs with escalating backoff,
       a successful request clears its failure state, the request ceiling is
-      keyed by a digest of a static bearer token or by an OAuth access token's
-      client id and secret generation (falling back to client IP without a
-      bearer) and a
+      keyed by token digest (falling back to client IP without a bearer) and a
       bypass token skips the SCIM bucket; exhaustion returns a SCIM 429 with
       `Retry-After` (`test_scim_auth.py`, `test_rate_limiter_scim.py`,
       `test_scim_token_persistence.py`)
