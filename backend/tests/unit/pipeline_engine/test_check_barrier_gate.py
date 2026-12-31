@@ -1969,6 +1969,63 @@ async def test_conditional_switch_loop_failing_barrier_on_a_final_iteration_bloc
     assert "downstream" not in runs
 
 
+async def test_skipped_conditional_branch_containing_loop_runs_join_and_downstream() -> None:
+    """A skipped branch whose node carries a self-loop must be INACTIVE, not PENDING.
+
+    The non-taken branch has a loop edge back to itself; its loop-back relay must
+    not keep the loop node (and its default-exit relay) pending, otherwise the
+    join-waiter never fires and the join and downstream nodes are silently skipped.
+    """
+    graph = {
+        "nodes": [
+            {"id": "cond", "role": None},
+            {"id": "plain", "role": None},
+            {"id": "loopy", "role": None},
+            {"id": "join", "role": None},
+            {"id": "downstream", "role": None},
+        ],
+        "edges": [
+            {
+                "source": "cond",
+                "target": "plain",
+                "type": "conditional",
+                "condition_expression": "route == 'plain'",
+                "default_target": "plain",
+            },
+            {
+                "source": "cond",
+                "target": "loopy",
+                "type": "conditional",
+                "condition_expression": "route == 'loopy'",
+                "default_target": "plain",
+            },
+            {
+                "source": "loopy",
+                "target": "loopy",
+                "type": "loop",
+                "max_iterations": 2,
+                "default_target": "join",
+            },
+            {"source": "plain", "target": "join", "type": "normal"},
+            {"source": "join", "target": "downstream", "type": "normal"},
+        ],
+    }
+    runs: list[str] = []
+    check = _check_def("cond")
+    compiled = _compile(
+        graph,
+        check_defs={"cond": [check]},
+        runs=runs,
+        verdicts={"cond": PASSING_PATTERN},
+        state_fields={"cond": {"route": "plain"}},
+    )
+    await _run_compiled(compiled, thread_id="skipped-branch-loop-join")
+    assert "loopy" not in runs
+    assert runs.count("plain") == 1
+    assert runs.count("join") == 1
+    assert runs.count("downstream") == 1
+
+
 # ---------------------------------------------------------------------------
 # Join-waiter window tracking helpers
 # ---------------------------------------------------------------------------
@@ -2008,12 +2065,33 @@ def test_completed_sequence_normalises_supported_shapes() -> None:
     assert not _completed_sequence({_COMPLETED_NODES_KEY: "not-a-sequence"})
 
 
-def test_window_route_status_memoises_and_reports_a_cycle_as_pending() -> None:
+def test_window_route_status_memoises_acyclic_result() -> None:
+    memo: dict[str, str] = {}
+    topology = _join_topology(status_parents={"branch": ("root",)})
+    assert _window_route_status("branch", ["root"], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert memo["branch"] == _ROUTE_PENDING
+    assert _window_route_status("branch", ["root"], 0, topology, memo, set()) == _ROUTE_PENDING
+
+
+def test_window_route_status_reports_dormant_cycle_as_inactive() -> None:
     memo: dict[str, str] = {}
     topology = _join_topology(status_parents={"a": ("b",), "b": ("a",)})
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
-    assert memo["a"] == _ROUTE_PENDING
-    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
+    assert _window_route_status("a", [], 0, topology, memo, set()) == _ROUTE_INACTIVE
+
+
+def test_window_route_status_reports_driven_cycle_as_pending_without_stale_memo() -> None:
+    memo: dict[str, str] = {}
+    topology = _join_topology(
+        status_parents={
+            "loopy": ("entry", "back"),
+            "back": ("counter",),
+            "counter": ("loopy",),
+        }
+    )
+    assert _window_route_status("loopy", ["entry"], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert _window_route_status("back", ["entry"], 0, topology, memo, set()) == _ROUTE_PENDING
+    assert _window_route_status("counter", ["entry"], 0, topology, memo, set()) == _ROUTE_PENDING
 
 
 def test_window_route_status_propagates_an_inactive_owner_to_its_relay() -> None:

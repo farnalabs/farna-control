@@ -503,19 +503,42 @@ def _window_route_status(
     node follows its parents' in-window statuses: PENDING while any parent is
     still active, INACTIVE only when every parent is inactive. A node completed
     before the window is not treated as done in this iteration.
+
+    A back/self cycle revisited while evaluating its own parent chain is
+    treated as INACTIVE (the least fixed point of the parent rules): a dormant
+    cycle with no active external parent is not itself a pending route, while a
+    cycle driven by a completed parent still resolves PENDING. Results that
+    depend on that cycle assumption are not memoised, because re-evaluating the
+    cycle from another entry point can give them a different (driven) status.
     """
+    status, _cycle_hit = _window_route_status_detail(node_id, sequence, window_start, topology, memo, visiting)
+    return status
+
+
+def _window_route_status_detail(
+    node_id: str,
+    sequence: list[str],
+    window_start: int,
+    topology: _JoinTopology,
+    memo: dict[str, str],
+    visiting: set[str],
+) -> tuple[str, bool]:
     if _last_completion_index(sequence, node_id) >= window_start:
-        return _ROUTE_DONE
+        return _ROUTE_DONE, False
     if node_id in memo:
-        return memo[node_id]
+        return memo[node_id], False
     if node_id in visiting:
-        return _ROUTE_PENDING
+        return _ROUTE_INACTIVE, True
     visiting.add(node_id)
     owner = topology.relay_owner.get(node_id)
-    result = _window_relay_status(node_id, owner, sequence, window_start, topology, memo, visiting) if owner is not None else _window_node_status(node_id, sequence, window_start, topology, memo, visiting)
+    if owner is not None:
+        result, cycle_hit = _window_relay_status(node_id, owner, sequence, window_start, topology, memo, visiting)
+    else:
+        result, cycle_hit = _window_node_status(node_id, sequence, window_start, topology, memo, visiting)
     visiting.discard(node_id)
-    memo[node_id] = result
-    return result
+    if not cycle_hit:
+        memo[node_id] = result
+    return result, cycle_hit
 
 
 def _window_relay_status(
@@ -526,20 +549,20 @@ def _window_relay_status(
     topology: _JoinTopology,
     memo: dict[str, str],
     visiting: set[str],
-) -> str:
-    owner_status = _window_route_status(owner, sequence, window_start, topology, memo, visiting)
+) -> tuple[str, bool]:
+    owner_status, cycle_hit = _window_route_status_detail(owner, sequence, window_start, topology, memo, visiting)
     if owner_status == _ROUTE_INACTIVE:
-        return _ROUTE_INACTIVE
+        return _ROUTE_INACTIVE, cycle_hit
     if owner_status != _ROUTE_DONE:
-        return _ROUTE_PENDING
+        return _ROUTE_PENDING, cycle_hit
     if owner in topology.loop_counter_owners and relay_id in topology.loop_exit_relays:
         # A loop counter chooses the loop-back relay on every continuing
         # iteration; that choice does not retire the default-exit relay, which
         # stays pending until the counter actually chooses the exit.
-        return _ROUTE_PENDING
+        return _ROUTE_PENDING, cycle_hit
     siblings = topology.relays_by_owner.get(owner, ())
     chosen_sibling = any(sibling != relay_id and _last_completion_index(sequence, sibling) >= window_start for sibling in siblings)
-    return _ROUTE_INACTIVE if chosen_sibling else _ROUTE_PENDING
+    return (_ROUTE_INACTIVE if chosen_sibling else _ROUTE_PENDING), cycle_hit
 
 
 def _window_node_status(
@@ -549,16 +572,21 @@ def _window_node_status(
     topology: _JoinTopology,
     memo: dict[str, str],
     visiting: set[str],
-) -> str:
+) -> tuple[str, bool]:
     parents = topology.status_parents.get(node_id, ())
     if not parents:
         # A root completed in an earlier iteration is not re-activated this
         # window; a root that never completed is still pending.
-        return _ROUTE_INACTIVE if _last_completion_index(sequence, node_id) >= 0 else _ROUTE_PENDING
-    statuses = [_window_route_status(parent, sequence, window_start, topology, memo, visiting) for parent in parents]
+        return (_ROUTE_INACTIVE if _last_completion_index(sequence, node_id) >= 0 else _ROUTE_PENDING), False
+    statuses: list[str] = []
+    cycle_hit = False
+    for parent in parents:
+        status, parent_cycle_hit = _window_route_status_detail(parent, sequence, window_start, topology, memo, visiting)
+        statuses.append(status)
+        cycle_hit = cycle_hit or parent_cycle_hit
     if any(status != _ROUTE_INACTIVE for status in statuses):
-        return _ROUTE_PENDING
-    return _ROUTE_INACTIVE
+        return _ROUTE_PENDING, cycle_hit
+    return _ROUTE_INACTIVE, cycle_hit
 
 
 def _completed_sequence(state: dict[str, Any]) -> list[str]:
