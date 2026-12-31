@@ -141,6 +141,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "external_agents",
         "feature_flag_catalog",
         "feedback_records",
+        "guardrail_evasion_measurements",
         "hitl_claims",
         "invitations",
         "journeys",

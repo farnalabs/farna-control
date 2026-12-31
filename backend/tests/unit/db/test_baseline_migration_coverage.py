@@ -95,6 +95,7 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "workspaces",
         "typed_judge_backends",
         "run_trace_refs",
+        "guardrail_evasion_measurements",
     }
 )
 
@@ -146,6 +147,16 @@ def test_run_trace_refs_migration_enables_and_forces_rls() -> None:
     assert "ALTER TABLE public.run_trace_refs ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.run_trace_refs FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.run_trace_refs" in source
+
+
+def test_guardrail_evasion_measurements_migration_enables_and_forces_rls() -> None:
+    """Migration 0418 owns RLS for guardrail_evasion_measurements; FORCE must not be lost."""
+    migration = _load_version_module("0418_guardrail_evasion_measurements.py")
+    source = (_VERSIONS / "0418_guardrail_evasion_measurements.py").read_text(encoding="utf-8")
+    assert migration.revision == "0418_guardrail_evasion_measurements"
+    assert "ALTER TABLE public.guardrail_evasion_measurements ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.guardrail_evasion_measurements FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.guardrail_evasion_measurements" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:
