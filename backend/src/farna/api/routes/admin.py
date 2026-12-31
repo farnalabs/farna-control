@@ -360,6 +360,57 @@ async def _lock_deactivation_target_memberships(
     return locked, caller_admin_org_ids
 
 
+async def _enforced_scim_org_ids(
+    session: AsyncSession,
+    settings: Settings,
+    org_ids: list[uuid.UUID],
+) -> set[uuid.UUID]:
+    """The subset of *org_ids* for which SCIM is enforced."""
+    enforced: set[uuid.UUID] = set()
+    for org_id in org_ids:
+        if await scim_enforced_for_org(session, settings, org_id):
+            enforced.add(org_id)
+    return enforced
+
+
+async def _target_team_orgs(
+    session: AsyncSession,
+    user_id: uuid.UUID,
+    org_ids: list[uuid.UUID],
+    enforced_org_ids: set[uuid.UUID],
+) -> dict[uuid.UUID, uuid.UUID]:
+    """Map every target team in an enforced org to its organisation."""
+    team_org_by_id: dict[uuid.UUID, uuid.UUID] = {}
+    for org_id in org_ids:
+        if org_id not in enforced_org_ids:
+            continue
+        await set_rls_org(session, org_id)
+        rows = await session.execute(
+            select(TeamMembership.team_id).where(
+                TeamMembership.account_id == user_id,
+                TeamMembership.organisation_id == org_id,
+            )
+        )
+        for team_id in rows.scalars():
+            team_org_by_id[team_id] = org_id
+    return team_org_by_id
+
+
+async def _refuse_scim_locked_target_teams(
+    session: AsyncSession,
+    settings: Settings,
+    account: Account,
+    team_org_by_id: dict[uuid.UUID, uuid.UUID],
+) -> None:
+    """Lock the target teams in order and refuse any SCIM-managed one."""
+    for team_id in sorted(team_org_by_id):
+        org_id = team_org_by_id[team_id]
+        await set_rls_org(session, org_id)
+        team = await get_team_for_update(session, team_id)
+        if not account_is_scim_exempt(account) and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+
+
 async def _refuse_cross_org_scim_managed_deactivation(
     session: AsyncSession,
     settings: Settings,
@@ -386,38 +437,13 @@ async def _refuse_cross_org_scim_managed_deactivation(
     relevant_org_ids = sorted({membership.organisation_id for membership in relevant})
     current_org_id = current_user.organisation_id
     try:
-        enforced_org_ids: set[uuid.UUID] = set()
-        for org_id in relevant_org_ids:
-            if await scim_enforced_for_org(session, settings, org_id):
-                enforced_org_ids.add(org_id)
+        enforced_org_ids = await _enforced_scim_org_ids(session, settings, relevant_org_ids)
         for membership in relevant:
             if membership.organisation_id in enforced_org_ids and is_scim_marked_user(account, membership):
                 _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
-        team_org_by_id: dict[uuid.UUID, uuid.UUID] = {}
-        for org_id in relevant_org_ids:
-            if org_id not in enforced_org_ids:
-                continue
-            await set_rls_org(session, org_id)
-            team_ids = list(
-                (
-                    await session.execute(
-                        select(TeamMembership.team_id).where(
-                            TeamMembership.account_id == user_id,
-                            TeamMembership.organisation_id == org_id,
-                        )
-                    )
-                ).scalars()
-            )
-            for team_id in team_ids:
-                team_org_by_id[team_id] = org_id
-
-        for team_id in sorted(team_org_by_id):
-            org_id = team_org_by_id[team_id]
-            await set_rls_org(session, org_id)
-            team = await get_team_for_update(session, team_id)
-            if not account_is_scim_exempt(account) and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
-                _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+        team_org_by_id = await _target_team_orgs(session, user_id, relevant_org_ids, enforced_org_ids)
+        await _refuse_scim_locked_target_teams(session, settings, account, team_org_by_id)
     finally:
         await set_rls_org(session, current_org_id)
 
