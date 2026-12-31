@@ -337,14 +337,36 @@ async def _migration_advisory_lock(settings: Settings) -> AsyncIterator[bool]:
                 )
 
 
+_ROLE_BOOTSTRAP_ENV_KEYS = (
+    "DATABASE_ADMIN_URL",
+    "FARNA_CONTROL_BREAK_GLASS_DATABASE_URL",
+    "FARNA_CONTROL_SYSTEM_DATABASE_URL",
+)
+
+
+def _env_file_role_urls() -> dict[str, str]:
+    from farna.db.migrations.env import load_env_file
+
+    env_values: dict[str, str] = {}
+    load_env_file(environ=env_values)
+    return {key: env_values[key].strip() for key in _ROLE_BOOTSTRAP_ENV_KEYS if env_values.get(key, "").strip()}
+
+
+def _database_admin_url(settings: Settings) -> str:
+    admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip()
+    if admin_url:
+        return admin_url
+    return _env_file_role_urls().get("DATABASE_ADMIN_URL", "") or settings.database_url
+
+
 async def _run_bootstrap(settings: Settings) -> None:
     """Run bootstrap_role (roles + allow-list + break-glass grants) idempotently.
 
     The entrypoint already runs bootstrap before alembic; the lifespan path runs
     it BEFORE and AFTER alembic so the boundary survives every boot and is
     re-applied after the migration's grants land (ADR-047/018 amendment). The
-    admin URL falls back to the app URL when DATABASE_ADMIN_URL is unset (like
-    env.py).
+    role URLs are read from the process environment or the env file (like
+    env.py); the admin URL falls back to the app URL when unset.
 
     The bootstrap emits explicit role attributes (LOGIN/NOLOGIN,
     BYPASSRLS/NOBYPASSRLS) so every boot drives the roles toward the asserted
@@ -357,19 +379,30 @@ async def _run_bootstrap(settings: Settings) -> None:
     """
     from farna.db.bootstrap_role import bootstrap_roles
 
-    admin_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
-    with boot_timing.timing_phase("role_bootstrap"):
-        try:
-            await bootstrap_roles(admin_url, settings.database_url)
-        except Exception as exc:
-            if "Break-glass role posture assertion FAILED" in str(exc):
-                # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-                # provisioned on all envs (staging + prod both have superuser app
-                # roles from the legacy setup; the fatal assertion blocks every
-                # deploy). The DDL migrations still enforce the boundary.
-                logger.warning("startup.break_glass_role_posture_failed %s", exc)
+    env_urls = _env_file_role_urls()
+    previous_env = {key: os.environ.get(key) for key in env_urls}
+    for key, value in env_urls.items():
+        os.environ.setdefault(key, value)
+    admin_url = _database_admin_url(settings)
+    try:
+        with boot_timing.timing_phase("role_bootstrap"):
+            try:
+                await bootstrap_roles(admin_url, settings.database_url)
+            except Exception as exc:
+                if "Break-glass role posture assertion FAILED" in str(exc):
+                    # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
+                    # provisioned on all envs (staging + prod both have superuser app
+                    # roles from the legacy setup; the fatal assertion blocks every
+                    # deploy). The DDL migrations still enforce the boundary.
+                    logger.warning("startup.break_glass_role_posture_failed %s", exc)
+                else:
+                    logger.warning("startup.role_bootstrap_failed", exc_info=True)
+    finally:
+        for key, old_value in previous_env.items():
+            if old_value is None:
+                os.environ.pop(key, None)
             else:
-                logger.warning("startup.role_bootstrap_failed", exc_info=True)
+                os.environ[key] = old_value
 
 
 async def _run_break_glass_watchdog(settings: Settings) -> None:  # NOSONAR S7503 - async lifespan seam
@@ -430,7 +463,7 @@ async def _alignment_report(settings: Settings) -> "AlignmentReport | None":
     """
     from farna.db.alignment import evaluate_alignment
 
-    database_url = os.environ.get("DATABASE_ADMIN_URL") or settings.database_url
+    database_url = _database_admin_url(settings)
     try:
         return await asyncio.to_thread(evaluate_alignment, database_url)
     except Exception:

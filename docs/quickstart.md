@@ -27,7 +27,8 @@ macOS and Linux:
 # environment, so this works before `uv sync` in step 2 and needs no pre-setup.
 export FERNET_KEY=$(uv run --with cryptography --no-project python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())")
 
-# The backend .env below logs in as the `farna_control` superuser with password
+# The backend .env below connects as the `farna_control` superuser (the admin
+# URL) and the `farna_control_app` app role, both with password
 # `farna_control`, so start Postgres with the same password (the compose
 # default is `changeme`).
 POSTGRES_PASSWORD=farna_control docker compose -f docker-compose.local.yml up -d
@@ -92,7 +93,12 @@ uv sync
 # FERNET_KEY is the value exported in step 1 – a different key here cannot
 # decrypt the credentials the workers stored.
 cat > .env <<EOF
-DATABASE_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
+# The app connects as the least-privilege farna_control_app role, which the API
+# boot creates with this password; migrations and the role bootstrap connect as
+# the farna_control superuser. The compose db-local service creates farna_control
+# with the POSTGRES_PASSWORD exported in step 1.
+DATABASE_URL=postgresql+asyncpg://farna_control_app:farna_control@localhost:5434/farna_control
+DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
 # Cross-org system crons (dispatcher_reconcile gates /healthz/ready) connect as
 # the dedicated farna_control_system role; the API boot creates that role with this
 # password. Without it the system worker refuses those crons and readiness
