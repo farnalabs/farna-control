@@ -1,7 +1,7 @@
 import { computed, ref, type ComputedRef, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
-import { formatApiError, isFeatureRequiredProblem } from '../lib/api/formatError'
+import { formatApiError, isFeatureRequiredProblem, throwOnError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/requestTimeout'
 import { usePlanStore } from '../stores/planStore'
 import type { PipelineRecord } from '../views/pipelineEditorTypes'
@@ -58,11 +58,11 @@ export function usePipelineEditorPipelineSettings({
       seconds = parsed
     }
     try {
-      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+      throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
         params: { path: { pipeline_id: pipelineId } },
         body: { hitl_review_window_seconds: seconds },
         signal,
-      }))
+      })))
       if (pipeline.value) pipeline.value.hitl_review_window_seconds = seconds
       hitlReviewWindowInput.value = seconds ?? ''
       saveGraphError.value = null
@@ -100,11 +100,11 @@ export function usePipelineEditorPipelineSettings({
       seconds = parsed
     }
     try {
-      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+      throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
         params: { path: { pipeline_id: pipelineId } },
         body: { queue_timeout_seconds: seconds },
         signal,
-      }))
+      })))
       if (pipeline.value) pipeline.value.queue_timeout_seconds = seconds
       queueTimeoutInput.value = seconds ?? ''
       saveGraphError.value = null
@@ -118,11 +118,11 @@ export function usePipelineEditorPipelineSettings({
     if (!canUpdatePipeline.value) return
     const val = maxDurationInput.value && maxDurationInput.value > 0 ? maxDurationInput.value : undefined
     try {
-      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+      throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
         params: { path: { pipeline_id: pipelineId } },
         body: { max_duration_seconds: val },
         signal,
-      }))
+      })))
       if (pipeline.value) pipeline.value.max_duration_seconds = val
       saveGraphError.value = null
     } catch (e) {
@@ -140,11 +140,11 @@ export function usePipelineEditorPipelineSettings({
       return
     }
     try {
-      const { data } = await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+      const data = throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
         params: { path: { pipeline_id: pipelineId } },
         body: { circuit_breaker_threshold: parsed },
         signal,
-      }))
+      })))
       if (pipeline.value) pipeline.value.circuit_breaker_threshold = data?.circuit_breaker_threshold ?? parsed
       circuitBreakerInput.value = data?.circuit_breaker_threshold ?? parsed ?? ''
       saveGraphError.value = null
@@ -157,10 +157,10 @@ export function usePipelineEditorPipelineSettings({
     if (!canResetCircuitBreaker.value) return
     resettingCircuitBreaker.value = true
     try {
-      await withTimeout((signal) => api.POST('/api/v1/admin/costs/circuit-breaker/{pipeline_id}/reset', {
+      throwOnError(await withTimeout((signal) => api.POST('/api/v1/admin/costs/circuit-breaker/{pipeline_id}/reset', {
         params: { path: { pipeline_id: pipelineId } },
         signal,
-      }))
+      })))
       if (pipeline.value) {
         pipeline.value.circuit_breaker_tripped = false
         pipeline.value.circuit_breaker_tripped_at = null

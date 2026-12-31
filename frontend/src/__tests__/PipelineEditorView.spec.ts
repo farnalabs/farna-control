@@ -61,6 +61,18 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
       error: undefined,
     })
   }
+  if (url.includes('/api/v1/plan')) {
+    return Promise.resolve({
+      data: {
+        license: { tier: 'team', expires_at: null, org_id: 'org-1' },
+        dev_mode: false,
+        flags: [],
+        entitlements: [],
+      },
+      error: undefined,
+      response: { ok: true, status: 200 },
+    })
+  }
   if (url.includes('/api/v1/agents')) {
     return Promise.resolve({
       data: { items: [{ id: 'agent-1', name: 'Agent One', connector_type_refs: [{ connector_type: 'slack' }] }] },
@@ -4563,7 +4575,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
 
     // Override the graph GET to return the edge so loadGraph populates rawEdges
     const origGet = vi.mocked(api.GET)
-    origGet.mockImplementation((_url: string) => {
+    origGet.mockImplementation(((_url: string) => {
       if (String(_url).includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.resolve({
           data: {
@@ -4574,7 +4586,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
         })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
-    })
+    }) as never)
 
     await vm.saveEdgeConfig()
     await flushPromises()
@@ -4610,8 +4622,10 @@ describe('PipelineEditorView - system-admin snapshot lock (FAR-1287)', () => {
     return `x.${claim}.sig`
   }
 
-  function snapshotLockGetCalls() {
-    return vi.mocked(api.GET).mock.calls.filter((c) => String(c[0]).includes('/snapshot-lock'))
+  function snapshotLockGetCalls(): unknown[][] {
+    return (api.GET as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c: unknown[]) => String(c[0]).includes('/snapshot-lock'),
+    )
   }
 
   function releasePostCalls() {

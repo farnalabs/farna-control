@@ -51,6 +51,7 @@ def _make_run(pipeline_id: uuid.UUID = _PIPELINE_ID, fingerprint: str | None = N
     run.pipeline_name = "Onboarding Pipeline"
     run.pipeline = None
     run.status = "pending"
+    run.queue_priority = 5
     run.langgraph_thread_id = _THREAD_ID
     run.error_detail = None
     run.error_code = None

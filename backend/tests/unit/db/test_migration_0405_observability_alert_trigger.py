@@ -46,7 +46,7 @@ def test_revision_continues_the_single_linear_head() -> None:
     assert module.revision == "0405_observability_alert_trigger"
     assert module.down_revision == "0404_observation_capture_redaction"
     head = assert_single_linear_head(script_directory())
-    assert head == "0413_workspaces"
+    assert head == "0417_run_trace_refs"
 
 
 def test_migration_passes_the_expand_only_classifier() -> None:
@@ -297,6 +297,7 @@ def _build_run_for_trigger_type(*, trigger_type: str, alert_provider: str | None
         org_id=org_id,
         pipeline_id=uuid.uuid4(),
         snapshot_id=uuid.uuid4(),
+        queue_priority=5,
         trigger_type=trigger_type,
         execution_origin=None,
         stored_payload={},

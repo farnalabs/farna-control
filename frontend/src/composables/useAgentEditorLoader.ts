@@ -1,6 +1,7 @@
 import type { Ref } from 'vue'
 import type { components } from '../lib/api/client'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { formatApiError } from '../lib/api/formatError'
 
 type AgentResponse = components['schemas']['AgentResponse']
@@ -35,14 +36,21 @@ export interface AgentEditorLoaderContext {
   translate: (key: string) => string
 }
 
+async function fetchEditorModelBackends(): Promise<ModelBackendResponse[]> {
+  try {
+    return await fetchAllModelBackends()
+  } catch (err) {
+    throw new Error(formatApiError(err))
+  }
+}
+
 async function loadEditorCatalogues(ctx: AgentEditorLoaderContext): Promise<void> {
-  const [backendsResp, schemasResp] = await Promise.all([
-    api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
+  const [backends, schemasResp] = await Promise.all([
+    fetchEditorModelBackends(),
     api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
   ])
-  if (backendsResp.error) throw new Error(formatApiError(backendsResp.error))
   if (schemasResp.error) throw new Error(formatApiError(schemasResp.error))
-  ctx.modelBackends.value = backendsResp.data?.items ?? []
+  ctx.modelBackends.value = backends
   ctx.schemas.value = schemasResp.data?.items ?? []
 }
 

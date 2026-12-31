@@ -1,7 +1,45 @@
-"""Evidence-driven autonomy signal evaluator — shadow mode (ADR 062 S2).
+"""Evidence-driven autonomy signal evaluator (ADR 062 S2 + S3).
 
 Computes the four autonomy-gating signals per pipeline over a rolling window
-and, in **shadow mode only**, appends an evidence snapshot to the audit chain:
+and, under the ``autonomy_gating`` flag, enforces automatic demotion (S3):
+
+* **Demotion is enforced** (ADR 062 §1, §3): a tripped demotion rule lowers the
+  pipeline's ``earned_autonomy_level`` by exactly one step (floor
+  ``manual_approval``) and appends a ``pipeline.autonomy_demoted`` audit event
+  carrying the full evidence snapshot. The write stamps
+  ``earned_autonomy_updated_at``; the audit payload records ``demoted_at`` and
+  ``cooldown_days`` so S4 can read the cooldown timer. Because the HITL gate
+  reads the live earned level (S1), the demotion bites in-flight runs at their
+  next gate — it never aborts a run.
+* **Promotion stays shadow-only** until S4: a promotion decision appends
+  ``pipeline.autonomy_promotion_shadowed`` and changes no state.
+* **Idempotency**: incidents already covered by the latest automatic demotion
+  for the same pipeline, policy hash and decision must not double-demote. Each
+  automatic demotion records the current triggering incident identities
+  (namespaced per signal: budget-exhausted feedback ids, current-window
+  drifting run ids, or escape run ids with their trigger categories) and a
+  monotonic ``covered_incident_identities`` set (the union of every identity
+  covered by prior automatic demotions under the same policy hash). An
+  evaluation suppresses the demotion — no state change, no audit event, no
+  notification — when every current triggering identity is already covered,
+  regardless of rolling-window attrition, set shrinkage or partial signal
+  retreat. Any new triggering identity (a new incident, or a new trigger
+  category on an existing escape run) demotes again and extends the covered
+  set; a policy-hash change starts a fresh covered set so the new policy can
+  re-evaluate. The audit payload also carries an ``evidence_fingerprint`` for
+  evidence identity (what evidence was seen), but it is not the idempotency
+  guard.
+* **Concurrency**: evaluation takes a ``SELECT ... FOR UPDATE`` lock on the
+  pipeline row before reading the earned level or the latest covered incident
+  set, so two concurrent evaluations for the same triggering incidents
+  serialise and the second observes the first's committed demotion and skips.
+  The evaluation transaction is bounded with
+  ``set_mutation_row_lock_timeout`` before the lock so a contended pipeline
+  row raises SQLSTATE 55P03 instead of waiting indefinitely.
+* **Flag OFF** leaves behaviour unchanged: the entry point skips evaluation
+  entirely (no state change, no events, no notifications).
+
+The four signals (no raw pass rate — ADR 062 §4):
 
 * ``persistent_guardrail_violations`` — guardrail violations that survive the
   full retry/self-correction budget (the FAR-217 corrected-pass view's
@@ -20,10 +58,11 @@ Goodhart). Every rule carries a minimum sample size and does nothing below it;
 when no rule has enough evidence the report's ``decision`` is explicitly
 ``insufficient_evidence``.
 
-Shadow mode (ADR 062 §6): behind the default-OFF ``autonomy_gating`` flag the
-evaluator emits ``pipeline.autonomy_demotion_shadowed`` /
-``pipeline.autonomy_promotion_shadowed`` with the evidence snapshot (signal
-values, window, sample size, policy hash) and changes NO autonomy state.
+Flag gating (ADR 062 §6): behind the default-OFF ``autonomy_gating`` flag the
+enforced path emits ``pipeline.autonomy_demoted`` (demotion) or the shadow
+proposal ``pipeline.autonomy_promotion_shadowed``. With the flag off no
+evaluation runs at all. The pure shadow decision/event builders remain for the
+reported ``PipelineSignalReport`` and the S2 shadow tests (mode ``shadow``).
 
 The policy schema (windows, thresholds, sample minimums, cooldown, hysteresis
 count) lives in the PR-gated guardrail config-as-code set
@@ -41,12 +80,14 @@ Wiring
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
 import uuid
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
 import sqlalchemy as sa
 
@@ -86,7 +127,8 @@ from farna.db.models.run import Run
 
 _log = logging.getLogger(__name__)
 
-# Shadow-mode audit event types (ADR 062 §6-§7).
+# Audit event types (ADR 062 §6-§7).
+AUTONOMY_DEMOTED = "pipeline.autonomy_demoted"
 AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"
 AUTONOMY_PROMOTION_SHADOWED = "pipeline.autonomy_promotion_shadowed"
 
@@ -108,6 +150,12 @@ DECISION_NO_ACTION = "no_action"
 DECISION_INSUFFICIENT = "insufficient_evidence"
 
 MODE_SHADOW = "shadow"
+MODE_ENFORCED = "enforced"
+
+# Bounded notification dispatch in the post-commit tail (matches the alert
+# sweeps' bound). A failed/slow notification is logged and never rolls back
+# the demotion.
+_NOTIFY_TIMEOUT_SECONDS = 10.0
 
 _BYPASS_OUTCOMES = (GATE_OUTCOME_SKIPPED, GATE_OUTCOME_AUTO_APPROVED)
 _RESOURCE_FEEDBACK = "feedback"
@@ -162,7 +210,11 @@ class SignalCounts:
     """Raw per-pipeline counts gathered over one rolling window.
 
     Pure inputs to :func:`evaluate_signal_rules`; no raw pass rate is present
-    by construction.
+    by construction. ``incident_identities`` maps each demotion signal to the
+    sorted identity of its triggering incidents (budget-exhausted feedback
+    ids, current-window drifting run ids, or ``run-id:category`` escape
+    strings) so the idempotency guard tracks incidents rather than
+    rolling-window counts.
     """
 
     corrections_total: int = 0
@@ -180,11 +232,16 @@ class SignalCounts:
     escape_blocked: int = 0
     fired_gate_decisions: int = 0
     fired_gate_rejections: int = 0
+    incident_identities: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
 class PipelineSignalReport:
-    """The evaluated signals plus the shadow decision for one pipeline."""
+    """The evaluated signals plus the decision for one pipeline.
+
+    Serves both the S2 shadow report and the S3 enforced-demotion report (a
+    demotion decision under ``autonomy_gating`` carries ``demotion_applied``).
+    """
 
     pipeline_id: uuid.UUID
     window_start: datetime
@@ -197,11 +254,25 @@ class PipelineSignalReport:
     current_level: str
     proposed_level: str | None
     ceiling: str
+    mode: str = MODE_SHADOW
+    demotion_applied: bool = False
+    pipeline_name: str | None = None
+    owner_team_id: uuid.UUID | None = None
+    reliability_owner_id: uuid.UUID | None = None
+    incident_identities: dict[str, tuple[str, ...]] = field(default_factory=dict)
 
     @property
     def event_type(self) -> str | None:
-        """The shadow audit event for this decision, or None when no event."""
+        """The audit event for this decision, or None when no event.
+
+        In shadow mode a demotion decision emits the shadow event. In enforced
+        mode a demotion emits ``pipeline.autonomy_demoted`` only when it was
+        actually applied (an idempotent/fence skip or the floor emits nothing);
+        promotion remains the shadow proposal event.
+        """
         if self.decision == DECISION_DEMOTION:
+            if self.mode == MODE_ENFORCED:
+                return AUTONOMY_DEMOTED if self.demotion_applied else None
             return AUTONOMY_DEMOTION_SHADOWED
         if self.decision == DECISION_PROMOTION:
             return AUTONOMY_PROMOTION_SHADOWED
@@ -216,10 +287,10 @@ class PipelineSignalReport:
         return max((signal.sample_size for signal in self.signals.values()), default=0)
 
     def evidence_snapshot(self) -> dict[str, Any]:
-        """The evidence snapshot recorded on a shadow event."""
+        """The evidence snapshot recorded on a demotion or shadow audit event."""
         return {
             "pipeline_id": str(self.pipeline_id),
-            "mode": MODE_SHADOW,
+            "mode": self.mode,
             "decision": self.decision,
             "triggering_signals": list(self.triggering_signals),
             "signals": {name: signal.to_dict() for name, signal in self.signals.items()},
@@ -396,6 +467,26 @@ def _build_corrections_total_stmt(
     )
 
 
+def _budget_exhausted_predicates(
+    dialect: str,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    window_start: datetime,
+    window_end: datetime,
+) -> tuple[Any, ...]:
+    return (
+        AuditEvent.organisation_id == org_id,
+        AuditEvent.event_type == _EVENT_CORRECTION_ESCALATED,
+        AuditEvent.resource_type == _RESOURCE_FEEDBACK,
+        FeedbackRecord.organisation_id == org_id,
+        Run.organisation_id == org_id,
+        Run.pipeline_id == pipeline_id,
+        AuditEvent.created_at >= window_start,
+        AuditEvent.created_at <= window_end,
+        json_text_field(AuditEvent.payload_json, "verdict", dialect) == _VERDICT_BUDGET_EXHAUSTED,
+    )
+
+
 def _build_budget_exhausted_stmt(
     dialect: str,
     org_id: uuid.UUID,
@@ -403,22 +494,18 @@ def _build_budget_exhausted_stmt(
     window_start: datetime,
     window_end: datetime,
 ) -> sa.Select[*tuple[Any, ...]]:
+    return sa.select(sa.func.count().label("budget_exhausted")).select_from(AuditEvent).join(FeedbackRecord, FeedbackRecord.id == AuditEvent.resource_id).join(Run, Run.id == FeedbackRecord.run_id).where(*_budget_exhausted_predicates(dialect, org_id, pipeline_id, window_start, window_end))
+
+
+def _build_budget_exhausted_ids_stmt(
+    dialect: str,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    window_start: datetime,
+    window_end: datetime,
+) -> sa.Select[*tuple[Any, ...]]:
     return (
-        sa.select(sa.func.count().label("budget_exhausted"))
-        .select_from(AuditEvent)
-        .join(FeedbackRecord, FeedbackRecord.id == AuditEvent.resource_id)
-        .join(Run, Run.id == FeedbackRecord.run_id)
-        .where(
-            AuditEvent.organisation_id == org_id,
-            AuditEvent.event_type == _EVENT_CORRECTION_ESCALATED,
-            AuditEvent.resource_type == _RESOURCE_FEEDBACK,
-            FeedbackRecord.organisation_id == org_id,
-            Run.organisation_id == org_id,
-            Run.pipeline_id == pipeline_id,
-            AuditEvent.created_at >= window_start,
-            AuditEvent.created_at <= window_end,
-            json_text_field(AuditEvent.payload_json, "verdict", dialect) == _VERDICT_BUDGET_EXHAUSTED,
-        )
+        sa.select(AuditEvent.resource_id.label("feedback_id")).distinct().select_from(AuditEvent).join(FeedbackRecord, FeedbackRecord.id == AuditEvent.resource_id).join(Run, Run.id == FeedbackRecord.run_id).where(*_budget_exhausted_predicates(dialect, org_id, pipeline_id, window_start, window_end))
     )
 
 
@@ -445,6 +532,31 @@ def _build_evasion_window_stmt(
             Run.guardrail_summary_json.is_not(None),
             Run.created_at >= window_start,
             Run.created_at <= window_end,
+        )
+    )
+
+
+def _build_evasion_incident_runs_stmt(
+    dialect: str,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    window_start: datetime,
+    window_end: datetime,
+) -> sa.Select[*tuple[Any, ...]]:
+    g = Run.guardrail_summary_json
+    return (
+        sa.select(Run.id.label("run_id"))
+        .select_from(Run)
+        .where(
+            Run.organisation_id == org_id,
+            Run.pipeline_id == pipeline_id,
+            Run.guardrail_summary_json.is_not(None),
+            Run.created_at >= window_start,
+            Run.created_at <= window_end,
+            sa.or_(
+                json_int_field(g, "errored", dialect) > 0,
+                json_int_field(g, "unexpected_skips", dialect) > 0,
+            ),
         )
     )
 
@@ -584,8 +696,10 @@ async def _gather_signal_counts(
 ) -> SignalCounts:
     corrections_total = _int_scalar(await session.execute(_build_corrections_total_stmt(org_id, pipeline_id, window_start, window_end)))
     budget_exhausted = _int_scalar(await session.execute(_build_budget_exhausted_stmt(dialect, org_id, pipeline_id, window_start, window_end)))
+    budget_exhausted_ids = tuple(sorted({str(value) for value in (await session.execute(_build_budget_exhausted_ids_stmt(dialect, org_id, pipeline_id, window_start, window_end))).scalars()}))
 
     current_evasion = (await session.execute(_build_evasion_window_stmt(dialect, org_id, pipeline_id, window_start, window_end))).one()
+    evasion_incident_ids = tuple(sorted({str(value) for value in (await session.execute(_build_evasion_incident_runs_stmt(dialect, org_id, pipeline_id, window_start, window_end))).scalars()}))
     baseline_days = max(min(policy.rolling_window_days, policy.baseline_window_days), 1)
     baseline_start = window_start - timedelta(days=baseline_days)
     baseline_evasion = (await session.execute(_build_evasion_window_stmt(dialect, org_id, pipeline_id, baseline_start, window_start))).one()
@@ -593,12 +707,12 @@ async def _gather_signal_counts(
     bypassed = _build_bypassed_runs_subquery(dialect, org_id, pipeline_id, window_start, window_end)
     bypassed_runs = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(bypassed)))
     feedback_ids, correction_ids, policy_block_ids, blocked_run_ids = _build_escape_selects(org_id, bypassed)
-    escape_feedback = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(feedback_ids.subquery())))
-    escape_correction = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(correction_ids.subquery())))
-    escape_policy_block = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(policy_block_ids.subquery())))
-    escape_blocked_runs = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(blocked_run_ids.subquery())))
-    escape_union = sa.union(feedback_ids, correction_ids, policy_block_ids, blocked_run_ids)
-    escape_runs = _int_scalar(await session.execute(sa.select(sa.func.count()).select_from(escape_union.subquery())))
+    feedback_escape = {str(run_id) for run_id in (await session.execute(sa.select(feedback_ids.subquery().c.run_id))).scalars()}
+    correction_escape = {str(run_id) for run_id in (await session.execute(sa.select(correction_ids.subquery().c.run_id))).scalars()}
+    policy_block_escape = {str(run_id) for run_id in (await session.execute(sa.select(policy_block_ids.subquery().c.run_id))).scalars()}
+    downstream_block_escape = {str(run_id) for run_id in (await session.execute(sa.select(blocked_run_ids.subquery().c.run_id))).scalars()}
+    escape_runs = len(feedback_escape | correction_escape | policy_block_escape | downstream_block_escape)
+    escape_incident_identities = tuple(sorted({f"{run_id}:feedback" for run_id in feedback_escape} | {f"{run_id}:correction" for run_id in correction_escape} | {f"{run_id}:policy_block" for run_id in policy_block_escape} | {f"{run_id}:downstream_block" for run_id in downstream_block_escape}))
 
     fired_row = (await session.execute(_build_fired_gate_decisions_stmt(dialect, org_id, pipeline_id, window_start, window_end))).one()
 
@@ -613,11 +727,16 @@ async def _gather_signal_counts(
         baseline_errored=int(baseline_evasion.errored_total or 0),
         bypassed_runs=bypassed_runs,
         escape_runs=escape_runs,
-        escape_feedback=escape_feedback,
-        escape_correction=escape_correction,
-        escape_blocked=escape_policy_block + escape_blocked_runs,
+        escape_feedback=len(feedback_escape),
+        escape_correction=len(correction_escape),
+        escape_blocked=len(policy_block_escape) + len(downstream_block_escape),
         fired_gate_decisions=int(fired_row.decided_total or 0),
         fired_gate_rejections=int(fired_row.rejected_total or 0),
+        incident_identities={
+            SIGNAL_PERSISTENT_VIOLATIONS: budget_exhausted_ids,
+            SIGNAL_EVASION_DRIFT: evasion_incident_ids,
+            SIGNAL_ESCAPES: escape_incident_identities,
+        },
     )
 
 
@@ -657,14 +776,222 @@ def _proposed_level(decision: str, current: AutonomyLevel, ceiling: AutonomyLeve
     return None
 
 
+def _triggering_incident_identities(report: PipelineSignalReport) -> tuple[str, ...]:
+    """Deterministic namespaced identities of the current triggering incidents.
+
+    Each identity is prefixed with its triggering signal name so identities
+    from different signals cannot collide, and only the signals that currently
+    triggered the decision contribute. Sorted for a stable persisted order.
+    """
+    identities: set[str] = set()
+    for name in sorted(report.triggering_signals):
+        for identity in report.incident_identities.get(name, ()):
+            identities.add(f"{name}:{identity}")
+    return tuple(sorted(identities))
+
+
+def _evidence_fingerprint(report: PipelineSignalReport) -> str:
+    """Stable evidence-identity fingerprint for the audit payload/notification.
+
+    Depends ONLY on the pipeline id, the policy hash, the decision, the
+    triggering signals and the incident identities of those triggering signals
+    (budget-exhausted feedback ids, current-window drifting run ids, or escape
+    run ids plus trigger category). Raw window counts, sample sizes, the moving
+    window timestamps and non-triggering signals are excluded. This records
+    WHAT evidence was seen; it is NOT the idempotency guard (the guard is the
+    monotonic covered-incident set, so window attrition that shrinks the
+    triggering set never re-arms a demotion). When a triggering signal carries
+    no incident identity (synthetic unit reports), falls back to that signal's
+    evidence payload so differing evidence still fingerprints differently.
+    """
+    triggering = list(report.triggering_signals)
+    incident_identities: dict[str, list[str]] = {}
+    fallback_evidence: dict[str, Any] = {}
+    for name in sorted(triggering):
+        identities = report.incident_identities.get(name)
+        if identities:
+            incident_identities[name] = sorted(identities)
+            continue
+        signal = report.signals.get(name)
+        fallback_evidence[name] = signal.to_dict() if signal is not None else None
+    canonical: dict[str, Any] = {
+        "pipeline_id": str(report.pipeline_id),
+        "policy_hash": report.policy_hash,
+        "decision": report.decision,
+        "triggering_signals": triggering,
+        "triggering_incident_identities": incident_identities,
+    }
+    if fallback_evidence:
+        canonical["triggering_evidence_fallback"] = fallback_evidence
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+async def _latest_demotion_coverage(
+    session: Any,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    dialect: str,
+) -> tuple[object, set[str]] | None:
+    """Policy hash + covered incident identities of the latest AUTOMATIC demotion.
+
+    Queries the latest ``pipeline.autonomy_demoted`` event carrying an
+    ``evidence_fingerprint`` (manual demotions do not), then reads its policy
+    hash and monotonic covered incident set. Falls back to the event's
+    ``triggering_incident_identities`` when ``covered_incident_identities`` is
+    absent (pre-coverage payloads). Returns None when no automatic demotion
+    exists.
+    """
+    stmt = (
+        sa.select(AuditEvent.payload_json)
+        .where(
+            AuditEvent.organisation_id == org_id,
+            AuditEvent.event_type == AUTONOMY_DEMOTED,
+            AuditEvent.resource_type == _RESOURCE_PIPELINE,
+            AuditEvent.resource_id == pipeline_id,
+            json_text_field(AuditEvent.payload_json, "evidence_fingerprint", dialect).is_not(None),
+        )
+        .order_by(AuditEvent.created_at.desc(), AuditEvent.id.desc())
+        .limit(1)
+    )
+    payload = (await session.execute(stmt)).scalar_one_or_none()
+    if not isinstance(payload, dict):
+        return None
+    policy_hash = payload.get("policy_hash")
+    covered_raw = payload.get("covered_incident_identities")
+    if not isinstance(covered_raw, list):
+        covered_raw = payload.get("triggering_incident_identities")
+    covered = {item for item in covered_raw if isinstance(item, str)} if isinstance(covered_raw, list) else set()
+    return policy_hash, covered
+
+
 def _event_payload(report: PipelineSignalReport, event_type: str) -> dict[str, Any]:
+    """Payload for a shadow event (demotion-shadow or promotion-shadow)."""
     from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
 
     snapshot = report.evidence_snapshot()
     direction = "demotion" if event_type == AUTONOMY_DEMOTION_SHADOWED else "promotion"
+    if event_type == AUTONOMY_PROMOTION_SHADOWED:
+        # Promotion remains a shadow proposal even when gating is enforced.
+        snapshot["mode"] = MODE_SHADOW
     snapshot["actor"] = SYSTEM_ACTOR
     snapshot["summary"] = f"Autonomy {direction} shadowed for pipeline {short_id(report.pipeline_id) or 'unknown'} ({', '.join(report.triggering_signals) or 'no trigger'}; policy {report.policy_hash[:12]})"
     return snapshot
+
+
+def _demotion_payload(
+    report: PipelineSignalReport,
+    *,
+    fingerprint: str,
+    triggering_incident_identities: tuple[str, ...],
+    covered_incident_identities: tuple[str, ...],
+    demoted_at: datetime,
+    cooldown_until: datetime,
+) -> dict[str, Any]:
+    """Full evidence + decision payload for an enforced automatic demotion.
+
+    Carries the complete evidence snapshot (signals/values/counts/window/sample
+    size/policy hash), previous/new level, triggering signals, the current
+    triggering incident identities and the monotonic covered incident set
+    (the idempotency guard's persisted state), decision metadata, and the S4
+    cooldown fields (``demoted_at``, ``cooldown_days``, ``cooldown_until``).
+    """
+    from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+
+    snapshot = report.evidence_snapshot()
+    snapshot["mode"] = MODE_ENFORCED
+    snapshot["previous_level"] = report.current_level
+    snapshot["new_level"] = report.proposed_level
+    snapshot["direction"] = "demote"
+    snapshot["demoted_at"] = demoted_at.isoformat()
+    snapshot["cooldown_until"] = cooldown_until.isoformat()
+    snapshot["evidence_fingerprint"] = fingerprint
+    snapshot["triggering_incident_identities"] = list(triggering_incident_identities)
+    snapshot["covered_incident_identities"] = list(covered_incident_identities)
+    snapshot["decision_metadata"] = {
+        "mode": MODE_ENFORCED,
+        "triggering_signals": list(report.triggering_signals),
+        "policy_hash": report.policy_hash,
+        "evaluated_at": report.window_end.isoformat(),
+        "demoted_at": demoted_at.isoformat(),
+        "cooldown_days": report.policy.cooldown_days,
+        "cooldown_until": cooldown_until.isoformat(),
+        "evidence_fingerprint": fingerprint,
+        "triggering_incident_identities": list(triggering_incident_identities),
+        "covered_incident_identities": list(covered_incident_identities),
+    }
+    snapshot["actor"] = SYSTEM_ACTOR
+    snapshot["summary"] = f"Autonomy demoted for pipeline {short_id(report.pipeline_id) or 'unknown'} ({report.current_level} -> {report.proposed_level}; {', '.join(report.triggering_signals) or 'no trigger'}; policy {report.policy_hash[:12]})"
+    return snapshot
+
+
+async def _apply_enforced_demotion(
+    session: Any,
+    report: PipelineSignalReport,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    dialect: str,
+    evaluated_at: datetime,
+) -> PipelineSignalReport | None:
+    from farna.core.audit_logger import append_audit_event
+    from farna.db.crud.pipeline import set_earned_autonomy_level
+
+    proposed = report.proposed_level
+    if proposed is None or proposed == report.current_level:
+        return report
+    triggering_identities = _triggering_incident_identities(report)
+    covered_identities: set[str] = set()
+    prior_coverage = await _latest_demotion_coverage(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        dialect=dialect,
+    )
+    if prior_coverage is not None:
+        prior_policy_hash, prior_covered = prior_coverage
+        if prior_policy_hash == report.policy_hash:
+            covered_identities = set(prior_covered)
+            if set(triggering_identities).issubset(covered_identities):
+                return report
+    covered_identities.update(triggering_identities)
+    covered_tuple = tuple(sorted(covered_identities))
+    fingerprint = _evidence_fingerprint(report)
+    updated = await set_earned_autonomy_level(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        level=proposed,
+    )
+    if updated is None:
+        return None
+    cooldown_until = evaluated_at + timedelta(days=report.policy.cooldown_days)
+    payload = _demotion_payload(
+        report,
+        fingerprint=fingerprint,
+        triggering_incident_identities=triggering_identities,
+        covered_incident_identities=covered_tuple,
+        demoted_at=evaluated_at,
+        cooldown_until=cooldown_until,
+    )
+    await append_audit_event(
+        session,
+        org_id=org_id,
+        event_type=AUTONOMY_DEMOTED,
+        actor_user_id=None,
+        resource_type=_RESOURCE_PIPELINE,
+        resource_id=pipeline_id,
+        payload_json=payload,
+        request_id=None,
+    )
+    # ``dataclasses.replace`` already returns the concrete dataclass to mypy,
+    # but SonarCloud only sees the stdlib's ``_DataclassInstance`` return type
+    # (S5886/S5890). Cast for the analyser and tell mypy it is deliberate.
+    return cast(  # type: ignore[redundant-cast]
+        PipelineSignalReport,
+        replace(report, demotion_applied=True),
+    )
 
 
 async def evaluate_pipeline_in_session(
@@ -673,14 +1000,35 @@ async def evaluate_pipeline_in_session(
     org_id: uuid.UUID,
     pipeline_id: uuid.UUID,
     now: datetime | None = None,
+    gating_enabled: bool = False,
 ) -> PipelineSignalReport | None:
-    """Evaluate one pipeline inside *session* and append the shadow event."""
+    """Evaluate one pipeline inside *session* and apply/record the decision.
+
+    ``gating_enabled=False`` (the default, used by direct S2 evaluator tests)
+    keeps shadow behaviour: demotion and promotion decisions append their
+    shadow events and change no state. ``gating_enabled=True`` (the flag-gated
+    entry point) enforces a demotion decision: lower ``earned_autonomy_level``
+    one step and append ``pipeline.autonomy_demoted`` (idempotently for
+    incidents already covered by the latest automatic demotion); promotion
+    stays a shadow proposal.
+    """
     from farna.core.audit_logger import append_audit_event
     from farna.db.crud.guardrail_config import get_guardrail_pin
-    from farna.db.crud.pipeline import get_pipeline
+    from farna.db.crud.pipeline import get_pipeline_for_update
+    from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 
     evaluated_at = _aware_utc(now)
-    pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
+    # Bound the row-lock wait for the rest of THIS transaction BEFORE the first
+    # lock: a contended pipeline row then raises SQLSTATE 55P03 so the sweep and
+    # the post-finalisation call degrade instead of parking a pooled connection
+    # indefinitely. The helper is a no-op on SQLite, the dialect the unit
+    # fixtures use.
+    await set_mutation_row_lock_timeout(session)
+    # Serialise per pipeline: the row lock is held until the caller commits,
+    # so a concurrent evaluation waits here, then re-reads the earned level and
+    # the latest demotion's covered incident set under the lock and skips
+    # already-covered incidents rather than double-applying a demotion.
+    pipeline = await get_pipeline_for_update(session, pipeline_id, organisation_id=org_id)
     if pipeline is None:
         return None
 
@@ -712,7 +1060,23 @@ async def evaluate_pipeline_in_session(
         current_level=current_enum.value,
         proposed_level=_proposed_level(decision, current_enum, ceiling_enum),
         ceiling=ceiling_enum.value,
+        mode=MODE_ENFORCED if gating_enabled else MODE_SHADOW,
+        pipeline_name=getattr(pipeline, "name", None),
+        owner_team_id=getattr(pipeline, "owner_team_id", None),
+        reliability_owner_id=getattr(pipeline, "reliability_owner_id", None),
+        incident_identities=dict(counts.incident_identities),
     )
+
+    if gating_enabled and decision == DECISION_DEMOTION:
+        return await _apply_enforced_demotion(
+            session,
+            report,
+            org_id=org_id,
+            pipeline_id=pipeline_id,
+            dialect=dialect,
+            evaluated_at=evaluated_at,
+        )
+
     event_type = report.event_type
     if event_type is not None:
         await append_audit_event(
@@ -736,8 +1100,8 @@ async def _shadow_evaluation_enabled(session: Any, org_id: uuid.UUID) -> bool:
     registry (``get_registry()``) so the durable per-install kill switch
     (``feature_flag_catalog.is_active``), system test overrides, hard-disable
     and org-overridable layers all compose exactly as every other flag reader
-    does. An operator instance-kill therefore suppresses shadow evaluation even
-    when an organisation override enables the flag.
+    does. An operator instance-kill therefore suppresses autonomy evaluation and
+    demotion even when an organisation override enables the flag.
     """
     from farna.core.feature_flags import feature_overrides_from_settings, get_registry
     from farna.db.models.organisation import Organisation
@@ -750,17 +1114,111 @@ async def _shadow_evaluation_enabled(session: Any, org_id: uuid.UUID) -> bool:
     return bool(resolution.active)
 
 
+def _demotion_notification_payload(report: PipelineSignalReport) -> dict[str, Any]:
+    """Payload for the ``autonomy_demoted`` owner notification.
+
+    Every template placeholder is always present so the mapper never renders
+    ``[unknown]``. ``reliability_owner_id`` is the targeted in-app recipient
+    when set (an eligible reliability owner need not belong to
+    ``owner_team_id`` for an org-visible pipeline); ``owner_team_id`` routes
+    webhook endpoints, and when no reliability owner is assigned the in-app
+    notification falls back to org scope.
+    """
+    triggering = list(report.triggering_signals)
+    return {
+        "pipeline_id": str(report.pipeline_id),
+        "pipeline_name": report.pipeline_name or str(report.pipeline_id),
+        "previous_level": report.current_level,
+        "new_level": report.proposed_level,
+        "triggering_signals": triggering,
+        "triggering_signals_label": ", ".join(triggering) or "evidence policy",
+        "policy_hash": report.policy_hash,
+        "policy_hash_short": report.policy_hash[:12],
+        "sample_size": report.primary_sample_size(),
+        "window_days": report.policy.rolling_window_days,
+        "cooldown_days": report.policy.cooldown_days,
+        "demoted_at": report.window_end.isoformat(),
+        "evidence_fingerprint": _evidence_fingerprint(report),
+        "owner_team_id": str(report.owner_team_id) if report.owner_team_id is not None else None,
+        "reliability_owner_id": str(report.reliability_owner_id) if report.reliability_owner_id is not None else None,
+    }
+
+
+async def _notify_autonomy_demoted(
+    report: PipelineSignalReport,
+    *,
+    org_id: uuid.UUID,
+    notifier: Any = None,
+) -> bool:
+    """Dispatch the owner notification for an enforced demotion (post-commit).
+
+    Bounded and failure-isolated: a slow/failed notification is logged and
+    never rolls back the already-committed demotion. Webhooks route to the
+    owner team's endpoints first with org-wide fallback (``team_id=None``
+    when the pipeline has no owner team). The in-app notification targets the
+    pipeline's ``reliability_owner_id`` (user-scoped) when assigned; otherwise
+    it falls back to org scope.
+    """
+    try:
+        if notifier is None:
+            from farna.core.alert_dispatch import build_notifier
+            from farna.settings import get_settings
+
+            notifier = build_notifier(get_settings())
+        from farna.core.notifier import EVENT_AUTONOMY_DEMOTED
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.exception(
+            "autonomy_signals.notification_init_failed",
+            extra={"org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+    try:
+        await asyncio.wait_for(
+            notifier.dispatch_event(
+                org_id,
+                EVENT_AUTONOMY_DEMOTED,
+                _demotion_notification_payload(report),
+                team_id=report.owner_team_id,
+                target_user_id=report.reliability_owner_id,
+            ),
+            timeout=_NOTIFY_TIMEOUT_SECONDS,
+        )
+        return True
+    except asyncio.CancelledError:
+        raise
+    except TimeoutError:
+        _log.warning(
+            "autonomy_signals.notification_timeout",
+            extra={"event_type": EVENT_AUTONOMY_DEMOTED, "org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+    except Exception:
+        _log.exception(
+            "autonomy_signals.notification_failed",
+            extra={"event_type": EVENT_AUTONOMY_DEMOTED, "org_id": str(org_id), "pipeline_id": str(report.pipeline_id)},
+        )
+        return False
+
+
 async def run_autonomy_shadow_evaluation(
     session_factory: Callable[[], Any] | None,
     *,
     org_id: uuid.UUID | None,
     pipeline_id: uuid.UUID | None,
     now: datetime | None = None,
+    notifier: Any = None,
 ) -> PipelineSignalReport | None:
-    """Shadow-mode entry point for one pipeline (gated on ``autonomy_gating``).
+    """Flag-gated entry point for one pipeline (ADR 062 S3).
 
-    Fail-open: returns None on a missing dependency, flag-off, missing pipeline
-    or any failure (logged). NEVER changes autonomy state.
+    With ``autonomy_gating`` active the evaluation ENFORCES automatic demotion
+    (one step down, ``pipeline.autonomy_demoted``, owner notification) while a
+    promotion decision stays a shadow proposal. With the flag OFF nothing is
+    evaluated: no state change, no event, no notification. The DB write + audit
+    commit inside one transaction; the notification is dispatched AFTER commit,
+    bounded and failure-isolated. Fail-open: returns None on a missing
+    dependency, flag-off, missing pipeline or any evaluation failure (logged).
     """
     if session_factory is None or org_id is None or pipeline_id is None:
         return None
@@ -771,15 +1229,24 @@ async def run_autonomy_shadow_evaluation(
             await apply_background_grant(session, org_id)
             if not await _shadow_evaluation_enabled(session, org_id):
                 return None
-            return await evaluate_pipeline_in_session(session, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            report = await evaluate_pipeline_in_session(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                now=now,
+                gating_enabled=True,
+            )
     except asyncio.CancelledError:
         raise
     except Exception:
         _log.exception(
-            "autonomy_signals.shadow_evaluation_failed",
+            "autonomy_signals.evaluation_failed",
             extra={"org_id": str(org_id), "pipeline_id": str(pipeline_id)},
         )
         return None
+    if report is not None and report.demotion_applied:
+        await _notify_autonomy_demoted(report, org_id=org_id, notifier=notifier)
+    return report
 
 
 # ---------------------------------------------------------------------------
@@ -805,18 +1272,40 @@ async def _list_active_pipelines(session: Any) -> list[tuple[uuid.UUID, uuid.UUI
     return [(row[0], row[1]) for row in rows]
 
 
+def _sweep_outcome_key(report: PipelineSignalReport | None) -> str:
+    if report is None:
+        return "skipped"
+    if report.decision == DECISION_DEMOTION:
+        if getattr(report, "demotion_applied", False):
+            return "demoted"
+        if getattr(report, "mode", MODE_SHADOW) == MODE_ENFORCED:
+            return "demotion_skipped"
+        return "demotion_shadowed"
+    if report.decision == DECISION_PROMOTION:
+        return "promotion_shadowed"
+    if report.decision == DECISION_INSUFFICIENT:
+        return "insufficient_evidence"
+    return "no_action"
+
+
 async def sweep_autonomy_shadow_evaluations(
     session_factory: Callable[[], Any],
     *,
     evaluator: ShadowEvaluator = run_autonomy_shadow_evaluation,
     now: datetime | None = None,
+    notifier: Any = None,
 ) -> dict[str, int]:
-    """Periodic shadow evaluation across every active org's pipelines.
+    """Periodic evaluation across every active org's pipelines.
 
-    One pipeline's failure never aborts the sweep (per-pipeline isolation).
+    Under ``autonomy_gating`` a tripped demotion is enforced and counted as
+    ``demoted``; a demotion skipped for incidents already covered by the prior
+    demotion (or at the floor) counts as ``demotion_skipped``. One pipeline's
+    failure never aborts the sweep (per-pipeline isolation).
     """
     stats = {
         "pipelines": 0,
+        "demoted": 0,
+        "demotion_skipped": 0,
         "demotion_shadowed": 0,
         "promotion_shadowed": 0,
         "insufficient_evidence": 0,
@@ -829,7 +1318,10 @@ async def sweep_autonomy_shadow_evaluations(
     stats["pipelines"] = len(targets)
     for pipeline_id, org_id in targets:
         try:
-            report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            if notifier is None:
+                report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now)
+            else:
+                report = await evaluator(session_factory, org_id=org_id, pipeline_id=pipeline_id, now=now, notifier=notifier)
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -839,21 +1331,12 @@ async def sweep_autonomy_shadow_evaluations(
                 extra={"org_id": str(org_id), "pipeline_id": str(pipeline_id)},
             )
             continue
-        if report is None:
-            stats["skipped"] += 1
-            continue
-        if report.decision == DECISION_DEMOTION:
-            stats["demotion_shadowed"] += 1
-        elif report.decision == DECISION_PROMOTION:
-            stats["promotion_shadowed"] += 1
-        elif report.decision == DECISION_INSUFFICIENT:
-            stats["insufficient_evidence"] += 1
-        else:
-            stats["no_action"] += 1
+        stats[_sweep_outcome_key(report)] += 1
     return stats
 
 
 __all__ = [
+    "AUTONOMY_DEMOTED",
     "AUTONOMY_DEMOTION_SHADOWED",
     "AUTONOMY_PROMOTION_SHADOWED",
     "DECISION_DEMOTION",
@@ -861,6 +1344,7 @@ __all__ = [
     "DECISION_NO_ACTION",
     "DECISION_PROMOTION",
     "DEMOTION_SIGNALS",
+    "MODE_ENFORCED",
     "MODE_SHADOW",
     "SIGNAL_ESCAPES",
     "SIGNAL_EVASION_DRIFT",

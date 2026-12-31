@@ -1584,7 +1584,9 @@ class HITLManager:
             "team_id": str(gate.required_team_id) if gate.required_team_id else None,
         }
         # FAR-2837: expose WHAT was approved, not only who approved it — the
-        # code revision the gate was raised for and this decision is bound to.
+        # governance revision the gate was raised for and this decision is
+        # bound to (the composite digest of the run's input hash and the
+        # governance-content fingerprint of its frozen snapshot, FAR-3694).
         # Omitted when NULL (legacy gate / unresolvable run) rather than
         # emitting a misleading null; the audit record then simply carries no
         # revision claim.

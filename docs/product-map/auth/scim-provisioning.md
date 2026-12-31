@@ -13,6 +13,13 @@ code:
   - backend/src/farna/db/migrations/versions/0391_scim_deleted_at.py
   - backend/src/farna/scim/schema.py
   - backend/src/farna/core/feature_flags.py
+  - backend/src/farna/core/directory_check/
+  - backend/src/farna/api/routes/admin_directory_check.py
+  - backend/src/farna/db/models/directory_check.py
+  - backend/src/farna/db/crud/directory_check.py
+  - backend/src/farna/core/fernet_rotation.py
+  - backend/src/farna/core/saq_worker.py
+  - backend/src/farna/db/crud/org_deletion.py
 unit-tests:
   - backend/tests/unit/scim/test_scim_provisioning.py
   - backend/tests/unit/scim/test_scim_rejected_writes.py
@@ -37,6 +44,12 @@ unit-tests:
   - backend/tests/integration/scim/test_scim_postgres_conformance.py
   - backend/tests/integration/scim/test_scim_lifecycle_postgres.py
   - backend/tests/integration/scim/test_scim_user_attributes_postgres.py
+  - backend/tests/unit/core/directory_check/test_providers.py
+  - backend/tests/unit/core/directory_check/test_compare.py
+  - backend/tests/unit/core/directory_check/test_runner.py
+  - backend/tests/unit/core/directory_check/test_routes.py
+  - backend/tests/unit/core/test_fernet_rotation.py
+  - backend/tests/integration/test_directory_check_postgres.py
 bdd:
   - backend/tests/bdd/features/scim/scim_provisioning.feature
 depends-on:
@@ -385,6 +398,17 @@ resolution strictly org-scoped and truthful.
 - [x] Throttled requests through the SCIM rate limiter raise one organisation-wide warning, not one per user or group, and a create whose body names nothing is never merged with a different one
       <!-- behaviour: scim-provisioning-25 | tests: backend/tests/unit/scim/test_scim_rejected_writes.py::test_requests_throttled_by_the_real_rate_limiter_raise_one_organisation_warning, backend/tests/unit/scim/test_scim_rejected_writes.py::test_different_unidentified_creates_are_never_merged, backend/tests/unit/scim/test_scim_rejected_writes.py::test_the_recorder_wraps_the_scim_rate_limiter -->
 
+### Directory membership checks (FAR-3735, slice 1: report only)
+
+- [x] An admin connects one read-only directory credential per organisation for Okta (an API service app using OAuth `private_key_jwt`: the Okta host name, client id, optional key id and an unencrypted RSA private key PEM) or Microsoft Entra (tenant UUID, client id, client secret and an optional `mail_nickname` match attribute). The credential is write-only through the API (never returned in any response), stored encrypted with Fernet in `directory_connections.credential_ciphertext` (not the pipeline-reachable `secrets` table), left out of the organisation data export and re-encrypted by Fernet key rotation; changing the provider, address or client id requires entering the credential again, and changing the provider deletes the group links (`admin_directory_check.py`, `models/directory_check.py`, `fernet_rotation.py`, `org_deletion.py`)
+      <!-- behaviour: scim-provisioning-26 | tests: backend/tests/unit/core/directory_check/test_routes.py::test_the_credential_is_encrypted_and_never_returned, backend/tests/unit/core/directory_check/test_routes.py::test_the_stored_credential_is_kept_only_for_the_same_target, backend/tests/unit/core/directory_check/test_routes.py::test_changing_provider_drops_the_group_links, backend/tests/unit/core/test_fernet_rotation.py::test_re_encrypts_credential_ciphertext -->
+- [x] Teams are linked to directory groups only by an explicit admin link (`team_id` to `group_id`); teams are never matched by name. Replacing the links replaces the whole set (at most 200 entries) and each group id must match `^[A-Za-z0-9-]{1,100}$`. An on-demand check compares every linked team with the members of its directory groups and records findings of seven types (`scim_missing_from_group`, `local_missing_from_group`, `group_member_not_in_team`, `group_member_without_account`, `disabled_in_directory`, `not_found_in_directory`, `unmatched_user`) in `directory_check_runs.findings_json`, at most 500 findings per run with a truncation flag. A SCIM-managed account (the org membership carries `scim_external_id`) is matched by that value against the directory user id (or against `mailNickname` for Entra `mail_nickname`), any other active human member is matched by email, shared emails are ambiguous and reported unmatched, break-glass accounts are excluded, and an Entra member returned with only `id` and `@odata.type` fails the read as `insufficient_permission`
+      <!-- behaviour: scim-provisioning-27 | tests: backend/tests/unit/core/directory_check/test_routes.py::test_group_links_are_replaced_and_checked_against_real_teams, backend/tests/unit/core/directory_check/test_compare.py::test_matching_team_and_group_has_no_findings, backend/tests/unit/core/directory_check/test_compare.py::test_missing_from_group_distinguishes_scim_managed_members, backend/tests/unit/core/directory_check/test_compare.py::test_group_members_without_a_team_seat_or_an_account, backend/tests/unit/core/directory_check/test_compare.py::test_disabled_deleted_and_unmatched_users, backend/tests/unit/core/directory_check/test_compare.py::test_a_shared_email_cannot_be_matched, backend/tests/unit/core/directory_check/test_compare.py::test_mail_nickname_matching_ignores_case, backend/tests/unit/core/directory_check/test_compare.py::test_findings_are_bounded_and_marked_truncated, backend/tests/unit/core/directory_check/test_providers.py::test_entra_unreadable_or_malformed_member_fails -->
+- [x] The check is report-only: it never changes a team, a membership or an account. Every read is complete or fails: all users (including deactivated ones) and the direct user members of every linked group, paginated over SSRF-pinned HTTPS with pagination links accepted only on the expected host. A failed read records a failed run with a fixed error code and no findings, so a failure can never look like in sync; a read past the deadline is a `timeout`. A run still running after 15 minutes is marked failed (`stale`) and runs are purged after 90 days
+      <!-- behaviour: scim-provisioning-28 | tests: backend/tests/unit/core/directory_check/test_runner.py::test_a_successful_check_stores_findings_and_changes_nothing, backend/tests/unit/core/directory_check/test_runner.py::test_a_provider_failure_records_a_failed_run_with_no_findings, backend/tests/unit/core/directory_check/test_runner.py::test_a_read_past_the_deadline_is_a_timeout, backend/tests/unit/core/directory_check/test_runner.py::test_the_cleanup_job_fails_stale_runs_and_purges_old_ones, backend/tests/unit/core/directory_check/test_providers.py::test_okta_token_request_is_a_signed_client_assertion, backend/tests/unit/core/directory_check/test_providers.py::test_okta_reads_every_page_and_deprovisioned_users, backend/tests/unit/core/directory_check/test_providers.py::test_entra_follows_next_link_and_keeps_direct_user_members_only, backend/tests/unit/core/directory_check/test_providers.py::test_okta_off_host_next_link_is_not_followed -->
+- [x] All seven admin routes under `/api/v1/admin/directory-check` (read, save and delete the connection; read and replace the group links; read the latest run; start a run) are gated on the `scim` plan feature and an admin permission (`directory_check.read` for reads, `directory_check.manage` for writes). Starting a check is 409 until a connection and at least one link exist, returns 202 when queued, refuses a second run while one is running, and marks the run failed (`enqueue_failed`) and returns 503 when it cannot be queued
+      <!-- behaviour: scim-provisioning-29 | tests: backend/tests/unit/core/directory_check/test_routes.py::test_every_route_needs_an_admin_and_the_scim_entitlement, backend/tests/unit/core/directory_check/test_routes.py::test_starting_a_check_queues_it_and_refuses_a_second, backend/tests/unit/core/directory_check/test_routes.py::test_a_check_that_cannot_be_queued_is_marked_failed, backend/tests/unit/core/directory_check/test_runner.py::test_only_one_check_runs_at_a_time -->
+
 ## Known Gaps
 
 - **Disabled by default and not offered (FAR-2956).** The surface exists only
@@ -426,10 +450,39 @@ resolution strictly org-scoped and truthful.
   `addresses`, `entitlements`, `roles`, `x509Certificates`, `password`) are
   neither advertised nor accepted; supporting them needs membership columns
   and a migration.
+- **Directory membership checks are slice 1 only: report only (FAR-3735).**
+  Scheduled checks, alerts and opt-in automatic removal are later slices and
+  are not built; a check runs only when an admin starts one
+  (`POST /api/v1/admin/directory-check/runs` or the panel on `/admin/users`).
+  A check never changes a team, a membership or an account.
+- **The directory read is not verified against real Okta or Microsoft Entra
+  tenants (FAR-3735).** The Okta path uses OAuth `private_key_jwt` and assumes
+  DPoP is disabled and that the API service app holds an admin role; its
+  `DEPROVISIONED` user filter has not been confirmed on a real tenant. The
+  Entra path assumes the `User.Read.All` and `GroupMember.Read.All`
+  application permissions. App-unassigned users are not detected. Matching
+  choices: a non-SCIM account is matched by email, a SCIM-managed account by
+  its external id (or `mailNickname` for Entra `mail_nickname`), and shared
+  emails are reported unmatched.
+- **An Entra member the app cannot read fails the whole directory check.** A
+  group member returned with only `id` and `@odata.type` raises
+  `insufficient_permission` and the run records no findings; it is never
+  silently skipped.
 
 ## QA History
 - 2026-12-29: **FAR-3661 review follow-up (durable refresh hardening)** - the durable SCIM token override in `system_config` is now re-encrypted by Fernet key rotation (`_rotate_system_config`, narrow `jsonb_set` write) and decrypts with `FERNET_KEY_OLD` during the rotation window, so a rotation cannot leave the override undecryptable while reporting success; the request-path refresh moved out of the refusal-audit middleware into `ScimTokenOverrideMiddleware` with a bounded 5-second TTL cache and single-flight in `durable.refresh_persisted_overrides`, attempted only for bearer-bearing `/scim/v2...` requests so missing-bearer, lockout and bare `/scim` traffic no longer opens a store transaction per request, and a store read failure fails closed with a SCIM `503` only after the SCIM failed-auth lockout and request ceiling are enforced. Bound to the new tests and updated baseline.
 - 2026-12-29: **FAR-3661 acceptance-contract gaps** - discovery-unsupported sorting and conditional requests are now refused (`400 invalidValue` / `412`) rather than ignored; bare `/scim` is proxied by every nginx front door and answers the SCIM 404 envelope instead of a 308 HTML redirect (the parity gate now requires the full proxied bare block, not the old redirect); pagination adjusts `startIndex`/`count` per RFC 7644 (clamp 0-100, startIndex below 1 becomes 1); the SCIM token is hot-reloadable and durable (encrypted in `system_config`, shared across processes/restarts) through the validated runtime-config surface; audit events carry the request correlation id, an authenticated 429 is refusal-audited exactly once (the refusal middleware wraps the SCIM limiter), and a failed route append does not suppress the fallback event; the verified install contract names PostgreSQL 17.11. Bound to the updated tests and baseline.
+- 2026-12-29: **FAR-3735 slice 1 report-only directory membership checks** -
+  added `scim-provisioning-26` to `-29` for the admin connection routes (the
+  credential is write-only, encrypted, re-encrypted on key rotation and left
+  out of the organisation export; changing provider drops the group links),
+  the explicit team-to-group links and comparison rules (seven finding types,
+  capped at 500 with a truncation flag), the complete-or-fail read (a failed
+  read records a fixed error code and no findings; stale after 15 minutes;
+  runs purged after 90 days) and the admin/`scim`-entitlement gates. The
+  check is report-only: no scheduled checks, alerts or automatic removal yet,
+  and the read is not verified against real Okta or Microsoft Entra tenants.
+
 - 2026-12-25: **KEYS-05 deprovisioning revocation**: IdP deprovisioning (SCIM `active=false` / `DELETE`) now revokes the account's live API keys in the same transaction with the `account_decommissioned` reason (`db/crud/api_key.py::revoke_keys_for_deprovisioned_identity`), covered by the key lifecycle integration proof and SCIM CRUD unit tests.
 
 - 2026-12-24: **FAR-3554 close the remaining SCIM supported-subset gaps** -

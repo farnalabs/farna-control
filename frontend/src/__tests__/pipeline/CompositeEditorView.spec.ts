@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { FOCUSABLE_SELECTOR } from '../../composables/useFocusTrap'
 import type { Node as FlowNode } from '@vue-flow/core'
-import { mount, flushPromises } from '@vue/test-utils'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -84,6 +84,11 @@ vi.mock('vue-router', () => ({
 import CompositeEditorView from '../../views/pipeline/CompositeEditorView.vue'
 import { usePlanStore } from '../../stores/planStore'
 import { useApiFns } from '../helpers/pipelineEditorViewApi'
+
+// Every test mounts the full editor view, which starts fetches and may leave
+// pending work behind; tear wrappers down after each test so a failed
+// assertion cannot leak a mounted view into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 function fakeJwt(orgRole: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
@@ -702,6 +707,28 @@ describe('CompositeEditorView', () => {
     wrapper.unmount()
   })
 
+  it('handleSaveAs surfaces a resolved error envelope and does not navigate', async () => {
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as {
+      saveAsName: string
+      saveAsError: string | null
+      handleSaveAs: () => Promise<void>
+    }
+
+    postMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'duplicate composite name' },
+      response: { status: 409 },
+    })
+    vm.saveAsName = 'Duplicate'
+    await vm.handleSaveAs()
+    await flush()
+    expect(vm.saveAsError).toContain('duplicate composite name')
+    expect(routerPush).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
   it('onPortsUpdate stores the panel-emitted ports and onPublished closes the flow and navigates', async () => {
     const wrapper = mountView()
     await flush()
@@ -724,6 +751,21 @@ describe('CompositeEditorView', () => {
 })
 
 describe('CompositeEditorView — defensive payload edges', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeState.params = { id: 'tpl-1' }
+    routeState.query = {}
+    routerPush.mockClear()
+    getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
+    postMock.mockResolvedValue({ data: { id: 'new-tpl' }, error: undefined })
+    putMock.mockResolvedValue({ data: undefined, error: undefined })
+    useApiFns.get.mockResolvedValue({ items: [] })
+    useApiFns.post.mockResolvedValue({})
+    useApiFns.put.mockResolvedValue({})
+    useApiFns.delete.mockResolvedValue({})
+  })
+
   it('starts with empty ports and no name when the template payload is absent', async () => {
     // The template GET resolves with no data (an empty/failed envelope still
     // resolves rather than rejecting). The editor must not crash: it falls back
@@ -745,6 +787,40 @@ describe('CompositeEditorView — defensive payload edges', () => {
     expect(vm.compositeName).toBe('')
     expect(wrapper.find('.vue-flow-stub').exists()).toBe(true)
     expect(vm.flowNodes).toHaveLength(2)
+    wrapper.unmount()
+  })
+
+  it('renders the page-level ErrorAlert when the template GET resolves an error envelope', async () => {
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/composite-templates/{template_id}') {
+        return Promise.resolve({ data: undefined, error: { detail: 'template missing' }, response: { status: 404 } })
+      }
+      if (url === '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: editorPayload(), error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountView()
+    await flush()
+    expect(wrapper.text()).toContain('template missing')
+    expect(wrapper.find('.vue-flow-stub').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('renders the page-level ErrorAlert when the editor GET resolves an error envelope', async () => {
+    getMock.mockImplementation((url: string) => {
+      if (url === '/api/v1/composite-templates/{template_id}') {
+        return Promise.resolve({ data: templatePayload(), error: undefined })
+      }
+      if (url === '/api/v1/composite-templates/{template_id}/editor') {
+        return Promise.resolve({ data: undefined, error: { detail: 'editor rejected' }, response: { status: 500 } })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+    const wrapper = mountView()
+    await flush()
+    expect(wrapper.text()).toContain('editor rejected')
+    expect(wrapper.find('.vue-flow-stub').exists()).toBe(false)
     wrapper.unmount()
   })
 })

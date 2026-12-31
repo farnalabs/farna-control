@@ -24,6 +24,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
@@ -40,6 +41,13 @@ from farna.db.crud.pipeline import (
 from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
+
+
+@pytest_asyncio.fixture
+async def workspace_id(db_engine: AsyncEngine, test_org: uuid.UUID) -> uuid.UUID:
+    """Explicit Default workspace for direct CRUD pipeline creation in tests."""
+    return await default_workspace_id(db_engine, test_org)
+
 
 _VALID_32 = "a" * 32
 
@@ -343,11 +351,13 @@ async def test_partial_unique_index_rejects_duplicate_key_in_same_org(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     key = f"idem-{uuid.uuid4().hex}"
     await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"Dup A {key}",
         account_id=test_user,
         idempotency_key=key,
@@ -358,6 +368,7 @@ async def test_partial_unique_index_rejects_duplicate_key_in_same_org(
             await create_pipeline(
                 rls_session,
                 org_id=test_org,
+                workspace_id=workspace_id,
                 name=f"Dup B {key}",
                 account_id=test_user,
                 idempotency_key=key,
@@ -368,10 +379,12 @@ async def test_null_idempotency_keys_are_excluded_from_partial_index(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     first = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"No Key A {uuid.uuid4().hex}",
         account_id=test_user,
         idempotency_key=None,
@@ -379,6 +392,7 @@ async def test_null_idempotency_keys_are_excluded_from_partial_index(
     second = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"No Key B {uuid.uuid4().hex}",
         account_id=test_user,
         idempotency_key=None,
@@ -393,11 +407,13 @@ async def test_lookup_and_clear_idempotency_key(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     key = f"idem-{uuid.uuid4().hex}"
     created = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"Keyed {key}",
         account_id=test_user,
         idempotency_key=key,
@@ -433,6 +449,7 @@ async def test_lookup_and_clear_idempotency_key(
     replacement = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"Replacement {key}",
         account_id=test_user,
         idempotency_key=key,
@@ -445,11 +462,13 @@ async def test_expired_predicate_flags_backdated_row(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     key = f"idem-{uuid.uuid4().hex}"
     created = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"Expired {key}",
         account_id=test_user,
         idempotency_key=key,

@@ -17,6 +17,7 @@ from farna.api.main import app
 from farna.api.routes import onboarding_reference
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
 from farna.core.audit_coverage import audit_session
 from farna.core.capability_manifest import ProvenanceRecord
 from farna.core.capability_manifest.errors import CollapsedProvenanceError
@@ -1483,7 +1484,8 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert "pipelines.deleted_at IS NULL" in query_text
 
     created = SimpleNamespace(id=uuid.uuid4())
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(return_value=created)
     with patch.object(reference_stack, "create_pipeline", create):
         found = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
@@ -1491,6 +1493,19 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert create.await_args.kwargs["org_id"] == _ORG_ID
     assert create.await_args.kwargs["name"] == reference_stack.WIZARD_PIPELINE_NAME
     assert create.await_args.kwargs["account_id"] == _USER_ID
+    assert create.await_args.kwargs["workspace_id"] == workspace.id
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_wizard_pipeline_creates_with_resolved_default_workspace() -> None:
+    """FAR-3746: the wizard passes a real workspace_id into the real create_pipeline."""
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace), _scalar_result(workspace))
+    with patch("farna.core.guardrails.materialise.seed_org_guardrail_rows_for_pipeline", new=AsyncMock()):
+        pipeline = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
+    assert pipeline.workspace_id == workspace.id
+    assert pipeline.name == reference_stack.WIZARD_PIPELINE_NAME
+    assert session.added == [pipeline]
 
 
 @pytest.mark.asyncio
@@ -1515,7 +1530,8 @@ async def test_get_or_create_wizard_pipeline_refuses_unusable_same_name_rows(
 
 @pytest.mark.asyncio
 async def test_get_or_create_wizard_pipeline_translates_name_collision_integrity_error() -> None:
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(side_effect=reference_stack.IntegrityError("insert", {}, Exception("duplicate key")))
     with patch.object(reference_stack, "create_pipeline", create), pytest.raises(ReferenceStackRunRefusedError) as excinfo:
         await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
@@ -2318,3 +2334,9 @@ def test_route_run_refuses_when_required_capability_binding_is_missing(missing_b
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "first_run.reference_stack.connection_capability_missing"
     assert execute.await_count == 0
+
+
+def test_reference_stack_routes_use_the_canonical_pipeline_create_permission() -> None:
+    assert onboarding_reference.PIPELINE_CREATE_PERMISSION == PIPELINE_CREATE_PERMISSION
+    assert PIPELINE_CREATE_PERMISSION == "pipeline.create"
+    assert not hasattr(onboarding_reference, "_PIPELINE_CREATE_PERMISSION")

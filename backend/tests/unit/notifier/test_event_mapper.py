@@ -434,6 +434,11 @@ async def test_target_user_id_passed_through(mapper: NotificationEventMapper) ->
     assert result is not None
     kwargs = mock_create.await_args.kwargs
     assert kwargs["target_user_id"] == _TARGET_USER
+    # A targeted notification is private to that user and dismissible only by
+    # that user (never scope-wide).
+    assert kwargs["scope"] == "user"
+    assert kwargs["dismiss_strategy"] == "user_only"
+    assert kwargs["dismissible_at_scope"] is False
 
 
 # ---------------------------------------------------------------------------

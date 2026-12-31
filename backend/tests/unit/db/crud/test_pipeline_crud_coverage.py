@@ -11,6 +11,7 @@ import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 
 from farna.db.crud.pipeline import (
     PipelineHasActiveRunsError,
@@ -121,8 +122,17 @@ class TestCheckPipelineNameAvailable:
 class TestCreatePipeline:
     async def test_creates_without_folder(self) -> None:
         session = _mock_session()
-        pipeline = await create_pipeline(session, org_id=uuid.uuid4(), name="test", account_id=uuid.uuid4())
+        workspace_id = uuid.uuid4()
+        with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()):
+            pipeline = await create_pipeline(
+                session,
+                org_id=uuid.uuid4(),
+                name="test",
+                account_id=uuid.uuid4(),
+                workspace_id=workspace_id,
+            )
         assert pipeline is not None
+        assert pipeline.workspace_id == workspace_id
         session.add.assert_called_once()
         session.flush.assert_awaited_once()
 
@@ -134,6 +144,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 folder_id=uuid.uuid4(),
             )
 
@@ -145,6 +156,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 max_concurrent_runs=0,
             )
 
@@ -156,6 +168,7 @@ class TestCreatePipeline:
                 org_id=uuid.uuid4(),
                 name="test",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 not_a_real_option=True,  # type: ignore[call-arg]
             )
 
@@ -442,24 +455,19 @@ async def test_create_pipeline_with_explicit_workspace_checks_it_is_open() -> No
 
 
 @pytest.mark.asyncio
-async def test_create_pipeline_without_workspace_uses_default_workspace() -> None:
-    from types import SimpleNamespace
-
+async def test_create_pipeline_without_workspace_raises_workspace_required() -> None:
+    """FAR-3746 / ADR 077 §10: no hidden Default-workspace fallback exists."""
     session = _mock_session()
-    workspace_id = uuid.uuid4()
-    with patch(
-        "farna.db.crud.pipeline.ensure_default_workspace",
-        new=AsyncMock(return_value=SimpleNamespace(id=workspace_id)),
-    ) as ensure_default:
-        pipeline = await create_pipeline(
+    with pytest.raises(HTTPException) as exc_info:
+        await create_pipeline(
             session,
             org_id=uuid.uuid4(),
-            name="default-workspace",
+            name="missing-workspace",
             account_id=uuid.uuid4(),
         )
-    ensure_default.assert_awaited_once()
-    assert ensure_default.await_args.kwargs["org_id"] == pipeline.organisation_id
-    assert pipeline.workspace_id == workspace_id
+    assert exc_info.value.status_code == 422
+    assert exc_info.value.detail["error"] == "workspace_required"
+    session.add.assert_not_called()
 
 
 @pytest.mark.asyncio

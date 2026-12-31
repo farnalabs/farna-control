@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { enableAutoUnmount, mount, type VueWrapper } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, defineComponent } from 'vue'
 import type { components } from '../lib/api/schema'
@@ -55,6 +55,11 @@ vi.mock('../lib/api/schema', () => ({}))
 
 import SettingsTriggersView from '../views/SettingsTriggersView.vue'
 import { useTriggerForm } from '../composables/useTriggerForm'
+
+// Every test mounts the view, whose plan store and trigger reads can remain in
+// flight after assertions; tear wrappers down so pending work cannot leak into
+// a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 const dialogStubs = ['Dialog', 'DialogContent', 'DialogDescription', 'DialogFooter', 'DialogHeader', 'DialogTitle']
 const featureGateStub = { template: '<div><slot /></div>' }

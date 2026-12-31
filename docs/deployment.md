@@ -63,6 +63,12 @@ bootstrap connect as the `farna_control` owner role through `DATABASE_ADMIN_URL`
 which must already exist (see [quickstart.md](./quickstart.md) for the local
 compose database that creates it).
 
+Generate the Fernet key with:
+
+```bash
+FERNET_KEY=$(openssl rand -base64 32)
+```
+
 ### Running
 
 ```bash

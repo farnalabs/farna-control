@@ -458,6 +458,7 @@ def _make_active_run_fake(run_id: uuid.UUID, **kwargs: Any) -> MagicMock:
     run.pipeline_id = kwargs.get("pipeline_id", uuid.uuid4())
     run.pipeline = kwargs.get("pipeline")
     run.run_number = kwargs.get("run_number", 1)
+    run.queue_priority = kwargs.get("queue_priority", 5)
     run.langgraph_thread_id = str(uuid.uuid4())
     run.snapshot_id = None
     run.error_detail = None

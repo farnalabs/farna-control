@@ -1689,6 +1689,7 @@ class TestPipelineConfigGuard:
                 org_id=ORG_ID,
                 name="wedged",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 max_concurrent_runs=0,
             )
 
@@ -1702,6 +1703,7 @@ class TestPipelineConfigGuard:
                 org_id=ORG_ID,
                 name="wedged",
                 account_id=uuid.uuid4(),
+                workspace_id=uuid.uuid4(),
                 max_concurrent_runs=-3,
             )
 

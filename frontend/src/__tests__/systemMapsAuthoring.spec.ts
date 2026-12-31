@@ -221,7 +221,7 @@ describe('DiscoveryConfigPanel', () => {
   function mockOptions(overrides: { backends?: unknown[]; checks?: unknown[]; status?: number } = {}) {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/model-backends') {
-        if (overrides.status) return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: overrides.status } })
+        if (overrides.status) return Promise.resolve({ data: undefined, error: { detail: 'nope', status: overrides.status }, response: { status: overrides.status } })
         return Promise.resolve({ data: { items: overrides.backends ?? [] } })
       }
       if (path === '/api/v1/checks') return Promise.resolve({ data: { items: overrides.checks ?? [] } })

@@ -70,6 +70,7 @@ _APP_PASSWORD = "apppw"
 _DB_NAME = "farna_control"
 _OLD_KEY = base64.urlsafe_b64encode(b"o" * 32).decode("ascii")
 _NEW_KEY = base64.urlsafe_b64encode(b"n" * 32).decode("ascii")
+_ARCHIVE_KEY = base64.urlsafe_b64encode(b"x" * 32).decode("ascii")
 _DUMP = b"-- SQL dump\n-- PostgreSQL database dump complete\n"
 _RESTORED_REVISION = "0394_restored_revision"
 _ARCHIVE_CHECKPOINTS = [
@@ -558,3 +559,53 @@ def test_a_collation_refusal_keeps_the_credential_step_pending_on_resume(
     assert marker["steps_completed"] == ["checkpoint_reinsertion"]
     assert "credential_reencryption" in restore_protocol.pending_steps(marker)
     assert restore_protocol.restore_is_pending(env["data_dir"]) is True
+
+
+def test_adopted_config_env_key_mismatch_refuses_completion(restore_env: dict[str, Any]) -> None:
+    """An archive config.env with a different FERNET_KEY must not complete the restore."""
+    env = restore_env
+    archive, data_dir = env["archive"], env["data_dir"]
+    (archive / "config.env").write_text(f"FERNET_KEY={_ARCHIVE_KEY}\n", encoding="utf-8")
+
+    with pytest.raises(click.ClickException, match=r"adopted launcher config\.env"):
+        backup_mod._run_restore(_options(archive, data_dir))
+
+    # The credentials were re-encrypted to the target key, not the adopted one.
+    new_fernet = Fernet(_NEW_KEY.encode())
+    with psycopg.connect(_pg_url(env["host"], env["port"])) as conn, conn.cursor() as cur:
+        for table, row in _CREDENTIAL_ROWS.items():
+            cur.execute(f"SELECT credentials_ciphertext FROM {table} WHERE id = %s", (uuid.UUID(row["id"]),))  # noqa: S608 - fixed table names in this test
+            stored = cur.fetchone()
+            assert stored is not None
+            assert new_fernet.decrypt(bytes(stored[0])) == row["plaintext"]
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_POST_COMMIT
+    assert list(marker["steps_completed"]) == list(restore_protocol.POST_COMMIT_STEPS[:-1])
+    assert marker["completed_at"] is None
+    assert restore_protocol.pending_steps(marker) == ("data_dir_adoption",)
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_ARCHIVE_KEY}\n"
+
+    # The next start re-runs the pending adoption and refuses again.
+    with pytest.raises(click.ClickException, match=r"adopted launcher config\.env"):
+        backup_mod.complete_pending_restore(data_dir)
+    marker_after = restore_protocol.load_restore_marker(data_dir)
+    assert marker_after is not None
+    assert marker_after["phase"] == restore_protocol.RESTORE_PHASE_POST_COMMIT
+    assert list(marker_after["steps_completed"]) == list(restore_protocol.POST_COMMIT_STEPS[:-1])
+
+
+def test_a_matching_adopted_config_env_key_still_completes(restore_env: dict[str, Any]) -> None:
+    """An archive config.env naming the restore's target key completes unchanged."""
+    env = restore_env
+    archive, data_dir = env["archive"], env["data_dir"]
+    (archive / "config.env").write_text(f"FERNET_KEY={_NEW_KEY}\n", encoding="utf-8")
+
+    backup_mod._run_restore(_options(archive, data_dir))
+
+    marker = restore_protocol.load_restore_marker(data_dir)
+    assert marker is not None
+    assert marker["phase"] == restore_protocol.RESTORE_PHASE_COMPLETED
+    assert marker["steps_completed"] == list(restore_protocol.POST_COMMIT_STEPS)
+    assert (data_dir / "config.env").read_text(encoding="utf-8") == f"FERNET_KEY={_NEW_KEY}\n"
+    _assert_restore_complete(env)

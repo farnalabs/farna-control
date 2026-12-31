@@ -2,7 +2,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch, type ComputedRef, type
 import { useI18n } from 'vue-i18n'
 import Button from '../components/ui/Button.vue'
 import { api } from '../lib/api/client'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { withTimeout } from '../lib/requestTimeout'
 import { formatCompactDuration, worstCaseForEvent, type WorstCase } from '../lib/worstCase'
 import type { EditorNode, PipelineRecord } from '../views/pipelineEditorTypes'
@@ -381,11 +381,11 @@ export function usePipelineEditorPopovers({
     }
     retryPolicySaving.value = true
     try {
-      await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+      throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
         params: { path: { pipeline_id: pipelineId } },
         body,
         signal,
-      }))
+      })))
       await loadPipeline()
       retryPolicyOpen.value = false
       retryPolicyToggleRef.value?.focus()

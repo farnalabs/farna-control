@@ -940,7 +940,7 @@ capability status and deliberate non-goals.
 | `FARNA_CONTROL_SCIM_TOKEN` | No | – | SCIM bearer token for identity provider provisioning. **Hot-reloadable and durable:** an admin runtime-config override is validated against the same entropy bar, encrypted at rest and persisted in the deployment-wide `system_config` store, so it rotates the token for every process/replica within a short in-process refresh window (at most 5 seconds, single-flight, one store read per window per process) without a restart (new token accepted, old refused) and survives a restart; clearing the override reverts to the boot-time value. The persisted override participates in Fernet key rotation (`system_config`) and decrypts with `FERNET_KEY_OLD` during the rotation window. The token value is never logged or included in audit payloads. At least 32 characters, with a basic entropy bar (no all-identical, repeated-block or long sequential value). An enabled surface behind a weak token fails at startup. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | When SCIM is enabled | – | The organisation SCIM provisions into. **Required when `FARNA_CONTROL_SCIM_ENABLED=true`:** there is no first-org fallback, and an enabled request with this unset fails closed with `SCIM is enabled but no target organisation is configured — set FARNA_CONTROL_SCIM_DEFAULT_ORG_ID to the organisation SCIM should provision into`. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_ENABLED` | No | `true` | Enable the dedicated `/scim` rate limit and failed-auth lockout. |
-| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket keyed by the presented bearer token (a hash, never the raw credential); a request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
+| `FARNA_CONTROL_SCIM_RATE_LIMIT_REQUESTS` | No | `60` | Request ceiling per bucket per window. Each request consumes a bucket per presented bearer credential: a static bearer token is keyed by a hash of the credential (never the raw value), an OAuth access token by its client id and secret generation (another token for the same secret shares the bucket; a rotation starts a new generation's bucket, and older generations share one `:stale` bucket). A request with no bearer credential is keyed by its source IP instead. Exceeding the bucket returns `429` with `Retry-After` and the SCIM error envelope. |
 | `FARNA_CONTROL_SCIM_RATE_LIMIT_WINDOW_SECONDS` | No | `60` | Sliding window, in seconds, for the request ceiling. |
 | `FARNA_CONTROL_SCIM_AUTH_MAX_FAILURES` | No | `10` | Failed authentications per identity within the failure window before a lockout starts. The identity is the presented token and the source IP, tracked separately. A global ceiling (see below) also applies across every identity. |
 | `FARNA_CONTROL_SCIM_AUTH_FAILURE_WINDOW_SECONDS` | No | `60` | Window over which failures are counted for the lockout. |
@@ -984,9 +984,13 @@ variable; the token itself is never logged.
 as an unthrottled online guessing oracle. The SCIM surface now has its own
 bucket:
 
-- a request ceiling keyed by the presented token (a hash of the credential, so
-  the raw token never appears in a cache key or log). A request with no bearer
-  credential is keyed by its source IP instead. The ceiling is **not** also
+- a request ceiling keyed by the presented bearer credential: a static bearer
+  token by a hash of the credential (so the raw token never appears in a cache
+  key or log), an OAuth access token by its client id and secret generation
+  (so minting another token for the same secret shares the bucket, a rotation
+  starts a new generation's bucket, and older generations share one `:stale`
+  bucket). A request with no bearer credential is keyed by its source IP
+  instead. The ceiling is **not** also
   keyed by source IP when a token is presented: behind the shipped nginx / Helm
   frontend every client collapses to the proxy IP, and a shared IP bucket would
   let one caller exhaust the valid identity provider's budget;

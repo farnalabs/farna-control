@@ -60,7 +60,11 @@ from farna.core.node_output_split import (
     resolve_node_contract_output,
 )
 from farna.core.pipeline_engine import escalation_claims
-from farna.core.pipeline_engine.check_persist_order import CheckDefDTO, run_checks_persist_before_decide
+from farna.core.pipeline_engine.check_persist_order import (
+    CheckDefDTO,
+    is_blocking_check_dto,
+    run_checks_persist_before_decide,
+)
 from farna.core.pipeline_engine.error_codes import sanitize_error_text
 from farna.core.pipeline_engine.hitl_context import _REDACTED_SENTINEL, serialize_value, slice_with_marker
 from farna.core.pipeline_engine.jmespath_eval import compile_jmespath, evaluate_jmespath_result
@@ -136,7 +140,7 @@ def _normalize_required_team_id(review_id: str, raw: Any) -> str | None:
 
 
 class ApprovalRevisionStaleError(RuntimeError):
-    """A human gate decision was bound to a code revision the run has left.
+    """A human gate decision was bound to a governance revision the run has left.
 
     FAR-2837 / FAR-3694: an approval (``approved`` / ``deliver_manual``) is
     recorded against the revision the gate was raised for
@@ -149,7 +153,7 @@ class ApprovalRevisionStaleError(RuntimeError):
     (``_validate_approved_revision``) and the executor terminalises the run with
     ``error_code="hitl.approval_stale"`` — the operator re-triggers to obtain a
     fresh gate against the new revision, rather than silently applying an
-    approval for code the approver never saw. A ``rejected`` decision is a
+    approval for state the approver never saw. A ``rejected`` decision is a
     refusal, never an unsafe authorisation, so it is NOT subject to this check.
     """
 
@@ -1641,6 +1645,46 @@ async def _resolve_hitl_autonomy_gate(
         resolution=resolution,
     )
     return resolution, autonomy_result, unavailable_reason
+
+
+def make_check_barrier_fn(
+    source_node_id: str,
+    *,
+    check_definitions: Sequence[CheckDefDTO] | None = None,
+    session_factory: Callable[..., Any] | None = None,
+    org_id: uuid.UUID | None = None,
+    node_type_map: dict[str, str] | None = None,
+    barrier_id: str | None = None,
+) -> Any:
+    """Return an automated check-only barrier node function (ADR 078, FAR-3701).
+
+    The barrier is compiled between a source node that carries a node-scoped
+    automatic ``failure_behaviour='block'`` check and EVERY forwarding route
+    (successors, HITL gates, routers, conditional/LLM/loop branches) from that
+    node. It has no human, no review row and no autonomy decision: it runs the
+    source's block checks through the same ``_run_gate_checks``
+    persistence/decide path a HITL gate uses, raises ``CheckBlockedError`` on
+    failure in every autonomy level (including ``fully_autonomous``), and
+    otherwise returns an empty update so every route proceeds normally.
+    Guardrail and human-governed checks are not barrier-owned (see
+    ``is_blocking_check_dto``); warn/observation checks stay post-node.
+    """
+    gate_id = barrier_id or f"check_barrier_{source_node_id}"
+    block_definitions: list[CheckDefDTO] = [dto for dto in (check_definitions or ()) if is_blocking_check_dto(dto)]
+
+    async def _check_barrier(state: dict[str, Any]) -> dict[str, Any]:
+        await _run_gate_checks(
+            state,
+            block_definitions,
+            node_type_map,
+            gate_id,
+            session_factory,
+            org_id,
+        )
+        return {}
+
+    _check_barrier.__name__ = f"check_barrier_{source_node_id}"
+    return _check_barrier
 
 
 def make_hitl_review_fn(

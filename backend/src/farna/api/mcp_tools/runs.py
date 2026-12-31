@@ -97,6 +97,7 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_authored_values import build_run_authored_values, mask_run_authored_values
 from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
+from farna.core.trace_refs import load_trace_refs, trace_ref_contract
 from farna.db.capacity import StorageExhaustedError
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import WorkItemRefsCapExceededError, WorkItemRefsRequiredError
@@ -106,6 +107,7 @@ from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_R
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
+from farna.queue_priority import read_run_queue_priority
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
@@ -124,6 +126,7 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
         # NULL, so provenance never breaks the read.
         **run_provenance_fields(r),
         "run_number": r.run_number,
+        "queue_priority": read_run_queue_priority(r),
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "started_at": r.started_at.isoformat() if r.started_at else None,
         "completed_at": r.completed_at.isoformat() if r.completed_at else None,
@@ -540,6 +543,7 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         # like the REST detail — composed from the ONE shared serializer
         # (FAR-1565), never a hand-rolled copy.
         **run_provenance_fields(run),
+        "queue_priority": read_run_queue_priority(run),
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
@@ -635,7 +639,12 @@ def _bound_mcp_input_payload(
     return value
 
 
-def _run_status_detail(run: Run, blobs: RunBlobs) -> dict[str, Any]:
+def _run_status_detail(
+    run: Run,
+    blobs: RunBlobs,
+    *,
+    trace_refs: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
     # FAR-1737: reuse the REST serialisers verbatim — the masked input payload
     # and the deadline-triage projection must be byte-identical to
     # ``GET /api/v1/runs/{run_id}``, never a hand-rolled copy of either.
@@ -688,6 +697,7 @@ def _run_status_detail(run: Run, blobs: RunBlobs) -> dict[str, Any]:
         getattr(blobs, "markers", None),
         run_attempt_count=_run_attempt_count(run),
     )
+    result["trace_refs"] = trace_refs
     return result
 
 
@@ -725,6 +735,24 @@ def _run_status_node(
     return node
 
 
+async def _load_trace_ref_contracts(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+    organisation_id: uuid.UUID,
+) -> list[dict[str, Any]] | None:
+    try:
+        rows = await load_trace_refs(session, run_id=run_id, organisation_id=organisation_id)
+        return [trace_ref_contract(row) for row in rows]
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
+    except Exception:
+        _log.warning("mcp.trace_refs_unavailable", extra={"run_id": str(run_id)}, exc_info=True)
+        return None
+
+
 async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
     if not await validate_current_auth():
         return _tool_auth_error(_MSG_TOKEN_REVOKED)
@@ -747,10 +775,11 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         # the detail body is built after the session closes. Read only when
         # detail is requested (the base response never touches the blobs).
         blobs = await read_run_blobs(s, run_id=rid, organisation_id=org_id) if detail else None
+        trace_refs = await _load_trace_ref_contracts(s, run_id=rid, organisation_id=org_id) if detail else None
         governance_posture = await _load_governance_posture(s, run, org_id)
     result = _run_status_base(run, governance_posture)
     if detail and blobs is not None:
-        result.update(_run_status_detail(run, blobs))
+        result.update(_run_status_detail(run, blobs, trace_refs=trace_refs))
     return result
 
 
@@ -772,7 +801,8 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         "evidence-pack run record. The "
         "input_payload is size-bounded: strings over 8000 characters and "
         "collections beyond 500 total entries/items are truncated with a "
-        "marker."
+        "marker. Detail reads also include trace_refs — the serialized external "
+        "trace pointers from the same shared contract the REST detail returns."
     )
 )
 @_RETRY_DB

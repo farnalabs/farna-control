@@ -158,7 +158,7 @@
         v-if="runTimestamps"
         :timestamps="runTimestamps"
         :trigger-actor-text="run.trigger_actor || triggerTypeLabel(run.trigger_type, t)"
-        :heartbeat-text="heartbeatText"
+        :heartbeat-text="heartbeatText" :queue-priority="run.queue_priority" :run-id="run.run_id"
         :stale="isHeartbeatStale(heartbeatAge)"
       />
 
@@ -318,6 +318,7 @@
       <RunEvidencePackExport />
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
       <AnalyzeRunButton v-if="analyzeRunInfo && isAnalyzableFailure(analyzeRunInfo.status)" :run="analyzeRunInfo" />
+      <RunTraceRefsBlock :trace-refs="run.trace_refs ?? null" :run-status="run.status" class="my-4" />
       <!-- Trace ID -->
       <div v-if="run.trace_id" class="flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.otel_trace_id') }}</span>
@@ -667,6 +668,7 @@
                   @keydown.space.prevent="copyText(node.traceId!)"
                 >{{ shortId(node.traceId) }}…</button>
                 <span v-else class="text-muted-foreground">—</span>
+                <RunTraceRefsBlock :trace-refs="run.trace_refs ?? null" :run-status="run.status" :node-id="node.name" />
               </td>
               <td class="table-cell">
                 <Button
@@ -1082,6 +1084,7 @@ import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
+import RunTraceRefsBlock from '../components/runs/RunTraceRefsBlock.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
@@ -1096,7 +1099,7 @@ import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/ana
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { bucketClass, provenanceClass, stateClass } from '../lib/runDetailClasses'
 import { requestRunCancellation, requestRunRerun } from '../lib/api/runs'
 import { isHitlActionableStatus, isTerminalStatus } from '../constants/runStatuses'
@@ -2369,9 +2372,9 @@ async function fetchHitlReviews(runId: string) {
   if (hitlLoading.value) return
   hitlLoading.value = true
   try {
-    const { data } = await api.GET('/api/v1/runs/{run_id}/hitl/pending', {
+    const data = throwOnError(await api.GET('/api/v1/runs/{run_id}/hitl/pending', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (data) {
       pendingReviews.value = data.reviews ?? []
     }
@@ -2384,18 +2387,18 @@ async function fetchHitlReviews(runId: string) {
 
 async function fetchRunData(runId: string) {
   try {
-    const { data: runData } = await api.GET('/api/v1/runs/{run_id}', {
+    const runData = throwOnError(await api.GET('/api/v1/runs/{run_id}', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (runData) {
       run.value = runData as unknown as RunResponse
       if (isHitlActionableStatus(run.value.status)) {
         void fetchHitlReviews(runId)
       }
     }
-    const { data: ioData } = await api.GET('/api/v1/runs/{run_id}/io', {
+    const ioData = throwOnError(await api.GET('/api/v1/runs/{run_id}/io', {
       params: { path: { run_id: runId } },
-    })
+    }))
     if (ioData) runIO.value = ioData as unknown as RunIOResponse
   } catch (e) {
     console.warn('Failed to fetch run data', e)
@@ -2482,17 +2485,16 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
 
     try {
       const [runResp, ioResp] = await Promise.all([
-        api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }).catch(() => ({ data: null })),
-        api.GET('/api/v1/runs/{run_id}/io', { params: { path: { run_id: runId } } }).catch(() => ({ data: null })),
+        api.GET('/api/v1/runs/{run_id}', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
+        api.GET('/api/v1/runs/{run_id}/io', { params: { path: { run_id: runId } } }).catch(() => ({ data: null, error: undefined })),
       ])
+      if (runResp.error) throw runResp.error
+      if (ioResp.error) throw ioResp.error
       const runData = runResp?.data
       const ioData = ioResp?.data
-
       if (runData) {
         run.value = runData as unknown as RunResponse
-        if (isHitlActionableStatus(run.value.status)) {
-          void fetchHitlReviews(runId)
-        }
+        if (isHitlActionableStatus(run.value.status)) void fetchHitlReviews(runId)
       }
       if (ioData) runIO.value = ioData as unknown as RunIOResponse
 
@@ -2503,9 +2505,7 @@ const { loading, error, load: loadRun } = useDataFetch<RunFetchResult>(
       startPolling(runId)
       // The socket replays from durable storage and streams live; a terminal
       // run needs neither (the final state is already loaded above).
-      if (run.value && !isTerminalStatus(run.value.status)) {
-        runEventStream.start()
-      }
+      if (run.value && !isTerminalStatus(run.value.status)) runEventStream.start()
 
       return { data: { run: run.value, io: runIO.value }, error: undefined }
     } catch (e: unknown) {

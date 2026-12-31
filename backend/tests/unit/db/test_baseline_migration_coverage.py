@@ -83,6 +83,9 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_version_secret_refs",
         "snapshot_agent_pins",
         "agent_bundle_grants",
+        "directory_connections",
+        "directory_group_links",
+        "directory_check_runs",
         "scim_rejected_writes",
         "secret_ref_grandfathers",
         "release_evidence_records",
@@ -91,6 +94,7 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "scim_oauth_clients",
         "workspaces",
         "typed_judge_backends",
+        "run_trace_refs",
     }
 )
 
@@ -132,6 +136,16 @@ def test_release_evidence_records_migration_enables_and_forces_rls() -> None:
     assert "ALTER TABLE public.release_evidence_records ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.release_evidence_records FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.release_evidence_records" in source
+
+
+def test_run_trace_refs_migration_enables_and_forces_rls() -> None:
+    """Migration 0417 owns RLS for run_trace_refs; FORCE must not be lost."""
+    migration = _load_version_module("0417_run_trace_refs.py")
+    source = (_VERSIONS / "0417_run_trace_refs.py").read_text(encoding="utf-8")
+    assert migration.revision == "0417_run_trace_refs"
+    assert "ALTER TABLE public.run_trace_refs ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.run_trace_refs FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.run_trace_refs" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:

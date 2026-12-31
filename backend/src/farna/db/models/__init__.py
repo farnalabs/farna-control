@@ -50,6 +50,7 @@ from farna.db.models.continuous_improvement import (
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
+from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
@@ -109,6 +110,7 @@ from farna.db.models.run_daily_facts import JourneyFact, RunDailyFact
 from farna.db.models.run_event import RunEventRecord
 from farna.db.models.run_evidence import RunEvidence
 from farna.db.models.run_node_outputs import RunNodeOutput
+from farna.db.models.run_trace_ref import RunTraceRef
 from farna.db.models.runner_probe_cache import RunnerProbeCache
 from farna.db.models.scheduled_report import ScheduledReport
 from farna.db.models.schema import Schema, SchemaFolder, SchemaVersion
@@ -186,6 +188,9 @@ __all__ = [
     "DailyBudgetReservation",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
+    "DirectoryCheckRun",
+    "DirectoryConnection",
+    "DirectoryGroupLink",
     "Dismissal",
     "EnvironmentProfile",
     "ErrorEvent",
@@ -254,6 +259,7 @@ __all__ = [
     "RunEventRecord",
     "RunEvidence",
     "RunNodeOutput",
+    "RunTraceRef",
     "RunnerProbeCache",
     "ScheduledReport",
     "Schema",
