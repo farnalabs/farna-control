@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "6696d6c3e969d6ae5abff9ab9529085651e7eabf",
+  "batch_head_sha": "b004c6c1ec8ffd91aa028f035cc33f63446ef127",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -310,7 +310,41 @@
       "message": "multiple Alembic migration heads detected: 0412_pipeline_run_queue_priority (backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py), 0413_directory_checks (backend/src/farna/db/migrations/versions/0413_directory_checks.py), 0413_run_budget_reservations_terminal_prune_index (backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py), 0413_workspaces (backend/src/farna/db/migrations/versions/0413_workspaces.py); reconcile down_revision so exactly one head remains"
     }
   ],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 0,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "preflight:migration_heads",
+      "group_total": 1,
+      "partial": false,
+      "sha": "b004c6c1ec8ffd91aa028f035cc33f63446ef127"
+    }
+  ],
+  "repair_commit": "b004c6c1ec8ffd91aa028f035cc33f63446ef127",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "migration_heads"
+        ],
+        "key": "preflight:migration_heads",
+        "kind": "preflight",
+        "paths": [
+          "backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py",
+          "backend/src/farna/db/migrations/versions/0413_directory_checks.py",
+          "backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py",
+          "backend/src/farna/db/migrations/versions/0413_workspaces.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "preflight:migration_heads"
+    ],
+    "run_id": 0
+  },
   "run_id": null,
-  "updated_at": "2026-12-31T01:57:30Z",
+  "updated_at": "2026-12-31T02:08:40Z",
   "version": 1
 }
