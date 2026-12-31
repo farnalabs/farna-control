@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "380a972b2bac5553eb4135e4355e143162f8bc7e",
-  "batch_head_sha": "7defe107a6b3701d8803ea390838efa3f113116e",
+  "batch_head_sha": "0f3ad2f78a08617a3b02b2388d4e665100ecc0d7",
   "batch_id": "1798754435-0f671e92",
   "branch": "batch/1798754435-0f671e92",
-  "checkpointed_at": "2026-12-31T22:00:55Z",
+  "checkpointed_at": "2026-12-31T22:00:59Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 2,
       "pr_number": 5042
+    },
+    {
+      "checkpointed_at": "2026-12-31T22:00:59Z",
+      "head_sha": "0f3ad2f78a08617a3b02b2388d4e665100ecc0d7",
+      "included_count": 2,
+      "pending_count": 1,
+      "pr_number": 5043
     }
   ],
   "created_at": "2026-12-31T22:00:36Z",
@@ -176,13 +183,7 @@
       ],
       "number": 5042,
       "title": "feat(FAR-3780): measure adversarial guardrail evasion"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3593-pin-hardening",
       "head_sha": "98aeebd62605bd93765d89775d9e8847634cb907",
@@ -194,7 +195,13 @@
       ],
       "number": 5043,
       "title": "fix(FAR-3593): harden the schema pin clearing and validation edges"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "docs/far-3768-agent-trace",
       "head_sha": "ddb7f68cf86b93517e37ae75fd18dd8ddfda1546",
@@ -209,6 +216,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T22:00:55Z",
+  "updated_at": "2026-12-31T22:00:59Z",
   "version": 1
 }
