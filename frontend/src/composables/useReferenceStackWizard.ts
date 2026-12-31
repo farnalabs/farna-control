@@ -7,18 +7,47 @@ export type ReferenceStackPreflight = components['schemas']['ReferenceStackPrefl
 export type ReferenceStackReceipt = components['schemas']['ReferenceStackReceipt']
 export type ReferenceStackRunRequest = components['schemas']['ReferenceStackRunRequest']
 export type ReferenceStackStep = components['schemas']['ReferenceStackStep']
+export type RepositoryProbeResult = components['schemas']['RepositoryProbeResult']
+
+/** One unmet dispatch requirement (or a declined probe): code, sentence and remedy. */
+export interface ReferenceStackStopState {
+  code: string | null
+  sentence: string
+  remedy: string | null
+}
 
 const PREFLIGHT_URL = '/api/v1/onboarding/reference-stack'
 const RUN_URL = '/api/v1/onboarding/reference-stack/run'
+const PROBE_URL = '/api/v1/onboarding/repository-probe'
 const EMPTY_DATA_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.empty_data_error'
 const EMPTY_RUN_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.empty_run_error'
+const PROBE_EMPTY_ERROR_KEY = 'components.onboarding.ReferenceStackWizard.probe_empty_error'
+const PROBE_DECLINED_CODE = 'first_run.reference_stack.repository_probe_declined'
+const PROBE_DECLINED_REASON_KEY = 'components.onboarding.ReferenceStackWizard.repository_probe_declined_reason'
+const PROBE_DECLINED_REMEDY_KEY = 'components.onboarding.ReferenceStackWizard.repository_probe_declined_remedy'
 
-function emptyDataError(): string {
-  return i18n.global.t(EMPTY_DATA_ERROR_KEY)
+interface ProblemLike {
+  code?: unknown
+  detail?: unknown
+  remedy?: unknown
 }
 
-function emptyRunError(): string {
-  return i18n.global.t(EMPTY_RUN_ERROR_KEY)
+function translate(key: string, params?: Record<string, string>): string {
+  return params ? i18n.global.t(key, params) : i18n.global.t(key)
+}
+
+function stopStateFromError(error: unknown): ReferenceStackStopState {
+  if (typeof error === 'object' && error !== null) {
+    const problem = error as ProblemLike
+    if (typeof problem.detail === 'string' && problem.detail.length > 0) {
+      return {
+        code: typeof problem.code === 'string' && problem.code.length > 0 ? problem.code : null,
+        sentence: problem.detail,
+        remedy: typeof problem.remedy === 'string' && problem.remedy.length > 0 ? problem.remedy : null,
+      }
+    }
+  }
+  return { code: null, sentence: formatApiError(error), remedy: null }
 }
 
 export function useReferenceStackWizard() {
@@ -26,11 +55,14 @@ export function useReferenceStackWizard() {
   const loading = ref(false)
   const loadError = ref<string | null>(null)
   const running = ref(false)
+  const probing = ref(false)
   const runError = ref<string | null>(null)
+  const stopState = ref<ReferenceStackStopState | null>(null)
   const receipt = ref<ReferenceStackReceipt | null>(null)
 
   let loadController: AbortController | null = null
   let runController: AbortController | null = null
+  let probeController: AbortController | null = null
   let disposed = false
 
   const steps = computed<ReferenceStackStep[]>(() => preflight.value?.steps ?? [])
@@ -40,6 +72,17 @@ export function useReferenceStackWizard() {
   const stackTuple = computed(() => preflight.value?.stack_tuple ?? null)
   const stackStatus = computed(() => preflight.value?.stack_status ?? '')
   const packagingShape = computed(() => preflight.value?.packaging_shape ?? null)
+  const preflightStopState = computed<ReferenceStackStopState | null>(() => {
+    const stop = preflight.value?.stop_state
+    if (!stop) return null
+    return { code: stop.code, sentence: stop.sentence, remedy: stop.remedy }
+  })
+  const busy = computed(() => running.value || probing.value || loading.value)
+
+  function clearStopState(): void {
+    stopState.value = null
+    runError.value = null
+  }
 
   async function loadPreflight(): Promise<ReferenceStackPreflight | null> {
     loadController?.abort()
@@ -48,6 +91,7 @@ export function useReferenceStackWizard() {
     loadController = controller
     loading.value = true
     loadError.value = null
+    clearStopState()
     try {
       const res = await api.GET(PREFLIGHT_URL, { signal: controller.signal })
       if (disposed || controller.signal.aborted) return null
@@ -56,7 +100,7 @@ export function useReferenceStackWizard() {
         return null
       }
       if (!res.data) {
-        loadError.value = emptyDataError()
+        loadError.value = translate(EMPTY_DATA_ERROR_KEY)
         return null
       }
       preflight.value = res.data
@@ -81,15 +125,19 @@ export function useReferenceStackWizard() {
     runController = controller
     running.value = true
     runError.value = null
+    stopState.value = null
     try {
       const res = await api.POST(RUN_URL, { body: payload, signal: controller.signal })
       if (disposed || controller.signal.aborted) return null
       if (res.error) {
         runError.value = formatApiError(res.error)
+        stopState.value = stopStateFromError(res.error)
         return null
       }
       if (!res.data) {
-        runError.value = emptyRunError()
+        const message = translate(EMPTY_RUN_ERROR_KEY)
+        runError.value = message
+        stopState.value = { code: null, sentence: message, remedy: null }
         return null
       }
       receipt.value = res.data
@@ -97,6 +145,7 @@ export function useReferenceStackWizard() {
     } catch (e: unknown) {
       if (disposed || controller.signal.aborted) return null
       runError.value = formatApiError(e)
+      stopState.value = stopStateFromError(e)
       return null
     } finally {
       if (runController === controller) {
@@ -106,21 +155,76 @@ export function useReferenceStackWizard() {
     }
   }
 
+  async function probeRepository(
+    stackId: string,
+    repositoryPath: string,
+  ): Promise<RepositoryProbeResult | null> {
+    probeController?.abort()
+    if (disposed) return null
+    const controller = new AbortController()
+    probeController = controller
+    probing.value = true
+    stopState.value = null
+    runError.value = null
+    try {
+      const res = await api.POST(PROBE_URL, {
+        body: { stack_id: stackId, repository_path: repositoryPath },
+        signal: controller.signal,
+      })
+      if (disposed || controller.signal.aborted) return null
+      if (res.error) {
+        runError.value = formatApiError(res.error)
+        stopState.value = stopStateFromError(res.error)
+        return null
+      }
+      if (!res.data) {
+        const message = translate(PROBE_EMPTY_ERROR_KEY)
+        runError.value = message
+        stopState.value = { code: null, sentence: message, remedy: null }
+        return null
+      }
+      if (res.data.outcome !== 'pass') {
+        const stack = res.data.stack_name ?? res.data.stack_id
+        stopState.value = {
+          code: PROBE_DECLINED_CODE,
+          sentence: res.data.reason ?? translate(PROBE_DECLINED_REASON_KEY),
+          remedy: translate(PROBE_DECLINED_REMEDY_KEY, { stack }),
+        }
+        return res.data
+      }
+      return res.data
+    } catch (e: unknown) {
+      if (disposed || controller.signal.aborted) return null
+      runError.value = formatApiError(e)
+      stopState.value = stopStateFromError(e)
+      return null
+    } finally {
+      if (probeController === controller) {
+        probing.value = false
+        probeController = null
+      }
+    }
+  }
+
   function reset(): void {
     preflight.value = null
     loadError.value = null
     receipt.value = null
     runError.value = null
+    stopState.value = null
   }
 
   function dispose(): void {
     disposed = true
     loadController?.abort()
     runController?.abort()
+    probeController?.abort()
     loadController = null
     runController = null
+    probeController = null
     loading.value = false
     running.value = false
+    probing.value = false
   }
 
   return {
@@ -128,15 +232,21 @@ export function useReferenceStackWizard() {
     loading,
     loadError,
     running,
+    probing,
+    busy,
     runError,
+    stopState,
     receipt,
     steps,
     readyToRun,
     stackTuple,
     stackStatus,
     packagingShape,
+    preflightStopState,
+    clearStopState,
     loadPreflight,
     run,
+    probeRepository,
     reset,
     dispose,
   }

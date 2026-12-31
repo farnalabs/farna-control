@@ -2754,6 +2754,11 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 ],
             },
         ],
+        "stop_state": {
+            "code": "first_run.reference_stack.tracker_connection_missing",
+            "sentence": "No active ticket tracker connection is configured.",
+            "remedy": "Open Connections and add a ticket tracker connection, then run the wizard again.",
+        },
     },
     "/api/v1/onboarding/reference-stack/run": {
         "outcome": "opened_pull_request",

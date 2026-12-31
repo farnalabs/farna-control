@@ -120,12 +120,12 @@ describe('useReferenceStackWizard', () => {
     apiMocks.post.mockResolvedValue(ok(receipt))
     const wizard = useReferenceStackWizard()
 
-    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
 
     expect(apiMocks.post).toHaveBeenCalledWith(
       '/api/v1/onboarding/reference-stack/run',
       expect.objectContaining({
-        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' },
+        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' },
         signal: expect.any(AbortSignal),
       }),
     )
@@ -146,7 +146,7 @@ describe('useReferenceStackWizard', () => {
     const wizard = useReferenceStackWizard()
     await wizard.loadPreflight()
 
-    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
 
     expect(result).toBeNull()
     expect(wizard.runError.value).toContain('Connect your issue tracker first.')
@@ -159,8 +159,8 @@ describe('useReferenceStackWizard', () => {
     apiMocks.post.mockImplementation(() => new Promise((resolve) => { deferred.resolve = resolve }))
     const wizard = useReferenceStackWizard()
 
-    const first = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
-    const second = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const first = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
+    const second = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
 
     expect(second).toBeNull()
     expect(apiMocks.post).toHaveBeenCalledTimes(1)
@@ -173,7 +173,7 @@ describe('useReferenceStackWizard', () => {
     apiMocks.post.mockResolvedValue(ok(receipt))
     const wizard = useReferenceStackWizard()
     await wizard.loadPreflight()
-    await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
 
     wizard.reset()
 
@@ -190,7 +190,7 @@ describe('useReferenceStackWizard edge paths', () => {
     const wizard = useReferenceStackWizard()
     wizard.dispose()
     expect(await wizard.loadPreflight()).toBeNull()
-    expect(await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })).toBeNull()
+    expect(await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })).toBeNull()
     expect(apiMocks.get).not.toHaveBeenCalled()
     expect(apiMocks.post).not.toHaveBeenCalled()
   })
@@ -223,7 +223,7 @@ describe('useReferenceStackWizard edge paths', () => {
   it('surfaces an empty run response as a run error', async () => {
     apiMocks.post.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
     const wizard = useReferenceStackWizard()
-    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
     expect(result).toBeNull()
     expect(wizard.runError.value).toContain('did not return a receipt')
     expect(wizard.receipt.value).toBeNull()
@@ -232,7 +232,7 @@ describe('useReferenceStackWizard edge paths', () => {
   it('surfaces a thrown run failure as a run error', async () => {
     apiMocks.post.mockRejectedValue(new Error('connection reset'))
     const wizard = useReferenceStackWizard()
-    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
     expect(result).toBeNull()
     expect(wizard.runError.value).toContain('connection reset')
     expect(wizard.running.value).toBe(false)
@@ -245,7 +245,7 @@ describe('useReferenceStackWizard edge paths', () => {
       }),
     )
     const wizard = useReferenceStackWizard()
-    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
     wizard.dispose()
     expect(await pending).toBeNull()
     expect(wizard.runError.value).toBeNull()
@@ -259,10 +259,200 @@ describe('useReferenceStackWizard edge paths', () => {
       }),
     )
     const wizard = useReferenceStackWizard()
-    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' })
+    const pending = wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
     wizard.dispose()
     expect(await pending).toBeNull()
     expect(wizard.receipt.value).toBeNull()
     expect(wizard.running.value).toBe(false)
+  })
+})
+
+
+describe('useReferenceStackWizard stop states and repository probe', () => {
+  const probePass = {
+    outcome: 'pass',
+    stack_id: 'python-uv-pytest',
+    stack_name: 'Python with uv and pytest',
+    reason_code: null,
+    reason: null,
+    commands: [],
+    evidence: [],
+  }
+
+  function decline(overrides: Record<string, unknown> = {}) {
+    return {
+      outcome: 'decline',
+      stack_id: 'python-uv-pytest',
+      stack_name: 'Python with uv and pytest',
+      reason_code: 'repository_unrecognised',
+      reason: 'The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.',
+      commands: [],
+      evidence: [],
+      ...overrides,
+    }
+  }
+
+  it('exposes the preflight stop state and busy flag', async () => {
+    const stop = {
+      code: 'first_run.reference_stack.tracker_connection_missing',
+      sentence: 'No active tracker connection is configured.',
+      remedy: 'Open Connections and add one.',
+    }
+    apiMocks.get.mockResolvedValue(ok({ ...preflight, ready_to_run: false, stop_state: stop }))
+    const wizard = useReferenceStackWizard()
+    expect(wizard.preflightStopState.value).toBeNull()
+
+    await wizard.loadPreflight()
+
+    expect(wizard.preflightStopState.value).toEqual(stop)
+    expect(wizard.busy.value).toBe(false)
+  })
+
+  it('captures the code, sentence and remedy from a refusal problem and clears on clearStopState', async () => {
+    apiMocks.post.mockResolvedValue({
+      data: undefined,
+      error: {
+        status: 409,
+        type: 'urn:problem:modulo:conflict',
+        title: 'Conflict',
+        detail: 'No active model backend is configured.',
+        code: 'first_run.reference_stack.model_routing_missing',
+        remedy: 'Open Model routing and activate a model backend.',
+      },
+      response: { status: 409 },
+    })
+    const wizard = useReferenceStackWizard()
+
+    const result = await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
+
+    expect(result).toBeNull()
+    expect(wizard.stopState.value).toEqual({
+      code: 'first_run.reference_stack.model_routing_missing',
+      sentence: 'No active model backend is configured.',
+      remedy: 'Open Model routing and activate a model backend.',
+    })
+    wizard.clearStopState()
+    expect(wizard.stopState.value).toBeNull()
+    expect(wizard.runError.value).toBeNull()
+  })
+
+  it('falls back to formatApiError when a stop error has no problem detail', async () => {
+    apiMocks.post.mockRejectedValue(new Error('connection reset'))
+    const wizard = useReferenceStackWizard()
+
+    await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
+
+    expect(wizard.stopState.value).toEqual({ code: null, sentence: 'connection reset', remedy: null })
+  })
+
+  it('returns a passing repository probe and exposes the probing flag lifecycle', async () => {
+    const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null }
+    apiMocks.post.mockImplementationOnce(() => new Promise((resolve) => { deferred.resolve = resolve }))
+    const wizard = useReferenceStackWizard()
+
+    const pending = wizard.probeRepository('python-uv-pytest', '/srv/demo')
+    expect(wizard.probing.value).toBe(true)
+    expect(wizard.busy.value).toBe(true)
+
+    deferred.resolve?.(ok(probePass))
+    await expect(pending).resolves.toEqual(probePass)
+    expect(wizard.probing.value).toBe(false)
+    expect(wizard.stopState.value).toBeNull()
+  })
+
+  it('turns a declined repository probe into a named stop state with reason and remedy', async () => {
+    apiMocks.post.mockResolvedValue(ok(decline()))
+    const wizard = useReferenceStackWizard()
+
+    const result = await wizard.probeRepository('python-uv-pytest', '/srv/unknown')
+
+    expect(result).toEqual(decline())
+    expect(wizard.stopState.value?.code).toBe('first_run.reference_stack.repository_probe_declined')
+    expect(wizard.stopState.value?.sentence).toContain('no pyproject.toml')
+    expect(wizard.stopState.value?.remedy).toContain('Python with uv and pytest stack')
+  })
+
+  it('falls back to the localized decline reason and stack id when the probe omits them', async () => {
+    apiMocks.post.mockResolvedValue(ok(decline({ stack_name: null, reason: null })))
+    const wizard = useReferenceStackWizard()
+
+    await wizard.probeRepository('python-uv-pytest', '/srv/unknown')
+
+    expect(wizard.stopState.value?.sentence).toBe('The repository does not match the supported stack.')
+    expect(wizard.stopState.value?.remedy).toContain('python-uv-pytest stack')
+  })
+
+  it('surfaces a probe problem error and an empty probe response as stop states', async () => {
+    apiMocks.post.mockResolvedValueOnce({ data: undefined, error: { detail: 'The check failed.' }, response: { status: 500 } })
+    const wizard = useReferenceStackWizard()
+    expect(await wizard.probeRepository('python-uv-pytest', '/srv/demo')).toBeNull()
+    expect(wizard.stopState.value).toEqual({ code: null, sentence: 'The check failed.', remedy: null })
+
+    apiMocks.post.mockResolvedValueOnce({ data: undefined, error: undefined, response: { status: 204 } })
+    expect(await wizard.probeRepository('python-uv-pytest', '/srv/demo')).toBeNull()
+    expect(wizard.stopState.value?.sentence).toContain('did not return a result')
+  })
+
+  it('surfaces a thrown probe failure and drops an aborted probe after dispose', async () => {
+    apiMocks.post.mockRejectedValueOnce(new Error('probe offline'))
+    const wizard = useReferenceStackWizard()
+    expect(await wizard.probeRepository('python-uv-pytest', '/srv/demo')).toBeNull()
+    expect(wizard.stopState.value?.sentence).toBe('probe offline')
+
+    apiMocks.post.mockImplementationOnce((_url: string, options: { signal: AbortSignal }) =>
+      new Promise((_resolve, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('aborted')))
+      }),
+    )
+    const pending = wizard.probeRepository('python-uv-pytest', '/srv/demo')
+    wizard.dispose()
+    expect(await pending).toBeNull()
+    expect(wizard.probing.value).toBe(false)
+    expect(wizard.stopState.value).toBeNull()
+  })
+
+  it('returns null when probing after dispose', async () => {
+    const wizard = useReferenceStackWizard()
+    wizard.dispose()
+    expect(await wizard.probeRepository('python-uv-pytest', '/srv/demo')).toBeNull()
+    expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('handles a non-object thrown rejection as a stop state', async () => {
+    apiMocks.post.mockRejectedValue('plain failure')
+    const wizard = useReferenceStackWizard()
+
+    await wizard.probeRepository('python-uv-pytest', '/srv/demo')
+
+    expect(wizard.stopState.value).toEqual({ code: null, sentence: 'plain failure', remedy: null })
+  })
+
+  it('drops a probe that resolves after dispose without setting a stop state', async () => {
+    const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null }
+    apiMocks.post.mockImplementationOnce(() => new Promise((resolve) => { deferred.resolve = resolve }))
+    const wizard = useReferenceStackWizard()
+
+    const pending = wizard.probeRepository('python-uv-pytest', '/srv/demo')
+    wizard.dispose()
+    deferred.resolve?.(ok(probePass))
+
+    expect(await pending).toBeNull()
+    expect(wizard.stopState.value).toBeNull()
+    expect(wizard.probing.value).toBe(false)
+  })
+
+  it('aborts a superseded probe when a second probe starts', async () => {
+    const firstDeferred: { resolve: ((value: unknown) => void) | null } = { resolve: null }
+    apiMocks.post.mockImplementationOnce(() => new Promise((resolve) => { firstDeferred.resolve = resolve }))
+    const wizard = useReferenceStackWizard()
+
+    const first = wizard.probeRepository('python-uv-pytest', '/srv/one')
+    apiMocks.post.mockResolvedValueOnce(ok(probePass))
+    const second = await wizard.probeRepository('python-uv-pytest', '/srv/two')
+    firstDeferred.resolve?.(ok(probePass))
+
+    expect(second).toEqual(probePass)
+    expect(await first).toBeNull()
+    expect(wizard.stopState.value).toBeNull()
   })
 })

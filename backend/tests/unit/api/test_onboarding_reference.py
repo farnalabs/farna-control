@@ -4,6 +4,7 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -53,6 +54,18 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _GET_PATH = "/api/v1/onboarding/reference-stack"
 _RUN_PATH = "/api/v1/onboarding/reference-stack/run"
+_REPOSITORY_PATH = str(Path(__file__).resolve().parents[2] / "fixtures" / "python_uv_pytest_repository")
+
+
+def _run_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "ticket_ref": "FAR-3388",
+        "repository": "acme/repo",
+        "base_branch": "main",
+        "repository_path": _REPOSITORY_PATH,
+    }
+    body.update(overrides)
+    return body
 
 
 def _settings() -> Settings:
@@ -620,7 +633,7 @@ def test_route_run_round_trips_the_receipt_contract() -> None:
     ):
         response = client.post(
             _RUN_PATH,
-            json={"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "main"},
+            json=_run_body(),
         )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -650,18 +663,77 @@ def test_route_run_refuses_a_missing_connection_with_a_named_error_and_remedy() 
     ):
         response = client.post(
             _RUN_PATH,
-            json={"ticket_ref": "FAR-3388", "repository": "acme/repo"},
+            json=_run_body(),
         )
     assert response.status_code == 409, response.text
     body = response.json()
     assert body["code"] == "first_run.reference_stack.tracker_connection_missing"
-    assert "Open Connections" in body["detail"]
+    assert body["detail"] == "No active ticket tracker connection is configured."
+    assert "Open Connections" in body["remedy"]
+    assert execute.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ticket_ref": "", "repository": ""},
+        {"ticket_ref": "   ", "repository": "acme/repo"},
+        {"ticket_ref": "FAR-3388", "repository": "   "},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "   "},
+        {"ticket_ref": "FAR-3388", "repository": "acme repo"},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "ma in"},
+        {"ticket_ref": "a/../b", "repository": "acme/repo"},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "repository_path": "   "},
+    ],
+    ids=[
+        "blank-ticket-and-repository",
+        "blank-ticket",
+        "blank-repository",
+        "blank-base-branch",
+        "repository-with-whitespace",
+        "base-branch-with-whitespace",
+        "ticket-path-traversal",
+        "blank-repository-path",
+    ],
+)
+def test_route_run_validates_the_request_body(payload: dict[str, str]) -> None:
+    body = _run_body()
+    body.update(payload)
+    with _client(_principal("admin")) as client:
+        response = client.post(_RUN_PATH, json=body)
+    assert response.status_code == 422
+
+
+def test_route_run_requires_a_repository_path() -> None:
+    body = _run_body()
+    del body["repository_path"]
+    with _client(_principal("admin")) as client:
+        response = client.post(_RUN_PATH, json=body)
+    assert response.status_code == 422
+
+
+def test_route_run_refuses_a_declined_repository_probe_before_resolving_or_creating_a_run(tmp_path: Any) -> None:
+    (tmp_path / "README.md").write_text("# unsupported repository", encoding="utf-8")
+    resolve = AsyncMock()
+    execute = AsyncMock()
+    with (
+        patch.object(onboarding_reference, "resolve_reference_stack_run_requirements", resolve),
+        patch.object(onboarding_reference, "execute_reference_stack_run", execute),
+        _client(_principal("admin")) as client,
+    ):
+        response = client.post(_RUN_PATH, json=_run_body(repository_path=str(tmp_path)))
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "first_run.reference_stack.repository_probe_declined"
+    assert "pyproject.toml" in body["detail"]
+    assert "Python with uv and pytest" in body["remedy"]
+    assert resolve.await_count == 0
     assert execute.await_count == 0
 
 
 def test_route_run_refuses_a_viewer() -> None:
     with _client(_principal("viewer")) as client:
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
     assert response.status_code == 403
 
 
@@ -680,27 +752,9 @@ def test_route_run_maps_an_invalid_input_refusal_to_422() -> None:
         patch.object(onboarding_reference, "execute_reference_stack_run", execute),
         _client(_principal("admin")) as client,
     ):
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "first_run.reference_stack.invalid_input"
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"ticket_ref": "", "repository": ""},
-        {"ticket_ref": "   ", "repository": "acme/repo"},
-        {"ticket_ref": "FAR-3388", "repository": "   "},
-        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "   "},
-        {"ticket_ref": "FAR-3388", "repository": "acme repo"},
-        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "ma in"},
-        {"ticket_ref": "a/../b", "repository": "acme/repo"},
-    ],
-)
-def test_route_run_validates_the_request_body(payload: dict[str, str]) -> None:
-    with _client(_principal("admin")) as client:
-        response = client.post(_RUN_PATH, json=payload)
-    assert response.status_code == 422
 
 
 def test_build_tracker_and_source_host_ports_cover_supported_and_unsupported_types() -> None:
@@ -2314,7 +2368,7 @@ def test_route_run_refuses_when_required_capability_binding_is_missing(missing_b
         patch.object(onboarding_reference, "execute_reference_stack_run", execute),
         _client(_principal("admin")) as client,
     ):
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
 
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "first_run.reference_stack.connection_capability_missing"

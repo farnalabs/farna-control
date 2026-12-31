@@ -24775,6 +24775,7 @@ export interface components {
             ready_to_run: boolean;
             /** Steps */
             steps: components["schemas"]["ReferenceStackStep"][];
+            stop_state?: components["schemas"]["ReferenceStackStopState"] | null;
         };
         /**
          * ReferenceStackReceipt
@@ -24809,6 +24810,8 @@ export interface components {
              * @default main
              */
             base_branch: string;
+            /** Repository Path */
+            repository_path: string;
         };
         /**
          * ReferenceStackSnapshotIdentity
@@ -24842,6 +24845,18 @@ export interface components {
             remedy?: string | null;
             /** Provenance */
             provenance?: components["schemas"]["ProvenanceRecord"][];
+        };
+        /**
+         * ReferenceStackStopState
+         * @description One unmet dispatch requirement: its failure code, one sentence and named remedy.
+         */
+        ReferenceStackStopState: {
+            /** Code */
+            code: string;
+            /** Sentence */
+            sentence: string;
+            /** Remedy */
+            remedy: string;
         };
         /** RegisterPublisherRequest */
         RegisterPublisherRequest: {

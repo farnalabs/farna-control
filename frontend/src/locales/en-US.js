@@ -7101,11 +7101,20 @@ export default {
         "ticket_ref_placeholder": "FAR-123",
         "repository_label": "Repository",
         "repository_placeholder": "owner/repo",
+        "repository_path_label": "Repository path",
+        "repository_path_placeholder": "Path to the repository directory",
         "base_branch_label": "Base branch",
         "base_branch_placeholder": "main",
         "run": "Run governed ticket to PR",
         "running": "Starting the governed run...",
         "run_blocked": "Finish the setup steps above before starting the run.",
+        "stop_title": "Setup stopped",
+        "stop_code_label": "Failure code",
+        "stop_recheck": "Check again",
+        "stop_retry": "Try again",
+        "repository_probe_declined_reason": "The repository does not match the supported stack.",
+        "repository_probe_declined_remedy": "Point the wizard at a repository that matches the {stack} stack, then run the wizard again.",
+        "probe_empty_error": "The repository check did not return a result. Try again.",
         "receipt_title": "Reference stack run receipt",
         "receipt_outcome_label": "Outcome",
         "outcome_created": "Created a new governed run",
@@ -7121,7 +7130,8 @@ export default {
         "announce_load_error": "The setup steps could not be loaded.",
         "announce_running": "Starting the governed ticket-to-PR run.",
         "announce_receipt": "The governed run finished and the receipt is shown.",
-        "announce_loaded": "The five setup steps are shown."
+        "announce_loaded": "The five setup steps are shown.",
+        "announce_stop": "Setup stopped."
       }
     },
     "pipeline": {
