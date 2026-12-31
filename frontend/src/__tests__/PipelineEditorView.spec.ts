@@ -4610,8 +4610,10 @@ describe('PipelineEditorView - system-admin snapshot lock (FAR-1287)', () => {
     return `x.${claim}.sig`
   }
 
-  function snapshotLockGetCalls() {
-    return (api.GET as ReturnType<typeof vi.fn>).mock.calls.filter((c) => String(c[0]).includes('/snapshot-lock'))
+  function snapshotLockGetCalls(): unknown[][] {
+    return (api.GET as unknown as ReturnType<typeof vi.fn>).mock.calls.filter(
+      (c: unknown[]) => String(c[0]).includes('/snapshot-lock'),
+    )
   }
 
   function releasePostCalls() {
