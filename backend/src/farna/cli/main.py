@@ -948,7 +948,10 @@ def _service_uninstall_callback() -> None:
         result = service_module.uninstall()
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
+    if service_module.is_windows():
+        click.echo(f"uninstalled Windows Task Scheduler task '{service_module.WINDOWS_TASK_NAME}' (XML removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, deleted: {str(result.disabled).lower()})")
+    else:
+        click.echo(f"uninstalled farna-control.service (removed: {str(result.unit_removed).lower()}, stopped: {str(result.stopped).lower()}, disabled: {str(result.disabled).lower()}, linger disabled: {str(result.linger_disabled).lower()})")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 
@@ -982,6 +985,9 @@ def service_status(data_dir: Path | None) -> None:
         click.echo(f"legacy unit: {legacy_unit} (migrated by the next `farna-control service install`)")
     click.echo(f"enabled: {payload.get('enabled')}")
     click.echo(f"active: {payload.get('active')}")
+    state_error = payload.get("state_error")
+    if state_error:
+        click.echo(f"state error: {state_error}")
     click.echo(f"linger: {payload.get('linger')}")
     launcher = payload.get("launcher")
     if isinstance(launcher, dict):

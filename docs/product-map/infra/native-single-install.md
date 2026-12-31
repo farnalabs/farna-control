@@ -96,23 +96,38 @@ manifest `features:` registry.
 
 ## Windows service mode (user scope)
 
-On Windows, `farna-control service install` registers a per-user Task Scheduler
-task named `Farna Control Launcher` from a Task Scheduler XML definition under
-`%LOCALAPPDATA%\Farna Control\service\farna-control-launcher.xml`. The task runs
-the installed launcher with `start` at the installing user's logon under an
-`InteractiveToken` and `LeastPrivilege` principal. Its definition sets
-`ExecutionTimeLimit` to `PT0S` (no default 72-hour kill), uses
-`MultipleInstancesPolicy` `IgnoreNew`, and deliberately has no scheduler
-`RestartOnFailure`: the in-app supervisor owns child restart and the launcher's
-crash cap, so a terminal-degraded exit 75 leaves the task process stopped until
-the operator runs `farna-control start --clear-degraded` or starts the task
-again. Install refuses an elevated process (the per-user ACL-poisoning guard).
+On Windows, `farna-control service install` resolves the installed launcher to
+a real `.exe`: `sys.argv[0]` when it is an `.exe`, otherwise
+`<FARNA_CONTROL_INSTALL_ROOT>\bin\modulo.exe`, then `farna-control.exe` or
+`modulo.exe` on PATH. A Python script or `-m` invocation is rejected. It then
+registers a per-user Task Scheduler task named `Farna Control Launcher` from a
+Task Scheduler XML definition under
+`%LOCALAPPDATA%\Farna Control\service\farna-control-launcher.xml`. The XML
+names the installing principal as `%USERDOMAIN%\%USERNAME%` (install fails
+loudly if either variable is missing). The task runs the installed launcher with
+`start` at the installing user's logon under an `InteractiveToken` and
+`LeastPrivilege` principal. Its definition sets `ExecutionTimeLimit` to `PT0S`
+(no default 72-hour kill), uses `MultipleInstancesPolicy` `IgnoreNew`, and
+deliberately has no scheduler `RestartOnFailure`: the in-app supervisor owns
+child restart and the launcher's crash cap, so a terminal-degraded exit 75
+leaves the task process stopped until the operator runs `farna-control start
+--clear-degraded` or starts the task again. Install refuses an elevated process
+(the per-user ACL-poisoning guard). A failed `schtasks /Create` removes the
+rendered XML as best-effort cleanup and warns if that removal fails; a failed
+`schtasks /Run` leaves the task registered and reports `started=false` with a
+warning.
 
 `farna-control service status` queries the task's non-localised state through
-PowerShell `Get-ScheduledTask` and reports `enabled`, `active` (`active` while
-running, `inactive` while ready/disabled, `unknown` when the state cannot be
-read), linger as `not_applicable (Windows Task Scheduler runs at logon)`, and
-the launcher health block. `farna-control service uninstall` ends the task,
+PowerShell `Get-ScheduledTask`. A clean missing-task answer reports
+`enabled: disabled` / `active: inactive`; Running or Queued reports
+`enabled: enabled` / `active: active`; Ready reports `enabled: enabled` /
+`active: inactive`; Disabled reports `enabled: disabled` / `active: inactive`.
+A failed, empty or unrecognised query reports `enabled: unknown` /
+`active: unknown` and prints a `state error` detail, never a guessed missing
+task. It also reports linger as
+`not_applicable (Windows Task Scheduler runs at logon)` and the launcher health
+block. `farna-control service uninstall` names the Windows Task Scheduler task
+and XML in its output (not a systemd unit or linger state), ends the task,
 deletes it with `schtasks /Delete /F`, and removes the XML file, reporting any
 failure as a warning. This is a user-scope task only: a machine-scope Windows
 SCM service is not implemented.
@@ -645,6 +660,15 @@ install, while the `.deb` postinst prints the equivalent
 
 ## QA History
 
+- 2026-12-31: FAR-2347 hardened the Windows service slice before PR: install
+  resolves only a real `.exe` (`<install root>\bin\modulo.exe` or PATH), names
+  the task principal as `%USERDOMAIN%\%USERNAME%`, clears the XML on a failed
+  `/Create`, surfaces a failed `/Run` without rollback, reports cleanly missing
+  tasks separately from failed/empty/unrecognised status queries (`state_error`),
+  and uses Task Scheduler wording on uninstall. No real Task Scheduler task was
+  registered on the dev host; machine-scope SCM service, installer
+  RegisterService integration and elevated real-host acceptance remain
+  outstanding.
 - 2026-12-30: FAR-2347 added the first Windows service slice: per-user Task
   Scheduler lifecycle in `farna-control service install|status|uninstall`,
   rendering a deterministic Task Scheduler XML (`InteractiveToken` /

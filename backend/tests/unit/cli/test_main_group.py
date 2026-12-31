@@ -793,6 +793,52 @@ def test_service_status_renders_state(monkeypatch: pytest.MonkeyPatch, tmp_path:
     assert "modulo.service" in result.output
 
 
+def test_service_uninstall_windows_names_task_scheduler_and_hides_linger(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.launcher.service as service_module
+
+    result = service_module.ServiceUninstallResult(
+        unit_removed=True,
+        stopped=True,
+        disabled=True,
+        linger_disabled=True,
+        warnings=["task warning"],
+    )
+    monkeypatch.setattr(service_module, "uninstall", lambda: result)
+    monkeypatch.setattr(service_module, "is_windows", lambda: True)
+    output = CliRunner().invoke(cli_main.cli, ["service", "uninstall"])
+
+    assert output.exit_code == 0
+    assert "Windows Task Scheduler task" in output.output
+    assert service_module.WINDOWS_TASK_NAME in output.output
+    assert "XML removed: true" in output.output
+    assert "deleted: true" in output.output
+    assert "farna-control.service" not in output.output
+    assert "linger" not in output.output
+    assert "warning: task warning" in output.output
+
+
+def test_service_status_renders_windows_state_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.service as service_module
+
+    payload = {
+        "unit": service_module.WINDOWS_TASK_NAME,
+        "unit_path": str(tmp_path / service_module.WINDOWS_TASK_XML_FILENAME),
+        "enabled": "unknown",
+        "active": "unknown",
+        "state_error": "Task Scheduler query failed: access denied",
+        "linger": "not_applicable (Windows Task Scheduler runs at logon)",
+        "launcher": {"error": "data dir is not initialized"},
+    }
+    monkeypatch.setattr(service_module, "status", lambda data_dir: payload)
+    result = CliRunner().invoke(cli_main.cli, ["service", "status", "--data-dir", str(tmp_path)])
+
+    assert result.exit_code == 0
+    assert "enabled: unknown" in result.output
+    assert "active: unknown" in result.output
+    assert "state error: Task Scheduler query failed: access denied" in result.output
+    assert "linger: not_applicable (Windows Task Scheduler runs at logon)" in result.output
+
+
 def test_clear_degraded_removes_the_persisted_record(tmp_path: Path) -> None:
     from farna.launcher.supervisor import DEGRADED_FILENAME, write_degraded_record
 
