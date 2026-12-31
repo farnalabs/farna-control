@@ -825,8 +825,6 @@ async def test_post_node_seam_skips_barrier_owned_block_but_runs_warn() -> None:
         evaluations.append(str(check_def.name))
         return real(self, target, check_def, **kwargs)
 
-    # No barrier is compiled in this synthetic stream: owned_node_ids models
-    # the compiler's ownership decision for the post-node seam only.
     executor = PipelineExecutor(MagicMock())
     broker = MagicMock()
     event = {
