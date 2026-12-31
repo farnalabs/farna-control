@@ -81,7 +81,8 @@ re-creating a user after `DELETE` work as before.
 
 SCIM marks an organisation membership or team when SCIM writes it (a create,
 replace, patch or delete). While SCIM is operating for the organisation (the
-surface is enabled, a token is configured, the organisation is the configured
+surface is enabled, SCIM credentials are accepted (a static token is configured
+or a live OAuth client exists), the organisation is the configured
 `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` target and the plan includes `scim`), a
 marked record is locked against the changes the identity provider owns:
 
@@ -155,8 +156,9 @@ The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `scim_managed` while the lock applies. The admin UI shows a Managed by SCIM
 badge and hint on the Users, Teams and System Admin organizations pages and
 disables the matching hand-edit controls. The lock lifts whenever SCIM is not
-operating for the organisation (disabled, token removed, another organisation
-is the target, or the plan lacks `scim`); the stored marker is kept, so the lock
+operating for the organisation (disabled, no static token and no live OAuth
+client, another organisation is the target, or the plan lacks `scim`); the
+stored marker is kept, so the lock
 and the marking return when SCIM operates again. There is no override.
 System-admin and break-glass accounts are never locked, including by the
 team-membership guards, and their SCIM-managed team memberships are preserved

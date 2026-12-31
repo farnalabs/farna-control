@@ -52,6 +52,7 @@ from farna.db.models.base import Base
 from farna.db.models.invitation import Invitation
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
@@ -81,6 +82,7 @@ _TABLES = [
     Invitation.__table__,
     OrgApiKey.__table__,
     TokenFamily.__table__,
+    ScimOAuthClient.__table__,
 ]
 
 
@@ -554,6 +556,75 @@ def test_enforcement_requires_the_scim_target_organisation(database: _Database) 
     enforced = database.run(lambda session: scim_enforced_for_org(session, _settings(), _OTHER_ORG_ID))
 
     assert enforced is False
+
+
+def _add_scim_oauth_client(database: _Database, *, revoked: bool = False, is_system_admin: bool = True) -> None:
+    account_id = uuid.uuid4()
+
+    async def _insert(session: AsyncSession) -> None:
+        session.add(
+            Account(
+                id=account_id,
+                email=f"{account_id}@example.com",
+                display_name="Minter",
+                kind="human",
+                auth_provider="local",
+                preferences={},
+                active=True,
+                must_change_password=False,
+                is_system_admin=is_system_admin,
+                is_break_glass=False,
+            )
+        )
+        session.add(OrgMembership(organisation_id=ORG_ID, account_id=account_id, role="admin"))
+        session.add(
+            ScimOAuthClient(
+                organisation_id=ORG_ID,
+                client_id=f"client-{account_id}",
+                client_secret_hash="0" * 64,
+                name="Entra",
+                generation=1,
+                account_id=account_id,
+                revoked_at=datetime.now(UTC) if revoked else None,
+            )
+        )
+
+    database.run(_insert)
+
+
+def test_an_oauth_client_keeps_enforcement_on_without_a_static_token(client: TestClient, database: _Database, config: dict[str, Any]) -> None:
+    database.manage()
+    _add_scim_oauth_client(database)
+    database.deactivate_member()
+    config["settings"] = _settings(scim_token="")
+
+    response = client.post(f"{_USER_URL}/reactivate")
+
+    _refused(response, SCIM_MANAGED_USER_DETAIL)
+    assert database.member().deactivated_at is not None
+
+
+@pytest.mark.parametrize(
+    ("revoked", "is_system_admin"),
+    [(True, True), (False, False)],
+    ids=["client-revoked", "minter-not-system-admin"],
+)
+def test_enforcement_lifts_when_no_oauth_client_can_mint(
+    client: TestClient,
+    database: _Database,
+    config: dict[str, Any],
+    revoked: bool,
+    is_system_admin: bool,
+) -> None:
+    database.manage()
+    _add_scim_oauth_client(database, revoked=revoked, is_system_admin=is_system_admin)
+    database.deactivate_member()
+    config["settings"] = _settings(scim_token="")
+
+    response = client.post(f"{_USER_URL}/reactivate")
+
+    assert response.status_code == 200, response.text
+    assert database.member().deactivated_at is None
 
 
 # ── Membership removal of a SCIM-managed team member ──────────────────

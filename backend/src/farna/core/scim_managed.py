@@ -2,11 +2,12 @@
 
 A user (an organisation membership) or team carries ``scim_managed`` once SCIM
 has written it. Hand edits of the fields the identity provider owns are refused
-only while SCIM is actually operating for that organisation: enabled, a token
-configured, the organisation is the SCIM target and its plan includes SCIM.
-Turning SCIM off (or removing the token) therefore lifts every lock, so a record
-can never be stranded with no one able to change it. The marker is kept, so the
-locks return when SCIM does.
+only while SCIM is actually operating for that organisation: enabled, the
+organisation is the SCIM target and its plan includes SCIM, and the deployment
+accepts SCIM credentials (a static token configured or a live OAuth client).
+Turning SCIM off (or removing both credentials) therefore lifts every lock, so a
+record can never be stranded with no one able to change it. The marker is kept,
+so the locks return when SCIM does.
 
 A membership of a SCIM-managed team is also protected from hand removal
 (deactivation / organisation removal) while SCIM is enforced in any
@@ -31,6 +32,7 @@ from farna.core.feature_flags import resolve_plan_context
 from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.org_membership import lock_memberships_for_account
 from farna.db.crud.organisation import get_organisation
+from farna.db.crud.scim_oauth import has_live_scim_client
 from farna.db.crud.team import get_team_for_update
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import bootstrap_read
@@ -50,12 +52,18 @@ def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
 
 
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
-    """Whether SCIM is operating for *org_id*, so its records are locked."""
-    if not settings.scim_enabled or not settings.scim_token or not _targets_org(settings, org_id):
+    """Whether SCIM is operating for *org_id*, so its records are locked.
+
+    SCIM can authenticate with the static token or with OAuth 2.0 client
+    credentials, so either credential keeps the locks on.
+    """
+    if not settings.scim_enabled or not _targets_org(settings, org_id):
         return False
     org = await get_organisation(session, org_id)
     plan = await resolve_plan_context(settings, session, org=org)
-    return plan.feature_enabled("scim")
+    if not plan.feature_enabled("scim"):
+        return False
+    return bool(settings.scim_token) or await has_live_scim_client(session, org_id)
 
 
 def account_is_scim_exempt(account: Any) -> bool:
