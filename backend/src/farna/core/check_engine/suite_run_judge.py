@@ -36,7 +36,11 @@ from farna.core.check_engine.typed_judge import (
     JudgeExecutionError,
     JudgeIdentity,
 )
-from farna.core.model_backend_hub import BackendNotFoundError, ModelBackendHub
+from farna.core.model_backend_hub import (
+    BackendInitialisationError,
+    BackendNotFoundError,
+    ModelBackendHub,
+)
 from farna.db.models.model_backend import ModelBackend
 
 _log = logging.getLogger(__name__)
@@ -173,8 +177,25 @@ def _model_backend_judge(
     if judge is None:
         judge = build_model_judge_callable(hub, key)
         cache[key] = judge
+    identity = JudgeIdentity(mechanism="model_backend", judge_backend_id=key)
     try:
         return judge(output, check_def)
+    except BackendInitialisationError as exc:
+        # The backend row EXISTS but failed initialisation (credentials could
+        # not be decrypted, provider build failed). Surface the real cause as a
+        # configuration error (no verdict), not the static "not an active
+        # model backend" text which would send the operator chasing an id.
+        # Must be caught BEFORE BackendNotFoundError, which it subclasses.
+        detail = f"model_judge check's model_backend_id {key!r} exists but could not be initialised: {exc}"
+        _log.error(
+            "suite_run_judge.backend_initialisation_failed",
+            extra={"check_id": str(check_def.id), "detail": detail},
+        )
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            detail,
+            judge=identity,
+        ) from exc
     except BackendNotFoundError as exc:
         # A VALID-UUID id that the hub does not hold (deleted, deactivated,
         # or another org's backend) means the judge cannot run. It is a
@@ -187,7 +208,7 @@ def _model_backend_judge(
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_CONFIGURATION,
             detail,
-            judge=JudgeIdentity(mechanism="model_backend", judge_backend_id=key),
+            judge=identity,
         ) from exc
 
 

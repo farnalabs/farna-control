@@ -125,6 +125,19 @@ class BackendCredentialsMissingError(BackendDecryptError):
 
 
 class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
+    """Raised when a registered backend could not be initialised (FAR-1526/3744).
+
+    Subclasses BOTH :class:`BackendNotFoundError` and
+    :class:`BackendUnavailableError` deliberately: the backend is registered but
+    unusable, and every existing handler of either family keeps catching it
+    unchanged (the judge path maps it to a coded no-verdict configuration
+    error, rotation treats it as unavailable), so an initialisation failure
+    never escapes as a raw 500. It is a distinct class so the real cause —
+    credential decryption failure or a provider-build failure, carried in
+    ``reason`` and the exception message — is still typed and identifiable
+    instead of collapsing to a generic "not found" or "unavailable" error.
+    """
+
     def __init__(
         self,
         *,
@@ -437,6 +450,9 @@ class ModelBackendHub:
     ) -> ModelBackendBase:
         """Return the backend, trying fallbacks if the primary is unhealthy.
 
+        Raises BackendInitialisationError if the backend was registered but
+        failed initialisation (checked before the not-found case; it subclasses
+        both BackendNotFoundError and BackendUnavailableError).
         Raises BackendNotFoundError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
         Raises AirGapModelBackendRefusedError if air-gap mode is on and the
@@ -473,6 +489,9 @@ class ModelBackendHub:
         scanning all registered backends if no configured fallback is healthy.
 
         Returns a RotatedResult so the caller can detect when a fallback was used.
+        Raises BackendInitialisationError if the backend was registered but
+        failed initialisation (checked before the unavailable case; it
+        subclasses both BackendNotFoundError and BackendUnavailableError).
         Raises BackendUnavailableError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
         Raises AirGapModelBackendRefusedError if air-gap mode is on and the

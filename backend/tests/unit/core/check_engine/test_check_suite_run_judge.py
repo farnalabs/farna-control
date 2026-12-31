@@ -944,3 +944,38 @@ def test_a_raw_backend_not_found_from_a_judge_is_a_configuration_error(
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "not an active model backend" in exc_info.value.detail
+
+
+def test_a_raw_backend_initialisation_error_surfaces_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A judge that leaks BackendInitialisationError surfaces the real
+    init-failure cause (it subclasses BackendNotFoundError, so the init arm
+    must be checked first)."""
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+
+    class _LeakingJudge:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise init_exc
+
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.llm_judge.build_model_judge_callable",
+        lambda hub, key: _LeakingJudge(),
+    )
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(backend_id)))
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(init_exc) in exc_info.value.detail
+    assert "KeyError: missing" in exc_info.value.detail
+    assert "not an active model backend" not in exc_info.value.detail

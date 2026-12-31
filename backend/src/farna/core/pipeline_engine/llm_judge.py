@@ -115,7 +115,9 @@ def _classify_provider_exception(exc: BaseException) -> JudgeErrorCode:
     error taxonomy (the same refusal, whether it happens in a node or a judge).
     Everything else means the judge produced no verdict.
     """
-    if type(exc).__name__ == "BackendNotFoundError":
+    from farna.core.model_backend_hub import BackendInitialisationError, BackendNotFoundError
+
+    if isinstance(exc, (BackendInitialisationError, BackendNotFoundError)):
         return JudgeErrorCode.JUDGE_CONFIGURATION
     from farna.core.pipeline_engine.model_backend_errors import non_retryable_provider_code
 
@@ -276,6 +278,26 @@ def _backend_not_found_error(
     return JudgeExecutionError(JudgeErrorCode.JUDGE_CONFIGURATION, detail, judge=identity)
 
 
+def _backend_initialisation_error(
+    backend_id: uuid.UUID,
+    identity: JudgeIdentity,
+    exc: BaseException,
+) -> JudgeExecutionError:
+    """A registered backend that failed initialisation is a configuration error.
+
+    Unlike a plain ``BackendNotFoundError`` ("not an active backend"), the row
+    exists and the hub recorded WHY it could not be built (credential
+    decryption failure or a provider-build error). Surface that cause so the
+    operator fixes the backend instead of chasing a nonexistent id.
+    """
+    detail = f"model_judge check's model_backend_id {backend_id} failed to initialise: {exc}"
+    _log.error(
+        "model_judge.backend_initialisation_failed",
+        extra={"model_backend_id": str(backend_id), "detail": detail},
+    )
+    return JudgeExecutionError(JudgeErrorCode.JUDGE_CONFIGURATION, detail, judge=identity)
+
+
 def _provider_failure(
     backend_id: uuid.UUID,
     identity: JudgeIdentity,
@@ -303,8 +325,12 @@ def _backend_failure(
     exc: BaseException,
 ) -> JudgeExecutionError:
     """Map a failed backend call onto the judge error vocabulary."""
-    from farna.core.model_backend_hub import BackendNotFoundError
+    from farna.core.model_backend_hub import BackendInitialisationError, BackendNotFoundError
 
+    # Check the subclass first: BackendInitialisationError subclasses
+    # BackendNotFoundError, and its message carries the init-failure cause.
+    if isinstance(exc, BackendInitialisationError):
+        return _backend_initialisation_error(backend_id, identity, exc)
     if isinstance(exc, BackendNotFoundError):
         return _backend_not_found_error(backend_id, identity)
     return _provider_failure(backend_id, identity, exc)
