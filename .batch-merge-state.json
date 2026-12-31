@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca",
+  "batch_head_sha": "4bf1233a8a4958826e88ec5d5d7c2514f1e95fca",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -10,13 +10,13 @@
   "continuation_run_id": "1489dba3-ace2-492e-8388-dbed21cfd270",
   "created_at": "2026-12-31T16:13:28Z",
   "deterministic_repair": {
-    "at": "2026-12-31T16:50:58Z",
+    "at": "2026-12-31T17:43:00Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend unit (shard 6/6)')",
+    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
     "run_id": 52999857883,
     "status": "fallback",
     "transforms": []
@@ -433,9 +433,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 14,
+      "group_key": "file:tests/unit/api/test_admin_system_config.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "4bf1233a8a4958826e88ec5d5d7c2514f1e95fca"
     }
   ],
-  "repair_commit": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca",
+  "repair_commit": "4bf1233a8a4958826e88ec5d5d7c2514f1e95fca",
   "repair_progress": {
     "groups": [
       {
@@ -742,30 +751,13 @@
       "file:tests/unit/api/test_admin_monitor_config.py",
       "file:tests/unit/api/test_admin_orgs_coverage_gaps.py",
       "file:tests/unit/api/test_admin_run_data_retention.py",
-      "file:tests/unit/api/test_admin_spend_limits_gating.py"
+      "file:tests/unit/api/test_admin_spend_limits_gating.py",
+      "file:tests/unit/api/test_admin_system_config.py"
     ],
     "run_id": 52999857883
   },
-  "repair_retries": {
-    "52999857883::file:tests/unit/api/test_admin_system_config.py": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "er.spec.ts     |  93 +++++++++\\n .../composables/useSourceForgeTargetPicker.spec.ts | 155 ++++++++++++++-\\n .../src/composables/useSourceForgeTargetPicker.ts  |  47 ++---\\n frontend/src/lib/api/schema.ts                     |   8 +-\\n scripts/helm_runner_replicas_driver.py             |   9 +-\\n scripts/mxc_request.py                             |  10 +-\\n 92 files changed, 2187 insertions(+), 274 deletions(-)\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-fiuxj9zm/repo && git log --oneline --all -- backend/tests/unit/api/test_admin_system_config.py | head -20 && git diff a606c8a33..HEAD --stat | head -100\",\"time\":{\"start\":1798738909082,\"end\":1798738909656}},\"id\":\"prt_2cd319646001o3lvFsrmGWq7bE\",\"sessionID\":\"ses_d32cf5d83ffehROyPayxb6OSG6\",\"messageID\":\"msg_2cd317dc4001iRZsCYb304nKMv\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798738909678,\"sessionID\":\"ses_d32cf5d83ffehROyPayxb6OSG6\",\"part\":{\"id\":\"prt_2cd3199db001KXdAqW0bjsXY6D\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2cd317dc4001iRZsCYb304nKMv\",\"sessionID\":\"ses_d32cf5d83ffehROyPayxb6OSG6\",\"type\":\"step-finish\",\"tokens\":{\"total\":49956,\"input\":2366,\"output\":148,\"reasoning\":338,\"cache\":{\"write\":0,\"read\":47104}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [],
-      "group_key": "file:tests/unit/api/test_admin_system_config.py",
-      "last_failure_at": "2026-12-31T17:41:54Z",
-      "last_reason": "repair_failed_agent_timeout",
-      "run_id": 52999857883,
-      "timed_out": true,
-      "timeout_seconds": 70.1
-    }
-  },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T17:41:56Z",
+  "updated_at": "2026-12-31T17:49:28Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
