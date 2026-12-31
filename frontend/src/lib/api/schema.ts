@@ -30257,6 +30257,8 @@ export interface components {
             request_id?: string;
             /** @description Machine-readable route error code, when the route defines one */
             code?: string;
+            /** @description Named next step for a refusal whose detail is the one-sentence explanation */
+            remedy?: string;
         };
     };
     responses: never;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
@@ -10,6 +11,7 @@ from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import farna.core.first_run.reference_stack_wizard as reference_stack
@@ -729,6 +731,43 @@ def test_route_run_refuses_a_declined_repository_probe_before_resolving_or_creat
     assert "Python with uv and pytest" in body["remedy"]
     assert resolve.await_count == 0
     assert execute.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_route_run_offloads_the_repository_probe_off_the_event_loop(tmp_path: Any) -> None:
+    """The sync repository probe must run in a worker thread, not the event loop."""
+    probe_threads: list[int] = []
+
+    def _decline_probe(*_args: Any, **_kwargs: Any) -> Any:
+        probe_threads.append(threading.get_ident())
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.repository_probe_declined",
+            message="The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.",
+            remedy="Point the wizard at a repository that matches the Python with uv and pytest stack, then run the wizard again.",
+        )
+
+    loop_thread = threading.get_ident()
+    with (
+        patch.object(onboarding_reference, "docker_engine_configured", return_value=False),
+        patch.object(onboarding_reference, "require_reference_stack_repository_probe", side_effect=_decline_probe),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await onboarding_reference.run_reference_stack_endpoint(
+            request=onboarding_reference.ReferenceStackRunRequest(
+                ticket_ref="FAR-3388",
+                repository="acme/repo",
+                base_branch="main",
+                repository_path=str(tmp_path),
+            ),
+            session=AsyncMock(),
+            engine=MagicMock(),
+            settings=_settings(),
+            principal=_principal("admin"),
+        )
+
+    assert excinfo.value.status_code == 409
+    assert probe_threads, "the repository probe never ran"
+    assert probe_threads[0] != loop_thread, "the repository probe ran on the event-loop thread instead of asyncio.to_thread"
 
 
 def test_route_run_refuses_a_viewer() -> None:

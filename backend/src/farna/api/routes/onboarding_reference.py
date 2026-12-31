@@ -225,7 +225,8 @@ async def run_reference_stack_endpoint(
     """Execute or replay the one governed ticket-to-PR run and return its receipt."""
     engine_configured = await asyncio.to_thread(docker_engine_configured)
     try:
-        require_reference_stack_repository_probe(
+        await asyncio.to_thread(
+            require_reference_stack_repository_probe,
             request.repository_path,
             base_root=(settings.repository_probe_root or "").strip() or None,
         )

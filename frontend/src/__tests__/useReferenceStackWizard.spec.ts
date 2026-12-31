@@ -427,6 +427,39 @@ describe('useReferenceStackWizard stop states and repository probe', () => {
     expect(wizard.stopState.value).toEqual({ code: null, sentence: 'plain failure', remedy: null })
   })
 
+  it('handles a null thrown rejection as a stop state', async () => {
+    apiMocks.post.mockRejectedValue(null)
+    const wizard = useReferenceStackWizard()
+
+    await wizard.probeRepository('python-uv-pytest', '/srv/demo')
+
+    expect(wizard.stopState.value).toEqual({ code: null, sentence: 'Unknown error', remedy: null })
+  })
+
+  it('treats blank optional problem fields as absent stop-state values', async () => {
+    apiMocks.post.mockResolvedValue({
+      data: undefined,
+      error: {
+        status: 409,
+        type: 'urn:problem:modulo:conflict',
+        title: 'Conflict',
+        detail: 'No active ticket tracker connection is configured.',
+        code: '',
+        remedy: '',
+      },
+      response: { status: 409 },
+    })
+    const wizard = useReferenceStackWizard()
+
+    await wizard.run({ ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main', repository_path: '/srv/demo' })
+
+    expect(wizard.stopState.value).toEqual({
+      code: null,
+      sentence: 'No active ticket tracker connection is configured.',
+      remedy: null,
+    })
+  })
+
   it('drops a probe that resolves after dispose without setting a stop state', async () => {
     const deferred: { resolve: ((value: unknown) => void) | null } = { resolve: null }
     apiMocks.post.mockImplementationOnce(() => new Promise((resolve) => { deferred.resolve = resolve }))

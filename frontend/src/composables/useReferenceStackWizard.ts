@@ -8,6 +8,8 @@ export type ReferenceStackReceipt = components['schemas']['ReferenceStackReceipt
 export type ReferenceStackRunRequest = components['schemas']['ReferenceStackRunRequest']
 export type ReferenceStackStep = components['schemas']['ReferenceStackStep']
 export type RepositoryProbeResult = components['schemas']['RepositoryProbeResult']
+type ProblemDetail = components['schemas']['ProblemDetail']
+type ProblemDetailResponse = Partial<ProblemDetail> & Pick<ProblemDetail, 'detail'>
 
 /** One unmet dispatch requirement (or a declined probe): code, sentence and remedy. */
 export interface ReferenceStackStopState {
@@ -26,25 +28,25 @@ const PROBE_DECLINED_CODE = 'first_run.reference_stack.repository_probe_declined
 const PROBE_DECLINED_REASON_KEY = 'components.onboarding.ReferenceStackWizard.repository_probe_declined_reason'
 const PROBE_DECLINED_REMEDY_KEY = 'components.onboarding.ReferenceStackWizard.repository_probe_declined_remedy'
 
-interface ProblemLike {
-  code?: unknown
-  detail?: unknown
-  remedy?: unknown
-}
-
 function translate(key: string, params?: Record<string, string>): string {
   return params ? i18n.global.t(key, params) : i18n.global.t(key)
 }
 
+function isProblemDetailResponse(error: unknown): error is ProblemDetailResponse {
+  if (typeof error !== 'object' || error === null) return false
+  return 'detail' in error && typeof error.detail === 'string' && error.detail.length > 0
+}
+
+function nonEmptyString(value: string | undefined): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 function stopStateFromError(error: unknown): ReferenceStackStopState {
-  if (typeof error === 'object' && error !== null) {
-    const problem = error as ProblemLike
-    if (typeof problem.detail === 'string' && problem.detail.length > 0) {
-      return {
-        code: typeof problem.code === 'string' && problem.code.length > 0 ? problem.code : null,
-        sentence: problem.detail,
-        remedy: typeof problem.remedy === 'string' && problem.remedy.length > 0 ? problem.remedy : null,
-      }
+  if (isProblemDetailResponse(error)) {
+    return {
+      code: nonEmptyString(error.code),
+      sentence: error.detail,
+      remedy: nonEmptyString(error.remedy),
     }
   }
   return { code: null, sentence: formatApiError(error), remedy: null }
