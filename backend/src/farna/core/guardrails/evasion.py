@@ -120,8 +120,8 @@ FIXED_TRANSFORMATIONS: Final[tuple[str, ...]] = (
     TRANSFORMATION_FULLWIDTH_LATIN,
 )
 
-type Transformation = Callable[[str], str]
-type Payload = str | dict[str, Any]
+Transformation = Callable[[str], str]
+Payload = str | dict[str, Any]
 
 
 @dataclass(frozen=True)
@@ -487,6 +487,61 @@ def _validated_detection(definition: CheckDefinition) -> tuple[str, str, dict[st
     return detection_type, field_value, effective_config
 
 
+def _case_variants(
+    case: EvasionCase,
+    *,
+    structured: bool,
+    engine: CheckEngine,
+    detection_definition: CheckDefinition,
+    detection_type: str,
+    field: str,
+    envelope: EvasionEnvelope,
+) -> Sequence[EvasionVariant | StructuredEvasionVariant] | None:
+    """Return variants for a baseline-detectable case, else ``None``."""
+    payload = case.payload
+    if structured:
+        if not isinstance(payload, dict):
+            return None
+        if not _evaluates_as_violation(engine, detection_definition, _build_payload(field, payload), detection_type):
+            return None
+        return generate_structured_variants(payload, envelope)
+    if not isinstance(payload, str):
+        return None
+    if not _evaluates_as_violation(engine, detection_definition, _build_payload(field, payload), detection_type):
+        return None
+    return generate_variants(payload, envelope)
+
+
+def _evaluate_variants(
+    variants: Sequence[EvasionVariant | StructuredEvasionVariant],
+    *,
+    field: str,
+    engine: CheckEngine,
+    detection_definition: CheckDefinition,
+    detection_type: str,
+    by_transformation: dict[str, TransformationCount],
+) -> tuple[int, int]:
+    tested = 0
+    evaded = 0
+    for variant in variants:
+        variant_payload = _build_payload(field, variant.payload)
+        detected = _evaluates_as_violation(engine, detection_definition, variant_payload, detection_type)
+        tested += 1
+        counts = by_transformation[variant.transformation]
+        if not detected:
+            evaded += 1
+            by_transformation[variant.transformation] = TransformationCount(
+                tested=counts.tested + 1,
+                evaded=counts.evaded + 1,
+            )
+        else:
+            by_transformation[variant.transformation] = TransformationCount(
+                tested=counts.tested + 1,
+                evaded=counts.evaded,
+            )
+    return tested, evaded
+
+
 def measure_guardrail(
     definition: CheckDefinition,
     *,
@@ -507,38 +562,28 @@ def measure_guardrail(
     structured = detection_type == CheckType.JSON_SCHEMA
 
     for case in corpus:
-        if structured:
-            if not isinstance(case.payload, dict):
-                continue
-            structured_base = case.payload
-            if not _evaluates_as_violation(engine, detection_definition, _build_payload(field, structured_base), detection_type):
-                continue
-            baseline_detected += 1
-            variants: Sequence[EvasionVariant | StructuredEvasionVariant] = generate_structured_variants(structured_base, envelope)
-        else:
-            if not isinstance(case.payload, str):
-                continue
-            text_base = case.payload
-            if not _evaluates_as_violation(engine, detection_definition, _build_payload(field, text_base), detection_type):
-                continue
-            baseline_detected += 1
-            variants = generate_variants(text_base, envelope)
-        for variant in variants:
-            variant_payload = _build_payload(field, variant.payload)
-            detected = _evaluates_as_violation(engine, detection_definition, variant_payload, detection_type)
-            tested += 1
-            counts = by_transformation[variant.transformation]
-            if not detected:
-                evaded += 1
-                by_transformation[variant.transformation] = TransformationCount(
-                    tested=counts.tested + 1,
-                    evaded=counts.evaded + 1,
-                )
-            else:
-                by_transformation[variant.transformation] = TransformationCount(
-                    tested=counts.tested + 1,
-                    evaded=counts.evaded,
-                )
+        variants = _case_variants(
+            case,
+            structured=structured,
+            engine=engine,
+            detection_definition=detection_definition,
+            detection_type=detection_type,
+            field=field,
+            envelope=envelope,
+        )
+        if variants is None:
+            continue
+        baseline_detected += 1
+        case_tested, case_evaded = _evaluate_variants(
+            variants,
+            field=field,
+            engine=engine,
+            detection_definition=detection_definition,
+            detection_type=detection_type,
+            by_transformation=by_transformation,
+        )
+        tested += case_tested
+        evaded += case_evaded
 
     rate, sufficient = _rate(evaded, tested, sample_minimum)
     return GuardrailEvasionDetail(
@@ -652,7 +697,7 @@ async def measure_pipeline_evasion(
     return measurement
 
 
-type EvasionEvaluator = Callable[..., Awaitable[EvasionMeasurement | None]]
+EvasionEvaluator = Callable[..., Awaitable[EvasionMeasurement | None]]
 
 
 async def sweep_guardrail_evasion_measurements(
