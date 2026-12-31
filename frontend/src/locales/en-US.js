@@ -3250,7 +3250,8 @@ export default {
         "model_judge": "\\{ \"field\": \"output\", \"answer_contract\": \"typed_questions\", \"backing\": \\{ \"kind\": \"model_backend\" \\}, \"questions\": [\\{ \"id\": \"verdict\", \"type\": \"noul\", \"instructions\": \"...\" \\}], \"pass_rule\": \\{ \"kind\": \"weighted_score_at_least\", \"threshold\": 0.5 \\}, \"verdict_kind\": \"assessment\" \\}",
         "regex": "\\{ \"pattern\": \"(error|failed)\", \"field\": \"output\" \\}",
         "json_schema": "\\{ \"schema\": \\{ \"type\": \"object\", \"properties\": \\{ \"valid\": \\{ \"type\": \"boolean\" \\} \\} \\} \\}",
-        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}"
+        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}",
+        "human_set": "\\{ \"set_name\": \"demo_classification\", \"field\": \"output\" \\}"
       },
       "pass_threshold": "Pass Threshold",
       "new_check": "New Check",
