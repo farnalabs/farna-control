@@ -1139,6 +1139,7 @@ export default {
         "guardrails": {
           "enforcement_gap": "Guardrail enforcement gap",
           "kill_switch": "Guardrail kill switch",
+          "tool_event_stream_unavailable": "Guardrail tool event stream unavailable",
           "unexpected_skip": "Guardrail unexpected skip"
         },
         "hitl": {

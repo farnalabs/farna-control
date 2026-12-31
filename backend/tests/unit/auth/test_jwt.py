@@ -3,7 +3,9 @@
 import base64
 import json
 import time
+import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import jwt as pyjwt
 import pytest
@@ -11,6 +13,7 @@ from jwt import InvalidTokenError as JWTError
 
 from farna.auth.jwt import (
     _ALGORITHM,
+    TenantPrincipal,
     create_access_token,
     create_claim_token,
     create_refresh_token,
@@ -936,3 +939,25 @@ def test_decode_claim_token_wrong_purpose_raises() -> None:
     token = pyjwt.encode(claims, _KEY, algorithm=_ALGORITHM)
     with pytest.raises(JWTError, match="purpose"):
         decode_claim_token(token, _KEY, run_id=_RUN, review_id=_GATE)
+
+
+def _tenant_principal(**overrides: Any) -> TenantPrincipal:
+    values: dict[str, Any] = {
+        "username": "run:key",
+        "organisation_id": uuid.UUID(_ORG),
+        "account_id": uuid.UUID(_ACCOUNT),
+        "org_role": "runner",
+        "via_api_key": True,
+        "api_key_run_id": uuid.UUID(_RUN),
+        "api_key_role": "runner",
+    }
+    values.update(overrides)
+    return TenantPrincipal(**values)
+
+
+def test_authenticated_principal_is_run_scoped_runner_requires_every_condition() -> None:
+    assert _tenant_principal().is_run_scoped_runner() is True
+    assert _tenant_principal(via_api_key=False).is_run_scoped_runner() is False
+    assert _tenant_principal(api_key_role="operator").is_run_scoped_runner() is False
+    assert _tenant_principal(org_role="viewer").is_run_scoped_runner() is False
+    assert _tenant_principal(api_key_run_id=None).is_run_scoped_runner() is False

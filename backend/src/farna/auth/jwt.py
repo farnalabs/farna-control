@@ -110,6 +110,10 @@ class AuthenticatedPrincipal:
     api_key_run_id: uuid.UUID | None = None
     api_key_role: str | None = None
 
+    def is_run_scoped_runner(self) -> bool:
+        """True for a runner-role API key bound to a specific run."""
+        return self.via_api_key and self.api_key_role == "runner" and self.org_role == "runner" and self.api_key_run_id is not None
+
     @property
     def user_id(self) -> uuid.UUID:
         return self.account_id

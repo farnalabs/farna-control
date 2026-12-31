@@ -487,7 +487,7 @@ def _auth_rejection_reason(exc: HTTPException, credentials: HTTPAuthorizationCre
 
 
 def _is_run_scoped_runner_credential(principal: TenantPrincipal) -> bool:
-    return principal.via_api_key and principal.api_key_role == "runner" and principal.org_role == "runner" and principal.api_key_run_id is not None
+    return principal.is_run_scoped_runner()
 
 
 async def _record_tool_event_auth_rejection(
