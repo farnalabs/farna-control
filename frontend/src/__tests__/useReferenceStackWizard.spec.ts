@@ -313,7 +313,6 @@ describe('useReferenceStackWizard stop states and repository probe', () => {
       data: undefined,
       error: {
         status: 409,
-        type: 'urn:problem:modulo:conflict',
         title: 'Conflict',
         detail: 'No active model backend is configured.',
         code: 'first_run.reference_stack.model_routing_missing',
@@ -441,7 +440,6 @@ describe('useReferenceStackWizard stop states and repository probe', () => {
       data: undefined,
       error: {
         status: 409,
-        type: 'urn:problem:modulo:conflict',
         title: 'Conflict',
         detail: 'No active ticket tracker connection is configured.',
         code: '',
