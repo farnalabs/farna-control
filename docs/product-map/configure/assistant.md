@@ -2,9 +2,9 @@
 id: feat-assistant
 prd: 8.23
 adr:
-  - ADR 007 (remy-ui-commands)
-  - ADR 011 (remy-context-sources)
-  - ADR 014 (remy-mcp-api-key-jwt)
+  - ADR 007 (Assistant UI commands)
+  - ADR 011 (Assistant context sources)
+  - ADR 014 (Assistant MCP API key JWT)
 code:
   - backend/src/farna/api/routes/assistant.py
   - backend/src/farna/api/routes/admin_assistant.py
