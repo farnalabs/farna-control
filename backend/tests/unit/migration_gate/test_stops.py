@@ -185,3 +185,41 @@ def test_classify_stop_maps_additive_sql_immediate_constraint_to_blocking(tmp_pa
     impact = stops.classify_stop(migration)
     assert impact is not None
     assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_from_ops_maps_data_only_not_null_column_to_blocking_column(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    sql = "ALTER TABLE runs ADD COLUMN extra TEXT NOT NULL"
+    migration.write_text(
+        f"from alembic import op\n\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: data-only\n",
+        encoding="utf-8",
+    )
+    ops = [SimpleNamespace(name="execute", args=(sql,), lineno=5, filename=str(migration))]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-column"
+
+
+def test_classify_stop_records_additive_sql_do_block_as_unresolved(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'CREATE INDEX ix_runs ON runs (id)'; END $$;\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "unresolved"
+
+
+def test_kind_for_declared_raw_ddl_maps_resolvable_forms() -> None:
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)", set()) == "blocking-constraint"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)", {"fresh"}) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD COLUMN x TEXT NOT NULL", set()) == "blocking-column"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE fresh ADD COLUMN x TEXT NOT NULL", {"fresh"}) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD COLUMN x TEXT", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ALTER COLUMN x SET NOT NULL", set()) == "set-not-null"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ALTER COLUMN x DROP NOT NULL", set()) == "alter-column"
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ENABLE ROW LEVEL SECURITY", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("ALTER INDEX ix SET (fillfactor = 90)", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("DO $$ BEGIN NULL; END $$", set()) == "unresolved"
+    assert stops._kind_for_declared_raw_ddl("GRANT SELECT ON t TO a", set()) == "unresolved"

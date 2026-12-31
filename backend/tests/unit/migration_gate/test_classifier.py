@@ -535,6 +535,18 @@ def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: P
     assert not gate.classify_file(path)
 
 
+def test_bind_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_bind_do_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.get_bind().execute(\"DO $$ BEGIN EXECUTE 'CREATE INDEX ix_runs ON runs (id)'; END $$;\")  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "bind.execute"
+    assert "unresolved DO" in violations[0].detail
+
+
 def test_execute_additive_sql_top_level_execute_block_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -638,6 +650,8 @@ def test_strip_sql_comments_preserves_escape_string_literals() -> None:
     doubled = "SELECT E'it''s -- not comment' -- tail"
     assert gate._strip_sql_comments(doubled) == "SELECT E'it''s -- not comment' "
     assert gate._strip_sql_comments("SELECT E'a\\'b /* not comment */' /* tail */") == "SELECT E'a\\'b /* not comment */'  "
+    assert gate._strip_sql_comments("SELECT E x") == "SELECT E x"
+    assert gate._strip_sql_comments("SELECT E'abc\\") == "SELECT E'abc\\"
 
 
 def test_split_sql_statements_preserves_escape_string_literals() -> None:
@@ -651,6 +665,70 @@ def test_split_sql_statements_preserves_escape_string_literals() -> None:
     assert len(statements) == 2
     assert "E'it''s;still'" in statements[0]
     assert statements[1].strip() == "SELECT 2"
+    non_literal = gate._split_sql_statements("SELECT E x; SELECT 3")
+    assert len(non_literal) == 2
+    trailing_backslash = gate._split_sql_statements("SELECT E'abc\\")
+    assert len(trailing_backslash) == 1
+
+
+def test_escape_string_helpers_cover_boundary_cases() -> None:
+    assert not gate._is_escape_string_start("x'", 0)
+    assert not gate._is_escape_string_start("E", 0)
+    assert gate._is_escape_string_start("E'", 0)
+    assert gate._is_escape_string_start(" E'", 1)
+    assert not gate._is_escape_string_start("aE'", 1)
+    assert gate._read_quoted_content("", 0) is None
+    content, next_index = gate._read_quoted_content("E'it\\'s' rest", 0)
+    assert content == "it's"
+    assert next_index == len("E'it\\'s'")
+    doubled_content, _ = gate._read_quoted_content("'it''s'", 0)
+    assert doubled_content == "it's"
+    assert gate._read_quoted_content("'abc", 0) is None
+    assert gate._read_quoted_content("$$abc", 0) is None
+    assert gate._read_quoted_content("abc", 0) is None
+    assert gate._read_quoted_content("E'abc\\", 0) is None
+
+
+def test_extract_do_body_handles_forms_and_failures() -> None:
+    assert gate._extract_do_body("SELECT 1") is None
+    assert gate._extract_do_body("DO") is None
+    assert gate._extract_do_body("DO 123") is None
+    assert gate._extract_do_body("DO 'unterminated") is None
+    assert gate._extract_do_body("DO $$BEGIN NULL; END$$") == "BEGIN NULL; END"
+    assert gate._extract_do_body("DO LANGUAGE plpgsql $$BEGIN NULL; END$$") == "BEGIN NULL; END"
+    assert gate._extract_do_body("DO E'BEGIN NULL; END'") == "BEGIN NULL; END"
+
+
+def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
+    assert not gate._do_body_is_resolvable_additive("BEGIN NULL; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE some_var; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'unterminated; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; DROP TABLE t; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER TABLE t OWNER TO r'; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE r IN SCHEMA public GRANT SELECT ON TABLES TO a'; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE $q$GRANT SELECT ON t TO a$q$; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE E'GRANT SELECT ON t TO a'; END")
+
+
+def test_raw_blocking_constraint_handles_multiple_and_non_table_alters() -> None:
+    assert gate._raw_blocking_constraint("ALTER INDEX ix SET (fillfactor = 90)", set()) == (False, None)
+    assert gate._raw_blocking_constraint("ALTER TABLE runs ADD CONSTRAINT u UNIQUE USING INDEX uq", set()) == (False, None)
+    assert gate._raw_blocking_constraint("CREATE TABLE fresh (id int); ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)", set()) == (False, None)
+    found_fresh, table_fresh = gate._raw_blocking_constraint(
+        "CREATE TABLE IF NOT EXISTS fresh (id int); ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)",
+        set(),
+    )
+    assert found_fresh
+    assert table_fresh == "fresh"
+    assert gate._raw_blocking_constraint("ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)", {"fresh"}) == (False, None)
+    found_multiple, table_multiple = gate._raw_blocking_constraint(
+        "ALTER TABLE alpha ADD CONSTRAINT c1 CHECK (x > 0); ALTER TABLE beta ADD CONSTRAINT c2 CHECK (y > 0)",
+        set(),
+    )
+    assert found_multiple
+    assert table_multiple == "alpha"
 
 
 def test_quoted_identifier_with_hyphen_does_not_match_a_created_table_prefix(tmp_path: Path) -> None:
