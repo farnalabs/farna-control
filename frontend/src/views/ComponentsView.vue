@@ -288,8 +288,8 @@
                   <Badge :variant="decl.compatible ? 'success' : 'warning'" data-testid="components-compatibility-status">
                     {{ decl.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
                   </Badge>
-                  <span v-if="decl.versions.length > 0" class="text-muted-foreground" data-testid="components-compatibility-versions">
-                    {{ $t('views.ComponentsView.compatibility_declaration_versions', { versions: decl.versions.join(', ') }) }}
+                  <span v-if="declarationVersionText(decl)" class="text-muted-foreground" data-testid="components-compatibility-versions">
+                    {{ declarationVersionText(decl) }}
                   </span>
                   <span v-if="decl.reason" class="text-muted-foreground" data-testid="components-compatibility-reason">{{ decl.reason }}</span>
                 </li>
@@ -391,7 +391,7 @@ async function load(): Promise<void> {
       return
     }
     inventory.value = data
-    initializeSelection()
+    initializeSelection(data)
   } catch (err) {
     inventory.value = null
     loadError.value = formatApiError(err)
@@ -511,13 +511,13 @@ function componentCompatibility(component: ComponentItem): ComponentCompatibilit
   return Array.isArray(component.compatibility) ? component.compatibility : []
 }
 
-function initializeSelection(): void {
-  const current = inventory.value
-  if (!current) {
-    selectedStackTuple.value = ''
-    selectedStackVersion.value = ''
-    return
-  }
+function declarationVersionText(declaration: ComponentCompatibility): string {
+  const versions = Array.isArray(declaration.versions) ? declaration.versions : []
+  if (versions.length === 0) return ''
+  return t('views.ComponentsView.compatibility_declaration_versions', { versions: versions.join(', ') })
+}
+
+function initializeSelection(current: Inventory): void {
   const initial = current.supported_stack_tuples[0] ?? current.declared_stack_tuples[0]
   selectedStackTuple.value = initial?.id ?? ''
   selectedStackVersion.value = stackLanguageVersion(initial)

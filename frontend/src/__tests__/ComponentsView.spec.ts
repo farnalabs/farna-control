@@ -546,6 +546,119 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     )
   })
 
+  it('explains an undeclared selected stack tuple', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'unknown-stack')
+    await flushPromises()
+
+    const result = wrapper.get('[data-testid="components-compatibility-result"]')
+    expect(result.text()).toContain('Not compatible')
+    expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toBe(
+      'The stack tuple unknown-stack is not declared in the pinned version manifest.',
+    )
+  })
+
+  it('explains a declared stack with no recorded pending reason and no language version', async () => {
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          supported_stack_tuples: [],
+          declared_stack_tuples: [
+            {
+              id: 'python-uv-pytest',
+              name: 'Python with uv and pytest',
+              milestone: 'Beta',
+              status: 'planned',
+              versions: {},
+              support_window: null,
+              repository_probe: null,
+              declined_outcome: null,
+              proof_cell: null,
+              pending_reason: null,
+            },
+          ],
+        }),
+      ),
+    )
+
+    const wrapper = await mountView()
+
+    expect((wrapper.get('[data-testid="components-compatibility-version-input"]').element as HTMLInputElement).value).toBe('')
+    const result = wrapper.get('[data-testid="components-compatibility-result"]')
+    expect(result.text()).toContain('Not compatible')
+    expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toContain('Python with uv and pytest is not supported yet')
+    expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toContain('Not recorded')
+  })
+
+  it('explains a missing compatibility declaration, a missing incompatible reason and a missing version list', async () => {
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          components: [
+            component({ id: 'worker', name: 'Worker', compatibility: null }),
+            component({
+              id: 'queue',
+              name: 'Queue',
+              compatibility: [
+                {
+                  stack_tuple: 'typescript-pnpm-vitest',
+                  stack_name: 'TypeScript with pnpm and vitest',
+                  stack_status: 'supported',
+                  stack_versions: { language: '6.0.2' },
+                  status: 'incompatible',
+                  compatible: false,
+                  versions: [],
+                  reason: null,
+                  reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
+                },
+              ],
+            }),
+            component({
+              id: 'postgres',
+              name: 'PostgreSQL',
+              compatibility: [
+                {
+                  stack_tuple: 'typescript-pnpm-vitest',
+                  stack_name: 'TypeScript with pnpm and vitest',
+                  stack_status: 'supported',
+                  stack_versions: { language: '6.0.2' },
+                  status: 'compatible',
+                  compatible: true,
+                  versions: null,
+                  reason: null,
+                  reference: 'version_manifest.components.postgres.compatibility:typescript-pnpm-vitest',
+                },
+              ],
+            }),
+          ],
+        }),
+      ),
+    )
+
+    const wrapper = await mountView()
+
+    const results = wrapper.findAll('[data-testid="components-compatibility-result"]')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toBe(
+      'Worker does not declare compatibility with the TypeScript with pnpm and vitest stack.',
+    )
+    expect(results[1].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('Queue cannot be used with the TypeScript with pnpm and vitest stack')
+    expect(results[1].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('Not recorded')
+    expect(results[2].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('PostgreSQL is not declared compatible with version 6.0.2')
+    expect(results[2].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('declared compatible versions: Not recorded')
+  })
+
+  it('shows no compatibility results before the inventory loads', async () => {
+    mockGet.mockReturnValue(new Promise(() => {}))
+
+    const wrapper = mount(ComponentsView)
+    const vm = wrapper.vm as unknown as { allStackTuples: unknown[]; selectionResults: unknown[] }
+
+    expect(vm.allStackTuples).toEqual([])
+    expect(vm.selectionResults).toEqual([])
+  })
+
   it('shows the no stack tuples state when every stack tuple is absent', async () => {
     mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [] })))
 
