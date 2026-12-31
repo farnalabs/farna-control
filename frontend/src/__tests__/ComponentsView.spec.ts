@@ -236,6 +236,19 @@ function inventory(overrides: Record<string, unknown> = {}) {
             provenance: 'declared',
             field_provenance: RECORD_FIELD_PROVENANCE,
           },
+          {
+            stack_tuple: 'python-uv-pytest',
+            stack_name: 'Python with uv and pytest',
+            stack_status: 'not_yet_supported',
+            stack_versions: { language: '3.12.4' },
+            status: 'incompatible',
+            compatible: false,
+            versions: [],
+            reason: 'The reference runner image is not built yet.',
+            reference: 'version_manifest.components.runner_service.compatibility:python-uv-pytest',
+            provenance: 'declared',
+            field_provenance: RECORD_FIELD_PROVENANCE,
+          },
         ],
       }),
     ],
@@ -527,7 +540,34 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               digest: null,
               digest_pinned: false,
               curatorial_health: { state: 'pending', reasons: ['pending reason'] },
-              compatibility: [],
+              compatibility: [
+                {
+                  stack_tuple: 'typescript-pnpm-vitest',
+                  stack_name: 'TypeScript with pnpm and vitest',
+                  stack_status: 'supported',
+                  stack_versions: { language: '6.0.2' },
+                  status: 'compatible',
+                  compatible: true,
+                  versions: ['6.0.2'],
+                  reason: null,
+                  reference: 'version_manifest.components.worker.compatibility:typescript-pnpm-vitest',
+                  provenance: 'declared',
+                  field_provenance: RECORD_FIELD_PROVENANCE,
+                },
+                {
+                  stack_tuple: 'python-uv-pytest',
+                  stack_name: 'Python with uv and pytest',
+                  stack_status: 'planned',
+                  stack_versions: { language: null },
+                  status: 'incompatible',
+                  compatible: false,
+                  versions: [],
+                  reason: 'The stack tuple is planned and not supported yet.',
+                  reference: 'version_manifest.components.worker.compatibility:python-uv-pytest',
+                  provenance: 'declared',
+                  field_provenance: RECORD_FIELD_PROVENANCE,
+                },
+              ],
             }),
           ],
           capability_deltas: [],
@@ -716,9 +756,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
   it('explains a component with no compatibility declaration for the selected stack', async () => {
     mockComponentsWithReport(
-      inventory({
-        components: [component({ id: 'worker', name: 'Worker', compatibility: [] })],
-      }),
+      inventory(),
       () =>
         compatibilityReport({
           components: [
@@ -820,59 +858,14 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
   })
 
   it('renders compatibility declarations with empty version lists without crashing', async () => {
-    mockComponentsWithReport(
-      inventory({
-        components: [
-          component({
-            id: 'queue',
-            name: 'Queue',
-            compatibility: [
-              {
-                stack_tuple: 'typescript-pnpm-vitest',
-                stack_name: 'TypeScript with pnpm and vitest',
-                stack_status: 'supported',
-                stack_versions: { language: '6.0.2' },
-                status: 'incompatible',
-                compatible: false,
-                versions: [],
-                reason: null,
-                reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
-                provenance: 'declared',
-                field_provenance: RECORD_FIELD_PROVENANCE,
-              },
-            ],
-          }),
-          component({
-            id: 'postgres',
-            name: 'PostgreSQL',
-            compatibility: [
-              {
-                stack_tuple: 'typescript-pnpm-vitest',
-                stack_name: 'TypeScript with pnpm and vitest',
-                stack_status: 'supported',
-                stack_versions: { language: '6.0.2' },
-                status: 'compatible',
-                compatible: true,
-                versions: [],
-                reason: null,
-                reference: 'version_manifest.components.postgres.compatibility:typescript-pnpm-vitest',
-                provenance: 'declared',
-                field_provenance: RECORD_FIELD_PROVENANCE,
-              },
-            ],
-          }),
-        ],
-      }),
-    )
+    mockComponentsWithReport(inventory())
 
     const wrapper = await mountView()
 
     const queue = wrapper.get('[data-testid="components-item-queue"]')
-    expect(queue.get('[data-testid="components-compatibility-row"]').text()).toContain('Declared not compatible')
+    const queueRow = queue.get('[data-testid="components-compatibility-row"]')
+    expect(queueRow.text()).toContain('Declared not compatible')
     expect(queue.find('[data-testid="components-compatibility-versions"]').exists()).toBe(false)
-    const postgres = wrapper.get('[data-testid="components-item-postgres"]')
-    expect(postgres.get('[data-testid="components-compatibility-row"]').text()).toContain('Declared compatible')
-    expect(postgres.find('[data-testid="components-compatibility-versions"]').exists()).toBe(false)
   })
 
   it('rejects a stale inventory response with schema_version 2 or a component missing compatibility', async () => {

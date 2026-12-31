@@ -119,6 +119,20 @@ class ComponentCompatibilityRecord(BaseModel):
             raise ValueError("component compatibility compatible flag must match status")
         if self.compatible and self.stack_status != "supported":
             raise ValueError("component compatibility compatible declaration must name a supported stack tuple")
+        if self.compatible:
+            if not self.versions:
+                raise ValueError("component compatibility compatible declaration must record at least one declared version")
+            if self.reason is not None:
+                raise ValueError("component compatibility compatible declaration must not record a reason")
+        else:
+            if self.versions:
+                raise ValueError("component compatibility incompatible declaration must not list compatible versions")
+            if self.reason is None or not self.reason.strip():
+                raise ValueError("component compatibility incompatible declaration must record a reason")
+        if not self.reference.strip():
+            raise ValueError("component compatibility declaration must record a non-empty reference")
+        if not self.stack_name.strip():
+            raise ValueError("component compatibility declaration must record a non-empty stack name")
         return self
 
 
@@ -141,6 +155,16 @@ class ComponentRecord(BaseModel):
     pending_reason: str | None = None
     curatorial_health: CuratorialHealth
     compatibility: tuple[ComponentCompatibilityRecord, ...]
+
+    @model_validator(mode="after")
+    def _validate_component_identity(self) -> ComponentRecord:
+        if not self.id.strip():
+            raise ValueError("component id must be non-empty")
+        if not self.name.strip():
+            raise ValueError("component name must be non-empty")
+        if not self.licence.strip():
+            raise ValueError("component licence must be non-empty")
+        return self
 
 
 class StackTupleRecord(BaseModel):
@@ -211,14 +235,24 @@ class ComponentsInventory(BaseModel):
         stack_ids = [stack.id for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)]
         if len(stack_ids) != len(set(stack_ids)):
             raise ValueError("stack tuple ids must be unique across the Components inventory")
-        stack_status_by_id = {stack.id: stack.status for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)}
+        stack_by_id = {stack.id: stack for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)}
+        component_ids = [component.id for component in self.components]
+        if len(component_ids) != len(set(component_ids)):
+            raise ValueError("component ids must be unique")
         for component in self.components:
             declared_ids = [declaration.stack_tuple for declaration in component.compatibility]
             if len(declared_ids) != len(set(declared_ids)):
                 raise ValueError(f"component {component.id!r} declares compatibility for a stack tuple more than once")
+            missing = sorted(set(stack_by_id) - set(declared_ids))
+            if missing:
+                raise ValueError(f"component {component.id!r} must declare compatibility for every declared stack tuple; missing: {', '.join(missing)}")
             for declaration in component.compatibility:
-                if stack_status_by_id.get(declaration.stack_tuple) != declaration.stack_status:
+                stack = stack_by_id.get(declaration.stack_tuple)
+                if stack is None or stack.status != declaration.stack_status:
                     raise ValueError(f"component {component.id!r} compatibility stack_status must match the declared stack tuple {declaration.stack_tuple!r}")
+                expected_versions = {key: stack.versions.get(key) for key in TUPLE_VERSION_KEYS}
+                if declaration.stack_versions != expected_versions:
+                    raise ValueError(f"component {component.id!r} compatibility stack_versions must match the declared stack tuple {declaration.stack_tuple!r}")
         return self
 
 

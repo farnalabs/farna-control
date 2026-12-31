@@ -379,6 +379,42 @@ def test_loaded_inventory_model_rejects_schema_version_licence_duplicate_and_dec
     stack_status_mismatch["components"][0]["compatibility"][0]["stack_status"] = "supported"
     assert_rejected(stack_status_mismatch, "stack_status must match")
 
+    compatible_without_versions = copy.deepcopy(base)
+    compatible_without_versions["components"][0]["compatibility"][1]["versions"] = []
+    assert_rejected(compatible_without_versions, "must record at least one declared version")
+
+    compatible_with_reason = copy.deepcopy(base)
+    compatible_with_reason["components"][0]["compatibility"][1]["reason"] = "should not be set"
+    assert_rejected(compatible_with_reason, "must not record a reason")
+
+    incompatible_with_versions = copy.deepcopy(base)
+    incompatible_with_versions["components"][3]["compatibility"][0]["versions"] = ["3.12.4"]
+    assert_rejected(incompatible_with_versions, "must not list compatible versions")
+
+    incompatible_without_reason = copy.deepcopy(base)
+    incompatible_without_reason["components"][3]["compatibility"][0]["reason"] = None
+    assert_rejected(incompatible_without_reason, "must record a reason")
+
+    missing_declaration = copy.deepcopy(base)
+    missing_declaration["components"][0]["compatibility"].pop(0)
+    assert_rejected(missing_declaration, "must declare compatibility for every declared stack tuple")
+
+    blank_reference = copy.deepcopy(base)
+    blank_reference["components"][0]["compatibility"][1]["reference"] = " "
+    assert_rejected(blank_reference, "non-empty reference")
+
+    mismatched_stack_versions = copy.deepcopy(base)
+    mismatched_stack_versions["components"][0]["compatibility"][1]["stack_versions"]["language"] = "9.9.9"
+    assert_rejected(mismatched_stack_versions, "stack_versions must match")
+
+    duplicate_component = copy.deepcopy(base)
+    duplicate_component["components"].append(copy.deepcopy(duplicate_component["components"][0]))
+    assert_rejected(duplicate_component, "component ids must be unique")
+
+    empty_licence = copy.deepcopy(base)
+    empty_licence["components"][0]["licence"] = " "
+    assert_rejected(empty_licence, "component licence must be non-empty")
+
 
 def test_components_inventory_rejects_a_component_missing_a_compatibility_declaration() -> None:
     manifest = load_manifest()

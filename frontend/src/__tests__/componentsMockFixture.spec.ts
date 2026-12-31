@@ -87,6 +87,14 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-compatible-mismatch', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, status: 'incompatible' }] }] }],
   ['declaration-compatible-unsupported', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, stack_tuple: 'python-uv-pytest', stack_status: 'not_yet_supported' }] }] }],
   ['declaration-stack-status-mismatch', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_status: 'supported' }] }] }],
+  ['declaration-compatible-empty-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, versions: [] }] }] }],
+  ['declaration-compatible-with-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, reason: 'declared reason' }] }] }],
+  ['declaration-incompatible-with-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: ['3.12.4'] }] }] }],
+  ['declaration-incompatible-missing-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: null }] }] }],
+  ['declaration-incompatible-blank-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: '   ' }] }] }],
+  ['declaration-missing-stack-tuple', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [compatibleDeclaration] }] }],
+  ['declaration-duplicate-stack-tuple', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [declaration, compatibleDeclaration, compatibleDeclaration] }] }],
+  ['component-duplicate-id', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [] }, { ...component, compatibility: [] }] }],
   ['declaration-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: null }] }] }],
   ['declaration-version-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: [1] }] }] }],
   ['declaration-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: 1 }] }] }],
@@ -175,6 +183,15 @@ describe('Components E2E mock fixture and route matcher', () => {
       isComponentsInventory({
         ...MOCK_COMPONENTS_INVENTORY,
         supported_stack_tuples: [{ ...supportedStack, versions: { language: null } }],
+      }),
+    ).toBe(true)
+  })
+
+  it('accepts a declared stack with an empty component list when there are no components', () => {
+    expect(
+      isComponentsInventory({
+        ...MOCK_COMPONENTS_INVENTORY,
+        components: [],
       }),
     ).toBe(true)
   })

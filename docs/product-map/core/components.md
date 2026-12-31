@@ -70,7 +70,10 @@ unsupported stack. The page
 offers a stack tuple and version selector backed by
 `GET /api/v1/components/compatibility`, which explains every component's
 compatibility for the selected stack and version and names the reason an
-unsupported stack, version or component declaration cannot be used; a failed
+unsupported stack, version or component declaration cannot be used; each report
+decision carries declared provenance and its own per-field provenance map
+(component id/name and declared versions declared; computed compatible verdict,
+reason, code and reference locator derived); a failed
 compatibility load is announced assertively through the shared error alert and
 offers a retry. Selecting a component for a stack and version is enforced
 server-side by `POST /api/v1/components/compatibility/selection`: a compatible

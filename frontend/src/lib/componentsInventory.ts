@@ -136,6 +136,13 @@ function isCompatibilityDeclaration(value: unknown): value is CompatibilityDecla
   if (value.compatible && value.stack_status !== 'supported') return false
   if (!Array.isArray(value.versions)) return false
   if (!value.versions.every((version) => typeof version === 'string')) return false
+  if (value.compatible) {
+    if (value.versions.length === 0) return false
+    if (value.reason !== null && value.reason !== undefined) return false
+  } else {
+    if (value.versions.length !== 0) return false
+    if (typeof value.reason !== 'string' || value.reason.trim().length === 0) return false
+  }
   if (typeof value.reference !== 'string') return false
   if (value.provenance !== 'declared') return false
   if (!hasFieldProvenance(value.field_provenance, COMPATIBILITY_RECORD_FIELD_PROVENANCE)) return false
@@ -147,7 +154,7 @@ function isCompatibilityDeclaration(value: unknown): value is CompatibilityDecla
   return true
 }
 
-function isComponentRecord(value: unknown): value is Record<string, unknown> & { compatibility: CompatibilityDeclarationShape[] } {
+function isComponentRecord(value: unknown): value is Record<string, unknown> & { id: string; compatibility: CompatibilityDeclarationShape[] } {
   if (!isRecord(value)) return false
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
@@ -192,10 +199,17 @@ export function isComponentsInventory(data: unknown): data is ComponentsInventor
   if (!Array.isArray(data.components)) return false
   const components = data.components
   if (!components.every(isComponentRecord)) return false
+  const componentIds = new Set<string>()
   for (const component of components) {
+    if (componentIds.has(component.id)) return false
+    componentIds.add(component.id)
+    const declaredStacks = new Set<string>()
     for (const declaration of component.compatibility) {
+      if (declaredStacks.has(declaration.stack_tuple)) return false
+      declaredStacks.add(declaration.stack_tuple)
       if (stackStatuses.get(declaration.stack_tuple) !== declaration.stack_status) return false
     }
+    if (declaredStacks.size !== stackStatuses.size) return false
   }
   return true
 }
