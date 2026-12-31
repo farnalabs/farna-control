@@ -788,6 +788,23 @@ class TestGraphEdgeFailurePolicy:
         assert edge.max_iterations == 0
         assert edge.default_target == _N1
 
+    def test_apply_graph_edge_accepts_explicit_null_max_iterations(self) -> None:
+        from farna.cli.apply.models import ApplyGraphEdge
+
+        edge = ApplyGraphEdge.model_validate(
+            {
+                "id": _E1,
+                "source_node_id": _N1,
+                "target_node_id": _N2,
+                "edge_type": "loop",
+                "max_iterations": None,
+                "default_target": _N1,
+            }
+        )
+
+        assert edge.max_iterations is None
+        assert edge.default_target == _N1
+
     def test_explicit_null_retry_validates_and_round_trips(self) -> None:
         """``retry: null`` is validated (no-op) and survives the API contract."""
         config = parse_apply_documents(_GRAPH_EDGE_RETRY_NULL_CONFIG_TEXT)
