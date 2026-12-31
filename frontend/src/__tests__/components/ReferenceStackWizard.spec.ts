@@ -16,11 +16,15 @@ vi.mock('@/lib/api/client', () => ({
   },
 }))
 
+const RUN_URL = '/api/v1/onboarding/reference-stack/run'
+const PROBE_URL = '/api/v1/onboarding/repository-probe'
+
 const preflight = {
   stack_tuple: 'python-uv-pytest',
   stack_status: 'not_yet_supported',
   packaging_shape: 'Linux amd64, Docker Engine, Compose v2, one host, one runner',
   ready_to_run: true,
+  stop_state: null,
   steps: [
     {
       key: 'connections',
@@ -73,6 +77,23 @@ const preflight = {
   ],
 }
 
+const probePass = {
+  outcome: 'pass',
+  stack_id: 'python-uv-pytest',
+  stack_name: 'Python with uv and pytest',
+  reason_code: null,
+  reason: null,
+  commands: [
+    {
+      role: 'toolchain',
+      command: 'uv sync --frozen',
+      provenance: { field: 'toolchain_command', provenance_class: 'derived', value: 'uv sync --frozen', method: 'repository_probe.python-uv-pytest.v1', author: null, reason: null },
+      evidence: [{ field: 'toolchain.uv.lock', provenance_class: 'observed', value: 'uv.lock present', method: null, author: null, reason: null }],
+    },
+  ],
+  evidence: [],
+}
+
 const receipt = {
   outcome: 'created',
   ticket_ref: 'FAR-123',
@@ -102,6 +123,54 @@ const receipt = {
   ],
 }
 
+const requirementStops = [
+  {
+    code: 'first_run.reference_stack.tracker_connection_missing',
+    sentence: 'No active ticket tracker connection is configured.',
+    remedy: 'Open Connections and add a ticket tracker connection, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.tracker_connection_team_private',
+    sentence: 'The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.',
+    remedy: 'Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.connection_capability_missing',
+    sentence: 'The connected ticket tracker does not provide the required capabilities.',
+    remedy: 'Reconnect a supported ticket tracker on the Connections page, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.source_host_connection_missing',
+    sentence: 'No active source host connection is configured.',
+    remedy: 'Open Connections and add a source host connection, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.source_host_connection_team_private',
+    sentence: 'The only active source host connection is team-private and cannot be used by the organisation-wide wizard.',
+    remedy: 'Open Connections and add an organisation-wide source host connection, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.model_routing_missing',
+    sentence: 'No active model backend is configured.',
+    remedy: 'Open Model routing and activate a model backend, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.execution_environment_missing',
+    sentence: 'No runner environment profile is configured.',
+    remedy: 'Open Runners and create or enable a runner environment profile, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.execution_environment_team_private',
+    sentence: 'The only active runner environment profile is team-private and cannot be used by the organisation-wide wizard.',
+    remedy: 'Open Runners and create or enable an organisation-wide runner environment profile, then run the wizard again.',
+  },
+  {
+    code: 'first_run.reference_stack.execution_environment_not_ready',
+    sentence: 'The configured runner environment is not ready to accept a run.',
+    remedy: 'Open Runners and configure a usable execution environment, then run the wizard again.',
+  },
+]
+
 function ok(data: unknown) {
   return { data, error: undefined, response: { status: 200 } }
 }
@@ -111,10 +180,22 @@ async function settle() {
   await flushPromises()
 }
 
+function fillRunInputs(wrapper: ReturnType<typeof mount>) {
+  return (async () => {
+    await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-123')
+    await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/repo')
+    await wrapper.get('[data-testid="reference-stack-repository-path"]').setValue('/srv/demo')
+  })()
+}
+
 beforeEach(() => {
   apiMocks.get.mockReset()
   apiMocks.post.mockReset()
   apiMocks.get.mockResolvedValue(ok(preflight))
+  apiMocks.post.mockImplementation(async (url: string) => {
+    if (url === PROBE_URL) return ok(probePass)
+    return { data: undefined, error: undefined, response: { status: 200 } }
+  })
 })
 
 describe('ReferenceStackWizard', () => {
@@ -195,20 +276,65 @@ describe('ReferenceStackWizard', () => {
     expect(wrapper.get('[data-testid="reference-stack-run-blocked"]').text()).toContain('Finish the setup steps')
   })
 
+  it('stops with the failure code and one sentence and named remedy for every unmet requirement and offers a re-check action', async () => {
+    for (const stop of requirementStops) {
+      let preflightCalls = 0
+      apiMocks.get.mockReset()
+      apiMocks.get.mockImplementation(async () => {
+        preflightCalls += 1
+        if (preflightCalls === 1) {
+          return ok({ ...preflight, ready_to_run: false, stop_state: stop })
+        }
+        return ok(preflight)
+      })
+      const wrapper = mount(ReferenceStackWizard)
+      await settle()
+
+      expect(wrapper.get('[data-testid="reference-stack-stop-state"]').attributes('data-stop-source')).toBe('preflight')
+      expect(wrapper.get('[data-testid="reference-stack-stop-code"]').text()).toBe(stop.code)
+      expect(wrapper.get('[data-testid="reference-stack-stop-sentence"]').text()).toBe(stop.sentence)
+      expect(wrapper.get('[data-testid="reference-stack-stop-remedy"]').text()).toContain(stop.remedy)
+      expect(wrapper.get('[data-testid="reference-stack-run"]').attributes('disabled')).toBeDefined()
+      expect(wrapper.get('[data-testid="reference-stack-stop-retry"]').text()).toBe('Check again')
+
+      await wrapper.get('[data-testid="reference-stack-stop-retry"]').trigger('click')
+      await settle()
+
+      expect(preflightCalls).toBe(2)
+      expect(wrapper.find('[data-testid="reference-stack-stop-state"]').exists()).toBe(false)
+      await fillRunInputs(wrapper)
+      expect(wrapper.get('[data-testid="reference-stack-run"]').attributes('disabled')).toBeUndefined()
+      wrapper.unmount()
+    }
+  })
+
   it('submits trimmed run inputs and renders the provenance-labelled receipt', async () => {
-    apiMocks.post.mockResolvedValue(ok(receipt))
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return ok(probePass)
+      return ok(receipt)
+    })
     const wrapper = mount(ReferenceStackWizard)
     await settle()
 
     await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('  FAR-123  ')
     await wrapper.get('[data-testid="reference-stack-repository"]').setValue('  acme/repo  ')
+    await wrapper.get('[data-testid="reference-stack-repository-path"]').setValue('  /srv/demo  ')
     await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
     await settle()
 
     expect(apiMocks.post).toHaveBeenCalledWith(
-      '/api/v1/onboarding/reference-stack/run',
+      PROBE_URL,
+      expect.objectContaining({ body: { stack_id: 'python-uv-pytest', repository_path: '/srv/demo' } }),
+    )
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      RUN_URL,
       expect.objectContaining({
-        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' },
+        body: {
+          ticket_ref: 'FAR-123',
+          repository: 'acme/repo',
+          base_branch: 'main',
+          repository_path: '/srv/demo',
+        },
       }),
     )
     expect(wrapper.get('[data-testid="reference-stack-receipt-outcome"]').attributes('data-outcome')).toBe('created')
@@ -230,46 +356,115 @@ describe('ReferenceStackWizard', () => {
     expect(wrapper.get('[data-testid="reference-stack-announcement"]').text()).toBe('The governed run finished and the receipt is shown.')
   })
 
-  it('renders a run refusal with a retry that resubmits the same request', async () => {
-    apiMocks.post.mockResolvedValueOnce({
-      data: undefined,
-      error: { status: 409, type: 'urn:problem:modulo:conflict', title: 'Conflict', detail: 'Connect your repository host first.' },
-      response: { status: 409 },
+  it('stops and shows the decline reason without creating a run when the repository probe declines', async () => {
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) {
+        return ok({
+          outcome: 'decline',
+          stack_id: 'python-uv-pytest',
+          stack_name: 'Python with uv and pytest',
+          reason_code: 'repository_unrecognised',
+          reason: 'The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.',
+          commands: [],
+          evidence: [],
+        })
+      }
+      return ok(receipt)
     })
-    apiMocks.post.mockResolvedValueOnce(ok(receipt))
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+    await fillRunInputs(wrapper)
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    expect(wrapper.get('[data-testid="reference-stack-stop-state"]').attributes('data-stop-source')).toBe('run')
+    expect(wrapper.get('[data-testid="reference-stack-stop-code"]').text()).toBe('first_run.reference_stack.repository_probe_declined')
+    expect(wrapper.get('[data-testid="reference-stack-stop-sentence"]').text()).toContain('no pyproject.toml')
+    expect(wrapper.get('[data-testid="reference-stack-stop-remedy"]').text()).toContain('Python with uv and pytest stack')
+    expect(wrapper.find('[data-testid="reference-stack-receipt"]').exists()).toBe(false)
+    expect(apiMocks.post).not.toHaveBeenCalledWith(RUN_URL, expect.anything())
+  })
+
+  it('renders a run refusal with its code, sentence and remedy and retries the same request', async () => {
+    let runCalls = 0
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return ok(probePass)
+      if (url === RUN_URL) {
+        runCalls += 1
+        if (runCalls === 1) {
+          return {
+            data: undefined,
+            error: {
+              status: 409,
+              type: 'urn:problem:modulo:conflict',
+              title: 'Conflict',
+              detail: 'No active model backend is configured.',
+              code: 'first_run.reference_stack.model_routing_missing',
+              remedy: 'Open Model routing and activate a model backend, then run the wizard again.',
+            },
+            response: { status: 409 },
+          }
+        }
+        return ok(receipt)
+      }
+      return { data: undefined, error: undefined, response: { status: 200 } }
+    })
     const wrapper = mount(ReferenceStackWizard)
     await settle()
 
     await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-123')
     await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/repo')
     await wrapper.get('[data-testid="reference-stack-base-branch"]').setValue('release')
+    await wrapper.get('[data-testid="reference-stack-repository-path"]').setValue('/srv/demo')
     await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
     await settle()
 
-    expect(wrapper.get('[data-testid="reference-stack-run-error"]').text()).toContain('Connect your repository host first.')
-    expect(wrapper.findComponent(ErrorAlert).exists()).toBe(true)
+    expect(wrapper.get('[data-testid="reference-stack-stop-code"]').text()).toBe('first_run.reference_stack.model_routing_missing')
+    expect(wrapper.get('[data-testid="reference-stack-stop-sentence"]').text()).toBe('No active model backend is configured.')
+    expect(wrapper.get('[data-testid="reference-stack-stop-remedy"]').text()).toContain('Open Model routing and activate a model backend')
+    expect(wrapper.get('[data-testid="reference-stack-stop-retry"]').text()).toBe('Try again')
 
-    await wrapper.get('[data-testid="reference-stack-run-retry"]').trigger('click')
+    await wrapper.get('[data-testid="reference-stack-stop-retry"]').trigger('click')
     await settle()
 
-    expect(apiMocks.post).toHaveBeenCalledTimes(2)
     expect(apiMocks.post).toHaveBeenLastCalledWith(
-      '/api/v1/onboarding/reference-stack/run',
+      RUN_URL,
       expect.objectContaining({
-        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'release' },
+        body: {
+          ticket_ref: 'FAR-123',
+          repository: 'acme/repo',
+          base_branch: 'release',
+          repository_path: '/srv/demo',
+        },
       }),
     )
-    expect(wrapper.find('[data-testid="reference-stack-run-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="reference-stack-stop-state"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="reference-stack-receipt"]').exists()).toBe(true)
   })
-})
 
+  it('clears a probe request failure through the stop state when the repository check errors', async () => {
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return { data: undefined, error: { detail: 'The repository could not be checked. Try again.' } }
+      return ok(receipt)
+    })
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+    await fillRunInputs(wrapper)
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    expect(wrapper.get('[data-testid="reference-stack-stop-sentence"]').text()).toContain('The repository could not be checked')
+    expect(wrapper.find('[data-testid="reference-stack-stop-code"]').exists()).toBe(false)
+    expect(apiMocks.post).not.toHaveBeenCalledWith(RUN_URL, expect.anything())
+  })
+})
 
 describe('ReferenceStackWizard edge states', () => {
   it('renders unknown stack and step states and steps with no provenance', async () => {
     const weirdPreflight = {
       ...preflight,
       stack_status: 'experimental',
+      stop_state: null,
       steps: [
         {
           key: 'connections',
@@ -292,21 +487,26 @@ describe('ReferenceStackWizard edge states', () => {
   })
 
   it('renders a deduplicated receipt and a receipt with missing optional fields', async () => {
-    const deduplicated = { ...receipt, outcome: 'deduplicated' }
-    apiMocks.post.mockResolvedValueOnce(ok(deduplicated))
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return ok(probePass)
+      return ok({ ...receipt, outcome: 'deduplicated' })
+    })
     const wrapper = mount(ReferenceStackWizard)
     await settle()
-
-    await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-123')
-    await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/repo')
+    await fillRunInputs(wrapper)
     await wrapper.get('[data-testid="reference-stack-base-branch"]').setValue('   ')
     await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
     await settle()
 
     expect(apiMocks.post).toHaveBeenCalledWith(
-      '/api/v1/onboarding/reference-stack/run',
+      RUN_URL,
       expect.objectContaining({
-        body: { ticket_ref: 'FAR-123', repository: 'acme/repo', base_branch: 'main' },
+        body: {
+          ticket_ref: 'FAR-123',
+          repository: 'acme/repo',
+          base_branch: 'main',
+          repository_path: '/srv/demo',
+        },
       }),
     )
     expect(wrapper.get('[data-testid="reference-stack-receipt-outcome"]').text()).toContain('Returned the existing governed run')
@@ -320,12 +520,13 @@ describe('ReferenceStackWizard edge states', () => {
       policy_decisions: undefined,
       per_field_provenance: undefined,
     }
-    apiMocks.post.mockResolvedValueOnce(ok(sparse))
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return ok(probePass)
+      return ok(sparse)
+    })
     const wrapper = mount(ReferenceStackWizard)
     await settle()
-
-    await wrapper.get('[data-testid="reference-stack-ticket-ref"]').setValue('FAR-124')
-    await wrapper.get('[data-testid="reference-stack-repository"]').setValue('acme/other')
+    await fillRunInputs(wrapper)
     await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
     await settle()
 
@@ -345,5 +546,51 @@ describe('ReferenceStackWizard edge states', () => {
     await settle()
 
     expect(apiMocks.post).not.toHaveBeenCalled()
+  })
+
+  it('clears a probe decline stop state when the repository path changes', async () => {
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) {
+        return ok({
+          outcome: 'decline',
+          stack_id: 'python-uv-pytest',
+          stack_name: 'Python with uv and pytest',
+          reason_code: 'repository_unrecognised',
+          reason: 'The repository has no pyproject.toml.',
+          commands: [],
+          evidence: [],
+        })
+      }
+      return ok(receipt)
+    })
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+    await fillRunInputs(wrapper)
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+    expect(wrapper.find('[data-testid="reference-stack-stop-state"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="reference-stack-repository-path"]').setValue('/srv/other')
+    await settle()
+
+    expect(wrapper.find('[data-testid="reference-stack-stop-state"]').exists()).toBe(false)
+  })
+
+  it('falls back to the named reference stack id when the preflight omits the stack tuple', async () => {
+    apiMocks.get.mockResolvedValue(ok({ ...preflight, stack_tuple: null }))
+    apiMocks.post.mockImplementation(async (url: string) => {
+      if (url === PROBE_URL) return ok(probePass)
+      return ok(receipt)
+    })
+    const wrapper = mount(ReferenceStackWizard)
+    await settle()
+    await fillRunInputs(wrapper)
+    await wrapper.get('[data-testid="reference-stack-run"]').trigger('click')
+    await settle()
+
+    expect(apiMocks.post).toHaveBeenCalledWith(
+      PROBE_URL,
+      expect.objectContaining({ body: { stack_id: 'python-uv-pytest', repository_path: '/srv/demo' } }),
+    )
   })
 })

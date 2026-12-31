@@ -6,6 +6,7 @@ const PRESETS_URL = '**/api/v1/model-backends/presets'
 const MODEL_BACKENDS_URL = /\/api\/v1\/model-backends(?:\?.*)?$/
 const REFERENCE_STACK_URL = /\/api\/v1\/onboarding\/reference-stack(?:\?.*)?$/
 const REFERENCE_STACK_RUN_URL = /\/api\/v1\/onboarding\/reference-stack\/run$/
+const REFERENCE_STACK_PROBE_URL = /\/api\/v1\/onboarding\/repository-probe$/
 
 function fulfilJson(route: Route, body: unknown, status = 200) {
   return route.fulfill({
@@ -20,6 +21,7 @@ const preflight = {
   stack_status: 'not_yet_supported',
   packaging_shape: 'Linux amd64, Docker Engine, Compose v2, one host, one runner',
   ready_to_run: true,
+  stop_state: null,
   steps: [
     {
       key: 'connections',
@@ -92,6 +94,24 @@ const preflight = {
   ],
 }
 
+
+const probePass = {
+  outcome: 'pass',
+  stack_id: 'python-uv-pytest',
+  stack_name: 'Python with uv and pytest',
+  reason_code: null,
+  reason: null,
+  commands: [
+    {
+      role: 'toolchain',
+      command: 'uv sync --frozen',
+      provenance: { field: 'toolchain_command', provenance_class: 'derived', value: 'uv sync --frozen', method: 'repository_probe.python-uv-pytest.v1', author: null, reason: null },
+      evidence: [{ field: 'toolchain.uv.lock', provenance_class: 'observed', value: 'uv.lock present', method: null, author: null, reason: null }],
+    },
+  ],
+  evidence: [],
+}
+
 const receipt = {
   outcome: 'created',
   ticket_ref: 'FAR-123',
@@ -147,6 +167,7 @@ async function stubOnboarding(page: Page): Promise<void> {
     fulfilJson(route, { items: [], total: 0, page: 1, page_size: 100 }),
   )
   await page.route(REFERENCE_STACK_URL, (route) => fulfilJson(route, preflight))
+  await page.route(REFERENCE_STACK_PROBE_URL, (route) => fulfilJson(route, probePass))
 }
 
 test.describe('First-run reference stack wizard', { tag: '@regression' }, () => {
@@ -175,6 +196,7 @@ test.describe('First-run reference stack wizard', { tag: '@regression' }, () => 
 
     await page.getByTestId('reference-stack-ticket-ref').fill('FAR-123')
     await page.getByTestId('reference-stack-repository').fill('acme/repo')
+    await page.getByTestId('reference-stack-repository-path').fill('/srv/demo')
     await page.getByTestId('reference-stack-run').click()
 
     await expect(page.getByTestId('reference-stack-receipt')).toBeVisible()
@@ -201,8 +223,9 @@ test.describe('First-run reference stack wizard', { tag: '@regression' }, () => 
           type: 'urn:problem:modulo:conflict',
           title: 'Conflict',
           status: 409,
-          detail: 'No active ticket tracker connection is configured. Open Connections and add a ticket tracker connection, then run the wizard again.',
+          detail: 'No active ticket tracker connection is configured.',
           code: 'first_run.reference_stack.tracker_connection_missing',
+          remedy: 'Open Connections and add a ticket tracker connection, then run the wizard again.',
         },
         409,
       ),
@@ -212,9 +235,46 @@ test.describe('First-run reference stack wizard', { tag: '@regression' }, () => 
     await expect(page.getByTestId('reference-stack-wizard')).toBeVisible({ timeout: 30_000 })
     await page.getByTestId('reference-stack-ticket-ref').fill('FAR-123')
     await page.getByTestId('reference-stack-repository').fill('acme/repo')
+    await page.getByTestId('reference-stack-repository-path').fill('/srv/demo')
     await page.getByTestId('reference-stack-run').click()
 
-    await expect(page.getByTestId('reference-stack-run-error')).toContainText('add a ticket tracker connection')
+    await expect(page.getByTestId('reference-stack-stop-code')).toContainText('first_run.reference_stack.tracker_connection_missing')
+    await expect(page.getByTestId('reference-stack-stop-sentence')).toContainText('No active ticket tracker connection is configured.')
+    await expect(page.getByTestId('reference-stack-stop-remedy')).toContainText('add a ticket tracker connection')
     await expect(page.getByTestId('reference-stack-receipt')).toHaveCount(0)
+  })
+
+  test('stops and shows the decline reason without requesting a run when the repository probe declines', { tag: '@regression' }, async ({ page, env }) => {
+    let runCalls = 0
+    await loginAsAdmin(page, env)
+    await stubOnboarding(page)
+    await page.route(REFERENCE_STACK_PROBE_URL, (route) =>
+      fulfilJson(route, {
+        outcome: 'decline',
+        stack_id: 'python-uv-pytest',
+        stack_name: 'Python with uv and pytest',
+        reason_code: 'repository_unrecognised',
+        reason: 'The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.',
+        commands: [],
+        evidence: [],
+      }),
+    )
+    await page.route(REFERENCE_STACK_RUN_URL, (route) => {
+      runCalls += 1
+      return fulfilJson(route, receipt)
+    })
+
+    await page.goto('/')
+    await expect(page.getByTestId('reference-stack-wizard')).toBeVisible({ timeout: 30_000 })
+    await page.getByTestId('reference-stack-ticket-ref').fill('FAR-123')
+    await page.getByTestId('reference-stack-repository').fill('acme/repo')
+    await page.getByTestId('reference-stack-repository-path').fill('/srv/unknown')
+    await page.getByTestId('reference-stack-run').click()
+
+    await expect(page.getByTestId('reference-stack-stop-code')).toContainText('first_run.reference_stack.repository_probe_declined')
+    await expect(page.getByTestId('reference-stack-stop-sentence')).toContainText('no pyproject.toml')
+    await expect(page.getByTestId('reference-stack-stop-remedy')).toContainText('Python with uv and pytest stack')
+    await expect(page.getByTestId('reference-stack-receipt')).toHaveCount(0)
+    expect(runCalls).toBe(0)
   })
 })

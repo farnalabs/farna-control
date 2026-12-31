@@ -126,6 +126,17 @@ class TestProblemDetail:
         problem = ProblemDetail.from_type(ProblemType.NOT_FOUND, detail="gone")
         assert problem.instance is None
         assert problem.request_id is None
+        assert problem.remedy is None
+
+    def test_from_type_carries_optional_remedy(self) -> None:
+        problem = ProblemDetail.from_type(ProblemType.CONFLICT, detail="sentence.", remedy="Open Connections and add one.")
+        body = _body(problem.to_response())
+        assert problem.remedy == "Open Connections and add one."
+        assert body["remedy"] == "Open Connections and add one."
+
+    def test_to_response_excludes_an_absent_remedy(self) -> None:
+        body = _body(ProblemDetail.from_type(ProblemType.CONFLICT, detail="sentence.").to_response())
+        assert "remedy" not in body
 
     def test_to_response_returns_problem_status_and_rfc9457_body(self) -> None:
         problem = ProblemDetail.from_type(ProblemType.CONFLICT, detail="boom", instance="/x")
@@ -277,6 +288,17 @@ class TestProblemFromHttpException:
         assert problem.type == "urn:problem:modulo:service_unavailable"
         assert problem.status == 503
         assert problem.code == "brand_new_code"
+        assert problem.remedy is None
+
+    def test_dict_detail_preserves_the_named_remedy_extension(self) -> None:
+        exc = HTTPException(  # type: ignore[arg-type]
+            status_code=409,
+            detail={"error": "first_run.reference_stack.model_routing_missing", "detail": "No active model backend is configured.", "remedy": "Open Model routing and activate one."},
+        )
+        problem = problem_from_http_exception(_Request(), exc)  # type: ignore[arg-type]
+        assert problem.code == "first_run.reference_stack.model_routing_missing"
+        assert problem.detail == "No active model backend is configured."
+        assert problem.remedy == "Open Model routing and activate one."
 
     @pytest.mark.parametrize(
         ("code", "status", "expected_type"),

@@ -35,12 +35,14 @@ from farna.core.first_run.reference_stack_wizard import (
     check_reference_stack_run_requirements,
     execute_reference_stack_run,
     load_reference_stack_preflight,
+    require_reference_stack_repository_probe,
     resolve_reference_stack_run_requirements,
 )
 from farna.core.ticket_to_pr.service import TicketToPrInputError, branch_name_for_ticket
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.reference_bindings import SOURCE_HOST_BINDING_IDENTIFIERS, TRACKER_BINDING_IDENTIFIERS
+from farna.settings import Settings, get_settings
 from farna.tracker_source_host_bindings import (
     build_configured_source_host_binding,
     build_configured_tracker_binding,
@@ -57,6 +59,7 @@ class ReferenceStackRunRequest(BaseModel):
     ticket_ref: str = Field(min_length=1, max_length=255)
     repository: str = Field(min_length=1, max_length=255)
     base_branch: str = Field(default="main", min_length=1, max_length=64)
+    repository_path: str = Field(min_length=1, max_length=1024)
 
     @field_validator("ticket_ref")
     @classmethod
@@ -90,12 +93,20 @@ class ReferenceStackRunRequest(BaseModel):
             raise ValueError("base_branch must not contain whitespace")
         return stripped
 
+    @field_validator("repository_path")
+    @classmethod
+    def _strip_repository_path(cls, value: str) -> str:
+        stripped = value.strip()
+        if not stripped:
+            raise ValueError("repository_path must not be blank")
+        return stripped
+
 
 def _refused_http_error(exc: ReferenceStackRunRefusedError) -> HTTPException:
     status_code = status.HTTP_422_UNPROCESSABLE_CONTENT if exc.code == "first_run.reference_stack.invalid_input" else status.HTTP_409_CONFLICT
     return HTTPException(
         status_code=status_code,
-        detail={"error": exc.code, "detail": f"{exc.message} {exc.remedy}"},
+        detail={"error": exc.code, "detail": exc.message, "remedy": exc.remedy},
     )
 
 
@@ -208,11 +219,17 @@ async def run_reference_stack_endpoint(
     request: ReferenceStackRunRequest,
     session: AsyncSession = Depends(get_db_session),
     engine: AsyncEngine = Depends(_get_engine),
+    settings: Settings = Depends(get_settings),
     principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
 ) -> ReferenceStackReceipt:
     """Execute or replay the one governed ticket-to-PR run and return its receipt."""
     engine_configured = await asyncio.to_thread(docker_engine_configured)
     try:
+        await asyncio.to_thread(
+            require_reference_stack_repository_probe,
+            request.repository_path,
+            base_root=(settings.repository_probe_root or "").strip() or None,
+        )
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
