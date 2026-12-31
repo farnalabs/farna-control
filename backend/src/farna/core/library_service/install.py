@@ -1570,35 +1570,45 @@ async def _resolve_agent_chain_primitives(
     return chain
 
 
-async def _expand_template_agent_reference_pins(
+async def _resolve_template_agent_ref(
     session: AsyncSession,
     org_id: uuid.UUID,
-    resolved_pins: list[LibraryPrimitive],
-) -> tuple[list[LibraryPrimitive], dict[tuple[str, int], _TemplateAgentResolution]]:
-    """Resolve template-agent references to reusable versions or agent chains."""
+    slug: str,
+    version_no: int,
+) -> _TemplateAgentResolution:
+    reusable = await _find_reusable_org_agent(session, org_id, slug, version_no)
+    if reusable is not None:
+        agent_id, version_id = reusable
+        return _TemplateAgentResolution(
+            slug=slug,
+            version_no=version_no,
+            existing_agent_id=agent_id,
+            existing_version_id=version_id,
+        )
+    chain = await _resolve_agent_chain_primitives(session, org_id, slug, version_no)
+    return _TemplateAgentResolution(slug=slug, version_no=version_no, chain_pins=tuple(chain))
+
+
+async def _collect_template_agent_resolutions(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    refs_per_pin: list[list[tuple[str, int]]],
+) -> dict[tuple[str, int], _TemplateAgentResolution]:
     resolutions: dict[tuple[str, int], _TemplateAgentResolution] = {}
-    refs_per_pin: list[list[tuple[str, int]]] = []
-    for pin in resolved_pins:
-        refs = _template_agent_refs_in_pin(pin)
-        refs_per_pin.append(refs)
+    for refs in refs_per_pin:
         for slug, version_no in refs:
             if (slug, version_no) in resolutions:
                 continue
-            reusable = await _find_reusable_org_agent(session, org_id, slug, version_no)
-            if reusable is not None:
-                agent_id, version_id = reusable
-                resolutions[(slug, version_no)] = _TemplateAgentResolution(
-                    slug=slug,
-                    version_no=version_no,
-                    existing_agent_id=agent_id,
-                    existing_version_id=version_id,
-                )
-                continue
-            chain = await _resolve_agent_chain_primitives(session, org_id, slug, version_no)
-            resolutions[(slug, version_no)] = _TemplateAgentResolution(slug=slug, version_no=version_no, chain_pins=tuple(chain))
+            resolutions[(slug, version_no)] = await _resolve_template_agent_ref(session, org_id, slug, version_no)
+    return resolutions
 
-    original_keys = {(p.primitive_type, p.slug, p.version) for p in resolved_pins}
-    inserted_keys = set(original_keys)
+
+def _expand_resolved_template_pins(
+    resolved_pins: list[LibraryPrimitive],
+    refs_per_pin: list[list[tuple[str, int]]],
+    resolutions: Mapping[tuple[str, int], _TemplateAgentResolution],
+) -> list[LibraryPrimitive]:
+    inserted_keys = {(p.primitive_type, p.slug, p.version) for p in resolved_pins}
     expanded: list[LibraryPrimitive] = []
     for pin, refs in zip(resolved_pins, refs_per_pin, strict=True):
         for ref in refs:
@@ -1612,6 +1622,18 @@ async def _expand_template_agent_reference_pins(
                 expanded.append(chain_pin)
                 inserted_keys.add(key)
         expanded.append(pin)
+    return expanded
+
+
+async def _expand_template_agent_reference_pins(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    resolved_pins: list[LibraryPrimitive],
+) -> tuple[list[LibraryPrimitive], dict[tuple[str, int], _TemplateAgentResolution]]:
+    """Resolve template-agent references to reusable versions or agent chains."""
+    refs_per_pin = [_template_agent_refs_in_pin(pin) for pin in resolved_pins]
+    resolutions = await _collect_template_agent_resolutions(session, org_id, refs_per_pin)
+    expanded = _expand_resolved_template_pins(resolved_pins, refs_per_pin, resolutions)
     return expanded, resolutions
 
 
@@ -1663,6 +1685,21 @@ def _template_fallback_chain(
     return tuple(_builtin_agent_chain_primitives(*ref))
 
 
+def _fallback_chain_additions(
+    ref: tuple[str, int],
+    agent_keys: set[tuple[str, object]],
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
+) -> list[LibraryPrimitive]:
+    additions: list[LibraryPrimitive] = []
+    for chain_pin in _template_fallback_chain(ref, template_agent_resolutions):
+        key = _agent_pin_identity(chain_pin)
+        if key in agent_keys:
+            continue
+        additions.append(chain_pin)
+        agent_keys.add(key)
+    return additions
+
+
 def _template_fallback_agent_pins(
     resolved_pins: list[LibraryPrimitive],
     template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
@@ -1678,12 +1715,7 @@ def _template_fallback_agent_pins(
             seen_refs.add(ref)
             if ref in agent_keys:
                 continue
-            for chain_pin in _template_fallback_chain(ref, template_agent_resolutions):
-                key = _agent_pin_identity(chain_pin)
-                if key in agent_keys:
-                    continue
-                fallback.append(chain_pin)
-                agent_keys.add(key)
+            fallback.extend(_fallback_chain_additions(ref, agent_keys, template_agent_resolutions))
     return fallback
 
 
