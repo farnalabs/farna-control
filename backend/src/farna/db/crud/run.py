@@ -37,7 +37,12 @@ from farna.core.exceptions import (
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
-from farna.db.crud.daily_run_count import coerce_decimal_or_none, reserve_run_budget, settle_run_budget
+from farna.db.crud.daily_run_count import (
+    coerce_decimal_or_none,
+    delete_run_budget_reservations_for_runs,
+    reserve_run_budget,
+    settle_run_budget,
+)
 from farna.db.crud.notifications import create_notification
 from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
@@ -5943,6 +5948,7 @@ async def batch_delete_old_terminal_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:
@@ -5999,6 +6005,7 @@ async def purge_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:
