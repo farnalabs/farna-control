@@ -581,7 +581,7 @@ async function loadCompatibility(): Promise<void> {
       compatibilityError.value = formatApiError(error)
       return
     }
-    if (!isCompatibilityReport(data, stackStatusById.value)) {
+    if (!isCompatibilityReport(data, stackStatusById.value, selectedStackTuple.value, selectedStackVersion.value.trim())) {
       compatibilityReport.value = null
       compatibilityError.value = t('views.ComponentsView.compatibility_invalid_response')
       return

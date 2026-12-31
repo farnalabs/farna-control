@@ -5,7 +5,8 @@
     "https://www.postgresql.org/about/licence/",
     "https://redis.io/legal/licenses/",
     "https://example.com",
-    "https://example.com:8443/path?x=1#y"
+    "https://example.com:8443/path?x=1#y",
+    "https://[2001:db8::1]/licence"
   ],
   "invalid": [
     "",
@@ -29,6 +30,11 @@
     "https://user%40x@example.com",
     "https://example.com:badport",
     "https://[bad",
+    "https://[::1]x",
+    "https://exa|mple.com",
+    "https://exa^mple.com",
+    "https://exa<mple.com",
+    "https://exa>mple.com",
     " https://example.com",
     "https://example.com "
   ]

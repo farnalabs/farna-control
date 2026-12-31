@@ -251,15 +251,22 @@ function isCompatibilityDecision(value: unknown): value is Record<string, unknow
   return hasFieldProvenance(value.field_provenance, COMPATIBILITY_DECISION_FIELD_PROVENANCE)
 }
 
-export function isCompatibilityReport(data: unknown, stackStatuses?: ReadonlyMap<string, string>): data is ComponentCompatibilityReport {
+export function isCompatibilityReport(
+  data: unknown,
+  stackStatuses?: ReadonlyMap<string, string>,
+  expectedStackTuple?: string,
+  expectedVersion?: string,
+): data is ComponentCompatibilityReport {
   if (!isRecord(data)) return false
   if (typeof data.stack_tuple !== 'string') return false
+  if (expectedStackTuple !== undefined && data.stack_tuple !== expectedStackTuple) return false
   if (data.stack_name !== undefined && !isStringOrNull(data.stack_name)) return false
   if (data.stack_status !== undefined && data.stack_status !== null) {
     if (typeof data.stack_status !== 'string') return false
     if (!['supported', 'not_yet_supported', 'planned'].includes(data.stack_status)) return false
   }
   if (typeof data.version !== 'string') return false
+  if (expectedVersion !== undefined && data.version !== expectedVersion) return false
   if (typeof data.selection_allowed !== 'boolean') return false
   if (!Array.isArray(data.components)) return false
   if (!data.components.every(isCompatibilityDecision)) return false

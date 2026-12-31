@@ -367,6 +367,12 @@ def licence_url_problem(url: str) -> str | None:
         return "must be an https URL"
     if "%" in parsed.netloc:
         return "must be an https URL"
+    host_port = parsed.netloc.rsplit("@", 1)[-1]
+    if "[" in host_port or "]" in host_port:
+        if re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::\d+)?", host_port) is None:
+            return "must be an https URL"
+    elif re.fullmatch(r"[\w.-]+", hostname) is None:
+        return "must be an https URL"
     return None
 
 

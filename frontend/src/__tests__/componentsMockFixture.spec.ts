@@ -277,6 +277,9 @@ describe('Components E2E mock fixture and route matcher', () => {
       ['python-uv-pytest', 'not_yet_supported'],
     ])
     expect(isCompatibilityReport(validReport, stackStatuses)).toBe(true)
+    expect(isCompatibilityReport(validReport, stackStatuses, 'typescript-pnpm-vitest', '6.0.2')).toBe(true)
+    expect(isCompatibilityReport(validReport, stackStatuses, 'python-uv-pytest', '3.12.4')).toBe(false)
+    expect(isCompatibilityReport(validReport, stackStatuses, 'typescript-pnpm-vitest', '9.9.9')).toBe(false)
     const stale = {
       ...validReport,
       stack_tuple: 'python-uv-pytest',
