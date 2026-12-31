@@ -697,6 +697,64 @@ def freeze_egress_mediation(provider_type: FrozenEnvironmentProfile | None) -> d
     }
 
 
+def _model_endpoint_slot_snapshot(
+    *,
+    model_fields: dict[str, Any],
+    frozen_backends: list[dict[str, Any]],
+    pinned_endpoint_profile: Mapping[str, Any] | None,
+) -> SlotBindingSnapshot:
+    """Build the model-endpoint slot from the pinned endpoint profile or model backends."""
+    if pinned_endpoint_profile is not None:
+        profile_binding = binding_for_profile(str(pinned_endpoint_profile["profile"]))
+        profile_manifest = slot_manifest_from_payload(named_binding_payload(Port.MODEL_ENDPOINT, profile_binding))
+        deltas = _capability_deltas(
+            Port.MODEL_ENDPOINT,
+            adapter_identifier=profile_manifest.adapter_identifier,
+            adapter_version=profile_manifest.adapter_version,
+            resolved_capabilities=profile_manifest.supported_capabilities,
+            required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+            reference="binding_snapshot.model_endpoint",
+        )
+        return _snapshot_for_manifest(
+            profile_manifest,
+            model_fields=model_fields,
+            binding_config={"model_backends": frozen_backends, "endpoint_profile": dict(pinned_endpoint_profile)},
+            capability_deltas=deltas,
+        )
+    if frozen_backends:
+        providers = sorted({str(entry.get("provider")).strip().lower() for entry in frozen_backends if isinstance(entry.get("provider"), str) and str(entry.get("provider")).strip()})
+        identifier = f"model_endpoint/{_joined(providers)}"
+        resolved_capabilities = model_endpoint_capabilities_for_providers(providers)
+        manifest = _concrete_manifest(
+            Port.MODEL_ENDPOINT,
+            identifier=identifier,
+            version=MODEL_ENDPOINT_ADAPTER_VERSION,
+            supported_capabilities=resolved_capabilities,
+            required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+        )
+        deltas = _capability_deltas(
+            Port.MODEL_ENDPOINT,
+            adapter_identifier=identifier,
+            adapter_version=MODEL_ENDPOINT_ADAPTER_VERSION,
+            resolved_capabilities=manifest.supported_capabilities,
+            required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+            reference="binding_snapshot.model_endpoint",
+        )
+        return _snapshot_for_manifest(
+            manifest,
+            model_fields=model_fields,
+            binding_config={"model_backends": frozen_backends, "endpoint_profile": None},
+            capability_deltas=deltas,
+        )
+    manifest, deltas = _unbound_slot_manifest_and_deltas(Port.MODEL_ENDPOINT)
+    return _snapshot_for_manifest(
+        manifest,
+        model_fields=model_fields,
+        binding_config={"model_backends": frozen_backends, "environment_profile": None, "endpoint_profile": None},
+        capability_deltas=deltas,
+    )
+
+
 def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly step; every slot arm is the documented slot contract
     *,
     graph_json: Any = None,
@@ -779,51 +837,12 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                     )
                 )
                 continue
-        if slot == Port.MODEL_ENDPOINT.value and pinned_endpoint_profile is not None:
-            profile_binding = binding_for_profile(str(pinned_endpoint_profile["profile"]))
-            manifest = slot_manifest_from_payload(named_binding_payload(Port.MODEL_ENDPOINT, profile_binding))
-            deltas = _capability_deltas(
-                Port.MODEL_ENDPOINT,
-                adapter_identifier=manifest.adapter_identifier,
-                adapter_version=manifest.adapter_version,
-                resolved_capabilities=manifest.supported_capabilities,
-                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
-                reference="binding_snapshot.model_endpoint",
-            )
+        if slot == Port.MODEL_ENDPOINT.value:
             snapshots.append(
-                _snapshot_for_manifest(
-                    manifest,
+                _model_endpoint_slot_snapshot(
                     model_fields=model_fields,
-                    binding_config={"model_backends": frozen_backends, "endpoint_profile": pinned_endpoint_profile},
-                    capability_deltas=deltas,
-                )
-            )
-            continue
-        if slot == Port.MODEL_ENDPOINT.value and frozen_backends:
-            providers = sorted({str(entry.get("provider")).strip().lower() for entry in frozen_backends if isinstance(entry.get("provider"), str) and str(entry.get("provider")).strip()})
-            identifier = f"model_endpoint/{_joined(providers)}"
-            resolved_capabilities = model_endpoint_capabilities_for_providers(providers)
-            manifest = _concrete_manifest(
-                Port.MODEL_ENDPOINT,
-                identifier=identifier,
-                version=MODEL_ENDPOINT_ADAPTER_VERSION,
-                supported_capabilities=resolved_capabilities,
-                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
-            )
-            deltas = _capability_deltas(
-                Port.MODEL_ENDPOINT,
-                adapter_identifier=identifier,
-                adapter_version=MODEL_ENDPOINT_ADAPTER_VERSION,
-                resolved_capabilities=manifest.supported_capabilities,
-                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
-                reference="binding_snapshot.model_endpoint",
-            )
-            snapshots.append(
-                _snapshot_for_manifest(
-                    manifest,
-                    model_fields=model_fields,
-                    binding_config={"model_backends": frozen_backends, "endpoint_profile": None},
-                    capability_deltas=deltas,
+                    frozen_backends=frozen_backends,
+                    pinned_endpoint_profile=pinned_endpoint_profile,
                 )
             )
             continue
@@ -853,12 +872,9 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                 )
             continue
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
-        model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
         if slot == Port.AGENT_RUNTIME.value:
             binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
-        if slot == Port.MODEL_ENDPOINT.value:
-            binding_config = {"model_backends": frozen_backends, "environment_profile": None, "endpoint_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
         elif slot == Port.RULES_PROJECTION.value:
@@ -866,7 +882,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         snapshots.append(
             _snapshot_for_manifest(
                 manifest,
-                model_fields=model_slot_fields,
+                model_fields=_unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON),
                 binding_config=binding_config,
                 capability_deltas=deltas,
             )
