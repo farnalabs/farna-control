@@ -81,10 +81,10 @@ def _make_settings() -> Any:
     )
 
 
-def _engine_double() -> MagicMock:
-    """Pooled-engine double whose single connectivity read returns one row."""
+def _engine_double(rows: list[tuple[str]] | None = None) -> MagicMock:
+    """Pooled-engine double whose single connectivity read returns the given rows."""
     result = MagicMock()
-    result.fetchall.return_value = [("0001_health_probe",)]
+    result.fetchall.return_value = rows if rows is not None else [("0001_health_probe",)]
     conn = MagicMock()
     conn.execute = AsyncMock(return_value=result)
     connect_cm = MagicMock()
@@ -116,6 +116,30 @@ async def test_divergence_guard_failure_is_dropped_with_an_announced_no_org_cont
     assert any("health._check_migrations divergence check failed" in record.getMessage() for record in caplog.records)
     # No organisation is resolvable on a deployment-scoped probe: nothing is
     # forwarded (the record stays stdout-only) and the drop leaves a trace.
+    assert not sink.messages
+    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert org_id_var.get() is None
+
+
+async def test_pending_migrations_alongside_a_divergence_guard_failure_announce_no_org_context(
+    capture: object,
+    sink: _RecordingSink,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Pending revisions are still reported when the divergence guard fails."""
+    with (
+        patch.object(health, "get_settings", return_value=_make_settings()),
+        patch("farna.db.session.get_shared_engine", return_value=_engine_double([("0001_health_probe",)])),
+        patch.object(health, "_load_repo_heads", return_value={"0001_health_probe", "0002_pending_head"}),
+        patch.object(health, "check_migration_divergence", side_effect=RuntimeError("guard boom")),
+    ):
+        result = await health._check_migrations()
+
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "pending migrations: 0002_pending_head" in result.detail
+    assert "divergence check could not run" in result.detail
+    assert any("health._check_migrations divergence check failed" in record.getMessage() for record in caplog.records)
     assert not sink.messages
     assert any("no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

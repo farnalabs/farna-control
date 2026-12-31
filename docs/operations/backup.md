@@ -96,6 +96,15 @@ The `--data-only` and `--full` modes replace the target database. Stop the
 application and any workers before using either mode, and verify the target
 database URL before confirming the restore.
 
+Restore replaces PostgreSQL data only; Redis is not included in the backup.
+When auth rate limiting is enabled and a Redis URL is configured, login uses
+the Redis-backed auth rate-limit store. If that store is unreachable, the login
+rate-limit gate (`AuthRateLimitMiddleware` in
+`backend/src/farna/api/middleware/rate_limiter.py`) fails closed with HTTP 503
+and the RFC 9457 `service_unavailable` problem type. That 503 means the
+Redis rate-limit store is unreachable, not that the restored PostgreSQL data is
+corrupt.
+
 ## Retention Policy
 
 Backups are pruned with `backup-prune.py`:
@@ -542,7 +551,23 @@ between two post-commit steps does not leave a half-restored database:
   truncates and re-inserts the same archive rows; credential re-encryption
   inspects each row's current ciphertext and skips a row already encrypted
   under the current key; the role posture bootstrap is create-or-update /
-  re-grant / re-assert; launcher adoption copies the same archive bytes.
+  re-grant / re-assert; launcher adoption copies the same archive bytes;
+- **completion requires the adopted `config.env` `FERNET_KEY` to match the
+  restore's target key.** Launcher adoption installs the archive's
+  `config.env`, which carries the `FERNET_KEY` the next boot will use, while
+  the restored credentials are encrypted under the key the marker recorded as
+  its target. Before the restore is marked complete, that adopted key is
+  compared with the marker's target key hash. If they differ - for example
+  when a `--include-secrets` archive's `config.env` names a different key than
+  the one the restore re-encrypted the credentials to - completion is refused
+  loudly (naming neither key), and the marker stays pending at
+  `data_dir_adoption`, so the next `start` refuses again. Resolve it
+  explicitly: edit the archive's `config.env` so its `FERNET_KEY` is the key
+  the restore targeted and run `farna-control start --data-dir <data-dir>` to
+  re-adopt it and complete, or re-run
+  `farna-control restore <backup-dir> --data-dir <data-dir> --yes` so the
+  restore targets the adopted key and restores the archive's credentials under
+  it.
 
 `farna-control status` shows the recorded restore state (completed, or
 incomplete with the pending steps) and the backup directory. An incomplete

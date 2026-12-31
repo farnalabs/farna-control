@@ -199,7 +199,8 @@ async def _audit_events(
                     "payload_json ->> 'principal_kind' AS principal_kind, "
                     "payload_json ->> 'outcome' AS outcome, "
                     "payload_json ->> 'http_method' AS http_method, "
-                    "payload_json ->> 'reason' AS reason "
+                    "payload_json ->> 'reason' AS reason, "
+                    "request_id "
                     "FROM audit_events "
                     "WHERE organisation_id = :oid AND event_type = :et AND resource_id = :rid "
                     "ORDER BY created_at",
@@ -217,6 +218,7 @@ async def _audit_events(
             "outcome": row[5],
             "http_method": row[6],
             "reason": row[7],
+            "request_id": row[8],
         }
         for row in rows
     ]
@@ -453,6 +455,8 @@ async def test_create_writes_one_machine_principal_event(
     assert event["principal_kind"] == "machine"
     assert event["outcome"] == "success"
     assert event["http_method"] == "POST"
+    assert event["request_id"] == resp.headers["x-request-id"]
+    assert event["request_id"]
 
 
 async def test_forced_audit_append_failure_rolls_back_the_mutation(

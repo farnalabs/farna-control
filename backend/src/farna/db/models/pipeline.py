@@ -11,6 +11,7 @@ from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 if TYPE_CHECKING:
     from farna.db.models.account import Account
     from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
 
 # Repeated FK fragments (S1192).
 _ONDELETE_SET_NULL = "SET NULL"
@@ -39,6 +40,10 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
             name="ck_pipelines_team_owner",
         ),
         CheckConstraint("max_concurrent_runs > 0", name="ck_pipelines_max_concurrent_runs"),
+        CheckConstraint(
+            "queue_priority BETWEEN 0 AND 9",
+            name="ck_pipelines_queue_priority",
+        ),
         CheckConstraint(
             "lock_wait_timeout_seconds BETWEEN 30 AND 3600",
             name="ck_pipelines_lock_wait_timeout",
@@ -132,6 +137,7 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000))
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("pipeline_folders.id", ondelete=_ONDELETE_SET_NULL), index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # FAR-1161: accountability owners — DISTINCT from owner_team_id (the
     # tenancy/visibility boundary). Nullable: assigned per-pipeline by an
@@ -153,6 +159,7 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     environment_profile_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("environment_profiles.id", ondelete=_ONDELETE_SET_NULL), index=True)
     visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    queue_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
     lock_wait_timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="300")
     node_timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="300")
     # FAR-1257: per-pipeline HITL review window override (seconds), mirroring
@@ -259,4 +266,5 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey(_ACCOUNTS_FK, ondelete="RESTRICT"), nullable=False, index=True)
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
     organisation: Mapped["Organisation"] = relationship()
+    workspace: Mapped["Workspace"] = relationship()
     creator: Mapped["Account"] = relationship(foreign_keys=[account_id])

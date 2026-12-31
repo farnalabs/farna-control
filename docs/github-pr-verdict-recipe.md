@@ -345,6 +345,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: GitHub PR verdict
+      workspace: Default
       description: >-
         Publishes a Farna Control delivery verdict as the required
         farna-control/verdict commit status on a pull request head, and reports

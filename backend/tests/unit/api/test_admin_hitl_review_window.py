@@ -145,6 +145,23 @@ class TestRead:
         assert resp.json() == {_KEY: None, "is_default": True}
 
     @pytest.mark.anyio
+    async def test_missing_org_row_reads_as_inherit(self, client_admin, mock_session):
+        """An absent org row still reports the inherit default rather than 5xx."""
+        mock_session.execute.return_value.scalar_one_or_none.return_value = None
+        resp = await client_admin.get(_PATH)
+        assert resp.status_code == 200
+        assert resp.json() == {_KEY: None, "is_default": True}
+
+    @pytest.mark.anyio
+    async def test_null_settings_reads_as_inherit(self, client_admin, mock_session):
+        """A NULL settings_json column reads as no org default."""
+        org = mock_session.execute.return_value.scalar_one_or_none.return_value
+        org.settings_json = None
+        resp = await client_admin.get(_PATH)
+        assert resp.status_code == 200
+        assert resp.json() == {_KEY: None, "is_default": True}
+
+    @pytest.mark.anyio
     async def test_viewer_forbidden_on_get(self, client_viewer):
         resp = await client_viewer.get(_PATH)
         assert resp.status_code == 403

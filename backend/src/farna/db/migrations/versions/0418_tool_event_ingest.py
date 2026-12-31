@@ -4,8 +4,8 @@ Adds the org-scoped ``run_tool_events`` accepted-event table and the
 ``run_tool_event_streams`` per-run ordering/rejection state table, both with
 strict org-isolation RLS and application role grants.
 
-Revision ID: 0413_tool_event_ingest
-Revises: 0412_scim_oauth_clients
+Revision ID: 0418_tool_event_ingest
+Revises: 0417_run_trace_refs
 Create Date: 2026-12-30
 """
 
@@ -15,8 +15,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0413_tool_event_ingest"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0418_tool_event_ingest"
+down_revision: str | None = "0417_run_trace_refs"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

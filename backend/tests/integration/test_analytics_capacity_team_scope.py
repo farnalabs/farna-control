@@ -93,10 +93,10 @@ async def _seed_pipeline(
     async with db_engine.begin() as conn:
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
-                "visibility, owner_team_id, deleted_at) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :tid, :del)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, visibility, owner_team_id, deleted_at, workspace"
+                "_id) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :tid, :del, test_default_wor"
+                "kspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

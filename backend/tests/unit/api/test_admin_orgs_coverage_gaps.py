@@ -795,6 +795,19 @@ def test_set_org_triggers_paused_audit_failure_is_fail_open(api: tuple[TestClien
     assert org.triggers_paused is True
 
 
+def test_set_org_guardrails_kill_switch_non_db_audit_failure_is_fail_open(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = api
+    org = _org_mock(guardrails_kill_switch=False)
+    monkeypatch.setattr(admin_orgs, "get_organisation", AsyncMock(return_value=org))
+    monkeypatch.setattr(admin_orgs, "append_audit_event", AsyncMock(side_effect=RuntimeError("audit sink down")))
+    notify = AsyncMock()
+    monkeypatch.setattr("farna.core.guardrails.notify_guardrail_event", notify)
+    resp = client.put(f"/api/v1/admin/orgs/{_TARGET_ORG_ID}/guardrails/kill-switch", json={"enabled": True})
+    assert resp.status_code == 200
+    assert resp.json()["enabled"] is True
+    assert org.guardrails_kill_switch is True
+
+
 def test_set_org_triggers_paused_missing_org_404(api: tuple[TestClient, AsyncMock], monkeypatch: pytest.MonkeyPatch) -> None:
     client, _ = api
     monkeypatch.setattr(admin_orgs, "get_organisation", AsyncMock(return_value=None))

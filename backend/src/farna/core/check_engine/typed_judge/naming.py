@@ -30,6 +30,10 @@ TYPED_QUESTIONS_MECHANISM = "Typed questions"
 #: never a request format or a mode.
 SYSTEM_ONE_MODEL_LABEL = "System One model"
 
+#: Canonical display names for known decision-model vendors, matched
+#: case-insensitively so a stored lowercase vendor still renders correctly.
+_KNOWN_VENDOR_DISPLAY: dict[str, str] = {"jev": "Jev"}
+
 #: Evidence phrase per confidence provenance.
 _EVIDENCE_BY_KIND: dict[JudgeConfidenceKind, str] = {
     JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED: "vendor-claimed calibration",
@@ -87,6 +91,7 @@ def backing_display(
     provenance = _coerce_kind(confidence_kind)
     if kind == "decision_model":
         asked = vendor or model or "decision model"
+        asked = _KNOWN_VENDOR_DISPLAY.get(asked.lower(), asked)
         return f"{TYPED_QUESTIONS_MECHANISM} — {asked} ({SYSTEM_ONE_MODEL_LABEL})"
     if kind == "model_backend":
         asked = model or "model"

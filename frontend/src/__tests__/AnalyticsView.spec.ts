@@ -1,7 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick, reactive } from 'vue'
+
+// Many tests mount the view without an explicit unmount; tear every wrapper
+// down after each test and restore real timers even if an assertion fails so
+// pending debounces cannot bleed into a later spec in the same worker.
+enableAutoUnmount(afterEach)
+afterEach(() => {
+  vi.useRealTimers()
+})
 
 const mockGet = vi.hoisted(() => vi.fn())
 vi.mock('../lib/api/client', () => ({

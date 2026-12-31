@@ -15,6 +15,7 @@ interface SeedRun {
   pipeline_name: string
   status: string
   trigger_type: string
+  queue_priority: number
   run_number: number
   created_at: string
   started_at: string | null
@@ -55,6 +56,7 @@ function buildRuns(): SeedRun[] {
         pipeline_name: pipeline.name,
         status,
         trigger_type: index % 3 === 0 ? 'cron' : 'manual',
+        queue_priority: 5,
         run_number: index + 1,
         created_at: NOW,
         started_at: status === 'pending' ? null : NOW,

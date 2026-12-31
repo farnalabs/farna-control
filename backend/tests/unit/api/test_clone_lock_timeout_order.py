@@ -122,7 +122,7 @@ def test_clone_sets_the_lock_bound_before_the_name_check_for_update() -> None:
             ]
         ),
     ):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Copy of Test Pipeline"})
+        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Copy of Test Pipeline"})
 
     assert resp.status_code == 201, resp.text
 

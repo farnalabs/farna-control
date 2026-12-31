@@ -14,6 +14,7 @@ const completeRun = {
   run_id: 'run-1',
   status: 'complete',
   pipeline_id: 'pipe-1',
+  queue_priority: 5,
   langgraph_thread_id: 'thread-1',
   child_runs_cost_usd: '0',
   child_runs_count: 0,

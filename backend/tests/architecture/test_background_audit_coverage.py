@@ -170,6 +170,7 @@ INVENTORY: dict[str, PathRecord] = {
         ("src/farna/core/saq_worker.py", 'event_type="suite_run_started"'),
         ("src/farna/core/saq_worker.py", 'event_type="suite_run_completed"'),
     ),
+    "execute_directory_check": _gap("the directory-check SAQ job records only the run's terminal status/findings and appends no system audit event; the remainder slice should audit the background completion (directory_check_finished) or classify the run row as the record"),
     "fire_cron_trigger": _audited(_EXECUTOR),
     "fire_polling_trigger": _audited(_EXECUTOR),
     "fire_ongoing_trigger": _audited(_EXECUTOR),
@@ -197,6 +198,7 @@ INVENTORY: dict[str, PathRecord] = {
     "hitl_overdue": _exempt("notification_only"),
     "hitl_deadline_warning": _exempt("notification_only"),
     "retention_cleanup": _audited(("src/farna/core/saq_worker.py", 'event_type="run_retention_purge"')),
+    "directory_check_cleanup": _gap("the hourly directory-check cron fails stale runs and purges expired runs with no system audit event; the remainder slice should emit a system audit event on the sweep like retention_cleanup"),
     "webhook_dedup_cleanup": _exempt("ephemeral_log_retention"),
     "expired_webhook_dedup_purge": _exempt("ephemeral_log_retention"),
     "trigger_events_cleanup": _exempt("ephemeral_log_retention"),
@@ -248,9 +250,11 @@ INVENTORY: dict[str, PathRecord] = {
         ("src/farna/core/guardrails/kill_switch_drill.py", "append_system_audit_event("),
         ("src/farna/core/guardrails/kill_switch_drill.py", '_KILL_SWITCH_DRILL_EVENT_TYPE = "kill_switch_drill"'),
     ),
-    # FAR-1176 (ADR 062 S2): shadow-mode autonomy signal sweep. Appends the
-    # per-pipeline shadow evidence audit events (append_audit_event) and changes
-    # no autonomy state.
+    # FAR-1176/FAR-1177 (ADR 062 S2/S3): autonomy signal sweep. Appends the
+    # per-pipeline evidence audit events (append_audit_event) and, with the
+    # default-off autonomy_gating flag on, enforces automatic one-step demotion
+    # (writes earned_autonomy_level and appends pipeline.autonomy_demoted);
+    # promotion decisions remain shadow-only.
     "autonomy_shadow_sweep": _audited(
         ("src/farna/core/run_context/autonomy_signals.py", "append_audit_event("),
         ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"'),
@@ -319,6 +323,9 @@ INVENTORY: dict[str, PathRecord] = {
     "boot:cost_components": _exempt("boot_default_config"),
     "boot:demo_orgs": _exempt("demo_fixture"),
     "boot:demo_user": _exempt("demo_fixture"),
+    # ADR 077 §1 / FAR-3678: idempotent per-org Default workspace creation at
+    # boot; re-runs every cold boot, no actor and grants no privilege.
+    "boot:default_workspaces": _exempt("boot_default_config"),
 }
 
 

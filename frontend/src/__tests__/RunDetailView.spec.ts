@@ -1,10 +1,37 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, type Pinia } from 'pinia'
 import { nextTick, type Plugin } from 'vue'
 import { usePlanStore } from '../stores/planStore'
 import { resetHitlReviewState } from '../composables/useHitlReviewState'
+
+// Every test mounts the view; tear wrappers down after each test so pending
+// stream fallback polls and request timers cannot leak into a later spec.
+enableAutoUnmount(afterEach)
+
+// The view starts the run-event stream for non-terminal runs. In jsdom the
+// relative fetch URLs cannot be parsed, so provide a transport that refuses the
+// ws-token mint (forcing the REST fallback) and returns an empty event batch
+// instead of logging a failed fetch on every non-terminal test mount.
+function stubRunStreamFetch() {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string) => {
+      if (typeof url === 'string' && url.includes('/events')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ events: [] }) })
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 500,
+        statusText: 'Server Error',
+        json: async () => ({ detail: 'stream transport unavailable in tests' }),
+      })
+    }),
+  )
+}
+
+const routerLinkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
 
 interface ApiRequestOptions {
   params?: {
@@ -103,6 +130,7 @@ vi.mock('../lib/api/client', () => {
               run_id: 'test-run-id',
               pipeline_id: 'test-pipeline',
               status: mockRunStatus,
+              queue_priority: 5,
               error_code: mockErrorCode,
               total_cost_usd: 1.23,
               token_consumption: null,
@@ -247,6 +275,7 @@ describe('RunDetailView', () => {
     mockEvidencePackResponse = { data: null, error: undefined }
     mockEvidenceKeyResponse = { data: null, error: undefined }
     sessionRole.role = 'operator'
+    stubRunStreamFetch()
   })
 
   afterEach(() => {
@@ -262,7 +291,7 @@ describe('RunDetailView', () => {
     // mount gets a Pinia — a caller can pass its own to preset store state.
     const stores: Plugin[] = extraPlugins.length ? extraPlugins : [createPinia()]
     return mount(RunDetailView, {
-      global: { plugins: [router, ...stores] },
+      global: { plugins: [router, ...stores], stubs: { RouterLink: routerLinkStub } },
       attachTo: div
     })
   }
@@ -428,6 +457,75 @@ describe('RunDetailView', () => {
     }
   })
 
+  it('offers Retry when the run fetch resolves an error envelope', async () => {
+    const originalGet = apiGet.getMockImplementation()
+    if (!originalGet) throw new Error('GET mock has no base implementation')
+    let failRunFetch = true
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}' && failRunFetch) {
+        return Promise.resolve({ data: undefined, error: { detail: 'run not available' }, response: { status: 500 } })
+      }
+      return originalGet(url)
+    })
+    try {
+      router.push('/runs/test-run-id')
+      await router.isReady()
+      const wrapper = createWrapper()
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('run not available')
+      const retry = wrapper.find('[data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+
+      failRunFetch = false
+      await retry.trigger('click')
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('run not available')
+      expect(wrapper.text()).toContain('Run Detail')
+      wrapper.unmount()
+    } finally {
+      if (originalGet) apiGet.mockImplementation(originalGet)
+    }
+  })
+
+  it('offers Retry when the run IO fetch resolves an error envelope', async () => {
+    const originalGet = apiGet.getMockImplementation()
+    if (!originalGet) throw new Error('GET mock has no base implementation')
+    let failIoFetch = true
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}/io' && failIoFetch) {
+        return Promise.resolve({ data: undefined, error: { detail: 'io not available' }, response: { status: 500 } })
+      }
+      return originalGet(url)
+    })
+    try {
+      router.push('/runs/test-run-id')
+      await router.isReady()
+      const wrapper = createWrapper()
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('io not available')
+      const retry = wrapper.find('[data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+
+      failIoFetch = false
+      await retry.trigger('click')
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('io not available')
+      expect(wrapper.text()).toContain('Run Detail')
+      wrapper.unmount()
+    } finally {
+      if (originalGet) apiGet.mockImplementation(originalGet)
+    }
+  })
+
   it('renders the superseded status badge for a coalesced-supersede run', async () => {
     mockRunStatus = 'rejected'
     mockErrorCode = 'hitl.superseded'
@@ -579,6 +677,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'pending',
+            queue_priority: 5,
             error_code: 'capacity.org',
             error_detail: 'Org sandbox concurrency limit reached: 3 active, cap 2',
             total_cost_usd: null,
@@ -617,6 +716,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'pending',
+            queue_priority: 5,
             error_code: 'capacity.pipeline',
             error_detail: null,
             total_cost_usd: null,
@@ -655,6 +755,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'failed',
+            queue_priority: 5,
             error_code: 'harness.worker_failed',
             error_detail: 'boom: worker crashed',
             total_cost_usd: null,
@@ -708,6 +809,7 @@ describe('RunDetailView', () => {
       run_id: 'test-run-id',
       pipeline_id: 'test-pipeline',
       status: 'complete',
+      queue_priority: 5,
       total_cost_usd: 1.23,
       token_consumption: null,
       node_token_usage: null,
@@ -752,6 +854,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'complete',
+            queue_priority: 5,
             total_cost_usd: 1.23,
             token_consumption: null,
             node_token_usage: { 'node-a': { input_tokens: 10, output_tokens: 20, total_tokens: 30 } },
@@ -1214,6 +1317,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: mockRunStatus,
+            queue_priority: 5,
             total_cost_usd: 1.23,
             token_consumption: null,
             node_token_usage: null,
@@ -1846,12 +1950,18 @@ describe('RunDetailView', () => {
 
   it('keeps the plain linked badge when the enrichment request throws (FAR-737)', async () => {
     mockEnrichmentThrow = true
-    const wrapper = await mountWithDetail({ ...baseDetail(), work_item_refs: prRefs() })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountWithDetail({ ...baseDetail(), work_item_refs: prRefs() })
 
-    const section = wrapper.find('[data-testid="run-detail-work-items"]')
-    expect(section.attributes('data-enrichment')).toBe('absent')
-    expect(section.find('[data-testid="run-detail-pr-link-0"]').exists()).toBe(true)
-    wrapper.unmount()
+      const section = wrapper.find('[data-testid="run-detail-work-items"]')
+      expect(section.attributes('data-enrichment')).toBe('absent')
+      expect(section.find('[data-testid="run-detail-pr-link-0"]').exists()).toBe(true)
+      expect(warn).toHaveBeenCalledWith('Failed to load PR work-item enrichment', expect.any(Error))
+      wrapper.unmount()
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('handles an enrichment payload with no items field (FAR-737)', async () => {
@@ -2491,12 +2601,13 @@ describe('RunDetailView', () => {
       .find((candidate) => candidate.find('[data-testid="run-detail-heartbeat"]').exists())
     expect(dl).toBeTruthy()
     const list = dl!
-    expect(list.findAll('dt').length).toBe(5)
-    expect(list.findAll('dd').length).toBe(5)
+    expect(list.findAll('dt').length).toBe(6)
+    expect(list.findAll('dd').length).toBe(6)
     // The two contract testids stay on their label+value row, inside the list.
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Triggered by')
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Duncan (GitHub)')
     expect(list.find('[data-testid="run-detail-heartbeat"]').text()).toContain('Last heartbeat')
+    expect(list.find('[data-testid="run-detail-queue-priority"]').text()).toContain('Normal')
     // Every label shares ONE column definition — that shared width is what
     // makes "Started" and "Triggered by" line up; the pre-FAR-1839 inline
     // wrapping list had no label column at all.
@@ -2504,7 +2615,7 @@ describe('RunDetailView', () => {
     expect(new Set(labelClasses).size).toBe(1)
     expect(labelClasses[0]).toContain('w-28')
     // Each label/value pair sits in its own row (labels never flow inline).
-    expect(list.findAll('div').length).toBe(5)
+    expect(list.findAll('div').length).toBe(6)
     expect(list.findAll('div').every((row) => row.classes().includes('flex'))).toBe(true)
     wrapper.unmount()
   })
@@ -2591,19 +2702,20 @@ describe('RunDetailView', () => {
 
 // Module-level helpers for the appended describe blocks below (the original
 // describe block declares its own local copies of the same names).
-function baseDetail() {
-  return {
-    run_id: 'test-run-id',
-    pipeline_id: 'test-pipeline',
-    status: 'complete',
-    total_cost_usd: 1.23,
-    token_consumption: null,
-    node_token_usage: null,
-    trace_id: null,
+  function baseDetail() {
+    return {
+      run_id: 'test-run-id',
+      pipeline_id: 'test-pipeline',
+      status: 'complete',
+      queue_priority: 5,
+      total_cost_usd: 1.23,
+      token_consumption: null,
+      node_token_usage: null,
+      trace_id: null,
+    }
   }
-}
 
-function createWrapper(...extraPlugins: Plugin[]) {
+  function createWrapper(...extraPlugins: Plugin[]) {
   const div = document.createElement('div')
   div.id = 'root'
   document.body.appendChild(div)
@@ -2611,7 +2723,7 @@ function createWrapper(...extraPlugins: Plugin[]) {
   // stores, so every mount gets a Pinia unless the caller supplies one.
   const stores: Plugin[] = extraPlugins.length ? extraPlugins : [createPinia()]
   return mount(RunDetailView, {
-    global: { plugins: [router, ...stores] },
+    global: { plugins: [router, ...stores], stubs: { RouterLink: routerLinkStub } },
     attachTo: div
   })
 }
@@ -2619,6 +2731,7 @@ function createWrapper(...extraPlugins: Plugin[]) {
 // Reset the appended describes' shared mock state before every test in the
 // file (the original describe keeps its own equivalent beforeEach).
 beforeEach(() => {
+  stubRunStreamFetch()
   mockPendingGates = []
   mockWorkspaceLease = null
   mockNodeLabels = null
@@ -3109,6 +3222,18 @@ describe('RunDetailView rendering extras', () => {
     executed.unmount()
   })
 
+  it('renders the stored queue priority band with its numeric title (FAR-3739)', async () => {
+    const wrapper = await mountWith(
+      { ...baseDetail(), queue_priority: 2 },
+      { outputs_json: null },
+    )
+    const badge = wrapper.find('[data-testid="run-detail-queue-priority"]')
+    expect(badge.text()).toBe('High')
+    expect(badge.attributes('title')).toContain('Queue priority 2 of 9 (High)')
+    expect(badge.attributes('aria-label')).toContain('Queue priority 2 of 9 (High)')
+    wrapper.unmount()
+  })
+
   it('still renders the run detail when lease duration data is supplied but the panel is gone', async () => {
     mockWorkspaceLease = { status: 'completed', duration_seconds: 45 }
     const wrapper = await mountWith(baseDetail(), { outputs_json: null })
@@ -3553,6 +3678,7 @@ describe('RunDetailView Analyze action (FAR-1235)', () => {
       pipeline_id: 'test-pipeline',
       pipeline_name: 'Deploy pipeline',
       status,
+      queue_priority: 5,
       error_code: 'harness.worker_failed',
       error_detail: 'node "build" exited with code 1',
       total_cost_usd: '1.23',
@@ -3656,6 +3782,7 @@ describe('RunDetailView cancellation reason (FAR-1233)', () => {
       run_id: 'test-run-id',
       pipeline_id: 'test-pipeline',
       status: 'cancelled',
+      queue_priority: 5,
       total_cost_usd: 1.23,
       token_consumption: null,
       node_token_usage: null,
@@ -3754,6 +3881,7 @@ describe('RunDetailView pipeline-version link (FAR-1813)', () => {
             snapshot_id: snapshotId,
             snapshot_version: snapshotVersion,
             status: 'complete',
+            queue_priority: 5,
             total_cost_usd: 1.23,
           },
           error: undefined,

@@ -45,6 +45,7 @@ def _make_pipeline() -> MagicMock:
     p.visibility = "org"
     p.owner_team_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -145,7 +146,12 @@ def test_clone_pipeline_not_found_returns_404_with_detail(client: TestClient) ->
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{FAKE_PIPELINE_ID}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{FAKE_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 404
     body = resp.json()
@@ -175,7 +181,7 @@ def test_clone_pipeline_duplicate_name_returns_422(client: TestClient) -> None:
     ):
         resp = client.post(
             f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
-            json={"name": "Existing Pipeline Name"},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Existing Pipeline Name"},
         )
 
     assert resp.status_code == 422
@@ -199,7 +205,12 @@ def test_clone_pipeline_default_name_taken_returns_422(client: TestClient) -> No
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 422
     body = resp.json()
@@ -215,7 +226,12 @@ def test_clone_pipeline_default_name_taken_returns_422(client: TestClient) -> No
 
 def test_clone_pipeline_viewer_denied_returns_403(viewer_client: TestClient) -> None:
     """Viewer role should be denied with 403."""
-    resp = viewer_client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+    resp = viewer_client.post(
+        f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+        json={
+            "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+    )
 
     assert resp.status_code == 403
     body = resp.json()
@@ -245,7 +261,12 @@ def test_clone_pipeline_internal_error_returns_500(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 500
     body = resp.json()
@@ -275,7 +296,12 @@ def test_clone_pipeline_disappears_returns_404(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = client.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 404
     body = resp.json()
@@ -296,6 +322,7 @@ def _clone_response() -> PipelineResponse:
         description=None,
         visibility="org",
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         run_context_defaults={},
@@ -316,7 +343,7 @@ def _clone_with_outcomes(client: TestClient, outcomes: list[object]) -> list[Res
         patch("farna.api.routes.pipelines.append_audit_event"),
         patch("farna.api.routes.pipelines._pipeline_response", side_effect=lambda _p: _clone_response()),
     ):
-        return [client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Dup"}) for _ in outcomes]
+        return [client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Dup"}) for _ in outcomes]
 
 
 def test_clone_pipeline_concurrent_same_name_yields_one_success_one_409(client: TestClient) -> None:
@@ -347,7 +374,7 @@ def test_clone_pipeline_name_race_409_detail_names_conflict(client: TestClient) 
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Dup"})
+        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Dup"})
 
     assert resp.status_code == 409
     body = resp.json()
@@ -374,7 +401,7 @@ def test_clone_pipeline_unrelated_integrity_error_is_not_reported_as_name_confli
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"name": "Dup"})
+        resp = client.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Dup"})
 
     assert resp.status_code == 409
     body = resp.json()

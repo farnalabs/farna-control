@@ -407,6 +407,7 @@ async def test_graph_enforcement_stamps_and_profile_delivery_change_denial(facto
                 name="secret-pipeline",
                 visibility="org",
                 graph_nodes_json=[node],
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.commit()
@@ -827,6 +828,7 @@ async def test_record_graph_stamps_noops_and_dependent_graph_branches(factory: a
                 name="malformed-pipeline",
                 graph_nodes_json="not-a-list",
                 environment_profile_id=profile_id,
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(
@@ -843,6 +845,7 @@ async def test_record_graph_stamps_noops_and_dependent_graph_branches(factory: a
                     {"id": "matching", "environment_profile_id": str(profile_id), "env_vars": {"A": "plain", "B": "{{ secrets.DEP_KEY }}"}},
                     {"id": "default-profile", "env_vars": {"C": "{{ secrets.DEFAULT_KEY }}"}},
                 ],
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(
@@ -1347,6 +1350,7 @@ async def test_dependent_profile_scan_covers_agent_versions_and_composite_templa
                     {"id": "composite-node", "node_type": "composite", "composite_ref": str(template_id), "env_vars": {}},
                     {"id": "missing-version", "agent_version_id": str(uuid.uuid4()), "env_vars": {}},
                 ],
+                workspace_id=uuid.uuid4(),
             )
         )
     async with factory() as session:
@@ -1427,6 +1431,7 @@ async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncS
                 account_id=_ACCOUNT_ID,
                 name="malformed-agent-pipeline",
                 graph_nodes_json="not-a-list",
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(
@@ -1435,6 +1440,7 @@ async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncS
                 account_id=_ACCOUNT_ID,
                 name="unmatched-agent-pipeline",
                 graph_nodes_json=["not-a-node", {"id": "n", "agent_id": str(uuid.uuid4()), "env_vars": {}}],
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(
@@ -1447,6 +1453,7 @@ async def test_agent_row_enforcement_branches(factory: async_sessionmaker[AsyncS
                     {"id": "n", "agent_id": str(agent_id), "env_vars": {}},
                     {"id": "other", "agent_id": str(uuid.uuid4()), "env_vars": {}},
                 ],
+                workspace_id=uuid.uuid4(),
             )
         )
     async with factory() as session:
@@ -1784,6 +1791,7 @@ async def test_dependent_graph_secret_keys_resolves_agent_id_current_version_on_
                 ],
                 environment_profile_id=profile_id,
                 visibility="org",
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(
@@ -1852,6 +1860,7 @@ async def test_collection_upgrade_reconcile_denies_agent_change_for_restricted_a
                 name="upgrade-bound-pipeline",
                 graph_nodes_json=[node],
                 visibility="org",
+                workspace_id=uuid.uuid4(),
             )
         )
         session.add(

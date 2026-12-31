@@ -45,7 +45,7 @@ temporary directory and:
 5. records every command with its exact command string, exit code, observed
    evidence and a derived provenance record naming the probe method, plus
    `unavailable` provenance records naming the two items this cell does not
-   claim: the governed ticket-to-PR run (WIZ-05) and the TypeScript workspace
+   claim: the governed ticket-to-PR run (WIZ-05) and the TypeScript Instance
    rules projection (RULES-04).
 
 `receipt.json` is minted by the real execution; the architecture test

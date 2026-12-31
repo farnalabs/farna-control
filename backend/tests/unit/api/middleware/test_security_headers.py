@@ -200,6 +200,23 @@ async def test_monitor_domains_appended_to_csp_connect_src() -> None:
 
 
 @pytest.mark.anyio
+async def test_debug_mode_with_monitor_domains_keeps_ws_and_custom_sources() -> None:
+    settings = _make_settings(
+        debug=True,
+        monitor_domains="https://monitor.internal *.ingest.farna.dev",
+    )
+    with patch("farna.api.middleware.security_headers.get_settings", return_value=settings):
+        app = _build_app(settings)
+        resp = await _get(app)
+
+    assert resp.status_code == 200
+    csp = resp.headers["Content-Security-Policy"]
+    assert ("connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com ws: wss: https://monitor.internal *.ingest.farna.dev;") in csp
+    assert "upgrade-insecure-requests" not in csp
+    assert "Strict-Transport-Security" not in resp.headers
+
+
+@pytest.mark.anyio
 async def test_headers_applied_to_not_found_response(app: FastAPI) -> None:
     resp = await _get(app, path="/not-found")
     assert resp.status_code == 404

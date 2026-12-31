@@ -156,7 +156,7 @@ import { ref, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { useDataFetch } from '../composables/useDataFetch'
 import { usePlanStore } from '../stores/planStore'
 import FeatureGate from '../components/FeatureGate.vue'
@@ -287,9 +287,9 @@ const dismissLoading = ref<Record<string, boolean>>({})
 async function dismissAnomaly(id: string) {
   dismissLoading.value[id] = true
   try {
-    await api.POST('/api/v1/admin/costs/anomalies/dismiss/{anomaly_id}', {
+    throwOnError(await api.POST('/api/v1/admin/costs/anomalies/dismiss/{anomaly_id}', {
       params: { path: { anomaly_id: id } },
-    })
+    }))
     await loadAnomalies()
   } catch (e) {
     anomaliesError.value = `${t('views.AdminCostBreakdownView.failed_to_dismiss_anomaly')}: ${formatApiError(e)}`

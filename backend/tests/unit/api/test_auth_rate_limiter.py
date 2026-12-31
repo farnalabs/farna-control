@@ -1,14 +1,31 @@
 """Unit tests for AuthRateLimiter and AuthRateLimitMiddleware."""
 
-from unittest.mock import AsyncMock, MagicMock
+import logging
+import uuid
+from collections.abc import AsyncGenerator
+from contextlib import asynccontextmanager
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
+from farna.api.dependencies import _get_engine, get_db_session
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware
+from farna.api.models.problem import ProblemDetail, ProblemType
+from farna.api.routes.auth import router as auth_router
 from farna.core.rate_limiter import AuthRateLimiter
-from farna.settings import Settings
+from farna.settings import Settings, get_settings
+from tests.unit.api.mock_session import configure_mock_session
+from tests.unit.rate_limiter.helpers import make_redis_client
+
+
+def _problem_type(problem_type: ProblemType) -> str:
+    return ProblemDetail.from_type(problem_type=problem_type, detail="probe").type
 
 
 def _make_settings() -> Settings:
@@ -37,6 +54,10 @@ class TestComputeBackoff:
     def test_backoff_values(self, failures: int, expected: int) -> None:
         limiter = AuthRateLimiter(redis_client=MagicMock(), max_attempts=10, window_s=60)
         assert limiter._compute_backoff(failures) == expected
+
+    def test_requires_a_redis_client(self) -> None:
+        with pytest.raises(ValueError, match="requires a Redis client"):
+            AuthRateLimiter(redis_client=None)
 
 
 class TestAuthRateLimiterWithMockRedis:
@@ -214,6 +235,21 @@ class TestAuthRateLimiterRedis:
         assert allowed is False
         assert retry_after == 60
 
+    async def test_check_login_escalates_backoff_and_writes_lockout(self, limiter, mock_redis) -> None:
+        mock_redis.ttl = AsyncMock(return_value=-2)
+        mock_redis.setex = AsyncMock()
+        pipe = MagicMock()
+        pipe.zremrangebyscore = MagicMock(return_value=pipe)
+        pipe.zcard = MagicMock(return_value=pipe)
+        pipe.execute = AsyncMock(return_value=(None, 25))
+        mock_redis.pipeline = MagicMock(return_value=pipe)
+
+        allowed, retry_after = await limiter.check_login("1.2.3.4")
+
+        assert allowed is False
+        assert retry_after == 120
+        mock_redis.setex.assert_awaited_once_with("auth_ratelimit:lockout:1.2.3.4", 120, "1")
+
     async def test_active_lockout_returns_ttl(self, limiter, mock_redis) -> None:
         mock_redis.ttl = AsyncMock(return_value=45)
 
@@ -354,6 +390,47 @@ class TestAuthRateLimitMiddleware:
         assert seen == [("test-bypass", "test-bypass")]
 
 
+class TestAuthRateLimitRedisUnavailable:
+    @pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+    def test_middleware_denies_with_503_and_never_runs_the_handler(
+        self,
+        error_type: type[Exception],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        mock_limiter = MagicMock(spec=AuthRateLimiter)
+        mock_limiter.check_login = AsyncMock(side_effect=error_type("Error 111. Connection refused."))
+        calls: list[str] = []
+        app = FastAPI()
+
+        @app.post("/api/v1/auth/login")
+        async def login():
+            calls.append("login")
+            return {"access_token": "mock"}
+
+        app.add_middleware(
+            AuthRateLimitMiddleware,
+            settings=_make_settings(),
+            rate_limiter=mock_limiter,
+        )
+        with (
+            caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"),
+            TestClient(app) as client,
+        ):
+            resp = client.post("/api/v1/auth/login")
+
+        assert resp.status_code == 503
+        assert resp.json()["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
+        assert resp.headers[RETRY_AFTER_HEADER] == "15"
+        assert not calls
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+        assert unavailable[0].operation == "check_login"
+        assert unavailable[0].ip == "testclient"
+        assert unavailable[0].exc_info is not None
+        mock_limiter.check_login.assert_awaited_once()
+
+
 class TestInviteValidateBudgetIsolation:
     """FAR-3325: the invite-token probe gets its OWN budget, never the login one."""
 
@@ -449,3 +526,229 @@ class TestInviteValidateBudgetIsolation:
             assert get_invite_validate_rate_limiter(settings) is None
 
         assert "invite_validate_ratelimit.no_redis_url" in caplog.text
+
+
+def _route_settings() -> Settings:
+    return Settings(
+        database_url="postgresql+asyncpg://localhost/test",
+        secret_key="a" * 32,
+        fernet_key="a" * 32,
+        admin_password="testpass",
+        auth_rate_limit_enabled=True,
+        auth_account_lockout_enabled=False,
+    )
+
+
+@pytest.fixture
+def stub_audit_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+    begin_cm = AsyncMock()
+    begin_cm.__aenter__ = AsyncMock(return_value=None)
+    begin_cm.__aexit__ = AsyncMock(return_value=False)
+    session.begin = MagicMock(return_value=begin_cm)
+
+    @asynccontextmanager
+    async def _factory() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    monkeypatch.setattr("farna.core.audit_coverage._shared_session_factory", lambda: _factory)
+
+
+def _mock_db_session() -> AsyncMock:
+    return configure_mock_session(AsyncMock(spec=AsyncSession), allow_empty_execute=True)
+
+
+def _route_app(session: AsyncMock, settings: Settings) -> FastAPI:
+    app = FastAPI()
+    app.include_router(auth_router)
+
+    async def override_session() -> AsyncGenerator[AsyncMock, None]:
+        yield session
+
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[_get_engine] = lambda: MagicMock()
+    return app
+
+
+def _unreachable_redis_limiter(error: Exception | None = None) -> AuthRateLimiter:
+    client = make_redis_client(auth=True)
+    down = error or RedisConnectionError("Error 111. Connection refused.")
+    client.ttl = AsyncMock(side_effect=down)
+    client.zadd = AsyncMock(side_effect=down)
+    client.pipeline.return_value.execute = AsyncMock(side_effect=down)
+    return AuthRateLimiter(redis_client=client, max_attempts=10, window_s=60)
+
+
+def _unavailable_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    return [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+
+
+def test_wrong_password_still_401s_when_record_failure_cannot_reach_redis(
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_db_session()
+    app = _route_app(session, _route_settings())
+    user = MagicMock()
+    user.id = uuid.uuid4()
+    user.email = "admin@example.com"
+    user.active = True
+    with (
+        patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=_unreachable_redis_limiter()),
+        patch("farna.api.routes.auth.get_account_by_email", new=AsyncMock(return_value=user)),
+        patch("farna.api.routes.auth.authenticate_db_user", return_value=False),
+        caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": "wrong"},
+        )
+
+    assert resp.status_code == 401
+    assert resp.json()["detail"] == "Incorrect email or password"
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "record_failure"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
+
+
+def test_correct_password_still_logs_in_when_record_success_cannot_reach_redis(
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_db_session()
+    app = _route_app(session, _route_settings())
+    user = MagicMock()
+    user.id = uuid.uuid4()
+    user.email = "admin@example.com"
+    user.active = True
+    user.is_system_admin = False
+    user.must_change_password = False
+    family = MagicMock()
+    family.family_id = uuid.uuid4()
+    membership = MagicMock()
+    membership.organisation_id = uuid.uuid4()
+    membership.role = "admin"
+    with (
+        patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=_unreachable_redis_limiter()),
+        patch("farna.api.routes.auth.get_account_by_email", new=AsyncMock(return_value=user)),
+        patch("farna.api.routes.auth.authenticate_db_user", return_value=True),
+        patch("farna.api.routes.auth.update_last_login", new=AsyncMock()),
+        patch("farna.api.routes.auth.create_family", new=AsyncMock(return_value=family)),
+        patch("farna.api.routes.auth.list_memberships_for_account", new=AsyncMock(return_value=[membership])),
+        caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": "testpass"},
+        )
+
+    assert resp.status_code == 200
+    assert "access_token" in resp.json()
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "record_success"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
+
+
+def test_accept_invite_denial_still_400s_when_record_failure_cannot_reach_redis(
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_db_session()
+    app = _route_app(session, _route_settings())
+    with (
+        patch("farna.api.routes.auth.get_auth_rate_limiter", return_value=_unreachable_redis_limiter()),
+        patch("farna.api.routes.auth.get_valid_by_token_hash", new=AsyncMock(return_value=None)),
+        caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/api/v1/auth/accept-invite",
+            json={"token": "tok", "password": "C0rr3ct-Horse-Battery"},
+        )
+
+    assert resp.status_code == 400
+    assert resp.json()["detail"] == "Invalid or expired invitation"
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "record_failure"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
+
+
+@pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+def test_real_login_route_through_middleware_fails_closed_when_redis_unreachable(
+    error_type: type[Exception],
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_db_session()
+    settings = _route_settings()
+    app = _route_app(session, settings)
+    app.add_middleware(
+        AuthRateLimitMiddleware,
+        settings=settings,
+        rate_limiter=_unreachable_redis_limiter(error_type("Redis transport failure")),
+    )
+    lookup = AsyncMock(return_value=None)
+    with (
+        patch("farna.api.routes.auth.get_account_by_email", new=lookup),
+        caplog.at_level(logging.INFO, logger="farna.api.middleware.rate_limiter"),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/api/v1/auth/login",
+            json={"email": "admin@example.com", "password": "testpass"},
+        )
+
+    assert resp.status_code == 503
+    assert resp.json()["type"] == _problem_type(ProblemType.SERVICE_UNAVAILABLE)
+    assert resp.json()["detail"] == "Authentication is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again."
+    assert resp.headers[RETRY_AFTER_HEADER] == "15"
+    lookup.assert_not_awaited()
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "check_login"
+    assert unavailable[0].ip == "testclient"
+    assert unavailable[0].exc_info is not None
+
+
+@pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+def test_accept_invite_validate_gate_denies_with_503_when_check_login_cannot_reach_redis(
+    error_type: type[Exception],
+    stub_audit_session: None,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    session = _mock_db_session()
+    app = _route_app(session, _route_settings())
+    token_lookup = AsyncMock(return_value=None)
+    with (
+        patch(
+            "farna.api.routes.auth.get_invite_validate_rate_limiter",
+            return_value=_unreachable_redis_limiter(error_type("Redis transport failure")),
+        ),
+        patch("farna.api.routes.auth.get_by_token_hash", new=token_lookup),
+        caplog.at_level(logging.INFO, logger="farna.api.routes.auth"),
+        TestClient(app) as client,
+    ):
+        resp = client.post("/api/v1/auth/accept-invite/validate", json={"token": "tok"})
+
+    assert resp.status_code == 503
+    assert resp.headers[RETRY_AFTER_HEADER] == "15"
+    assert resp.json()["detail"] == "Invitation check is temporarily unavailable: the Redis rate-limit store is unreachable. Please try again."
+    token_lookup.assert_not_awaited()
+    unavailable = _unavailable_records(caplog)
+    assert len(unavailable) == 1
+    assert unavailable[0].dependency == "redis"
+    assert unavailable[0].operation == "check_login"
+    assert unavailable[0].exc_info is not None

@@ -145,6 +145,7 @@ async def _seed_pipeline(
             run_enabled=run_enabled,
             run_disabled_reason=None if run_enabled else "operator",
             run_disabled_at=None if run_enabled else datetime.now(UTC),
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()
@@ -251,6 +252,7 @@ class TestCreateRunRefusesNonRunnablePipelines:
             run_enabled=True,
             run_disabled_reason="operator",
             run_disabled_at=datetime.now(UTC),
+            workspace_id=uuid.uuid4(),
         )
         session.add(pipeline)
         await session.flush()

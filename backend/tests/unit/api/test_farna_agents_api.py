@@ -970,12 +970,14 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                             {"agent_id": "not-a-uuid"},
                             "not-a-dict",
                         ],
+                        workspace_id=uuid.uuid4(),
                     ),
                     Pipeline(
                         organisation_id=ORG_ID,
                         account_id=ACCOUNT_ID,
                         name="uses-agent-and-other",
                         graph_nodes_json=[{"agent_id": agent_id}, {"agent_id": other["id"]}],
+                        workspace_id=uuid.uuid4(),
                     ),
                     Pipeline(
                         organisation_id=ORG_ID,
@@ -983,6 +985,7 @@ def test_agent_version_parent_version_no_and_agent_metadata(api: tuple[TestClien
                         name="archived-pipeline",
                         archived_at=datetime(2026, 1, 1, tzinfo=UTC),
                         graph_nodes_json=[{"agent_id": agent_id}],
+                        workspace_id=uuid.uuid4(),
                     ),
                 ]
             )

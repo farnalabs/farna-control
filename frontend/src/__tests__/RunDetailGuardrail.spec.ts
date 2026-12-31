@@ -75,6 +75,7 @@ function guardrailBlockedRun() {
     run_id: 'test-run-id',
     pipeline_id: 'test-pipeline',
     status: 'check_failed',
+    queue_priority: 5,
     error_code: 'check.blocked',
     error_detail: 'Blocked by guardrail block_credit_card',
     guardrail_summary: {

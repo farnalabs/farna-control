@@ -75,14 +75,11 @@ async def _seed_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, "
-                "deleted_at, archived_at) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, "
-                "'manual_approval', 'org', "
-                "CASE WHEN :deleted THEN now() ELSE NULL END, "
-                "CASE WHEN :archived THEN now() ELSE NULL END)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, deleted_at, "
+                "archived_at, workspace_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                "proval', 'org', CASE WHEN :deleted THEN now() ELSE NULL END, CASE WHEN :archived THEN now() ELSE NULL END, tes"
+                "t_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

@@ -125,7 +125,7 @@ async def _seed_history(session: AsyncSession) -> tuple[Pipeline, dict[int, uuid
     edit pool is therefore 207 rows (v2..v207 + v210), so retention must select
     exactly v2..v8 — the rows beyond the newest 200 — and nothing else.
     """
-    pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG, name="edited", account_id=_ACCOUNT)
+    pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG, name="edited", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
     session.add(Organisation(id=_ORG, name="FAR-1815 Org", slug="far-1815-org"))
     session.add(pipeline)
 

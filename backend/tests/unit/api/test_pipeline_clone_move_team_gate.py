@@ -94,6 +94,7 @@ def _pipeline_row(*, visibility: str, owner_team_id: uuid.UUID | None) -> MagicM
     row.owner_team_id = owner_team_id
     row.folder_id = None
     row.max_concurrent_runs = 5
+    row.queue_priority = 5
     row.lock_wait_timeout_seconds = 300
     row.node_timeout_seconds = 300
     row.run_context_defaults = {}
@@ -178,7 +179,12 @@ def _move_patches(moved: object) -> list:
 def test_clone_non_member_is_denied_403() -> None:
     session = _make_team_session(is_member=False)
     with _client_for(session, role="operator") as http:
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 403, resp.text
     assert resp.json()["detail"] == _NON_MEMBER_DETAIL
 
@@ -194,7 +200,12 @@ def test_move_non_member_is_denied_403() -> None:
 def test_clone_member_succeeds() -> None:
     session = _make_team_session(is_member=True)
     with _client_for(session, role="operator") as http, _patched(_clone_patches(_cloned_row())):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 201, resp.text
 
 
@@ -212,7 +223,12 @@ def test_clone_org_admin_bypasses_the_membership_gate() -> None:
     """Admin bypass (RLS parity): no membership row is required."""
     session = _make_team_session(is_member=False)
     with _client_for(session, role="admin") as http, _patched(_clone_patches(_cloned_row())):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 201, resp.text
 
 
@@ -254,7 +270,12 @@ def test_clone_passes_the_gate_as_the_step_a_commit_hook() -> None:
         patch(f"{_PREFIX}clone_pipeline", new=AsyncMock(side_effect=_clone_recording)),
         patch(f"{_PREFIX}append_audit_event", new_callable=AsyncMock),
     ):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
 
     assert resp.status_code == 201, resp.text
     assert "_on_step_a_committed" in seen, f"clone_pipeline was not handed the team gate: {sorted(seen)}"
@@ -281,7 +302,12 @@ def test_clone_in_txn_team_gate_denial_overrides_a_passing_request_time_gate() -
         _patched(_clone_patches(_cloned_row())),
         patch(f"{_PREFIX}team_membership_exists", new=AsyncMock(return_value=False)),
     ):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 403, resp.text
     assert resp.json()["detail"] == _NON_MEMBER_DETAIL
 
@@ -322,7 +348,12 @@ def test_clone_target_owned_by_a_foreign_team_is_denied() -> None:
         _patched(_clone_patches(foreign_target)),
         patch(f"{_PREFIX}team_membership_exists", new=AsyncMock(side_effect=[True, False])),
     ):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 403, resp.text
     assert resp.json()["detail"] == _NON_MEMBER_DETAIL
 
@@ -332,5 +363,10 @@ def test_clone_target_owned_by_the_callers_team_is_accepted() -> None:
     session = _make_team_session(is_member=True)
     same_team_target = _cloned_row(visibility="team", owner_team_id=_TEAM_ID)
     with _client_for(session, role="operator") as http, _patched(_clone_patches(same_team_target)):
-        resp = http.post(f"/api/v1/pipelines/{_PIPELINE_ID}/clone", json={})
+        resp = http.post(
+            f"/api/v1/pipelines/{_PIPELINE_ID}/clone",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            },
+        )
     assert resp.status_code == 201, resp.text

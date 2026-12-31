@@ -14,6 +14,13 @@ directory (``/admin/users``, fetched lazily only when an owner email is
 declared). An email that does not resolve — or a directory the credential
 cannot read — BLOCKS the pipeline at plan time with a specific reason; a
 declared owner is never silently nulled.
+
+Workspace (ADR 077 §10): every pipeline MUST declare ``workspace``
+(a workspace name or UUID). The executor resolves it against GET
+/api/v1/workspaces at plan time, hashes the resolved id into the managed view,
+and sends it as ``workspace_id`` on CREATE. An unresolved workspace blocks the
+pipeline; a live pipeline whose workspace differs from the declaration also
+blocks (pipelines never move workspace — apply cannot relocate one).
 """
 
 from __future__ import annotations
@@ -199,6 +206,52 @@ def resolve_owner_ids(
     return resolved[0], resolved[1]
 
 
+def resolve_workspace_id(
+    entity: PipelineEntity,
+    current_entities: dict[str, Any],
+) -> str:
+    """Resolve the declared ``workspace`` (name or UUID) to its workspace id.
+
+    Raises :class:`ApplyEntityResolutionError` (loud; the caller blocks/fails
+    the entity) when the workspace lookup failed or the declaration does not
+    match a workspace returned by GET /api/v1/workspaces. Names match
+    case-insensitively (the server's live-name uniqueness is case-insensitive);
+    a UUID value also matches by id.
+    """
+    workspaces_error = current_entities.get("workspaces_error")
+    if workspaces_error:
+        raise ApplyEntityResolutionError(f"cannot resolve workspace {entity.workspace!r}: {workspaces_error}")
+    declared = entity.workspace.strip()
+    by_name = current_entities.get("workspace_ids_by_name") or {}
+    by_id = current_entities.get("workspace_ids_by_id") or {}
+    resolved = by_name.get(declared.lower())
+    if resolved is None:
+        resolved = by_id.get(declared.lower())
+    if resolved is None:
+        raise ApplyEntityResolutionError(f"workspace {entity.workspace!r} does not resolve to a workspace in this organisation")
+    return str(resolved)
+
+
+def _workspace_change_block_reason(
+    entity: PipelineEntity,
+    current_entities: dict[str, Any],
+    workspace_id: str,
+) -> str | None:
+    """Block a pipeline whose live workspace differs from the declaration.
+
+    Pipelines never move workspace (ADR 077): an apply cannot relocate one, so
+    hashing the mismatch into an ``updated`` decision would be permanent,
+    non-converging drift.
+    """
+    current = (_entity_map(current_entities, KIND_PIPELINE)).get(entity.name)
+    if current is None:
+        return None
+    current_workspace_id = current.get("workspace_id")
+    if current_workspace_id is not None and str(current_workspace_id) == workspace_id:
+        return None
+    return f"pipeline {entity.name!r} belongs to workspace {current_workspace_id!s}, which differs from declared workspace {entity.workspace!r}; apply cannot move a pipeline between workspaces"
+
+
 def resolve_policy_gate_checks(
     entity: PipelineEntity,
     current_entities: dict[str, Any],
@@ -369,10 +422,18 @@ def _plan_pipeline_view(
         business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
     except ApplyEntityResolutionError as exc:
         return str(exc)
+    try:
+        workspace_id = resolve_workspace_id(entity, current_entities)
+    except ApplyEntityResolutionError as exc:
+        return str(exc)
+    workspace_block = _workspace_change_block_reason(entity, current_entities, workspace_id)
+    if workspace_block is not None:
+        return workspace_block
     view = entity.managed_view(
         graph=graph,
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
+        workspace_id=workspace_id,
     )
     return view, graph
 
@@ -452,12 +513,16 @@ def _create_payload(
     entity: PipelineEntity,
     business_owner_id: str | None,
     reliability_owner_id: str | None,
+    workspace_id: str,
 ) -> dict[str, Any]:
     """Build the POST /pipelines body for a declared pipeline."""
     payload: dict[str, Any] = {
         "name": entity.name,
         "description": entity.description,
+        # ADR 077 §10: explicit workspace_id is required on create.
+        "workspace_id": workspace_id,
         "max_concurrent_runs": entity.max_concurrent_runs,
+        "queue_priority": entity.queue_priority,
         # Always sent: managed_view unconditionally compares this key, so the
         # create path must carry the declared value (explicit null = no
         # override).
@@ -504,6 +569,7 @@ def _patch_payload(
     payload: dict[str, Any] = {
         "description": entity.description,
         "max_concurrent_runs": entity.max_concurrent_runs,
+        "queue_priority": entity.queue_priority,
         # Always sent (including explicit null): the drift hash compares this
         # key unconditionally, so the write path must be able to set AND
         # clear it (PipelineUpdate accepts null; the PATCH route uses
@@ -588,8 +654,9 @@ def _apply_one_pipeline(
     """
     graph = resolve_graph(entity, agents, git_resolver=git_resolver, **_agent_resolution_maps(current_entities)) if entity.graph is not None else None
     business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
+    workspace_id = resolve_workspace_id(entity, current_entities)
     if status == STATUS_CREATED:
-        response = executor._post("/pipelines", _create_payload(entity, business_owner_id, reliability_owner_id))
+        response = executor._post("/pipelines", _create_payload(entity, business_owner_id, reliability_owner_id, workspace_id))
         pipeline_id = str(response["id"])
         # FAR-1530: a declared run_enabled (only ever false) pauses the
         # pipeline IMMEDIATELY after create — before the graph PATCH below,
@@ -757,4 +824,5 @@ __all__ = [
     "resolve_graph",
     "resolve_owner_ids",
     "resolve_policy_gate_checks",
+    "resolve_workspace_id",
 ]
