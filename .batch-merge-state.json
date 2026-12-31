@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "dd33c97d08eed8b0e7e3cd724197a011280ea43a",
+  "batch_head_sha": "235d716d130057f3bf93fda57cf9fd8062cd4f9d",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -411,9 +411,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "dd33c97d08eed8b0e7e3cd724197a011280ea43a"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 8,
+      "group_key": "file:src/__tests__/CollectionDetailView.spec.ts",
+      "group_total": 21,
+      "partial": false,
+      "sha": "235d716d130057f3bf93fda57cf9fd8062cd4f9d"
     }
   ],
-  "repair_commit": "dd33c97d08eed8b0e7e3cd724197a011280ea43a",
+  "repair_commit": "235d716d130057f3bf93fda57cf9fd8062cd4f9d",
   "repair_progress": {
     "groups": [
       {
@@ -868,12 +877,13 @@
       "file:src/__tests__/AgentEditorResources.spec.ts",
       "file:src/__tests__/AgentEditorView.spec.ts",
       "file:src/__tests__/AnalyticsView.spec.ts",
-      "file:src/__tests__/CheckEditorViewTypedJudge.spec.ts"
+      "file:src/__tests__/CheckEditorViewTypedJudge.spec.ts",
+      "file:src/__tests__/CollectionDetailView.spec.ts"
     ],
     "run_id": 52942563908
   },
   "run_id": 52942563908,
-  "updated_at": "2026-12-31T10:57:19Z",
+  "updated_at": "2026-12-31T11:03:12Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
