@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "1efa8e5d13abb652d7b5e09a2830d286f6d87340",
+  "batch_head_sha": "fd6242045c916602dfa2c17137068b309a14fd31",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -18,14 +18,14 @@
   "continuation_run_id": "c97e1983-fb0f-4fce-96a3-2c52b3c762d6",
   "created_at": "2026-12-31T09:25:33Z",
   "deterministic_repair": {
-    "at": "2026-12-31T13:50:00Z",
-    "attempt": 2,
+    "at": "2026-12-31T15:05:51Z",
+    "attempt": 3,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
-    "run_id": 52965619508,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend checks and build')",
+    "run_id": 52983129018,
     "status": "fallback",
     "transforms": []
   },
@@ -689,11 +689,44 @@
       "group_total": 21,
       "partial": false,
       "sha": "1efa8e5d13abb652d7b5e09a2830d286f6d87340"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "job:Validation: frontend checks and build",
+      "group_total": 2,
+      "partial": false,
+      "sha": "fd6242045c916602dfa2c17137068b309a14fd31"
     }
   ],
-  "repair_commit": "1efa8e5d13abb652d7b5e09a2830d286f6d87340",
+  "repair_commit": "fd6242045c916602dfa2c17137068b309a14fd31",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "job:Validation: frontend checks and build",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: frontend checks and build"
+    ],
+    "run_id": 52983129018
+  },
   "run_id": 52983129018,
-  "updated_at": "2026-12-31T15:05:09Z",
+  "updated_at": "2026-12-31T15:09:52Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
