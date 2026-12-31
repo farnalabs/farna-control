@@ -3045,6 +3045,11 @@ _STARTER_PR_REVIEW_SLUG = "starter-pr-review-pipeline"
 _STARTER_PR_REVIEW_NAME = "Starter Pull Request Review"
 _STARTER_FIX_CI_SLUG = "starter-fix-ci-pipeline"
 _STARTER_FIX_CI_NAME = "Starter Fix CI"
+_STARTER_NODE_IMPLEMENT = "implement-change"
+_STARTER_NODE_REVIEW = "review-change"
+_STARTER_NODE_FIX = "fix-review-findings"
+_STARTER_NODE_APPROVE = "approve-change"
+_STARTER_NODE_FIX_CI = "fix-ci-failure"
 _STARTER_FACTORY_SHARED_SNIPPETS: tuple[str, ...] = (
     "agent-work-contract",
     "agent-evidence-honesty",
@@ -3148,7 +3153,7 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
         "agents": [],
         "graph_nodes": [
             _starter_sandbox_node(
-                "implement-change",
+                _STARTER_NODE_IMPLEMENT,
                 label="Implement Change",
                 agent_slug=_SEED_IMPLEMENTER,
                 position={"x": 50, "y": 100},
@@ -3156,7 +3161,7 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
                 input_schema_json=_STARTER_RECIPE_INPUT_SCHEMA,
             ),
             _starter_sandbox_node(
-                "review-change",
+                _STARTER_NODE_REVIEW,
                 label="Review Change",
                 agent_slug=_SEED_REVIEWER,
                 position={"x": 350, "y": 100},
@@ -3164,14 +3169,14 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
                 read_only=True,
             ),
             _starter_sandbox_node(
-                "fix-review-findings",
+                _STARTER_NODE_FIX,
                 label="Fix Review Findings",
                 agent_slug=_SEED_FIXER,
                 position={"x": 650, "y": 220},
                 prompt=("Address the blocking findings from the review. Fix the root cause, keep unrelated code unchanged, re-run the relevant checks and report the exact result.\n\nReview findings:\n{{ input }}"),
             ),
             {
-                "id": "approve-change",
+                "id": _STARTER_NODE_APPROVE,
                 "node_type": "hitl",
                 "label": "Approve Change",
                 "position": {"x": 950, "y": 100},
@@ -3184,15 +3189,15 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
             },
         ],
         "edges": [
-            {"source_node_id": "implement-change", "target_node_id": "review-change", "edge_type": "normal"},
+            {"source_node_id": _STARTER_NODE_IMPLEMENT, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
             {
-                "source_node_id": "review-change",
-                "target_node_id": "fix-review-findings",
+                "source_node_id": _STARTER_NODE_REVIEW,
+                "target_node_id": _STARTER_NODE_FIX,
                 "edge_type": "conditional",
                 "condition_expression": "artifacts[-1].output.output_json.decision == 'REQUEST_CHANGES'",
             },
-            {"source_node_id": "review-change", "target_node_id": "approve-change", "edge_type": "normal"},
-            {"source_node_id": "fix-review-findings", "target_node_id": "review-change", "edge_type": "normal"},
+            {"source_node_id": _STARTER_NODE_REVIEW, "target_node_id": _STARTER_NODE_APPROVE, "edge_type": "normal"},
+            {"source_node_id": _STARTER_NODE_FIX, "target_node_id": _STARTER_NODE_REVIEW, "edge_type": "normal"},
         ],
         "connector_type_refs": ["github"],
         "connector_requirements": [_STARTER_GITHUB_RW_REQUIREMENT],
@@ -3210,7 +3215,7 @@ def _starter_pr_review_pipeline() -> dict[str, Any]:
         "agents": [],
         "graph_nodes": [
             _starter_sandbox_node(
-                "review-change",
+                _STARTER_NODE_REVIEW,
                 label="Review Change",
                 agent_slug=_SEED_REVIEWER,
                 position={"x": 50, "y": 100},
@@ -3236,7 +3241,7 @@ def _starter_fix_ci_pipeline() -> dict[str, Any]:
         "agents": [],
         "graph_nodes": [
             _starter_sandbox_node(
-                "fix-ci-failure",
+                _STARTER_NODE_FIX_CI,
                 label="Fix CI Failure",
                 agent_slug=_SEED_FIXER,
                 position={"x": 50, "y": 100},

@@ -1645,17 +1645,30 @@ def _builtin_agent_chain_primitives(
     return chain
 
 
+def _agent_pin_identity(pin: LibraryPrimitive) -> tuple[str, object]:
+    """Return a pin's ``(declared slug, agent_version)`` identity."""
+    content = pin.content_json or {}
+    return str(content.get("slug") or pin.slug), content.get("agent_version", 1)
+
+
+def _template_fallback_chain(
+    ref: tuple[str, int],
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
+) -> tuple[LibraryPrimitive, ...]:
+    resolution = template_agent_resolutions.get(ref) if template_agent_resolutions else None
+    if resolution is not None and resolution.existing_agent_id is not None:
+        return ()
+    if resolution is not None and resolution.chain_pins:
+        return resolution.chain_pins
+    return tuple(_builtin_agent_chain_primitives(*ref))
+
+
 def _template_fallback_agent_pins(
     resolved_pins: list[LibraryPrimitive],
     template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
 ) -> list[LibraryPrimitive]:
     """Resolve built-in agent chains for direct bundle builds with no org session."""
-    agent_keys: set[tuple[str, int]] = set()
-    for pin in resolved_pins:
-        if pin.primitive_type != "agent":
-            continue
-        content = pin.content_json or {}
-        agent_keys.add((str(content.get("slug") or pin.slug), content.get("agent_version", 1)))
+    agent_keys = {_agent_pin_identity(pin) for pin in resolved_pins if pin.primitive_type == "agent"}
     fallback: list[LibraryPrimitive] = []
     seen_refs: set[tuple[str, int]] = set()
     for pin in resolved_pins:
@@ -1665,18 +1678,31 @@ def _template_fallback_agent_pins(
             seen_refs.add(ref)
             if ref in agent_keys:
                 continue
-            resolution = template_agent_resolutions.get(ref) if template_agent_resolutions else None
-            if resolution is not None and resolution.existing_agent_id is not None:
-                continue
-            chain = list(resolution.chain_pins) if resolution is not None and resolution.chain_pins else _builtin_agent_chain_primitives(*ref)
-            for chain_pin in chain:
-                content = chain_pin.content_json or {}
-                key = (str(content.get("slug") or chain_pin.slug), content.get("agent_version", 1))
+            for chain_pin in _template_fallback_chain(ref, template_agent_resolutions):
+                key = _agent_pin_identity(chain_pin)
                 if key in agent_keys:
                     continue
                 fallback.append(chain_pin)
                 agent_keys.add(key)
     return fallback
+
+
+def _ordered_pins_with_fallback(
+    resolved_pins: list[LibraryPrimitive],
+    fallback_agent_pins: list[LibraryPrimitive],
+) -> list[LibraryPrimitive]:
+    if not fallback_agent_pins:
+        return list(resolved_pins)
+    ordered: list[LibraryPrimitive] = []
+    inserted = False
+    for pin in resolved_pins:
+        if pin.primitive_type == "pipeline_template" and not inserted:
+            ordered.extend(fallback_agent_pins)
+            inserted = True
+        ordered.append(pin)
+    if not inserted:
+        ordered.extend(fallback_agent_pins)
+    return ordered
 
 
 def _referenced_template_agent_keys(resolved_pins: list[LibraryPrimitive]) -> set[tuple[str, int]]:
@@ -1750,15 +1776,7 @@ def _build_bundle_from_pins(
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
     referenced_agent_keys = _referenced_template_agent_keys(resolved_pins)
     fallback_agent_pins = _template_fallback_agent_pins(resolved_pins, template_agent_resolutions)
-    ordered_pins: list[LibraryPrimitive] = []
-    fallback_inserted = False
-    for pin in resolved_pins:
-        if pin.primitive_type == "pipeline_template" and fallback_agent_pins and not fallback_inserted:
-            ordered_pins.extend(fallback_agent_pins)
-            fallback_inserted = True
-        ordered_pins.append(pin)
-    if fallback_agent_pins and not fallback_inserted:
-        ordered_pins.extend(fallback_agent_pins)
+    ordered_pins = _ordered_pins_with_fallback(resolved_pins, fallback_agent_pins)
 
     for pin in ordered_pins:
         ptype = pin.primitive_type
@@ -1788,9 +1806,7 @@ def _build_bundle_from_pins(
                 template_agent_resolutions=template_agent_resolutions,
             )
         elif ptype == "agent":
-            agent_slug = str(content.get("slug") or pin.slug) if isinstance(content, Mapping) else pin.slug
-            agent_version = content.get("agent_version", 1) if isinstance(content, Mapping) else 1
-            include_node = (agent_slug, agent_version) not in referenced_agent_keys
+            include_node = _agent_pin_identity(pin) not in referenced_agent_keys
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug, include_node=include_node)
         elif ptype == "check":
             # FAR-2971: validated and materialised against the installed
