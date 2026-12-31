@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "44e5cc0ba31d1f8695650309167a2b58950772c3",
+  "batch_head_sha": "3334c0949fcdb56e956b1390afe5874cabf9acd2",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -172,13 +172,7 @@
       ],
       "number": 4982,
       "title": "fix(FAR-3748): fail closed with 503 when the auth rate-limit store is unavailable"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3739-run-priority",
       "head_sha": "d561d84e76bbb418739ab6a1be19fdc009be51d0",
@@ -193,7 +187,13 @@
       ],
       "number": 4983,
       "title": "feat(FAR-3739): pipeline run priority in the capacity queue"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3441-assistant-screen-context",
       "head_sha": "5eaac9e35c5b8a51c27b59bf1611e1bc5ea9ea86",
@@ -300,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:02:25Z",
+  "updated_at": "2026-12-31T01:10:13Z",
   "version": 1
 }
