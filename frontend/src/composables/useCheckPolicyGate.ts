@@ -122,9 +122,19 @@ export function useCheckPolicyGate({
     await Promise.all(
       checks.value.map(async (ev) => {
         try {
-          const { data } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
+          const { data, error, response } = await api.GET('/api/v1/checks/{check_id}/policy-gate', {
             params: { path: { check_id: ev.id } },
           })
+          if (error) {
+            const status = (error as { status?: number }).status ?? response?.status
+            if (status !== 404) {
+              console.warn(
+                '[check-policy-gate] could not load a gate badge; treating it as gateless',
+                formatApiError(error),
+              )
+            }
+            return
+          }
           if (data?.action) {
             actions[ev.id] = data.action
           }

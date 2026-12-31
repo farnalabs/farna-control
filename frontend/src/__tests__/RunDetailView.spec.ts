@@ -429,6 +429,75 @@ describe('RunDetailView', () => {
     }
   })
 
+  it('offers Retry when the run fetch resolves an error envelope', async () => {
+    const originalGet = apiGet.getMockImplementation()
+    if (!originalGet) throw new Error('GET mock has no base implementation')
+    let failRunFetch = true
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}' && failRunFetch) {
+        return Promise.resolve({ data: undefined, error: { detail: 'run not available' }, response: { status: 500 } })
+      }
+      return originalGet(url)
+    })
+    try {
+      router.push('/runs/test-run-id')
+      await router.isReady()
+      const wrapper = createWrapper()
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('run not available')
+      const retry = wrapper.find('[data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+
+      failRunFetch = false
+      await retry.trigger('click')
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.find('[data-testid="error-alert-retry"]').exists()).toBe(false)
+      expect(wrapper.text()).not.toContain('run not available')
+      expect(wrapper.text()).toContain('Run Detail')
+      wrapper.unmount()
+    } finally {
+      if (originalGet) apiGet.mockImplementation(originalGet)
+    }
+  })
+
+  it('offers Retry when the run IO fetch resolves an error envelope', async () => {
+    const originalGet = apiGet.getMockImplementation()
+    if (!originalGet) throw new Error('GET mock has no base implementation')
+    let failIoFetch = true
+    apiGet.mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}/io' && failIoFetch) {
+        return Promise.resolve({ data: undefined, error: { detail: 'io not available' }, response: { status: 500 } })
+      }
+      return originalGet(url)
+    })
+    try {
+      router.push('/runs/test-run-id')
+      await router.isReady()
+      const wrapper = createWrapper()
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).toContain('io not available')
+      const retry = wrapper.find('[data-testid="error-alert-retry"]')
+      expect(retry.exists()).toBe(true)
+
+      failIoFetch = false
+      await retry.trigger('click')
+      await nextTick()
+      await flushPromises()
+
+      expect(wrapper.text()).not.toContain('io not available')
+      expect(wrapper.text()).toContain('Run Detail')
+      wrapper.unmount()
+    } finally {
+      if (originalGet) apiGet.mockImplementation(originalGet)
+    }
+  })
+
   it('renders the superseded status badge for a coalesced-supersede run', async () => {
     mockRunStatus = 'rejected'
     mockErrorCode = 'hitl.superseded'

@@ -737,6 +737,102 @@ describe('VariantCompareView', () => {
     vi.useRealTimers()
   })
 
+  it('surfaces a resolved error envelope from a poll and keeps polling', async () => {
+    vi.useFakeTimers()
+    let runCalls = 0
+
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        runCalls += 1
+        if (runCalls === 1) {
+          return Promise.resolve({ data: undefined, error: { detail: 'poll rejected' } })
+        }
+        return Promise.resolve({
+          data: { run_id: 'r1', status: 'complete', total_cost_usd: 0, token_consumption: null },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const wrapper = mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      pollRunStatus: (runId: string, variantName: string) => Promise<void>
+      error: string | null
+      runEntries: Map<string, { runStatus: string }>
+    }
+    vm.runEntries.set('var-a', {
+      runStatus: 'pending',
+    } as never)
+
+    const poll = vm.pollRunStatus('r1', 'var-a')
+    await vi.advanceTimersByTimeAsync(2000)
+    await vi.advanceTimersByTimeAsync(2000)
+    await poll
+
+    expect(runCalls).toBe(2)
+    expect(vm.error).toContain('poll rejected')
+    expect(vm.runEntries.get('var-a')?.runStatus).toBe('complete')
+    vi.useRealTimers()
+  })
+
+  it('surfaces a resolved error envelope from the run IO lookup', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}/io') {
+        return Promise.resolve({ data: undefined, error: { detail: 'io rejected' } })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const wrapper = mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      fetchRunIO: (runId: string, variantName: string) => Promise<void>
+      error: string | null
+    }
+    await vm.fetchRunIO('r1', 'var-a')
+    expect(vm.error).toContain('io rejected')
+    wrapper.unmount()
+  })
+
+  it('surfaces a resolved error envelope from the run checks lookup', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}/checks') {
+        return Promise.resolve({ data: undefined, error: { detail: 'checks rejected' } })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
+
+    const wrapper = mount(VariantCompareView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      fetchRunChecks: (runId: string, variantName: string) => Promise<void>
+      error: string | null
+    }
+    await vm.fetchRunChecks('r1', 'var-a')
+    expect(vm.error).toContain('checks rejected')
+    wrapper.unmount()
+  })
+
   // FAR-2598: the comparison-groups table replaces the unlabelled dropdown.
   const twoGroups = [
     {

@@ -6,6 +6,7 @@ import Select from '../shared/AppSelect.vue'
 import Input from '../ui/Input.vue'
 import { api } from '../../lib/api/client'
 import { fetchAllModelBackends } from '../../lib/api/modelBackends'
+import { formatApiError } from '../../lib/api/formatError'
 
 const props = defineProps<{
   agentId?: string | null
@@ -63,7 +64,10 @@ async function loadBindings(agentId: string) {
   listUnavailable.value = false
   try {
     const [mbItems, bindingsRes] = await Promise.all([
-      fetchAllModelBackends().catch(() => []),
+      fetchAllModelBackends().catch((err: unknown) => {
+        error.value = formatApiError(err)
+        return [] as Array<{ id: string; name: string; provider: string }>
+      }),
       api.GET('/api/v1/agents/{agent_id}/bindings', {
         params: { path: { agent_id: agentId } },
       }),

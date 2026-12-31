@@ -2151,6 +2151,39 @@ describe('PipelineListView', () => {
     wrapper.unmount()
   })
 
+  it('renders the in-dialog ErrorAlert when a rename save resolves an error envelope', async () => {
+    const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Rename Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { openRename: (p: typeof pipeline) => void }
+    ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'Rename rejected' },
+      response: { status: 400 },
+    })
+    vm.openRename(pipeline)
+    await nextTick()
+
+    const dialog = lastDialogByText('Rename Pipeline')
+    expect(dialog).not.toBeNull()
+    buttonByTestId(dialog!, 'pipeline-list-rename-save')!.click()
+    await flushPromises()
+    await nextTick()
+
+    const alert = wrapper.findComponent({ name: 'ErrorAlert' })
+    expect(alert.exists()).toBe(true)
+    expect(String(alert.props('message'))).toContain('Rename rejected')
+    expect(lastDialogByText('Rename Pipeline')).not.toBeNull()
+    wrapper.unmount()
+  })
+
   it('renders the in-dialog ErrorAlert when a delete fails', async () => {
     const plan = usePlanStore()
     plan.features.pipeline_delete = true
@@ -2181,6 +2214,80 @@ describe('PipelineListView', () => {
     // Dense dialog context: the shared alert renders in its compact density.
     expect(alert.props('compact')).toBe(true)
     wrapper.unmount()
+  })
+
+  it('renders the in-dialog ErrorAlert when a delete resolves an error envelope', async () => {
+    const plan = usePlanStore()
+    plan.features.pipeline_delete = true
+    const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Delete Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
+    mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
+    await router.push('/pipelines')
+    await router.isReady()
+    const wrapper = mount(PipelineListView, {
+      global: { plugins: [router], stubs: { FolderTree: true } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { openDelete: (p: typeof pipeline) => void }
+    ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'Delete rejected' },
+      response: { status: 400 },
+    })
+    vm.openDelete(pipeline)
+    await nextTick()
+
+    const dialog = lastDialogByText('Delete Pipeline')
+    expect(dialog).not.toBeNull()
+    buttonByTestId(dialog!, 'pipeline-list-delete-confirm')!.click()
+    await flushPromises()
+    await nextTick()
+
+    const alert = wrapper.findComponent({ name: 'ErrorAlert' })
+    expect(alert.exists()).toBe(true)
+    expect(String(alert.props('message'))).toContain('Delete rejected')
+    expect(lastDialogByText('Delete Pipeline')).not.toBeNull()
+    wrapper.unmount()
+  })
+
+  it('logs a warning when the optional run/trigger/count reads resolve an error envelope', async () => {
+    const getMock = api.GET as unknown as ReturnType<typeof vi.fn>
+    const original = getMock.getMockImplementation() as
+      | ((...args: unknown[]) => unknown)
+      | undefined
+    getMock.mockImplementation((url: string, options?: unknown) => {
+      if (url === '/api/v1/runs' || url === '/api/v1/triggers') {
+        return Promise.resolve({ data: undefined, error: { detail: `${url} rejected` } })
+      }
+      if (
+        url === '/api/v1/pipelines'
+        && (options as { params?: { query?: { page_size?: number } } })?.params?.query?.page_size === 1
+      ) {
+        return Promise.resolve({ data: undefined, error: { detail: 'count rejected' } })
+      }
+      return original
+        ? original(url, options)
+        : Promise.resolve({ data: mockResponses.default, error: undefined })
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      await router.push('/pipelines')
+      await router.isReady()
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load last run dates'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load triggers'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load the total pipeline count'))
+      wrapper.unmount()
+    } finally {
+      warn.mockRestore()
+      if (original) getMock.mockImplementation(original)
+    }
   })
 
   it('shows the folder load error and no folder rows when the folder endpoint returns a non-array', async () => {

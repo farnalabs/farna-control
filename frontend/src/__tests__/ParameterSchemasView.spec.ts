@@ -976,4 +976,25 @@ describe('ParameterSchemasView — defensive payload edges', () => {
     expect(vm.modelBackends).toHaveLength(0)
     expect(vm.allSchemas).toHaveLength(0)
   })
+
+  it('logs a warning and keeps the picker lists empty when the lookups resolve error envelopes', async () => {
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: undefined, error: { detail: 'backends rejected' } }
+      if (url === '/api/v1/schemas') return { data: undefined, error: { detail: 'schemas rejected' } }
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = mountView()
+      await flush()
+      const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+      expect(vm.modelBackends).toHaveLength(0)
+      expect(vm.allSchemas).toHaveLength(0)
+      expect(warn).toHaveBeenCalledWith('Failed to load model backend picker options', 'backends rejected')
+      expect(warn).toHaveBeenCalledWith('Failed to load schema picker options', 'schemas rejected')
+    } finally {
+      warn.mockRestore()
+    }
+  })
 })

@@ -1217,14 +1217,16 @@ async function loadPickers() {
   if (backendsResult.status === 'fulfilled') {
     modelBackends.value = backendsResult.value as ModelBackendItem[]
   } else {
-    console.warn('Failed to load model backends for pickers', backendsResult.reason)
+    console.warn('Failed to load model backends for pickers', formatApiError(backendsResult.reason))
   }
   if (schemasResult.status === 'fulfilled') {
-    if (schemasResult.value.data) {
+    if (schemasResult.value.error) {
+      console.warn('Failed to load schema picker options', formatApiError(schemasResult.value.error))
+    } else if (schemasResult.value.data) {
       allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
     }
   } else {
-    console.warn('Failed to load schemas for pickers', schemasResult.reason)
+    console.warn('Failed to load schemas for pickers', formatApiError(schemasResult.reason))
   }
 }
 void loadPickers()
