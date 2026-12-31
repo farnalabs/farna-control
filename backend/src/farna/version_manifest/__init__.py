@@ -356,6 +356,8 @@ def _validate_licence_link(label: str, url: str | None) -> None:
         raise VersionManifestError(f"{label} must record a licence or notices link")
     if url != url.strip() or any(character.isspace() for character in url):
         raise VersionManifestError(f"{label} licence link must not contain whitespace")
+    if "\\" in url:
+        raise VersionManifestError(f"{label} licence link must not contain a backslash")
     parsed = urlsplit(url)
     if parsed.scheme != "https" or not parsed.netloc:
         raise VersionManifestError(f"{label} licence link {url!r} must be an https URL")

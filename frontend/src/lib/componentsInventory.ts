@@ -61,6 +61,9 @@ export function isSafeLicenceUrl(url: string | null | undefined): boolean {
     }
   }
   if (!SAFE_LICENCE_URL.test(url)) return false
+  const afterScheme = url.slice('https://'.length)
+  if (afterScheme.length === 0) return false
+  if (/^[/?#]/.test(afterScheme)) return false
   try {
     const parsed = new URL(url)
     return parsed.protocol === 'https:' && parsed.hostname.length > 0
@@ -77,7 +80,7 @@ function isStringOrNull(value: unknown): boolean {
   return value === null || typeof value === 'string'
 }
 
-function isStackTuple(value: unknown): boolean {
+function isStackTuple(value: unknown): value is { status: string } {
   if (!isRecord(value)) return false
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
@@ -171,9 +174,9 @@ export function isComponentsInventory(data: unknown): data is ComponentsInventor
     || typeof data.reference_stack.stack_tuple !== 'string'
   ) return false
   if (!Array.isArray(data.supported_stack_tuples)) return false
-  if (!data.supported_stack_tuples.every(isStackTuple)) return false
+  if (!data.supported_stack_tuples.every((tuple) => isStackTuple(tuple) && tuple.status === 'supported')) return false
   if (!Array.isArray(data.declared_stack_tuples)) return false
-  if (!data.declared_stack_tuples.every(isStackTuple)) return false
+  if (!data.declared_stack_tuples.every((tuple) => isStackTuple(tuple) && tuple.status !== 'supported')) return false
   if (!Array.isArray(data.components)) return false
   if (!Array.isArray(data.capability_deltas)) return false
   if (!data.capability_deltas.every(isCapabilityDelta)) return false

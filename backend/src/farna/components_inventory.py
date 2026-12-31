@@ -191,6 +191,14 @@ class ComponentsInventory(BaseModel):
     curatorial_health_signal: Literal["curation_only"] = "curation_only"
     curatorial_health_note: str = CURATORIAL_HEALTH_NOTE
 
+    @model_validator(mode="after")
+    def _validate_stack_tuple_partition(self) -> ComponentsInventory:
+        if any(stack.status != "supported" for stack in self.supported_stack_tuples):
+            raise ValueError("supported_stack_tuples must contain only supported stack tuples")
+        if any(stack.status == "supported" for stack in self.declared_stack_tuples):
+            raise ValueError("declared_stack_tuples must not contain a supported stack tuple")
+        return self
+
 
 def _require_text(value: str | None, label: str) -> str:
     if value is None or not value.strip():
@@ -203,6 +211,8 @@ def _require_licence_url(value: str | None, label: str) -> str:
         raise ComponentsInventoryError(f"{label} must record a licence or notices link")
     if value != value.strip() or any(character.isspace() for character in value):
         raise ComponentsInventoryError(f"{label} licence link must not contain whitespace")
+    if "\\" in value:
+        raise ComponentsInventoryError(f"{label} licence link must not contain a backslash")
     parsed = urlsplit(value)
     if parsed.scheme != "https" or not parsed.netloc:
         raise ComponentsInventoryError(f"{label} licence link {value!r} must be an https URL")

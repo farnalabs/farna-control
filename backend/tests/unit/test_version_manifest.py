@@ -401,6 +401,7 @@ def test_manifest_rejects_unexpected_component_boundary() -> None:
         ({"licence_url": "  "}, "must record a licence or notices link"),
         ({"licence_url": "javascript:alert(1)"}, "must be an https URL"),
         ({"licence_url": "https://example.com/a b"}, "must not contain whitespace"),
+        ({"licence_url": "https://example.com\\evil.com"}, "must not contain a backslash"),
     ],
 )
 def test_component_requires_identity_and_licence(mutation: dict[str, str], message: str) -> None:

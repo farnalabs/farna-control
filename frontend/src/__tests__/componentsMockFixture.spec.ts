@@ -11,6 +11,7 @@ import { isCompatibilityReport, isComponentsInventory, isSafeLicenceUrl } from '
 const component = MOCK_COMPONENTS_INVENTORY.components[0]
 const declaration = component.compatibility[0]
 const supportedStack = MOCK_COMPONENTS_INVENTORY.supported_stack_tuples[0]
+const declaredStack = MOCK_COMPONENTS_INVENTORY.declared_stack_tuples[0]
 const delta = MOCK_COMPONENTS_INVENTORY.capability_deltas[0]
 
 const invalidInventories: Array<[string, unknown]> = [
@@ -32,8 +33,10 @@ const invalidInventories: Array<[string, unknown]> = [
   ['supported-stack-status', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, status: 'unknown' }] }],
   ['supported-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: 'bad' }] }],
   ['supported-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: { language: 5 } }] }],
+  ['supported-stack-partition', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [declaredStack] }],
   ['declared-stack-tuples', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: null }],
   ['declared-stack-entry-not-record', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [null] }],
+  ['declared-stack-partition', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [supportedStack] }],
   ['components-not-array', { ...MOCK_COMPONENTS_INVENTORY, components: null }],
   ['capability-deltas-not-array', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: null }],
   ['capability-delta-not-record', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [null] }],
@@ -59,6 +62,8 @@ const invalidInventories: Array<[string, unknown]> = [
   ['component-licence-link-url-backslash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '/\\evil.example' }] }] }],
   ['component-licence-link-url-tab', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '/\t/evil.example' }] }] }],
   ['component-licence-link-url-empty-host', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https:///' }] }] }],
+  ['component-licence-link-url-triple-slash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https:///evil.example' }] }] }],
+  ['component-licence-link-url-quad-slash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https:////evil.example' }] }] }],
   ['component-licence-link-url-bad-percent', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https://%' }] }] }],
   ['component-licence-link-url-missing-host', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https://?x' }] }] }],
   ['component-licence-link-url-wrapped', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: ' https://example.com' }] }] }],
@@ -179,6 +184,9 @@ describe('Components E2E mock fixture and route matcher', () => {
     expect(isSafeLicenceUrl('/\\evil.example')).toBe(false)
     expect(isSafeLicenceUrl('/\t/evil.example')).toBe(false)
     expect(isSafeLicenceUrl('https:///')).toBe(false)
+    expect(isSafeLicenceUrl('https:///evil.example')).toBe(false)
+    expect(isSafeLicenceUrl('https:////evil.example')).toBe(false)
+    expect(isSafeLicenceUrl('https://')).toBe(false)
     expect(isSafeLicenceUrl('https://%')).toBe(false)
     expect(isSafeLicenceUrl('https://?x')).toBe(false)
     expect(isSafeLicenceUrl('https://example.com\\evil')).toBe(false)

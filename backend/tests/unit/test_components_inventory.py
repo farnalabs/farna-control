@@ -11,9 +11,11 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from farna.components_inventory import (
     CURATORIAL_HEALTH_SIGNAL,
+    ComponentsInventory,
     ComponentsInventoryError,
     build_components_inventory,
     inventory_problems,
@@ -224,6 +226,7 @@ def test_components_inventory_rejects_a_delta_with_an_unknown_requirement() -> N
     [
         ("  ", "must record a licence or notices link"),
         ("https://example.com/a b", "must not contain whitespace"),
+        ("https://example.com\\evil.com", "must not contain a backslash"),
         ("javascript:alert(1)", "must be an https URL"),
         ("http://example.com/licence", "must be an https URL"),
     ],
@@ -313,6 +316,21 @@ def test_components_inventory_records_compatibility_for_every_component_and_decl
     assert by_id["queue"].compatibility[1].compatible is False
     assert "licence policy" in (by_id["queue"].compatibility[1].reason or "")
     assert by_id["runner_service"].compatibility[0].compatible is False
+
+
+def test_components_inventory_rejects_a_mismatched_supported_and_declared_stack_partition() -> None:
+    inventory = build_components_inventory()
+    data = inventory.model_dump(mode="json")
+
+    supported_with_unsupported = copy.deepcopy(data)
+    supported_with_unsupported["supported_stack_tuples"].append(supported_with_unsupported["declared_stack_tuples"][0])
+    with pytest.raises(ValidationError, match="supported_stack_tuples must contain only supported stack tuples"):
+        ComponentsInventory.model_validate(supported_with_unsupported)
+
+    declared_with_supported = copy.deepcopy(data)
+    declared_with_supported["declared_stack_tuples"].append(declared_with_supported["supported_stack_tuples"][0])
+    with pytest.raises(ValidationError, match="declared_stack_tuples must not contain a supported stack tuple"):
+        ComponentsInventory.model_validate(declared_with_supported)
 
 
 def test_components_inventory_rejects_a_component_missing_a_compatibility_declaration() -> None:
