@@ -5,9 +5,6 @@
   "frontend/src/views/CheckEditorView.vue": {
     "lines": 1842
   },
-  "frontend/src/views/ParameterSchemasView.vue": {
-    "lines": 1224
-  },
   "frontend/src/views/PipelineEditorView.vue": {
     "lines": 4457
   },
