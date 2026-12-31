@@ -72,7 +72,8 @@ def test_app_composes_onboarding_reference_routes_with_canonical_permission() ->
     from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
 
     assert onboarding_reference.PIPELINE_CREATE_PERMISSION == PIPELINE_CREATE_PERMISSION
-    assert "/api/v1/onboarding/reference-stack/run" in app.openapi()["paths"]
+    reference_run = app.openapi()["paths"].get("/api/v1/onboarding/reference-stack/run", {})
+    assert "post" in reference_run
 
 
 async def _create_org(engine: AsyncEngine) -> uuid.UUID:
