@@ -51,6 +51,7 @@ function terminalRun(overrides: Record<string, unknown> = {}): Record<string, un
     pipeline_id: 'p-1',
     pipeline_name: 'Metadata Test',
     status: 'complete',
+    queue_priority: 5,
     trigger_type: 'manual',
     trigger_actor: 'admin@example.com',
     created_at: '2026-08-01T10:00:00Z',

@@ -45,6 +45,7 @@ def _make_pipeline() -> MagicMock:
     p.visibility = "org"
     p.owner_team_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -321,6 +322,7 @@ def _clone_response() -> PipelineResponse:
         description=None,
         visibility="org",
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         run_context_defaults={},

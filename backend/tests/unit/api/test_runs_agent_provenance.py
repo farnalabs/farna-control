@@ -109,6 +109,7 @@ def _run(snapshot: PipelineSnapshot | None = None, **overrides: Any) -> Run:
         "langgraph_thread_id": "thread-1",
         "trigger_type": "manual",
         "run_number": 4,
+        "queue_priority": 5,
     }
     values.update(overrides)
     run = Run(**values)
@@ -409,6 +410,7 @@ def test_mcp_run_surfaces_canonicalise_legacy_bootstrap_error_code() -> None:
         trigger_type="manual",
         execution_origin=None,
         run_number=1,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         started_at=None,
         completed_at=None,
@@ -432,6 +434,7 @@ async def test_mcp_run_resource_canonicalises_legacy_bootstrap_error_code() -> N
         status="failed",
         trigger_type="manual",
         execution_origin=None,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         error_code="digest_mismatch",
         error_detail="boom",

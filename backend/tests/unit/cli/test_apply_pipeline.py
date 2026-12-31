@@ -120,6 +120,7 @@ def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sa
         "description": description,
         "visibility": "org",
         "max_concurrent_runs": 3,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 300,
         "node_timeout_seconds": 300,
         "run_context_defaults": {},
@@ -134,6 +135,22 @@ def _pipeline_item(name: str, pipeline_id: str, *, description: str | None = "Sa
         "owner_team_id": None,
         "folder_id": None,
     }
+
+
+def _mock_graphless_pipeline_apply_routes(
+    pipelines: list[dict],
+    *,
+    create: bool = False,
+    update: bool = False,
+) -> dict[str, respx.Route]:
+    respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    routes: dict[str, respx.Route] = {"pipelines_get": respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})}
+    if create:
+        routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
+    if update:
+        routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
+    return routes
 
 
 def _graph_payload(agent_id: str, node_id: str) -> dict:
@@ -1343,6 +1360,51 @@ entities:
       max_concurrent_runs: 3
       queue_timeout_seconds: 3600
 """
+
+
+QUEUE_PRIORITY_TEXT = """
+api_version: farna.dev/v1
+entities:
+  pipelines:
+    - name: sample
+      description: Sample pipeline
+      max_concurrent_runs: 3
+      queue_priority: 2
+"""
+
+
+class TestQueuePriorityPayloads:
+    @respx.mock
+    @pytest.mark.transport_exempt_write_headers
+    def test_create_payload_includes_queue_priority(self) -> None:
+        routes = _mock_graphless_pipeline_apply_routes([], create=True)
+        config = parse_apply_documents(QUEUE_PRIORITY_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        assert routes["pipelines_post"].call_count == 1
+        create_payload = json.loads(routes["pipelines_post"].calls.last.request.content)
+        assert create_payload["queue_priority"] == 2
+        created = PipelineCreate.model_validate(create_payload)
+        assert created.queue_priority == 2
+
+    @respx.mock
+    @pytest.mark.transport_exempt_write_headers
+    def test_patch_payload_includes_queue_priority(self) -> None:
+        existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
+        routes = _mock_graphless_pipeline_apply_routes([existing], update=True)
+        config = parse_apply_documents(QUEUE_PRIORITY_TEXT)
+        with httpx.Client() as client:
+            executor = ApplyExecutor("https://api.test", "key", client=client)
+            report = executor.run(config, dry_run=False)
+        assert not report["failed"]
+        assert [e["name"] for e in report["updated"] if e["kind"] == "pipeline"] == ["sample"]
+        assert routes["pipeline_patch"].call_count == 1
+        patch_payload = json.loads(routes["pipeline_patch"].calls.last.request.content)
+        assert patch_payload["queue_priority"] == 2
+        update = PipelineUpdate.model_validate(patch_payload)
+        assert update.queue_priority == 2
 
 
 class TestQueueTimeoutPayloads:

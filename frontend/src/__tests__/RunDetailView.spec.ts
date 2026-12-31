@@ -103,6 +103,7 @@ vi.mock('../lib/api/client', () => {
               run_id: 'test-run-id',
               pipeline_id: 'test-pipeline',
               status: mockRunStatus,
+              queue_priority: 5,
               error_code: mockErrorCode,
               total_cost_usd: 1.23,
               token_consumption: null,
@@ -579,6 +580,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'pending',
+            queue_priority: 5,
             error_code: 'capacity.org',
             error_detail: 'Org sandbox concurrency limit reached: 3 active, cap 2',
             total_cost_usd: null,
@@ -617,6 +619,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'pending',
+            queue_priority: 5,
             error_code: 'capacity.pipeline',
             error_detail: null,
             total_cost_usd: null,
@@ -655,6 +658,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'failed',
+            queue_priority: 5,
             error_code: 'harness.worker_failed',
             error_detail: 'boom: worker crashed',
             total_cost_usd: null,
@@ -708,6 +712,7 @@ describe('RunDetailView', () => {
       run_id: 'test-run-id',
       pipeline_id: 'test-pipeline',
       status: 'complete',
+      queue_priority: 5,
       total_cost_usd: 1.23,
       token_consumption: null,
       node_token_usage: null,
@@ -752,6 +757,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'complete',
+            queue_priority: 5,
             total_cost_usd: 1.23,
             token_consumption: null,
             node_token_usage: { 'node-a': { input_tokens: 10, output_tokens: 20, total_tokens: 30 } },
@@ -1214,6 +1220,7 @@ describe('RunDetailView', () => {
             run_id: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: mockRunStatus,
+            queue_priority: 5,
             total_cost_usd: 1.23,
             token_consumption: null,
             node_token_usage: null,
@@ -2491,12 +2498,13 @@ describe('RunDetailView', () => {
       .find((candidate) => candidate.find('[data-testid="run-detail-heartbeat"]').exists())
     expect(dl).toBeTruthy()
     const list = dl!
-    expect(list.findAll('dt').length).toBe(5)
-    expect(list.findAll('dd').length).toBe(5)
+    expect(list.findAll('dt').length).toBe(6)
+    expect(list.findAll('dd').length).toBe(6)
     // The two contract testids stay on their label+value row, inside the list.
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Triggered by')
     expect(list.find('[data-testid="run-detail-trigger-actor"]').text()).toContain('Duncan (GitHub)')
     expect(list.find('[data-testid="run-detail-heartbeat"]').text()).toContain('Last heartbeat')
+    expect(list.find('[data-testid="run-detail-queue-priority"]').text()).toContain('Normal')
     // Every label shares ONE column definition — that shared width is what
     // makes "Started" and "Triggered by" line up; the pre-FAR-1839 inline
     // wrapping list had no label column at all.
@@ -2504,7 +2512,7 @@ describe('RunDetailView', () => {
     expect(new Set(labelClasses).size).toBe(1)
     expect(labelClasses[0]).toContain('w-28')
     // Each label/value pair sits in its own row (labels never flow inline).
-    expect(list.findAll('div').length).toBe(5)
+    expect(list.findAll('div').length).toBe(6)
     expect(list.findAll('div').every((row) => row.classes().includes('flex'))).toBe(true)
     wrapper.unmount()
   })
@@ -2591,19 +2599,20 @@ describe('RunDetailView', () => {
 
 // Module-level helpers for the appended describe blocks below (the original
 // describe block declares its own local copies of the same names).
-function baseDetail() {
-  return {
-    run_id: 'test-run-id',
-    pipeline_id: 'test-pipeline',
-    status: 'complete',
-    total_cost_usd: 1.23,
-    token_consumption: null,
-    node_token_usage: null,
-    trace_id: null,
+  function baseDetail() {
+    return {
+      run_id: 'test-run-id',
+      pipeline_id: 'test-pipeline',
+      status: 'complete',
+      queue_priority: 5,
+      total_cost_usd: 1.23,
+      token_consumption: null,
+      node_token_usage: null,
+      trace_id: null,
+    }
   }
-}
 
-function createWrapper(...extraPlugins: Plugin[]) {
+  function createWrapper(...extraPlugins: Plugin[]) {
   const div = document.createElement('div')
   div.id = 'root'
   document.body.appendChild(div)
@@ -3109,6 +3118,18 @@ describe('RunDetailView rendering extras', () => {
     executed.unmount()
   })
 
+  it('renders the stored queue priority band with its numeric title (FAR-3739)', async () => {
+    const wrapper = await mountWith(
+      { ...baseDetail(), queue_priority: 2 },
+      { outputs_json: null },
+    )
+    const badge = wrapper.find('[data-testid="run-detail-queue-priority"]')
+    expect(badge.text()).toBe('High')
+    expect(badge.attributes('title')).toContain('Queue priority 2 of 9 (High)')
+    expect(badge.attributes('aria-label')).toContain('Queue priority 2 of 9 (High)')
+    wrapper.unmount()
+  })
+
   it('still renders the run detail when lease duration data is supplied but the panel is gone', async () => {
     mockWorkspaceLease = { status: 'completed', duration_seconds: 45 }
     const wrapper = await mountWith(baseDetail(), { outputs_json: null })
@@ -3553,6 +3574,7 @@ describe('RunDetailView Analyze action (FAR-1235)', () => {
       pipeline_id: 'test-pipeline',
       pipeline_name: 'Deploy pipeline',
       status,
+      queue_priority: 5,
       error_code: 'harness.worker_failed',
       error_detail: 'node "build" exited with code 1',
       total_cost_usd: '1.23',
@@ -3656,6 +3678,7 @@ describe('RunDetailView cancellation reason (FAR-1233)', () => {
       run_id: 'test-run-id',
       pipeline_id: 'test-pipeline',
       status: 'cancelled',
+      queue_priority: 5,
       total_cost_usd: 1.23,
       token_consumption: null,
       node_token_usage: null,
@@ -3754,6 +3777,7 @@ describe('RunDetailView pipeline-version link (FAR-1813)', () => {
             snapshot_id: snapshotId,
             snapshot_version: snapshotVersion,
             status: 'complete',
+            queue_priority: 5,
             total_cost_usd: 1.23,
           },
           error: undefined,

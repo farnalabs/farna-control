@@ -405,3 +405,53 @@ describe('assistant capability composable reload failure', () => {
     expect(capabilities.error.value).toContain('reload_failed')
   })
 })
+
+describe('assistant capability store sharing', () => {
+  it('shares one in-flight capabilities request across callers', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    let resolveRequest!: (value: unknown) => void
+    apiMocks.GET.mockImplementationOnce(() => new Promise((resolve) => { resolveRequest = resolve }))
+    const first = useAssistantCapabilities({ autoLoad: false })
+    const second = useAssistantCapabilities({ autoLoad: false })
+    const firstLoad = first.ensureLoaded()
+    const secondLoad = second.ensureLoaded()
+    await flushPromises()
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+
+    resolveRequest({
+      data: { tier: 'ui_read', enabled: true, capabilities: ['chat', 'ui_read'], ui_read: true, edits: false },
+      error: undefined,
+    })
+    await Promise.all([firstLoad, secondLoad])
+    expect(first.canReadUi.value).toBe(true)
+    expect(second.canReadUi.value).toBe(true)
+  })
+
+  it('treats a non-array capabilities field as empty while keeping a valid tier', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementationOnce(() => Promise.resolve({
+      data: { tier: 'chat_only', enabled: true, capabilities: 'not-an-array', ui_read: false, edits: false },
+      error: undefined,
+    }))
+    const capabilities = useAssistantCapabilities()
+    await flushPromises()
+    expect(capabilities.tier.value).toBe('chat_only')
+    expect(capabilities.capabilities.value).toEqual([])
+    expect(capabilities.canChat.value).toBe(false)
+  })
+
+  it('does not refetch capabilities for a sequential autoLoad caller', async () => {
+    const { useAssistantCapabilities } = await import('../composables/useAssistantPermissions')
+    apiMocks.GET.mockImplementationOnce(() => Promise.resolve({
+      data: { tier: 'ui_read', enabled: true, capabilities: ['chat', 'ui_read'], ui_read: true, edits: false },
+      error: undefined,
+    }))
+    const first = useAssistantCapabilities()
+    await flushPromises()
+    const second = useAssistantCapabilities()
+    await flushPromises()
+    expect(apiMocks.GET).toHaveBeenCalledTimes(1)
+    expect(first.canReadUi.value).toBe(true)
+    expect(second.canReadUi.value).toBe(true)
+  })
+})

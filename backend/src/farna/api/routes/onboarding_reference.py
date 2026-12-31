@@ -14,7 +14,6 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import _get_engine, get_db_session, require_permission, require_permission_any_credential
-from farna.api.routes.onboarding import _PIPELINE_CREATE_PERMISSION
 from farna.api.services.ticket_to_pr_delivery import (
     assemble_source_host_adapter,
     assemble_tracker_adapter,
@@ -24,6 +23,7 @@ from farna.api.services.ticket_to_pr_delivery import (
 )
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
 from farna.composition_root.workspace_rules import build_workspace_rules_view
 from farna.core.audit_coverage import audited
 from farna.core.bundled_runner.health_probe import docker_engine_configured
@@ -208,7 +208,7 @@ async def run_reference_stack_endpoint(
     request: ReferenceStackRunRequest,
     session: AsyncSession = Depends(get_db_session),
     engine: AsyncEngine = Depends(_get_engine),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
 ) -> ReferenceStackReceipt:
     """Execute or replay the one governed ticket-to-PR run and return its receipt."""
     engine_configured = await asyncio.to_thread(docker_engine_configured)

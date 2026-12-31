@@ -52,9 +52,8 @@ async function mountEditor() {
 }
 
 function pipelineGetCalls(): unknown[] {
-  return vi
-    .mocked(api.GET)
-    .mock.calls.filter((c) => c[0] === PIPELINE_PATH)
+  return (api.GET as ReturnType<typeof vi.fn>)
+    .mock.calls.filter((c: unknown[]) => c[0] === PIPELINE_PATH)
 }
 
 beforeEach(() => {
