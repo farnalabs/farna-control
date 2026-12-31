@@ -257,3 +257,50 @@ def test_kind_for_declared_raw_ddl_inspects_every_alter_action() -> None:
         )
         == "unresolved"
     )
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'USING INDEX')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> E'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> $$USING INDEX$$)",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (\"NOT VALID\" <> 'x')",
+    ],
+)
+def test_kind_for_declared_raw_ddl_treats_constraint_literals_as_blocking(sql: str) -> None:
+    assert stops._kind_for_declared_raw_ddl(sql, set()) == "blocking-constraint"
+
+
+def test_classify_stop_maps_constraint_literal_bypass_to_blocking_constraint(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_maps_owner_to_tail_bypass_to_unresolved(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD CONSTRAINT pk PRIMARY KEY (id)'; END $$;\")  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "unresolved"
+
+
+def test_classify_stop_maps_mixed_index_replacement_to_drop_index(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute('DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "drop-index"

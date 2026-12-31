@@ -19,8 +19,7 @@ from .classifier import (
     _ALTER_COLUMN_RE,
     _ALTER_TABLE_RE,
     _NOT_NULL_RE,
-    _NOT_VALID_RE,
-    _USING_INDEX_RE,
+    _constraint_add_is_additive,
     _created_tables_for_ops,
     _find_contraction,
     _first_keyword,
@@ -245,7 +244,7 @@ def _kind_for_declared_alter_action(action: str, table: str, created_tables: set
         if table in created_tables:
             return None
         rest = add_constraint.group("rest")
-        if _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+        if _constraint_add_is_additive(rest):
             return None
         return _BLOCKING_CONSTRAINT
     if _ADD_COLUMN_RE.match(action):

@@ -566,6 +566,24 @@ def _dropped_index_name(op: RecordedOp) -> str | None:
     return _index_name_key(raw) if isinstance(raw, str) else None
 
 
+def _statement_replaces_recreated_index(statement: str, recreated_index_names: set[str]) -> bool:
+    """Whether one statement is a DROP/CREATE INDEX for a recreated index."""
+    stripped = _strip_sql_comments(statement).strip()
+    if not stripped:
+        return True
+    drop = _DROP_INDEX_NAME_RE.match(stripped)
+    if drop is not None:
+        if _index_name_key(drop.group("name")) not in recreated_index_names:
+            return False
+        return "," not in stripped[drop.end() :]
+    if _CREATE_INDEX_HEAD_RE.match(stripped) is None:
+        return False
+    create = _CREATE_INDEX_NAME_RE.match(stripped)
+    if create is None:
+        return False
+    return _index_name_key(create.group("name")) in recreated_index_names
+
+
 def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) -> bool:
     if not recreated_index_names:
         return False
@@ -588,7 +606,12 @@ def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) ->
             tail = tail[:statement_end]
         if "," in tail:
             return False
-    return all(_index_name_key(match.group("name")) in recreated_index_names for match in drop_matches)
+    if not all(_index_name_key(match.group("name")) in recreated_index_names for match in drop_matches):
+        return False
+    statements = _split_sql_statements(sql)
+    if not statements:
+        return False
+    return all(_statement_replaces_recreated_index(statement, recreated_index_names) for statement in statements)
 
 
 def _find_contraction(sql: str) -> str | None:
@@ -804,7 +827,7 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
             if add_constraint is None:
                 continue
             rest = add_constraint.group("rest")
-            if _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+            if _constraint_add_is_additive(rest):
                 continue
             if blocking_table is None:
                 blocking_table = table
@@ -842,10 +865,17 @@ _DO_FORBIDDEN_LOCK_RE = re.compile(
     r"(?:^|;|\b(?:BEGIN|THEN|ELSE|LOOP|EXCEPTION)\b)\s*LOCK\b",
     re.IGNORECASE,
 )
+_DO_OWNER_IDENTIFIER = r'(?:[A-Za-z0-9_$]+|"(?:[^"]|"")*")'
+_DO_OWNER_OBJECT = rf"{_DO_OWNER_IDENTIFIER}(?:\s*\.\s*{_DO_OWNER_IDENTIFIER})*"
+_DO_OWNER_ROLE = rf"(?:{_DO_OWNER_IDENTIFIER}|CURRENT_USER|CURRENT_ROLE|SESSION_USER)"
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:GRANT|REVOKE)\s+\S[\s\S]*", re.IGNORECASE),
     re.compile(
-        r"ALTER\s+(?:TABLE|FUNCTION|SEQUENCE|TYPE|SCHEMA|VIEW|MATERIALIZED\s+VIEW)\b[\s\S]*\bOWNER\s+TO\s+\S[\s\S]*",
+        r"ALTER\s+(?:TABLE|FUNCTION|SEQUENCE|TYPE|SCHEMA|VIEW|MATERIALIZED\s+VIEW)\s+"
+        r"(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?"
+        rf"{_DO_OWNER_OBJECT}"
+        r"\s*(?:\([^()]*\))?\s+"
+        rf"OWNER\s+TO\s+{_DO_OWNER_ROLE}",
         re.IGNORECASE,
     ),
     re.compile(r"ALTER\s+DEFAULT\s+PRIVILEGES\b[\s\S]*\bGRANT\s+\S[\s\S]*", re.IGNORECASE),
@@ -962,6 +992,41 @@ def _do_body_literal_end(sql: str, index: int) -> int | None:
         return index + 1
     parsed = _read_quoted_content(sql, index)
     return None if parsed is None else parsed[1]
+
+
+def _blank_sql_literals(sql: str) -> str:
+    """Blank single/E''/dollar string literals and double-quoted identifiers.
+
+    Keyword checks on constraint text run over the result so a quoted literal
+    such as ``CHECK (note <> 'NOT VALID')`` cannot masquerade as a NOT VALID or
+    USING INDEX clause.
+    """
+    out: list[str] = []
+    i = 0
+    length = len(sql)
+    while i < length:
+        char = sql[i]
+        if char == '"':
+            i = _skip_double_quoted_identifier(sql, i)
+            out.append(" ")
+            continue
+        if char in ("'", "$") or (char in ("E", "e") and _is_escape_string_start(sql, i)):
+            literal_end = _do_body_literal_end(sql, i)
+            if literal_end is None:
+                out.append(" ")
+                break
+            i = literal_end
+            out.append(" ")
+            continue
+        out.append(char)
+        i += 1
+    return "".join(out)
+
+
+def _constraint_add_is_additive(rest: str) -> bool:
+    """Whether an ADD CONSTRAINT tail is NOT VALID or adopts a prebuilt index."""
+    scrubbed = _blank_sql_literals(rest)
+    return _NOT_VALID_RE.search(scrubbed) is not None or _USING_INDEX_RE.search(scrubbed) is not None
 
 
 def _consume_do_body_execute(sql: str, index: int) -> int | None:
@@ -1506,7 +1571,7 @@ def _classify_raw_alter_action(action: str, table: str, created_tables: set[str]
     add_constraint = _ADD_CONSTRAINT_RE.match(action)
     if add_constraint is not None:
         rest = add_constraint.group("rest")
-        if table in created_tables or _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+        if table in created_tables or _constraint_add_is_additive(rest):
             return None
         return _raw_violation(
             path,

@@ -1439,3 +1439,158 @@ def test_add_not_null_column_with_string_literal_null_default_on_existing_table_
 
 def test_execute_only_replaces_indexes_rejects_multi_name_drop_list() -> None:
     assert not gate._execute_only_replaces_indexes("DROP INDEX ix_a, ix_b", {"ix_a", "ix_b"})
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)",
+        "DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); DO $$ BEGIN CREATE TABLE evil (id int); END $$",
+        "ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id); DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a)",
+        "DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); CREATE TABLE evil (id int)",
+    ],
+    ids=[
+        "replacement-then-constraint",
+        "replacement-then-do",
+        "constraint-before-replacement",
+        "replacement-then-create-table",
+    ],
+)
+def test_execute_additive_sql_index_replacement_rejects_mixed_statements(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_mixed_replacement.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert "DROP INDEX" in violations[0].detail
+
+
+def test_execute_additive_sql_pure_same_name_index_replacement_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_pure_replacement.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('DROP INDEX public.ix_a; CREATE UNIQUE INDEX IF NOT EXISTS ix_a ON public.runs (a, b)')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_only_replaces_indexes_requires_pure_index_statements() -> None:
+    sql = "DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a)"
+    assert gate._execute_only_replaces_indexes(sql, {"ix_a"}) is True
+    assert gate._execute_only_replaces_indexes("DROP INDEX ix_a; CREATE INDEX ix_a ON t (a); ALTER TABLE t ADD COLUMN x int", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("DROP INDEX ix_a; CREATE INDEX ix_a ON t (a); DO $$ BEGIN NULL; END $$", {"ix_a"}) is False
+    assert gate._execute_only_replaces_indexes("ALTER TABLE t ADD CONSTRAINT pk PRIMARY KEY (id); DROP INDEX ix_a; CREATE INDEX ix_a ON t (a)", {"ix_a"}) is False
+
+
+@pytest.mark.parametrize(
+    ("sql", "needle"),
+    [
+        ("DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD CONSTRAINT pk PRIMARY KEY (id)'; END $$;", "unresolved DO"),
+        ("DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD COLUMN x int NOT NULL'; END $$;", "unresolved DO"),
+        ("DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, DROP TABLE other'; END $$;", "DROP TABLE"),
+    ],
+    ids=["constraint-tail", "not-null-column-tail", "drop-table-tail"],
+)
+def test_execute_additive_sql_do_owner_to_rejects_extra_actions(tmp_path: Path, sql: str, needle: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_owner_tail.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert needle in violations[0].detail
+
+
+def test_do_body_owner_to_rejects_extra_actions_directly() -> None:
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD CONSTRAINT pk PRIMARY KEY (id)'; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, ADD COLUMN x int NOT NULL'; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app, DROP TABLE other'; END")
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        'ALTER TABLE runs OWNER TO "app role"',
+        'ALTER TABLE "public"."runs" OWNER TO "farna_control_migrate"',
+        "ALTER TABLE runs OWNER TO CURRENT_USER",
+        "ALTER TABLE runs OWNER TO farna_control_migrate",
+        "ALTER FUNCTION public.lookup_api_key_org(text) OWNER TO farna_control_migrate",
+        "ALTER MATERIALIZED VIEW public.mv OWNER TO app",
+    ],
+    ids=["quoted-role", "quoted-identifiers", "current-user", "bare-role", "function-signature", "materialized-view"],
+)
+def test_safe_execute_statement_allows_quoted_owner_forms(statement: str) -> None:
+    assert gate._safe_execute_statement(statement)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'USING INDEX')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> E'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> $$USING INDEX$$)",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (\"NOT VALID\" <> 'x')",
+    ],
+    ids=["not-valid-literal", "using-index-literal", "escape-literal", "dollar-literal", "quoted-identifier"],
+)
+def test_execute_additive_sql_constraint_literals_do_not_bypass_immediate_valid_check(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_constraint_literal.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "add_constraint"
+    assert "immediately valid" in violations[0].detail
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'USING INDEX')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> E'NOT VALID')",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> $$USING INDEX$$)",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (\"NOT VALID\" <> 'x')",
+    ],
+)
+def test_raw_sql_constraint_literals_do_not_bypass_immediate_valid_check(sql: str) -> None:
+    violations = gate.classify_raw_sql([sql])
+    assert len(violations) == 1
+    assert violations[0].operation == "add_constraint"
+    blocking, table = gate._raw_blocking_constraint(sql, set())
+    assert blocking
+    assert table == "runs"
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'NOT VALID') NOT VALID",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (note <> 'USING INDEX') NOT VALID",
+        "ALTER TABLE runs ADD CONSTRAINT c CHECK (\"note\" <> 'x') NOT VALID",
+        "ALTER TABLE runs ADD CONSTRAINT u UNIQUE USING INDEX uq_runs",
+    ],
+    ids=["actual-not-valid-with-literal", "literal-using-index-with-not-valid", "quoted-identifier-with-not-valid", "actual-using-index"],
+)
+def test_actual_not_valid_and_using_index_remain_allowed(sql: str) -> None:
+    assert not gate.classify_raw_sql([sql])
+    assert gate._raw_blocking_constraint(sql, set()) == (False, None)
+
+
+def test_raw_sql_index_replacement_with_constraint_rejects_constraint(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_mixed_replacement_file.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('DROP INDEX ix_a; CREATE INDEX ix_a ON public.runs (a); ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
