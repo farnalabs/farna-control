@@ -107,6 +107,7 @@ def _make_source() -> _Row:
         visibility="org",
         owner_team_id=None,
         max_concurrent_runs=5,
+        queue_priority=5,
         lock_wait_timeout_seconds=300,
         node_timeout_seconds=300,
         run_context_defaults={},

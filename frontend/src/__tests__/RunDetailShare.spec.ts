@@ -39,6 +39,7 @@ vi.mock('../lib/api/client', () => ({
             run_number: 'test-run-id',
             pipeline_id: 'test-pipeline',
             status: 'complete',
+            queue_priority: 5,
             total_cost_usd: 1.23,
             token_consumption: null,
             node_token_usage: {},

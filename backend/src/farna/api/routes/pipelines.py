@@ -95,7 +95,7 @@ from farna.core.agent_command_sync import (
     sync_agent_row_commands,
 )
 from farna.core.agent_resolution import validate_node_agent_version_bindings
-from farna.core.audit_coverage import audited
+from farna.core.audit_coverage import audited, bind_audit_details
 from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.capability_scope import (
     BLANK_CONNECTOR_KIND,
@@ -209,6 +209,7 @@ from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.schema import Schema
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
+from farna.queue_priority import read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 from farna.util.uuid import coerce_uuid
 
@@ -829,6 +830,12 @@ class PipelineCreate(TeamVisibilityMixin):
     owner_team_id: uuid.UUID | None = None
     workspace_id: uuid.UUID | None = Field(None, description="Workspace this pipeline belongs to (required).")
     max_concurrent_runs: int = Field(default=5, ge=1)
+    queue_priority: int = Field(
+        default=5,
+        ge=0,
+        le=9,
+        description=("Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Snapshotted onto each new run at creation; later edits do not change queued runs. A child run inherits its parent run's value."),
+    )
     lock_wait_timeout_seconds: int = Field(default=300, ge=30, le=3600)
     node_timeout_seconds: int = Field(default=300, ge=1)
     hitl_review_window_seconds: int | None = Field(
@@ -984,6 +991,12 @@ class PipelineUpdate(TeamVisibilityMixin):
     visibility: str | None = Field(None, pattern=r"^(org|team)$")
     owner_team_id: uuid.UUID | None = None
     max_concurrent_runs: int | None = Field(None, ge=1)
+    queue_priority: int | None = Field(
+        None,
+        ge=0,
+        le=9,
+        description=("Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Omit to leave unchanged; null is rejected (the column is never null)."),
+    )
     lock_wait_timeout_seconds: int | None = Field(None, ge=30, le=3600)
     node_timeout_seconds: int | None = Field(None, ge=1)
     hitl_review_window_seconds: int | None = Field(
@@ -1167,6 +1180,13 @@ class PipelineUpdate(TeamVisibilityMixin):
             raise ValueError("max_duration_seconds cannot be set to null. Use a value >= 1.")
         return v
 
+    @field_validator("queue_priority", mode="before")
+    @classmethod
+    def reject_null_queue_priority(cls, v: int | None) -> int | None:
+        if v is None:
+            raise ValueError("queue_priority cannot be set to null. Use an integer between 0 and 9.")
+        return v
+
     @field_validator("node_timeout_seconds", mode="before")
     @classmethod
     def reject_null_node_timeout(cls, v: int | None) -> int | None:
@@ -1214,6 +1234,7 @@ class PipelineResponse(BaseModel):
     description: str | None
     visibility: str
     max_concurrent_runs: int
+    queue_priority: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
     # FAR-1257: nullable per-pipeline HITL review-window override; null = no
@@ -3510,6 +3531,7 @@ def _pipeline_response(pipeline: Pipeline) -> PipelineResponse:
     the attribute (tests, internal callers).
     """
     response = PipelineResponse.model_validate(pipeline)
+    response.queue_priority = read_pipeline_queue_priority(pipeline)
     nodes = getattr(pipeline, "graph_nodes_json", None)
     response.node_count = len(nodes) if isinstance(nodes, list) else 0
     return response
@@ -3646,6 +3668,7 @@ async def create_pipeline_endpoint(
                 workspace_id=req.workspace_id,
                 org_role=principal.org_role,
                 max_concurrent_runs=req.max_concurrent_runs,
+                queue_priority=req.queue_priority,
                 lock_wait_timeout_seconds=req.lock_wait_timeout_seconds,
                 node_timeout_seconds=req.node_timeout_seconds,
                 hitl_review_window_seconds=req.hitl_review_window_seconds,
@@ -3691,6 +3714,7 @@ async def create_pipeline_endpoint(
             },
         ) from None
 
+    bind_audit_details(request, {"queue_priority": read_pipeline_queue_priority(pipeline)})
     return _pipeline_response(pipeline)
 
 
@@ -5200,6 +5224,7 @@ async def update_pipeline_endpoint(
 
     if pipeline is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_PIPELINE_NOT_FOUND)
+    bind_audit_details(request, {"queue_priority": read_pipeline_queue_priority(pipeline)})
     response = _pipeline_response(pipeline)
     response.connector_rebind_required = ownership_changed
     return response

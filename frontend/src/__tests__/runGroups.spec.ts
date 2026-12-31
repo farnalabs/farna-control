@@ -16,6 +16,7 @@ function run(overrides: Partial<RunListItem>): RunListItem {
     pipeline_name: 'Pipeline One',
     status: 'complete',
     trigger_type: 'manual',
+    queue_priority: 5,
     execution_origin: null,
     run_number: 1,
     created_at: '2026-01-01T00:00:00Z',

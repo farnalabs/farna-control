@@ -56,6 +56,56 @@ The Alpha hard-disable remains active: the effective tier is `disabled`, the def
 and organisation overrides or licence entitlements cannot enable the assistant. A future
 release must deliberately lift the hard-disable before a non-disabled tier can take effect.
 
+Page context is a typed, versioned (`schema_version: 1`) wire payload attached to every
+product chat message sent to `POST /api/v1/assistant/sessions/{id}/stream`. The separate
+`POST /api/v1/assistant/sessions/{id}/messages` endpoint is storage-only (it persists a
+transcript row and never runs a model turn); `page_context` is not part of that request.
+The stream payload carries route, route params, referenced entities plus bounded visible
+page state (`browser_observed`), user-typed draft values (`user_typed`) and dirty metadata
+(`user_typed` values that differ from the last-sent baseline, compared with persisted state
+by the backend). Frontend `usePageContextCollector.ts` captures this at send time from the
+live rendered DOM: by default it collects visible `h1`-`h3` headings and editable text-like
+inputs, textareas and selects, and merges an explicit registry plus opt-in
+`data-assistant-context="visible"` / `"draft"` and `data-assistant-field` elements. Hidden,
+`aria-hidden`, `display:none`/`visibility:hidden`, password/hidden/checkbox/radio/file
+controls, password/OTP/card autocomplete tokens, secret-named/labelled fields, masked values
+and regions under `data-assistant-context="off"`, `data-sensitive` or `data-assistant-ignore`
+are not collected. Route-derived entities map the real router routes: `pipeline-editor`
+(`id`) to `pipeline:<id>` and `run-detail` / `run-agent-activity` (`id`) to `run:<id>`; other
+pages carry no route-derived entity, and registered/DOM `data-assistant-entity` values are
+merged into `entities` (the Settings teams rename form is wired as `team:<id>` / `name`).
+Dirty baselines are keyed by `(entity, field)`, reset on route change and session change, and
+registrations are cleared/scoped on navigation. Sensitive filtering runs on raw values before
+truncation on both sides: normalised field-name terms include pass/password/passwd/pwd/pin/
+passcode, secret, token, api-key/access-key/signing-key/encryption-key/private-key,
+credential, authorization, cookie, session, otp/one-time, mfa, bearer, card number, cvv/cvc,
+ssn, iban, oauth and jwt; values containing masked bullets/stars, bearer/basic tokens,
+`sk-`/`sk_live_`/`AKIA`/`xoxb-`/`gho_`/`ghs_`/`ghp_`/`github_pat_`/`glpat-`/`AIza`/`eyJ`
+tokens or `secret=`/`token=` query assignments are dropped; route, params and entities use
+the same predicates. Control characters, newlines, U+2028 and U+2029 are rejected by the
+backend in every client-controlled string; values are JSON-quoted in the prompt with
+entity/field targets quoted too, and typed values preserve spaces while control characters
+are normalised to spaces. Limits are 200-char route, 20 params (64-char keys, 256-char
+values), 20 entities (120 chars), 30 entries per visible/typed/dirty list (120-char field
+names, 500-char values) and 16 KiB serialized covering the whole object; the client shrinks
+visible then typed lists, params, entities and route before dropping dirty entries as a last
+resort, always setting `truncated` when it trims, and the server rejects invalid or oversized
+payloads with 422. The UI-read capability (`ui_read`) gates page context on both sides: a
+shared Pinia capability state resolves once before the first stream so a `ui_read` user's
+first message carries context and a below-`ui_read` user's collector never reads the DOM;
+collection failures fail open with a log and omit `page_context`, and backend
+`page_context.py` ignores the payload without reading any backend state below `ui_read`.
+At `ui_read` and above the backend checks the effective `page_context` context-source mode
+once and computes deltas/reads only when it is `always_on`; it reads referenced
+pipeline/run/team entities through existing CRUD reads bounded to five entities (each read
+isolated in a savepoint, team reads organisation-filtered, RLS user context set alongside
+org context), reports changed fields with both `user_typed` and `backend_persisted` values,
+unchanged fields or unavailable with a reason, and renders the changed/dirty delta before
+bounded visible and typed summaries into the `## Page Context` prompt section with explicit
+untrusted-data framing. The prompt budget reserves and shrinks the backend delta before
+optional browser summaries so the delta cannot be truncated away. The `page_context`
+context-source mode (`always_on`, `tool`, `off`) decides whether the section is injected.
+
 
 ## Behaviors
 
@@ -136,9 +186,32 @@ release must deliberately lift the hard-disable before a non-disabled tier can t
       assistant panel, launcher or Analyze button, shows `/assistant` as needing the
       runner role, and shows `/settings/assistant` read-only
       <!-- behaviour: assistant-12 | tests: backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_cannot_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_runner_and_above_can_use_the_assistant, backend/tests/unit/api/test_assistant_role_gate.py::test_viewer_can_still_read, frontend/src/__tests__/assistant-role-gates.spec.ts::tells a viewer the runner role is needed and makes no assistant requests -->
+- [x] Page context is a typed, bounded, versioned wire payload (`schema_version: 1`) attached to
+      every product chat message sent through
+      `POST /api/v1/assistant/sessions/{id}/stream` (the messages POST is storage-only and
+      accepts no page_context): route, real-router-derived params/entities, browser-observed
+      visible state from rendered headings, user-typed drafts from safe form controls and dirty
+      metadata keyed by `(entity, field)`, captured at send time from the live DOM with default
+      safe collection plus explicit registry/opt-in attributes, sensitive fields/values
+      excluded before truncation, hidden/sensitive controls skipped, and the whole 16 KiB
+      payload bounded client-side. A shared capability state resolves once before the first
+      stream; below `ui_read` the collector never reads the DOM and the backend ignores the
+      payload, while `always_on` context-source mode is checked before any delta reads. The
+      server validates all client strings (control chars rejected), isolates each entity read
+      in a savepoint, org-scopes team reads with RLS user context, compares dirty fields
+      against persisted pipeline/run/team state bounded to five entities, preserves the
+      backend-computed delta ahead of budget-trimmed browser summaries, and renders
+      per-field provenance (`browser_observed`, `user_typed`, `backend_persisted`), unavailable
+      reasons and untrusted-data framing.
+      <!-- behaviour: assistant-15 | tests: backend/tests/unit/assistant/test_page_context.py::test_fixture_payload_validates, backend/tests/unit/assistant/test_page_context.py::test_gate_ignores_page_context_below_ui_read_without_reads, backend/tests/unit/assistant/test_page_context.py::test_changed_dirty_field_reports_both_provenances, backend/tests/unit/assistant/test_page_context.py::test_backend_delta_survives_large_visible_and_typed_summaries, backend/tests/unit/assistant/test_page_context.py::test_db_read_failure_is_isolated_by_savepoint_and_outer_transaction_stays_usable, backend/tests/unit/api/test_assistant_routes.py::test_stream_accepts_frontend_shaped_page_context_payload, backend/tests/unit/api/test_assistant_feature_gate.py::test_build_stream_system_prompt_ignores_page_context_below_ui_read, frontend/src/__tests__/assistantPageContextContract.spec.ts::collector output validates against the generated schema and matches the shared fixture, frontend/src/__tests__/usePageContextCollector.spec.ts::collects safe default visible headings and form values from the rendered DOM, frontend/src/__tests__/useAssistantStream.spec.ts::captures fresh page context for every message and tracks dirty changes since the last send, frontend/src/__tests__/assistantPageContextProduction.spec.ts::collects visible headings and the typed dirty team rename value from SettingsTeamsView -->
+
 
 ## Known Gaps
-
+- **Page-context persisted delta only resolves pipeline, run and team entities**: route
+  mapping covers `pipeline-editor` and the run routes, and the Settings teams rename form
+  supplies `team:<id>`; environment profiles, lifecycle maps, schemas and other resources on
+  the page still supply browser-observed/typed values but their dirty fields are reported as
+  unsupported entities rather than compared against persisted state.
 - **No PRD section reference for the plugin/registry-adjacent assistant tool surface**: the
   MCP API-key/JWT binding is tracked under `feat-mcp` (ADR 014), not here.
 - **Test breadth**: the user-session streaming/SSE surface is BDD-covered at the

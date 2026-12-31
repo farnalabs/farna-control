@@ -8,15 +8,65 @@ the owner-team lookup that arms the RBAC gate would never be exercised.
 from __future__ import annotations
 
 import uuid
+from collections.abc import AsyncGenerator
 from datetime import datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.db.crud.pipeline import set_earned_autonomy_level
+from farna.db.crud.pipeline import get_pipeline_for_update, set_earned_autonomy_level
 from farna.db.crud.pipeline_owner import is_account_in_team
+from farna.db.models.base import Base
+from farna.db.models.organisation import Organisation
+from farna.db.models.pipeline import Pipeline
+
+_ORG_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+_PIPELINE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c2")
 
 pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+async def engine() -> AsyncGenerator[AsyncEngine, None]:
+    eng = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with eng.begin() as conn:
+        await conn.run_sync(
+            lambda sync_conn: Base.metadata.create_all(
+                sync_conn,
+                tables=[Organisation.__table__, Pipeline.__table__],
+            )
+        )
+    yield eng
+    await eng.dispose()
+
+
+@pytest.fixture
+async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    async with maker() as s:
+        yield s
+
+
+class TestGetPipelineForUpdate:
+    async def test_without_organisation_id_returns_pipeline(self, session: AsyncSession) -> None:
+        session.add(Organisation(id=_ORG_ID, name="org", slug="org"))
+        await session.flush()
+        session.add(
+            Pipeline(
+                id=_PIPELINE_ID,
+                organisation_id=_ORG_ID,
+                account_id=_ORG_ID,
+                name="pipeline",
+                visibility="org",
+            )
+        )
+        await session.flush()
+
+        found = await get_pipeline_for_update(session, _PIPELINE_ID)
+
+        assert found is not None
+        assert found.id == _PIPELINE_ID
 
 
 class TestSetEarnedAutonomyLevel:

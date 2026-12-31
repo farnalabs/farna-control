@@ -37,7 +37,12 @@ from farna.core.exceptions import (
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.crud._gate_advisory_lock import acquire_deployment_drain_lock
 from farna.db.crud.base import PageResult
-from farna.db.crud.daily_run_count import coerce_decimal_or_none, reserve_run_budget, settle_run_budget
+from farna.db.crud.daily_run_count import (
+    coerce_decimal_or_none,
+    delete_run_budget_reservations_for_runs,
+    reserve_run_budget,
+    settle_run_budget,
+)
 from farna.db.crud.notifications import create_notification
 from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
 from farna.db.crud.organisation import get_organisation
@@ -95,6 +100,7 @@ from farna.db.unique_violation import is_unique_violation
 from farna.floor_components import require_floor_components
 from farna.lifecycle import allowed_from_for_target
 from farna.ports import BindingRefusedError
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, QueuePriorityError, validate_queue_priority
 from farna.settings import work_item_refs_cap
 from farna.vocab_compat import STORAGE_TERMINAL_STATUS_SQL, to_storage_status, to_storage_statuses
 
@@ -2635,6 +2641,13 @@ async def create_run(
         pipeline_id=pipeline_id,
         trigger_type=trigger_type,
     )
+    queue_priority = await _resolve_run_queue_priority(
+        session,
+        org_id=org_id,
+        pipeline_id=pipeline_id,
+        parent_run_id=opts.parent_run_id,
+        run_id=run_id,
+    )
 
     run = _build_created_run(
         run_id=run_id,
@@ -2643,6 +2656,7 @@ async def create_run(
         snapshot_id=snapshot_id,
         trigger_type=trigger_type,
         execution_origin=execution_origin,
+        queue_priority=queue_priority,
         stored_payload=stored_payload,
         identity=identity,
         options=opts,
@@ -3031,6 +3045,30 @@ async def _read_snapshot_capture_source(
     return execution_origin, payload, graph_json, environment_profile_id, model_backend_pins_json
 
 
+async def _resolve_run_queue_priority(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    parent_run_id: uuid.UUID | None,
+    run_id: uuid.UUID,
+) -> int:
+    if parent_run_id is not None:
+        parent_row = (await session.execute(select(Run.id, Run.queue_priority).where(Run.id == parent_run_id, Run.organisation_id == org_id))).one_or_none()
+        if parent_row is None:
+            raise QueuePriorityError(f"queue_priority for run {run_id} could not inherit: parent run {parent_run_id} was not found in organisation {org_id}")
+        return validate_queue_priority(parent_row.queue_priority, field="queue_priority", run_id=parent_row.id)
+    pipeline_row = (await session.execute(select(Pipeline.id, Pipeline.queue_priority).where(Pipeline.id == pipeline_id, Pipeline.organisation_id == org_id))).one_or_none()
+    if pipeline_row is None:
+        _log.warning(
+            "create_run.queue_priority_pipeline_absent pipeline=%s run=%s",
+            pipeline_id,
+            run_id,
+        )
+        return QUEUE_PRIORITY_DEFAULT
+    return validate_queue_priority(pipeline_row.queue_priority, field="queue_priority", pipeline_id=pipeline_row.id)
+
+
 def _build_created_run(
     *,
     run_id: uuid.UUID,
@@ -3039,6 +3077,7 @@ def _build_created_run(
     snapshot_id: uuid.UUID,
     trigger_type: str,
     execution_origin: str | None,
+    queue_priority: int,
     stored_payload: dict[str, Any],
     identity: _CreateRunIdentity,
     options: _CreateRunOptionsView,
@@ -3062,6 +3101,7 @@ def _build_created_run(
         stored_trigger_type=stored_trigger_type,
         alert_provider=options.alert_provider,
         execution_origin=execution_origin,
+        queue_priority=validate_queue_priority(queue_priority, field="queue_priority", run_id=run_id),
         input_hash=_input_hash(stored_payload),
         input_payload=stored_payload,
         account_id=options.account_id,
@@ -5908,6 +5948,7 @@ async def batch_delete_old_terminal_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:
@@ -5964,6 +6005,7 @@ async def purge_runs(
         )
         if not ids:
             break
+        await delete_run_budget_reservations_for_runs(session, run_ids=ids)
         await session.execute(delete(Run).where(Run.id.in_(ids)))
         deleted_total += len(ids)
         if len(ids) < batch_size:

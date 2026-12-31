@@ -79,6 +79,7 @@ interface TestRun {
   pipeline_name: string | null
   status: string
   trigger_type: string
+  queue_priority: number
   capacity?: { active_runs: number; concurrency_limit: number | null; waiting: boolean }
 }
 
@@ -89,6 +90,7 @@ function run(overrides: Partial<TestRun> = {}): TestRun {
     pipeline_name: 'Alpha Pipeline',
     status: 'complete',
     trigger_type: 'manual',
+    queue_priority: 5,
     ...overrides,
   }
 }

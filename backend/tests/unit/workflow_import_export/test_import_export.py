@@ -854,6 +854,7 @@ def _pipeline_fakes() -> dict[str, Any]:
         visibility="org",
         # FAR-1883: a bounded capacity-queue timeout must survive export.
         queue_timeout_seconds=3600,
+        queue_priority=7,
     )
     agent = SimpleNamespace(
         id=agent_id,
@@ -961,6 +962,7 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
     assert bundle["pipeline"]["name"] == "My Pipeline"
     assert bundle["pipeline"]["node_timeout_seconds"] == 600
     assert bundle["pipeline"]["queue_timeout_seconds"] == 3600
+    assert bundle["pipeline"]["queue_priority"] == 7
     assert bundle["pipeline"]["retry_policy"] == {"on": ["failure"], "max_retries": 2}
     assert "owner_team_id" not in bundle["pipeline"]
     assert bundle["pipeline"]["visibility"] == "org"
@@ -2198,6 +2200,20 @@ async def test_materialize_absent_queue_timeout_imports_as_null(monkeypatch: pyt
     bundle = _make_bundle()
     await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] is None
+
+
+async def test_materialize_queue_priority_round_trips_and_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3739: the exported queue_priority imports; an old bundle without it
+    defaults to 5."""
+    created = _patch_crud(monkeypatch)
+    bundle = _make_bundle()
+    bundle["pipeline"]["queue_priority"] = 7
+    await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, bundle)
+    assert created["pipeline"].await_args.kwargs["queue_priority"] == 7
+
+    legacy_bundle = _make_bundle()
+    await materialize_import(_FakeSession(_no_existing_schema_result()), _ORG_ID, _ACCOUNT_ID, legacy_bundle)
+    assert created["pipeline"].await_args.kwargs["queue_priority"] == 5
 
 
 async def test_materialize_warns_on_schemaless_manual_node(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -245,7 +245,7 @@ class TestOrgTransactionLockBound:
         ``_capacity_defer_pending_run`` — run inside the SAME org transaction,
         so the one bound issued at its head covers them too: every one of
         their ``UPDATE runs`` statements lands after it."""
-        row = SimpleNamespace(id=RUN_ID, pipeline_id=uuid.uuid4(), status="pending")
+        row = SimpleNamespace(id=RUN_ID, queue_priority=5, pipeline_id=uuid.uuid4(), status="pending")
         marker_row = SimpleNamespace(id=RUN_ID, sandbox_dispatch_state="dispatch:abc")
         session = _OrgSession(rows=[row])
         summary = ch._dispatcher_summary()

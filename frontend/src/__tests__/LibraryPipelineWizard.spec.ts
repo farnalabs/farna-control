@@ -550,7 +550,7 @@ describe('LibraryPipelineWizard', () => {
 
     expect(wrapper.text()).toContain('Failed to load model backends: Could not list all model backends')
     expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
-    const backendCalls = vi.mocked(api.GET).mock.calls.filter(call => call[0] === '/api/v1/model-backends')
+    const backendCalls = (api.GET as ReturnType<typeof vi.fn>).mock.calls.filter(call => call[0] === '/api/v1/model-backends')
     expect(backendCalls).toHaveLength(50)
   })
 
