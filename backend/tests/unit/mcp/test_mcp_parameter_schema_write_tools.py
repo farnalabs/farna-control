@@ -671,6 +671,33 @@ class TestRestoreParameterSet(AuthContext):
 
 class TestListParameterSchemasWorkspace(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_invalid_workspace_id_rejected(self, mock_validate: AsyncMock) -> None:
+        from farna.api.mcp_server import list_parameter_schemas
+
+        result = await list_parameter_schemas(workspace_id="not-a-uuid")
+        assert result["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.parameter_schema.list_schemas")
+    async def test_list_without_workspace_skips_open_check(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import list_parameter_schemas
+        from farna.db.crud.base import PageResult
+
+        mock_list.return_value = PageResult(items=[_make_mock_schema()], total=1, page=1, page_size=20)
+        mock_session.return_value = make_session_context(make_session_scope())
+        with patch("farna.db.crud.workspace.require_workspace_open", new_callable=AsyncMock) as open_mock:
+            result = await list_parameter_schemas()
+        assert result["total"] == 1
+        open_mock.assert_not_awaited()
+        assert mock_list.await_args.kwargs["workspace_id"] is None
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server._session")
     @patch("farna.db.crud.parameter_schema.list_schemas")
     async def test_forwards_workspace_filter_and_validates_open(

@@ -253,3 +253,25 @@ async def test_list_mcp_servers_without_org_scope(session: AsyncSession) -> None
     page = await list_mcp_servers(session)
 
     assert page.total >= 1
+
+
+async def test_list_external_agents_filters_by_workspace(session: AsyncSession) -> None:
+    other_workspace = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
+    await create_external_agent(session, org_id=_ORG_A, workspace_id=_WORKSPACE_ID, name="in-workspace", runtime_kind="other")
+    await create_external_agent(session, org_id=_ORG_A, workspace_id=other_workspace, name="elsewhere", runtime_kind="other")
+    await session.flush()
+
+    filtered = await list_external_agents(session, organisation_id=_ORG_A, workspace_id=_WORKSPACE_ID)
+    assert filtered.total == 1
+    assert filtered.items[0].name == "in-workspace"
+
+
+async def test_list_mcp_servers_filters_by_workspace(session: AsyncSession) -> None:
+    other_workspace = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
+    await create_mcp_server(session, org_id=_ORG_A, workspace_id=_WORKSPACE_ID, name="mcp-in-workspace", transport="http")
+    await create_mcp_server(session, org_id=_ORG_A, workspace_id=other_workspace, name="mcp-elsewhere", transport="http")
+    await session.flush()
+
+    filtered = await list_mcp_servers(session, organisation_id=_ORG_A, workspace_id=_WORKSPACE_ID)
+    assert filtered.total == 1
+    assert filtered.items[0].name == "mcp-in-workspace"

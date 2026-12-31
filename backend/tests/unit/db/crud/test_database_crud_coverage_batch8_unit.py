@@ -111,6 +111,10 @@ async def test_parameter_schema_crud_all_paths() -> None:
     assert page.total == 2
     assert page.has_more is True
 
+    filtered_db = session(result(scalar=1), result(rows=[schema]))
+    filtered = await parameter_schema.list_schemas(filtered_db, org_id=ORG, workspace_id=uuid.UUID("00000000-0000-0000-0000-0000000000d1"), limit=1)
+    assert filtered.total == 1
+
     cursor_page = MagicMock(items=[schema], next_cursor="next", has_more=True)
     with patch("farna.db.crud.parameter_schema.CursorPaginator") as paginator:
         paginator.return_value.paginate = AsyncMock(return_value=cursor_page)

@@ -310,6 +310,31 @@ class TestSaveAsComposite:
         assert data["name"] == "Saved Composite"
         assert data["version"] == "0.1.0"
 
+    def test_save_as_composite_uses_default_workspace_when_pipeline_has_none(self, client: TestClient) -> None:
+        pipeline = _make_pipeline_mock()
+        pipeline.workspace_id = None
+        template = _make_template(name="Fallback Composite", version="0.1.0")
+        default_workspace = MagicMock(id=uuid.UUID("00000000-0000-0000-0000-0000000000c1"))
+        empty_execute = MagicMock()
+        empty_execute.scalars.return_value.all.return_value = []
+
+        with (
+            patch("farna.api.routes.pipelines.get_pipeline", return_value=pipeline),
+            patch("farna.api.routes.pipelines.set_rls_org"),
+            patch("farna.api.routes.pipelines.set_rls_user_context"),
+            patch("farna.api.routes.pipelines.ensure_default_workspace", new_callable=AsyncMock, return_value=default_workspace) as ensure_default,
+            patch("farna.api.routes.pipelines.create_composite_template", new_callable=AsyncMock, return_value=template) as create,
+        ):
+            assert _mock_session is not None
+            _mock_session.execute = AsyncMock(return_value=empty_execute)
+            resp = client.post(
+                f"/api/v1/pipelines/{_PIPELINE_ID}/save-as-composite",
+                json={"name": "Fallback Composite", "selected_node_ids": ["00000000-0000-0000-0000-000000000010"]},
+            )
+        assert resp.status_code == 201, resp.text
+        ensure_default.assert_awaited_once()
+        assert create.await_args.kwargs["workspace_id"] == default_workspace.id
+
     def test_save_as_composite_auto_detects_parameters(self, client: TestClient) -> None:
         pipeline = _make_pipeline_mock()
         agent = _make_agent_mock()

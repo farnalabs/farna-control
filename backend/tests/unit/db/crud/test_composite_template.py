@@ -146,6 +146,19 @@ class TestListCompositeTemplates:
         assert result.page == 1
         assert result.page_size == 20
 
+    async def test_filters_by_workspace(self, mock_session: AsyncMock) -> None:
+        count_result = MagicMock()
+        count_result.scalar_one = MagicMock(return_value=1)
+        scalars = MagicMock()
+        scalars.all = MagicMock(return_value=[_make_template()])
+        mock_session.execute = AsyncMock(side_effect=[count_result, MagicMock(scalars=MagicMock(return_value=scalars))])
+
+        from farna.db.crud.composite_template import list_composite_templates
+
+        result = await list_composite_templates(mock_session, org_id=_ORG_ID, workspace_id=_WORKSPACE_ID, page=1, page_size=20)
+        assert result.total == 1
+        assert len(result.items) == 1
+
 
 class TestUpdateCompositeTemplate:
     async def test_updates_and_returns_template(self, mock_session: AsyncMock) -> None:
