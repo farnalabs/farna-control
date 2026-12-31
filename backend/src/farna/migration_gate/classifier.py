@@ -816,11 +816,17 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
 #: (INSERT/UPDATE/DELETE/MERGE) and read-only queries stay allowed so stamp,
 #: backfill and diagnostic DO blocks remain resolvable. Quoted literals and
 #: comments are blanked before this runs, so keywords inside them are ignored.
+_DO_IDENTIFIER = r"[A-Za-z0-9_$]+(?:\s*\.\s*[A-Za-z0-9_$]+)*"
 _DO_FORBIDDEN_BODY_RE = re.compile(
     r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COPY|CALL|VACUUM|REINDEX|"
     r"REFRESH\s+MATERIALIZED\s+VIEW|SECURITY\s+LABEL|COMMENT\s+ON|REASSIGN\s+OWNED|"
-    r"SET\s+ROLE|SET\s+SESSION\s+AUTHORIZATION|RESET\s+ROLE|RESET\s+SESSION\s+AUTHORIZATION|"
-    r"CLUSTER|LOCK\s+TABLE|ANALYZE|LOAD)\b",
+    r"IMPORT\s+FOREIGN\s+SCHEMA|"
+    r"SET\s+(?:(?:SESSION|LOCAL)\s+)?ROLE|"
+    r"SET\s+(?:(?:SESSION|LOCAL)\s+)?SESSION\s+AUTHORIZATION|"
+    r"RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION)|"
+    r"CLUSTER|"
+    rf"LOCK\s+(?:TABLE\b|(?:ONLY\s+)?{_DO_IDENTIFIER}(?=\s*(?:IN\b|NOWAIT\b|;|$)))|"
+    r"ANALYZE|LOAD)\b",
     re.IGNORECASE,
 )
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -963,13 +969,38 @@ def _consume_do_body_execute(sql: str, index: int) -> int | None:
     return None if end == -1 else end
 
 
+def _is_nested_do_statement(sql: str, index: int) -> bool:
+    """Whether a ``DO`` word ending at *index* is followed by a body literal.
+
+    A nested ``DO`` body is quoted, so the scanner would otherwise blank it and
+    lose whatever DDL it hides. Such a body is treated as unresolvable.
+    """
+    cursor = _skip_sql_whitespace(sql, index)
+    language = re.match(r"LANGUAGE\s+\S+\s*", sql[cursor:], re.IGNORECASE)
+    if language is not None:
+        cursor += language.end()
+    if cursor >= len(sql):
+        return False
+    return sql[cursor] in ("'", "$") or _is_escape_string_start(sql, cursor)
+
+
+def _consume_do_body_word(sql: str, index: int) -> tuple[str, int]:
+    """Read a PL/pgSQL word starting at *index*, returning the word and its end."""
+    end = index + 1
+    length = len(sql)
+    while end < length and (sql[end].isalnum() or sql[end] in "_$"):
+        end += 1
+    return sql[index:end], end
+
+
 def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
     """Scan a DO body, returning (code without literals/comments, found_execute).
 
     Returns ``None`` when a dynamic ``EXECUTE`` is not a single safe additive
-    literal. Every quoted literal (single, ``E''``, dollar-quoted), double-quoted
-    identifier and comment is blanked out of the returned code so keywords
-    inside strings cannot be mistaken for executable operations.
+    literal, or when the body contains a nested ``DO`` statement. Every quoted
+    literal (single, ``E''``, dollar-quoted), double-quoted identifier and
+    comment is blanked out of the returned code so keywords inside strings cannot
+    be mistaken for executable operations.
     """
     cleaned = _strip_sql_comments(body)
     code: list[str] = []
@@ -980,7 +1011,7 @@ def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
         char = cleaned[index]
         if char == '"':
             index = _skip_double_quoted_identifier(cleaned, index)
-            code.append(" ")
+            code.append(" _q_ ")
             continue
         if char in ("'", "$") or (char in ("E", "e") and _is_escape_string_start(cleaned, index)):
             literal_end = _do_body_literal_end(cleaned, index)
@@ -993,10 +1024,13 @@ def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
             code.append(char)
             index += 1
             continue
-        end = index + 1
-        while end < length and (cleaned[end].isalnum() or cleaned[end] in "_$"):
-            end += 1
-        word = cleaned[index:end]
+        word, end = _consume_do_body_word(cleaned, index)
+        if word.upper() == "DO":
+            if _is_nested_do_statement(cleaned, end):
+                return None
+            code.append(word)
+            index = end
+            continue
         if word.upper() != "EXECUTE":
             code.append(word)
             index = end

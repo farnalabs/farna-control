@@ -639,6 +639,15 @@ def test_execute_additive_sql_read_only_diagnostic_do_block_is_allowed(tmp_path:
     assert not gate.classify_file(path)
 
 
+def test_execute_additive_sql_plain_dml_do_block_with_do_update_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_dml_do_update_block.py",
+        'from alembic import op\n\ndef upgrade():\n    op.execute("DO $$ BEGIN INSERT INTO public.runs (id) VALUES (1) ON CONFLICT (id) DO UPDATE SET id = EXCLUDED.id; END $$;")  # migration-gate: additive-sql\n',
+    )
+    assert not gate.classify_file(path)
+
+
 def test_execute_additive_sql_plain_do_block_with_ddl_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -657,9 +666,33 @@ def test_execute_additive_sql_plain_do_block_with_ddl_is_rejected(tmp_path: Path
         "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REFRESH MATERIALIZED VIEW public.mv; END $$;",
         "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REASSIGN OWNED BY app TO other; END $$;",
         "DO $$ BEGIN SET ROLE other; END $$;",
+        "DO $$ BEGIN SET LOCAL ROLE other; END $$;",
+        "DO $$ BEGIN SET SESSION ROLE other; END $$;",
+        "DO $$ BEGIN SET SESSION AUTHORIZATION other; END $$;",
+        "DO $$ BEGIN SET LOCAL SESSION AUTHORIZATION other; END $$;",
         "DO $$ BEGIN LOCK TABLE public.runs IN ACCESS EXCLUSIVE MODE; END $$;",
+        "DO $$ BEGIN LOCK public.runs IN ACCESS EXCLUSIVE MODE; END $$;",
+        "DO $$ BEGIN LOCK public.runs; END $$;",
+        "DO $$ BEGIN LOCK ONLY public.runs; END $$;",
+        "DO $$ BEGIN IMPORT FOREIGN SCHEMA s FROM SERVER srv INTO public; END $$;",
+        "DO $o$ BEGIN DO $i$ BEGIN CREATE INDEX ix_runs ON public.runs (id); END $i$; END $o$;",
     ],
-    ids=["dynamic-comment-on", "dynamic-refresh-matview", "dynamic-reassign-owned", "plain-set-role", "plain-lock-table"],
+    ids=[
+        "dynamic-comment-on",
+        "dynamic-refresh-matview",
+        "dynamic-reassign-owned",
+        "plain-set-role",
+        "plain-set-local-role",
+        "plain-set-session-role",
+        "plain-set-session-authorization",
+        "plain-set-local-session-authorization",
+        "plain-lock-table",
+        "plain-lock-no-table",
+        "plain-lock-bare",
+        "plain-lock-only",
+        "plain-import-foreign-schema",
+        "nested-do-hidden-index",
+    ],
 )
 def test_execute_additive_sql_do_block_with_forbidden_code_is_rejected(tmp_path: Path, sql: str) -> None:
     path = _write(
@@ -911,6 +944,9 @@ def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
         "BEGIN RAISE NOTICE E'EXECUTE ''DROP TABLE t'''; END",
         "BEGIN RAISE NOTICE $$CREATE TABLE hidden$$; END",
         "BEGIN -- CREATE TABLE x\n    /* ALTER TABLE y */ NULL; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON t TO a'; RAISE NOTICE $$DO $i$ BEGIN CREATE INDEX ix ON t (id); END $i$;$$; END",
+        "BEGIN SELECT lock FROM public.t; END",
+        'BEGIN SELECT "LOCK TABLE" FROM public.t; END',
     ],
     ids=[
         "insert-on-conflict",
@@ -920,6 +956,9 @@ def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
         "keyword-in-escape-literal",
         "keyword-in-dollar-quoted-literal",
         "keyword-in-comments",
+        "nested-do-text-in-dollar-literal",
+        "column-named-lock-is-not-a-lock-command",
+        "quoted-identifier-named-lock-table-is-not-a-lock-command",
     ],
 )
 def test_do_body_plain_dml_and_read_only_bodies_are_resolvable(body: str) -> None:
@@ -960,11 +999,22 @@ def test_do_body_with_forbidden_operation_without_execute_is_rejected(body: str)
     [
         "BEGIN REASSIGN OWNED BY app TO other; END",
         "BEGIN SET ROLE other; END",
+        "BEGIN SET LOCAL ROLE other; END",
+        "BEGIN SET SESSION ROLE other; END",
         "BEGIN SET SESSION AUTHORIZATION other; END",
+        "BEGIN SET LOCAL SESSION AUTHORIZATION other; END",
         "BEGIN RESET ROLE; END",
         "BEGIN RESET SESSION AUTHORIZATION; END",
         "BEGIN CLUSTER public.runs; END",
         "BEGIN LOCK TABLE public.runs IN ACCESS EXCLUSIVE MODE; END",
+        "BEGIN LOCK public.runs IN ACCESS EXCLUSIVE MODE; END",
+        "BEGIN LOCK public.runs; END",
+        "BEGIN LOCK ONLY public.runs; END",
+        "BEGIN LOCK TABLE ONLY public.runs; END",
+        'BEGIN LOCK "public"."runs"; END',
+        "BEGIN IMPORT FOREIGN SCHEMA s FROM SERVER srv INTO public; END",
+        "BEGIN DO $i$ BEGIN CREATE INDEX ix_runs ON public.runs (id); END $i$; END",
+        "BEGIN DO LANGUAGE plpgsql $i$ BEGIN CREATE INDEX ix_runs ON public.runs (id); END $i$; END",
         "BEGIN ANALYZE public.runs; END",
         "BEGIN LOAD 'auto_explain'; END",
         "BEGIN VACUUM public.runs; END",
@@ -977,11 +1027,22 @@ def test_do_body_with_forbidden_operation_without_execute_is_rejected(body: str)
     ids=[
         "reassign-owned",
         "set-role",
+        "set-local-role",
+        "set-session-role",
         "set-session-authorization",
+        "set-local-session-authorization",
         "reset-role",
         "reset-session-authorization",
         "cluster",
         "lock-table",
+        "lock-no-table",
+        "lock-bare",
+        "lock-only",
+        "lock-table-only",
+        "lock-quoted-identifiers",
+        "import-foreign-schema",
+        "nested-do",
+        "nested-do-language",
         "analyze",
         "load",
         "vacuum",
