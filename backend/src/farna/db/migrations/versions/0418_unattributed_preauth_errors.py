@@ -17,38 +17,11 @@ _ADD_ATTRIBUTION_COLUMN_SQL = "ALTER TABLE public.error_events ADD COLUMN IF NOT
 _DROP_ORG_NOT_NULL_SQL = "ALTER TABLE public.error_events ALTER COLUMN organisation_id DROP NOT NULL"
 _CREATE_INDEX_SQL = f"CREATE INDEX IF NOT EXISTS {_INDEX_NAME} ON public.error_events USING btree (created_at) WHERE attribution = 'unattributed' AND organisation_id IS NULL"
 
-_ADD_ATTRIBUTION_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution
-            CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID;
-    END IF;
-END $$;
-"""
+_ADD_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution CHECK (attribution IN ('organisation', 'unattributed')) NOT VALID"
 
-_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL = """
-DO $$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1 FROM pg_constraint
-         WHERE conname = 'ck_error_events_attribution_consistent'
-           AND conrelid = 'public.error_events'::regclass
-    ) THEN
-        ALTER TABLE public.error_events
-            ADD CONSTRAINT ck_error_events_attribution_consistent
-            CHECK (
-                (organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR
-                (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))
-            ) NOT VALID;
-    END IF;
-END $$;
-"""
+_ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL = (
+    "ALTER TABLE public.error_events ADD CONSTRAINT ck_error_events_attribution_consistent CHECK ((organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed') OR (organisation_id IS NOT NULL AND (attribution IS NULL OR attribution = 'organisation'))) NOT VALID"
+)
 
 _VALIDATE_ATTRIBUTION_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution"
 _VALIDATE_ATTRIBUTION_CONSISTENT_CHECK_SQL = "ALTER TABLE public.error_events VALIDATE CONSTRAINT ck_error_events_attribution_consistent"

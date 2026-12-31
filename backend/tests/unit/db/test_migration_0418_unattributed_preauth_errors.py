@@ -112,9 +112,9 @@ def test_upgrade_statements_are_metadata_only_and_idempotent() -> None:
     assert "TYPE" not in migration._DROP_ORG_NOT_NULL_SQL
     assert "ADD COLUMN IF NOT EXISTS attribution" in migration._ADD_ATTRIBUTION_COLUMN_SQL
     assert "NOT VALID" in migration._ADD_ATTRIBUTION_CHECK_SQL
-    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CHECK_SQL
+    assert "ADD CONSTRAINT ck_error_events_attribution CHECK" in migration._ADD_ATTRIBUTION_CHECK_SQL
     assert "NOT VALID" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
-    assert "IF NOT EXISTS" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
+    assert "ADD CONSTRAINT ck_error_events_attribution_consistent CHECK" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "organisation_id IS NULL AND attribution IS NOT NULL AND attribution = 'unattributed'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "organisation_id IS NOT NULL" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
     assert "attribution IS NULL OR attribution = 'organisation'" in migration._ADD_ATTRIBUTION_CONSISTENT_CHECK_SQL
