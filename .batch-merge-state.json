@@ -1,7 +1,7 @@
 {
   "attempt": 7,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "9d2c9da37ec723e58cd7716d6b0d879331f07c61",
+  "batch_head_sha": "340a7cd6745eab5a7f82fbff739502743e460735",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -736,9 +736,18 @@
       "group_total": 5,
       "partial": false,
       "sha": "9d2c9da37ec723e58cd7716d6b0d879331f07c61"
+    },
+    {
+      "attempt": 7,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "file:src/__tests__/components/AppLayout.spec.ts",
+      "group_total": 5,
+      "partial": false,
+      "sha": "340a7cd6745eab5a7f82fbff739502743e460735"
     }
   ],
-  "repair_commit": "9d2c9da37ec723e58cd7716d6b0d879331f07c61",
+  "repair_commit": "340a7cd6745eab5a7f82fbff739502743e460735",
   "repair_progress": {
     "groups": [
       {
@@ -796,7 +805,8 @@
       "file:src/__tests__/LibraryPipelineWizard.spec.ts",
       "file:src/__tests__/PipelineEditorView.spec.ts",
       "file:src/__tests__/PipelineEditorViewAutonomyPanel.spec.ts",
-      "file:src/__tests__/PipelineEditorViewOwnerTeam.spec.ts"
+      "file:src/__tests__/PipelineEditorViewOwnerTeam.spec.ts",
+      "file:src/__tests__/components/AppLayout.spec.ts"
     ],
     "run_id": 52918894987
   },
@@ -813,7 +823,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T07:29:57Z",
+  "updated_at": "2026-12-31T07:30:29Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
