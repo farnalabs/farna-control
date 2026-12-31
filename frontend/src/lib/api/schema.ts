@@ -954,6 +954,83 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/directory-check/connection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Directory Connection */
+        get: operations["get_directory_connection_api_v1_admin_directory_check_connection_get"];
+        /** Save Directory Connection */
+        put: operations["save_directory_connection_api_v1_admin_directory_check_connection_put"];
+        post?: never;
+        /** Delete Directory Connection */
+        delete: operations["delete_directory_connection_api_v1_admin_directory_check_connection_delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/directory-check/group-links": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Directory Group Links */
+        get: operations["list_directory_group_links_api_v1_admin_directory_check_group_links_get"];
+        /**
+         * Save Directory Group Links
+         * @description Replace every team-to-group link with the ones given.
+         */
+        put: operations["save_directory_group_links_api_v1_admin_directory_check_group_links_put"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/directory-check/runs/latest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Latest Directory Check */
+        get: operations["get_latest_directory_check_api_v1_admin_directory_check_runs_latest_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/directory-check/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Directory Check
+         * @description Queue a check. It only reports; poll the latest run for the result.
+         */
+        post: operations["start_directory_check_api_v1_admin_directory_check_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/dev-mode": {
         parameters: {
             query?: never;
@@ -18185,6 +18262,135 @@ export interface components {
             /** Line Number B */
             line_number_b?: number | null;
         };
+        /** DirectoryCheckLatestResponse */
+        DirectoryCheckLatestResponse: {
+            run: components["schemas"]["DirectoryCheckRunResponse"] | null;
+        };
+        /** DirectoryCheckRunResponse */
+        DirectoryCheckRunResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "running" | "succeeded" | "failed";
+            /** Error Code */
+            error_code: string | null;
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /** Finished At */
+            finished_at: string | null;
+            /** Counts */
+            counts: {
+                [key: string]: number;
+            };
+            /** Findings */
+            findings: components["schemas"]["DirectoryFinding"][];
+            /** Truncated */
+            truncated: boolean;
+        };
+        /** DirectoryConnectionRequest */
+        DirectoryConnectionRequest: {
+            /**
+             * Provider
+             * @enum {string}
+             */
+            provider: "okta" | "entra";
+            /**
+             * Domain
+             * @description Okta only: the organisation's Okta host name
+             */
+            domain?: string | null;
+            /**
+             * Tenant Id
+             * @description Entra only: the tenant id
+             */
+            tenant_id?: string | null;
+            /** Client Id */
+            client_id: string;
+            /**
+             * Key Id
+             * @description Okta only: the key id (kid) of the public key
+             */
+            key_id?: string | null;
+            /**
+             * Credential
+             * @description Okta private key (PEM) or Entra client secret. Omit to keep the stored one.
+             */
+            credential?: string | null;
+            /**
+             * Match Attribute
+             * @default id
+             * @enum {string}
+             */
+            match_attribute: "id" | "mail_nickname";
+        };
+        /** DirectoryConnectionResponse */
+        DirectoryConnectionResponse: {
+            /** Configured */
+            configured: boolean;
+            /** Provider */
+            provider?: ("okta" | "entra") | null;
+            /** Domain */
+            domain?: string | null;
+            /** Tenant Id */
+            tenant_id?: string | null;
+            /** Client Id */
+            client_id?: string | null;
+            /** Key Id */
+            key_id?: string | null;
+            /** Match Attribute */
+            match_attribute?: ("id" | "mail_nickname") | null;
+            /** Updated At */
+            updated_at?: string | null;
+        };
+        /** DirectoryFinding */
+        DirectoryFinding: {
+            /**
+             * Type
+             * @enum {string}
+             */
+            type: "scim_missing_from_group" | "local_missing_from_group" | "group_member_not_in_team" | "group_member_without_account" | "disabled_in_directory" | "not_found_in_directory" | "unmatched_user";
+            /** Team Id */
+            team_id?: string | null;
+            /** Team Name */
+            team_name?: string | null;
+            /** Account Id */
+            account_id?: string | null;
+            /** Email */
+            email?: string | null;
+            /** Display Name */
+            display_name?: string | null;
+            /** Directory User Id */
+            directory_user_id?: string | null;
+        };
+        /** DirectoryGroupLinkItem */
+        DirectoryGroupLinkItem: {
+            /**
+             * Team Id
+             * Format: uuid
+             */
+            team_id: string;
+            /** Group Id */
+            group_id: string;
+        };
+        /** DirectoryGroupLinksRequest */
+        DirectoryGroupLinksRequest: {
+            /** Items */
+            items: components["schemas"]["DirectoryGroupLinkItem"][];
+        };
+        /** DirectoryGroupLinksResponse */
+        DirectoryGroupLinksResponse: {
+            /** Items */
+            items: components["schemas"]["DirectoryGroupLinkItem"][];
+        };
         /**
          * DiscoveredCommand
          * @description One discovered command with its derived provenance and observed evidence.
@@ -32035,6 +32241,229 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ScimRejectedWriteResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_directory_connection_api_v1_admin_directory_check_connection_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryConnectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    save_directory_connection_api_v1_admin_directory_check_connection_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectoryConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryConnectionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    delete_directory_connection_api_v1_admin_directory_check_connection_delete: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    list_directory_group_links_api_v1_admin_directory_check_group_links_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryGroupLinksResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    save_directory_group_links_api_v1_admin_directory_check_group_links_put: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DirectoryGroupLinksRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryGroupLinksResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    get_latest_directory_check_api_v1_admin_directory_check_runs_latest_get: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryCheckLatestResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+        };
+    };
+    start_directory_check_api_v1_admin_directory_check_runs_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DirectoryCheckRunResponse"];
                 };
             };
             /** @description Validation Error */

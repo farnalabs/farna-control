@@ -1434,6 +1434,24 @@ async def _persist_suite_run_execution_failure(factory: Any, suite_run_id: uuid.
 # ---------------------------------------------------------------------------
 
 
+async def execute_directory_check(_ctx: dict[str, Any], *, run_id: str, org_id: str) -> dict[str, Any]:
+    """SAQ job — one report-only directory membership check."""
+    from farna.core.directory_check.runner import execute_check
+
+    status = await execute_check(_make_session_factory(), uuid.UUID(run_id), uuid.UUID(org_id), fernet_key=get_settings().fernet_key)
+    return {"status": status}
+
+
+async def directory_check_cleanup(_ctx: dict[str, Any]) -> dict[str, Any]:
+    """System cron — fail lost directory checks and purge runs past retention."""
+    from farna.db.crud import directory_check as crud
+
+    async with _cleanup_session_factory()() as session, session.begin():
+        await crud.fail_stale_runs(session)
+        await crud.purge_expired_runs(session)
+    return {"status": "ok"}
+
+
 async def demo_daily_refresh(_ctx: dict[str, Any]) -> dict[str, Any]:
     """System cron — refresh the configured demo org's rolling sample window.
 
@@ -3175,6 +3193,7 @@ def _runs_functions() -> list[tuple[str, Any]]:
         ("farna.core.saq_worker.execute_run", execute_run),
         ("farna.core.saq_worker.resume_run", resume_run),
         ("farna.core.saq_worker.execute_suite_run", execute_suite_run),
+        ("farna.core.saq_worker.execute_directory_check", execute_directory_check),
         ("farna.core.saq_worker.fire_cron_trigger", fire_cron_trigger),
         ("farna.core.saq_worker.fire_polling_trigger", fire_polling_trigger),
         ("farna.core.saq_worker.fire_report_trigger", fire_report_trigger),
@@ -3220,6 +3239,7 @@ def _system_functions() -> list[Any]:
         run_kill_switch_drill,
         legacy_agent_return_sweep,
         autonomy_shadow_sweep,
+        directory_check_cleanup,
     ]
 
 
@@ -3625,6 +3645,15 @@ def _system_cron_jobs() -> list[CronJob[Any]]:
         # ticks cannot double-append a shadow event for the same slot.
         CronJob(
             autonomy_shadow_sweep,
+            cron=_CRON_HOURLY,
+            unique=True,
+            timeout=300,
+            heartbeat=30,
+            retries=1,
+            ttl=900,
+        ),
+        CronJob(
+            directory_check_cleanup,
             cron=_CRON_HOURLY,
             unique=True,
             timeout=300,

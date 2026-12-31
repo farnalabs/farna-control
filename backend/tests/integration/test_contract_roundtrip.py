@@ -1991,6 +1991,40 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
     },
     {
+        # The directory-check routes answer only after the credential, links and
+        # a queued run exist in a fresh write org; the live ``write_org`` harness
+        # cannot seed them, so the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/directory-check/connection",
+        "method": "get",
+        "operation_id": "get_directory_connection_api_v1_admin_directory_check_connection_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/connection",
+        "method": "put",
+        "operation_id": "save_directory_connection_api_v1_admin_directory_check_connection_put",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/group-links",
+        "method": "get",
+        "operation_id": "list_directory_group_links_api_v1_admin_directory_check_group_links_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/group-links",
+        "method": "put",
+        "operation_id": "save_directory_group_links_api_v1_admin_directory_check_group_links_put",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/runs/latest",
+        "method": "get",
+        "operation_id": "get_latest_directory_check_api_v1_admin_directory_check_runs_latest_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/runs",
+        "method": "post",
+        "operation_id": "start_directory_check_api_v1_admin_directory_check_runs_post",
+        "status": "202",
+    },
+    {
         "path": "/api/v1/connectors",
         "method": "post",
         "operation_id": "create_connector_endpoint_api_v1_connectors_post",
@@ -2120,6 +2154,27 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "state": "disabled",
     "message": ("Update check disabled: outbound egress is not allowed (FARNA_CONTROL_UPDATE_CHECK_EGRESS_ALLOWED is false), latest unknown"),
     "advisories": [],
+}
+
+_DIRECTORY_FINDING_SAMPLE: dict[str, Any] = {
+    "type": "group_member_not_in_team",
+    "team_id": "00000000-0000-0000-0000-0000000000a3",
+    "team_name": "Platform",
+    "account_id": "00000000-0000-0000-0000-0000000000a2",
+    "email": "member@example.com",
+    "display_name": "Platform Member",
+    "directory_user_id": "00u1directoryuser",
+}
+
+_DIRECTORY_RUN_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000c1",
+    "status": "succeeded",
+    "error_code": None,
+    "started_at": "2026-01-02T03:04:05Z",
+    "finished_at": "2026-01-02T03:04:06Z",
+    "counts": {"group_member_not_in_team": 1},
+    "findings": [_DIRECTORY_FINDING_SAMPLE],
+    "truncated": False,
 }
 
 _CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
@@ -2294,6 +2349,24 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
     "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
+    # Directory-check responses carry every required key and never the
+    # write-only credential. The connection and group-link paths each host a
+    # read and a write that share one response model.
+    "/api/v1/admin/directory-check/connection": {
+        "configured": True,
+        "provider": "entra",
+        "domain": None,
+        "tenant_id": "00000000-0000-0000-0000-000000000001",
+        "client_id": "app-client-id",
+        "key_id": None,
+        "match_attribute": "mail_nickname",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/admin/directory-check/group-links": {
+        "items": [{"team_id": "00000000-0000-0000-0000-0000000000a3", "group_id": "00g1"}],
+    },
+    "/api/v1/admin/directory-check/runs/latest": {"run": _DIRECTORY_RUN_SAMPLE},
+    "/api/v1/admin/directory-check/runs": _DIRECTORY_RUN_SAMPLE,
     "/api/v1/admin/scim/clients": {
         "scim_enabled": True,
         "is_target_organisation": True,
@@ -7841,6 +7914,16 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "tag",
     },
     {
+        # The directory-check connection DELETE answers 204 with no body. The
+        # live case saves a connection through the real PUT first.
+        "path": "/api/v1/admin/directory-check/connection",
+        "request_path": "/api/v1/admin/directory-check/connection",
+        "method": "delete",
+        "operation_id": "delete_directory_connection_api_v1_admin_directory_check_connection_delete",
+        "response_shape": "empty",
+        "seed": "directory_connection",
+    },
+    {
         # FAR-2922 added the release-scoped signed evidence pack download. The
         # success body is binary zip bytes rather than a JSON document, so it is
         # a shaped ``binary`` case. The live case seeds a signed
@@ -8570,6 +8653,18 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "directory_connection":
+        seeded = await integration_client.put(
+            "/api/v1/admin/directory-check/connection",
+            json={
+                "provider": "entra",
+                "tenant_id": str(uuid.uuid4()),
+                "client_id": f"contract-{uuid.uuid4().hex[:8]}",
+                "credential": "contract-client-secret",
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 200, f"seed PUT /api/v1/admin/directory-check/connection -> {seeded.status_code}: {seeded.text}"
     elif sample.get("seed") == "release_evidence_pack":
         record_id = await _seed_release_evidence_pack(db_engine, org_id)
         url = url.replace("{release_id}", str(record_id))
