@@ -22,6 +22,7 @@
       "pr_number": 4981
     }
   ],
+  "continuation_run_id": "585af215-9ee8-418b-a753-6034b0d9c3fa",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
     "at": "2026-12-31T08:44:56Z",
@@ -750,7 +751,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T08:49:48Z",
+  "updated_at": "2026-12-31T08:49:51Z",
   "validation_pr_number": 5007,
   "version": 1
 }
