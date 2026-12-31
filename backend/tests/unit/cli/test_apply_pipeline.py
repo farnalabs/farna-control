@@ -648,6 +648,8 @@ def _mock_pipeline_apply_routes(
     graphs: dict[str, dict] | None = None,
     writes: bool = False,
     workspaces: list[dict] | None = None,
+    agents: bool = True,
+    patch: bool = True,
 ) -> dict[str, respx.Route]:
     """Register ONLY the routes a pipeline-only apply actually calls.
 
@@ -664,13 +666,15 @@ def _mock_pipeline_apply_routes(
     _mock_workspaces(workspaces=workspaces)
     routes: dict[str, respx.Route] = {}
     routes["pipelines_get"] = respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})
-    routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
+    if agents:
+        routes["agents_get"] = respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [{"id": agent_id, "name": "worker"}], "total": 1, "page": 1, "page_size": 100})
     for name, graph in (graphs or {}).items():
         row = next(item for item in pipelines if item["name"] == name)
         respx.get(f"https://api.test/api/v1/pipelines/{row['id']}/graph").respond(json=dict(graph))
     if writes:
         routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
-        routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
+        if patch:
+            routes["pipeline_patch"] = respx.patch(re.compile(r"https://api\.test/api/v1/pipelines/[^/]+$")).mock(return_value=httpx.Response(200, json=_pipeline_item("sample", str(uuid.uuid4()))))
     return routes
 
 
@@ -1972,8 +1976,9 @@ class TestPipelineWorkspaceDeclaration:
     """FAR-3746 / ADR 077 §10: pipeline apply requires an explicit workspace."""
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_create_payload_sends_resolved_workspace_id_from_name(self) -> None:
-        routes = _mock_pipeline_apply_routes([], writes=True)
+        routes = _mock_pipeline_apply_routes([], writes=True, agents=False, patch=False)
         config = parse_apply_documents(_workspace_config("Default"))
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -1985,11 +1990,14 @@ class TestPipelineWorkspaceDeclaration:
         PipelineCreate.model_validate(payload)
 
     @respx.mock
+    @pytest.mark.transport_exempt_write_headers
     def test_create_resolves_a_non_default_workspace_name(self) -> None:
         routes = _mock_pipeline_apply_routes(
             [],
             writes=True,
             workspaces=[{"id": _RELEASE_WORKSPACE_ID, "name": "Release"}],
+            agents=False,
+            patch=False,
         )
         config = parse_apply_documents(_workspace_config("Release"))
         with httpx.Client() as client:
@@ -2001,7 +2009,7 @@ class TestPipelineWorkspaceDeclaration:
 
     @respx.mock
     def test_unresolved_workspace_blocks_before_create(self) -> None:
-        routes = _mock_pipeline_apply_routes([], writes=True)
+        _mock_pipeline_apply_routes([], agents=False)
         config = parse_apply_documents(_workspace_config("Missing"))
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -2009,13 +2017,13 @@ class TestPipelineWorkspaceDeclaration:
         blocked = [e for e in report["blocked"] if e["name"] == "sample"]
         assert len(blocked) == 1
         assert "does not resolve to a workspace" in blocked[0]["reason"]
-        assert routes["pipelines_post"].call_count == 0
+        assert not report["created"]
 
     @respx.mock
     def test_declared_workspace_mismatch_blocks_existing_pipeline(self) -> None:
         existing = dict(_pipeline_item("sample", "00000000-0000-0000-0000-0000000000aa"))
         existing["workspace_id"] = _RELEASE_WORKSPACE_ID
-        routes = _mock_pipeline_apply_routes([existing], writes=True)
+        _mock_pipeline_apply_routes([existing], agents=False)
         config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
         with httpx.Client() as client:
             executor = ApplyExecutor("https://api.test", "key", client=client)
@@ -2023,7 +2031,7 @@ class TestPipelineWorkspaceDeclaration:
         blocked = [e for e in report["blocked"] if e["name"] == "sample"]
         assert len(blocked) == 1
         assert "cannot move a pipeline between workspaces" in blocked[0]["reason"]
-        assert routes["pipeline_patch"].call_count == 0
+        assert not report["updated"]
 
     def test_resolve_workspace_id_accepts_case_insensitive_name_and_uuid(self) -> None:
         from farna.cli.apply.models import PipelineEntity
@@ -2050,7 +2058,6 @@ class TestPipelineWorkspaceDeclaration:
     def test_workspace_fetch_failure_blocks_pipeline_plan(self) -> None:
         respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0})
-        respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(status_code=500, json={"detail": "workspace lookup down"})
         config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
@@ -2066,7 +2073,6 @@ class TestPipelineWorkspaceDeclaration:
     def test_workspace_lookup_skips_rows_without_id_or_name(self) -> None:
         respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0})
-        respx.get("https://api.test/api/v1/agents", params=_AGENT_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": [], "total": 0})
         respx.get("https://api.test/api/v1/workspaces", params=_LIST_PARAMS).respond(json={"items": [{"name": "NoId"}, {"id": _RELEASE_WORKSPACE_ID}], "total": 2})
         config = parse_apply_documents(GRAPHLESS_CONFIG_TEXT)
