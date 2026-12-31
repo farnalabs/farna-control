@@ -522,9 +522,6 @@ async def _deactivate_scim_user(
             _MSG_NO_ACTIVE_ADMIN_EXISTS,
         )
     locked_memberships = await lock_scim_target_memberships(session, user_id=user_id)
-    # Canonical order finishes with the last-admin advisory locks: every active
-    # target-membership organisation (plus the SCIM org) in ascending org-id
-    # order, before the guard and the definer that locks the same set.
     deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
     deactivation_org_ids.add(org_id)
     await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))
@@ -2331,10 +2328,6 @@ async def delete_user(
             else:
                 _refuse_system_admin_mutation(request, account)
                 locked_memberships = await lock_scim_target_memberships(session, user_id=user_id)
-                # Canonical order finishes with the last-admin advisory locks:
-                # every active target-membership organisation (plus the SCIM
-                # org) in ascending org-id order, before the guard and the
-                # definer that locks the same set.
                 deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
                 deactivation_org_ids.add(principal.organisation_id)
                 await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))

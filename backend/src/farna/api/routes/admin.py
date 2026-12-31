@@ -2098,8 +2098,7 @@ async def admin_deactivate_user(
 
             # Canonical lock order: target memberships (ascending organisation
             # id) before any team row; the helper also owns this lock set for
-            # the cross-org SCIM guard below. Its first element is the locked
-            # membership rows (the second is the caller's admin org ids).
+            # the cross-org SCIM guard below.
             locked_memberships = (await _lock_deactivation_target_memberships(session, current_user, user_id))[0]
             membership = await get_membership_for_update(session, user_id, current_user.organisation_id)
             if membership is None:
@@ -2117,10 +2116,6 @@ async def admin_deactivate_user(
             await _refuse_cross_org_scim_managed_deactivation(session, settings, current_user, user_id, account)
             await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
 
-            # Canonical order finishes with the last-admin advisory locks:
-            # acquire every active target-membership organisation (plus the
-            # caller's) in ascending org-id order before the guard, matching
-            # the order the deactivation definer locks them in.
             deactivation_org_ids = {locked.organisation_id for locked in locked_memberships if locked.deactivated_at is None}
             deactivation_org_ids.add(current_user.organisation_id)
             await acquire_last_admin_org_locks(session, sorted(deactivation_org_ids))
