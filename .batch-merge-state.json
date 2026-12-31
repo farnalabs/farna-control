@@ -1,5 +1,5 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
   "batch_head_sha": "b004c6c1ec8ffd91aa028f035cc33f63446ef127",
   "batch_id": "1798678658-c2e5d54e",
@@ -22,9 +22,8 @@
       "pr_number": 4981
     }
   ],
-  "continuation_run_id": "ffe9a411-7985-450c-a1b4-507443af9c09",
   "created_at": "2026-12-31T00:57:39Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-31T02:08:49Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -296,20 +295,8 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "pending_prs": [],
-  "phase": "preflight_failed",
-  "preflight_failures": [
-    {
-      "files": [
-        "backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py",
-        "backend/src/farna/db/migrations/versions/0413_directory_checks.py",
-        "backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py",
-        "backend/src/farna/db/migrations/versions/0413_workspaces.py"
-      ],
-      "job": "migration_heads",
-      "message": "multiple Alembic migration heads detected: 0412_pipeline_run_queue_priority (backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py), 0413_directory_checks (backend/src/farna/db/migrations/versions/0413_directory_checks.py), 0413_run_budget_reservations_terminal_prune_index (backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py), 0413_workspaces (backend/src/farna/db/migrations/versions/0413_workspaces.py); reconcile down_revision so exactly one head remains"
-    }
-  ],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -323,28 +310,8 @@
     }
   ],
   "repair_commit": "b004c6c1ec8ffd91aa028f035cc33f63446ef127",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "migration_heads"
-        ],
-        "key": "preflight:migration_heads",
-        "kind": "preflight",
-        "paths": [
-          "backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py",
-          "backend/src/farna/db/migrations/versions/0413_directory_checks.py",
-          "backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py",
-          "backend/src/farna/db/migrations/versions/0413_workspaces.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "preflight:migration_heads"
-    ],
-    "run_id": 0
-  },
-  "run_id": null,
-  "updated_at": "2026-12-31T02:08:40Z",
+  "run_id": 52884005678,
+  "updated_at": "2026-12-31T02:09:20Z",
+  "validation_pr_number": 5007,
   "version": 1
 }
