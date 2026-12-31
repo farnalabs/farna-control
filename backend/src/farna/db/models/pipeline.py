@@ -11,6 +11,7 @@ from farna.db.models.base import JSONB_COL, OrgScoped, SoftDeleteMixin
 if TYPE_CHECKING:
     from farna.db.models.account import Account
     from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
 
 # Repeated FK fragments (S1192).
 _ONDELETE_SET_NULL = "SET NULL"
@@ -132,6 +133,7 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[str | None] = mapped_column(String(2000))
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("pipeline_folders.id", ondelete=_ONDELETE_SET_NULL), index=True)
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("workspaces.id", ondelete="RESTRICT"), nullable=True, index=True)
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
     # FAR-1161: accountability owners — DISTINCT from owner_team_id (the
     # tenancy/visibility boundary). Nullable: assigned per-pipeline by an
@@ -259,4 +261,5 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     account_id: Mapped[uuid.UUID] = mapped_column(Uuid(), ForeignKey(_ACCOUNTS_FK, ondelete="RESTRICT"), nullable=False, index=True)
     deleted_by: Mapped[uuid.UUID | None] = mapped_column(Uuid(), nullable=True)
     organisation: Mapped["Organisation"] = relationship()
+    workspace: Mapped["Workspace"] = relationship()
     creator: Mapped["Account"] = relationship(foreign_keys=[account_id])

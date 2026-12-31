@@ -207,6 +207,37 @@ interface PipelineResponse {
   name: string
 }
 
+interface WorkspaceSummary {
+  id: string
+  name: string
+}
+
+interface WorkspaceListResponse {
+  items: WorkspaceSummary[]
+}
+
+/**
+ * Resolve the default workspace for pipeline create/clone (FAR-3678): the
+ * workspace named `Default` (case-insensitive), else the only workspace when
+ * the organisation has exactly one. Mirrors the web UI helper and fails loudly
+ * on none/ambiguous rather than guessing.
+ */
+export async function resolveDefaultWorkspaceId(apiBase: string, token: string): Promise<string> {
+  const res = await apiFetch<WorkspaceListResponse>(apiBase, token, 'GET', '/api/v1/workspaces?page_size=100')
+  if (res.status !== 200 || !res.body) {
+    throw new Error(`[realstack] workspace list failed: ${res.status} ${res.text.slice(0, 300)}`)
+  }
+  const items = res.body.items
+  const defaults = items.filter((workspace) => workspace.name.trim().toLowerCase() === 'default')
+  if (defaults.length === 1) return defaults[0].id
+  if (defaults.length > 1) {
+    throw new Error('[realstack] multiple workspaces are named Default; cannot choose one')
+  }
+  if (items.length === 1) return items[0].id
+  if (items.length === 0) throw new Error('[realstack] no workspace is available')
+  throw new Error('[realstack] multiple workspaces exist and none is named Default; cannot choose one')
+}
+
 interface EnvironmentProfileSummary {
   id: string
   name: string
@@ -285,12 +316,19 @@ export async function bindPipelineEnvironmentProfile(
   }
 }
 
-export async function createPipeline(apiBase: string, token: string, name: string): Promise<PipelineRef> {
+export async function createPipeline(
+  apiBase: string,
+  token: string,
+  name: string,
+  workspaceId?: string,
+): Promise<PipelineRef> {
+  const resolvedWorkspaceId = workspaceId ?? (await resolveDefaultWorkspaceId(apiBase, token))
   const profileId = await ensureLocalBindingProfile(apiBase, token)
   const res = await apiFetch<PipelineResponse>(apiBase, token, 'POST', '/api/v1/pipelines', {
     name,
     description: 'Created by the FAR-1242 real-stack e2e journeys',
     visibility: 'org',
+    workspace_id: resolvedWorkspaceId,
   })
   if (res.status !== 201 || !res.body?.id) {
     throw new Error(`[realstack] pipeline create failed: ${res.status} ${res.text.slice(0, 300)}`)

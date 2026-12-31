@@ -288,6 +288,14 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
+    # FAR-3613 run-budget admission: reserve_run_budget takes the per-org
+    # cost-state advisory lock (lock_org_cost_state) owned by core.runner_capacity
+    # before reading/committing the daily ledger, so it serializes with terminal
+    # spend recording (the same lock check_and_record_spend takes) and a
+    # concurrent terminalisation cannot record spend between the read and the
+    # commit. The DB layer only invokes this lock helper; capacity/cost-state
+    # semantics stay in core.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

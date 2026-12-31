@@ -167,6 +167,7 @@ async def _seed_pipeline(
         visibility="org",
         owner_team_id=None,
         run_context_defaults=run_context_defaults,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

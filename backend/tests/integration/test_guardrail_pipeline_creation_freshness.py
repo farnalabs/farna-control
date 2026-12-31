@@ -31,6 +31,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
 from farna.db.crud.guardrail_config import load_pipeline_guardrail_rows
+from tests.integration._workspace import default_workspace_id
 from tests.integration.test_guardrail_config_api import (
     _CONFIG_YAML,
     _apply,
@@ -62,13 +63,14 @@ async def _org_level_rows_for_pipeline(
 
 async def _create_pipeline_via_api(
     client: AsyncClient,
+    db_engine: AsyncEngine,
     org_id: uuid.UUID,
     user_id: uuid.UUID,
     name: str,
 ) -> uuid.UUID:
     resp = await client.post(
         "/api/v1/pipelines",
-        json={"name": name},
+        json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": name},
         headers=_auth_headers(org_id, user_id),
     )
     assert resp.status_code == 201, resp.text
@@ -117,7 +119,7 @@ async def test_pipeline_created_after_apply_inherits_org_guardrails(
     assert existing_rows == ["no-aws-keys", "valid-payload"]
 
     # --- create a NEW pipeline after the apply, via the real API route ------
-    api_pipeline_id = await _create_pipeline_via_api(integration_client, org_id, admin_id, "GR-Fresh-Created-Via-API")
+    api_pipeline_id = await _create_pipeline_via_api(integration_client, db_engine, org_id, admin_id, "GR-Fresh-Created-Via-API")
 
     # --- and a second new pipeline through a raw INSERT ----------------------
     # Raw SQL bypasses the ORM creation chokepoint (and there is no DB trigger
@@ -127,11 +129,12 @@ async def test_pipeline_created_after_apply_inherits_org_guardrails(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, '[]'::json, 'manual_approval', 'org')",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
+                    ") VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_default_"
+                    "workspace(:oid))"
+                ),
             ),
             {"id": str(raw_pipeline_id), "oid": str(org_id), "name": "GR-Fresh-Created-Raw", "uid": str(admin_id)},
         )
@@ -176,7 +179,7 @@ async def test_pipeline_created_without_applied_config_seeds_nothing(
     org_id = await _seed_org(db_engine, "GR-Fresh-B")
     admin_id = await _seed_user(db_engine, org_id, "gr-fresh-admin-b@test.local")
 
-    pipeline_id = await _create_pipeline_via_api(integration_client, org_id, admin_id, "GR-Fresh-NoConfig")
+    pipeline_id = await _create_pipeline_via_api(integration_client, db_engine, org_id, admin_id, "GR-Fresh-NoConfig")
 
     assert not await _org_level_rows_for_pipeline(db_engine, org_id, pipeline_id)
     drift = await _drift(integration_client, org_id, admin_id)
@@ -211,7 +214,7 @@ async def test_cloned_pipeline_inherits_org_guardrails(
 
     resp = await integration_client.post(
         f"/api/v1/pipelines/{source_id}/clone",
-        json={"name": "GR-Fresh-Clone-Copy"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": "GR-Fresh-Clone-Copy"},
         headers=_auth_headers(org_id, admin_id),
     )
     assert resp.status_code == 201, resp.text

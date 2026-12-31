@@ -125,19 +125,83 @@ class TestAuthEdgeCases:
 
 
 class TestPaginationEdgeCases:
-    def test_count_exceeds_max_returns_400_invalid_value(self, client: TestClient) -> None:
-        resp = client.get(
-            "/scim/v2/Users?count=200",
-            headers=AUTH_HEADERS,
-        )
-        assert_scim_error(resp, 400, scim_type="invalidValue")
+    def test_count_above_max_is_clamped_to_max_results(self, client: TestClient) -> None:
+        """RFC 7644 section 3.4.2.4: count above maxResults is adjusted, not refused."""
+        list_users = AsyncMock(return_value=([], 3))
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=list_users),
+            patch("farna.api.routes.scim._load_page_projection", new=AsyncMock(return_value=({}, {}))),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                "/scim/v2/Users?count=200",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200
+        assert list_users.await_args.kwargs["count"] == 100
+        assert resp.json()["totalResults"] == 3
 
-    def test_count_zero_returns_400_invalid_value(self, client: TestClient) -> None:
-        resp = client.get(
-            "/scim/v2/Users?count=0",
-            headers=AUTH_HEADERS,
-        )
-        assert_scim_error(resp, 400, scim_type="invalidValue")
+    @pytest.mark.parametrize("raw_count", ["0", "-5"])
+    def test_non_positive_count_returns_no_resources_and_the_total(self, client: TestClient, raw_count: str) -> None:
+        """count=0 (and a negative count, interpreted as 0) returns no resources."""
+        list_users = AsyncMock(return_value=([], 4))
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=list_users),
+            patch("farna.api.routes.scim._load_page_projection", new=AsyncMock(return_value=({}, {}))),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                f"/scim/v2/Users?count={raw_count}",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200
+        assert list_users.await_args.kwargs["count"] == 0
+        data = resp.json()
+        assert data["totalResults"] == 4
+        assert data["itemsPerPage"] == 0
+        assert not data["Resources"]
+
+    def test_start_index_zero_is_treated_as_one(self, client: TestClient) -> None:
+        """RFC 7644 section 3.4.2.4: startIndex below 1 is interpreted as 1."""
+        list_users = AsyncMock(return_value=([], 1))
+        with (
+            patch("farna.api.routes.scim.scim_list_users", new=list_users),
+            patch("farna.api.routes.scim._load_page_projection", new=AsyncMock(return_value=({}, {}))),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get(
+                "/scim/v2/Users?startIndex=0",
+                headers=AUTH_HEADERS,
+            )
+        assert resp.status_code == 200
+        assert list_users.await_args.kwargs["start_index"] == 1
+        assert resp.json()["startIndex"] == 1
+
+    def test_groups_count_above_max_is_clamped_to_max_results(self, client: TestClient) -> None:
+        list_groups = AsyncMock(return_value=([], 2))
+        with (
+            patch("farna.api.routes.scim.scim_list_groups", new=list_groups),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get("/scim/v2/Groups?count=101", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert list_groups.await_args.kwargs["count"] == 100
+        assert resp.json()["totalResults"] == 2
+
+    def test_groups_count_zero_is_accepted(self, client: TestClient) -> None:
+        list_groups = AsyncMock(return_value=([], 2))
+        with (
+            patch("farna.api.routes.scim.scim_list_groups", new=list_groups),
+            patch("farna.api.routes.scim.set_rls_org"),
+        ):
+            resp = client.get("/scim/v2/Groups?count=0&startIndex=0", headers=AUTH_HEADERS)
+        assert resp.status_code == 200
+        assert list_groups.await_args.kwargs["count"] == 0
+        assert list_groups.await_args.kwargs["start_index"] == 1
+        data = resp.json()
+        assert data["startIndex"] == 1
+        assert data["totalResults"] == 2
+        assert not data["Resources"]
 
     def test_filter_by_email_returns_matching(self, client: TestClient) -> None:
         user_a = make_user(id=uuid.uuid4(), email="alice@example.com", display_name="Alice")

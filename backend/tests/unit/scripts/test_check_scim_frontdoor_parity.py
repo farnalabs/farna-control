@@ -105,31 +105,50 @@ def test_missing_caddy_handler_fails(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 # nginx negative branches
 # ---------------------------------------------------------------------------
-def _nginx_template() -> str:
+_PREFIX_BLOCK = """    location ^~ /scim/ {
+        client_max_body_size 2m;
+        limit_req zone=scim burst=100 nodelay;
+        limit_req_status 429;
+        proxy_pass http://backend:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+"""
+
+_BARE_PROXY_BLOCK = """    location = /scim {
+        client_max_body_size 2m;
+        limit_req zone=scim burst=100 nodelay;
+        limit_req_status 429;
+        proxy_pass http://backend:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+"""
+
+_BARE_REDIRECT_BLOCK = """    location = /scim {
+        absolute_redirect off;
+        return 308 /scim/;
+    }
+"""
+
+
+def _nginx_template(*, bare_block: str = _BARE_PROXY_BLOCK) -> str:
     """A minimal but complete nginx front door with a valid /scim/ route."""
-    return (
-        "limit_req_zone $binary_remote_addr zone=scim:10m rate=50r/s;\n"
-        "server {\n"
-        "    listen 80;\n"
-        "    location / {\n"
-        "        try_files $uri $uri/ /index.html;\n"
-        "    }\n"
-        "    location = /scim {\n"
-        "        absolute_redirect off;\n"
-        "        return 308 /scim/;\n"
-        "    }\n"
-        "    location ^~ /scim/ {\n"
-        "        client_max_body_size 2m;\n"
-        "        limit_req zone=scim burst=100 nodelay;\n"
-        "        limit_req_status 429;\n"
-        "        proxy_pass http://backend:8000;\n"
-        "        proxy_set_header Host $host;\n"
-        "        proxy_set_header X-Real-IP $remote_addr;\n"
-        "        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;\n"
-        "        proxy_set_header X-Forwarded-Proto $scheme;\n"
-        "    }\n"
-        "}\n"
-    )
+    return "limit_req_zone $binary_remote_addr zone=scim:10m rate=50r/s;\nserver {\n    listen 80;\n    location / {\n        try_files $uri $uri/ /index.html;\n    }\n" + _PREFIX_BLOCK + bare_block + "}\n"
+
+
+def _mutate_bare(text: str, needle: str, replacement: str) -> str:
+    """Replace inside the exact ``location = /scim`` block only."""
+    span = _module.find_nginx_scim_bare_location(text)
+    assert span is not None, "the template is expected to carry the bare /scim block"
+    block = text[span[0] : span[1]]
+    mutated = block.replace(needle, replacement, 1)
+    assert mutated != block, f"{needle!r} was not present in the bare /scim block"
+    return text[: span[0]] + mutated + text[span[1] :]
 
 
 def test_nginx_template_is_valid() -> None:
@@ -137,59 +156,78 @@ def test_nginx_template_is_valid() -> None:
     assert not _module.check_nginx(_nginx_template())
 
 
-def test_nginx_missing_bare_redirect_is_rejected() -> None:
-    """The bare `/scim` path needs its own exact location or it hits the SPA."""
-    text = _nginx_template().replace(
-        "    location = /scim {\n        absolute_redirect off;\n        return 308 /scim/;\n    }\n",
-        "",
-        1,
-    )
+def test_nginx_missing_bare_proxy_is_rejected() -> None:
+    """The bare `/scim` path needs its own exact proxy or it hits the SPA."""
+    text = _nginx_template(bare_block="")
 
     problems = _module.check_nginx(text)
 
     assert any("bare /scim" in problem for problem in problems), problems
 
 
-def test_nginx_bare_redirect_without_absolute_redirect_off_is_rejected() -> None:
-    """A bare `/scim` redirect must stay relative so the client's port is preserved (FAR-3493)."""
-    text = _nginx_template().replace("        absolute_redirect off;\n", "", 1)
+def test_nginx_legacy_bare_redirect_is_rejected() -> None:
+    """AC12: the old `return 308 /scim/` form is not accepted as parity.
+
+    The bare path must proxy to the backend and answer the SCIM error envelope;
+    a redirect is a 308/HTML response and is rejected outright, on top of the
+    missing proxied-block directives.
+    """
+    text = _nginx_template(bare_block=_BARE_REDIRECT_BLOCK)
 
     problems = _module.check_nginx(text)
 
-    assert any("absolute_redirect off" in problem for problem in problems), problems
+    assert any("must proxy to the API, not redirect" in problem for problem in problems), problems
+    assert any("bare /scim location does not `proxy_pass http://" in problem for problem in problems), problems
 
 
 def test_nginx_bare_proxy_does_not_require_absolute_redirect_off() -> None:
     """A bare location that proxies to the API emits no redirect, so the directive is unnecessary."""
-    text = _nginx_template().replace(
-        "        absolute_redirect off;\n        return 308 /scim/;\n",
-        "        proxy_pass http://backend:8000;\n",
-        1,
-    )
-
+    text = _nginx_template()
+    assert "absolute_redirect off" not in text
     assert not _module.check_nginx(text)
 
 
-def test_nginx_bare_location_without_redirect_target_is_rejected() -> None:
-    """The exact location must redirect into the prefix (or proxy to the API)."""
-    text = _nginx_template().replace("return 308 /scim/;", "return 200;", 1)
+def test_nginx_bare_location_without_proxy_fails() -> None:
+    """The exact location must proxy to the API; any non-proxy directive fails."""
+    text = _mutate_bare(_nginx_template(), "proxy_pass http://backend:8000;", "return 200;")
 
     problems = _module.check_nginx(text)
 
-    assert any("must redirect to /scim/" in problem for problem in problems), problems
+    assert any("bare /scim location does not `proxy_pass http://" in problem for problem in problems), problems
 
 
 def test_nginx_duplicate_bare_location_is_rejected() -> None:
     """A second exact `/scim` block is ambiguous and must be reported."""
     text = _nginx_template().replace(
-        "    location ^~ /scim/ {",
-        "    location = /scim {\n        return 308 /scim/;\n    }\n    location ^~ /scim/ {",
+        _BARE_PROXY_BLOCK,
+        "    location = /scim {\n        return 308 /scim/;\n    }\n" + _BARE_PROXY_BLOCK,
         1,
     )
 
     problems = _module.check_nginx(text)
 
     assert any("exactly one exact" in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
+    ("needle", "replacement", "expected"),
+    [
+        ("client_max_body_size 2m;", "", "bare /scim location has no explicit `client_max_body_size`"),
+        ("limit_req zone=scim burst=100 nodelay;", "limit_req zone=api burst=100 nodelay;", "bare /scim location uses the shared rate-limit zone"),
+        ("limit_req_status 429;", "", "bare /scim location has no `limit_req_status 429`"),
+        ("proxy_set_header X-Real-IP $remote_addr;", "", "bare /scim location does not forward `X-Real-IP`"),
+        ("proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;", "", "bare /scim location does not forward `X-Forwarded-For`"),
+        ("proxy_pass http://backend:8000;", "proxy_pass http://backend:8000;\n        try_files $uri /index.html;", "bare /scim location contains a SPA"),
+    ],
+)
+def test_nginx_bare_unsafe_variants_are_rejected(needle: str, replacement: str, expected: str) -> None:
+    """The bare proxy block is held to the same checks as the /scim/ prefix block."""
+    text = _mutate_bare(_nginx_template(), needle, replacement)
+
+    problems = _module.check_nginx(text)
+
+    assert problems, f"changing {needle!r} in the bare block should have produced a finding"
+    assert any(expected in problem for problem in problems), problems
 
 
 @pytest.mark.parametrize(

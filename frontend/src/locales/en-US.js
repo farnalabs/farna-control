@@ -2393,6 +2393,7 @@ export default {
       "failed_to_unarchive_pipeline": "Failed to unarchive pipeline: {error}",
       "failed_to_update_max_duration": "Failed to update max duration: {error}",
       "failed_to_save_graph": "Failed to save graph: {error}",
+      "failed_to_start_run": "Failed to start run: the server did not return a run.",
       "bind_agent_label": "Agent",
       "bind_agent_placeholder": "Select an agent to bind...",
       "bind_agent_help": "This node needs an agent before the pipeline can be saved or run.",
@@ -3292,6 +3293,9 @@ export default {
         "decisionVendorPlaceholder": "e.g. Jev",
         "decisionModelClass": "Model class (optional)",
         "decisionModelClassPlaceholder": "e.g. system_one",
+        "hostedEgressOptIn": "Send evaluated content to this hosted decision-model judge",
+        "hostedEgressOptInAria": "Opt in to sending evaluated content off the deployment to the hosted decision-model judge",
+        "hostedEgressDisclosure": "This judge is hosted and sends evaluated content off the deployment to the vendor. Ticking the opt-in is required before saving.",
         "decisionModelFallback": "decision model",
         "systemOneModel": "System One model",
         "confidenceVendorClaimed": "vendor-claimed calibration",
@@ -3388,6 +3392,7 @@ export default {
           "timeoutsInvalid": "Timeouts must be positive numbers of seconds.",
           "definitionTimeoutTooShort": "The per-definition timeout must be at least the per-question timeout.",
           "backingVendorRequired": "A decision-model backing needs a vendor.",
+          "hostedEgressRequired": "This judge is hosted and sends evaluated content off the deployment. Explicit opt-in is required before saving.",
           "backingIdInvalid": "The selected model backend id is not a valid UUID."
         },
         "serverErrors": {
@@ -4235,7 +4240,9 @@ export default {
       "cancel": "Cancel",
       "pipeline_ready": "{name} is ready.",
       "model_backend": "Model backend",
-      "model_backend_placeholder": "Select a model backend"
+      "model_backend_placeholder": "Select a model backend",
+      "model_backends_load_failed": "Failed to load model backends: {detail}",
+      "model_backends_too_many": "Could not list all model backends"
     },
     "SettingsMcpView": {
       "mcp_configuration": "MCP Configuration",
@@ -6967,6 +6974,49 @@ export default {
         "announce_handoff": "The run is still in progress. Open the run to follow it.",
         "announce_done": "The run finished. Status: {status}.",
         "announce_error": "The run could not be started."
+      },
+      "ReferenceStackWizard": {
+        "title": "Start with the governed ticket-to-PR run",
+        "subtitle": "Check the five setup steps for the Beta reference stack, then start one governed ticket-to-PR run.",
+        "stack_summary": "Reference stack {tuple} - {status} - {shape}",
+        "stack_status_supported": "supported",
+        "stack_status_not_yet_supported": "not yet supported",
+        "stack_status_planned": "planned",
+        "steps_label": "Reference stack setup steps",
+        "state_ready": "Ready",
+        "state_needs_setup": "Needs setup",
+        "state_unavailable": "Unavailable",
+        "remedy_label": "Next step: {remedy}",
+        "provenance_label": "Evidence and provenance",
+        "loading": "Checking the reference stack setup steps...",
+        "empty_data_error": "The setup steps could not be loaded. Try again.",
+        "empty_run_error": "The governed run did not return a receipt. Try again.",
+        "run_retry": "Try again",
+        "ticket_ref_label": "Ticket reference",
+        "ticket_ref_placeholder": "FAR-123",
+        "repository_label": "Repository",
+        "repository_placeholder": "owner/repo",
+        "base_branch_label": "Base branch",
+        "base_branch_placeholder": "main",
+        "run": "Run governed ticket to PR",
+        "running": "Starting the governed run...",
+        "run_blocked": "Finish the setup steps above before starting the run.",
+        "receipt_title": "Reference stack run receipt",
+        "receipt_outcome_label": "Outcome",
+        "outcome_created": "Created a new governed run",
+        "outcome_deduplicated": "Returned the existing governed run",
+        "receipt_snapshot_label": "Run snapshot",
+        "receipt_snapshot_run_id": "Run",
+        "receipt_snapshot_minted_at": "Snapshot minted",
+        "receipt_snapshot_digest": "Snapshot digest",
+        "not_recorded": "not recorded",
+        "receipt_policy_decisions_label": "Policy decisions",
+        "receipt_provenance_label": "Provenance",
+        "announce_loading": "Checking the reference stack setup steps.",
+        "announce_load_error": "The setup steps could not be loaded.",
+        "announce_running": "Starting the governed ticket-to-PR run.",
+        "announce_receipt": "The governed run finished and the receipt is shown.",
+        "announce_loaded": "The five setup steps are shown."
       }
     },
     "pipeline": {
@@ -7669,6 +7719,12 @@ export default {
     "execution_origin": {
       "dispatched": "Dispatched",
       "dispatched_hint": "This run's graph contains a dispatch node: part of the work ran outside Farna Control rather than being executed by Farna Control directly."
+    },
+    "workspace_resolution": {
+      "workspaces_load_failed": "Could not load workspaces to resolve the default workspace",
+      "workspace_none_available": "No workspace is available",
+      "workspace_ambiguous": "Multiple workspaces exist and none is named Default; cannot choose one",
+      "workspace_multiple_defaults": "Multiple workspaces are named Default; cannot choose one"
     }
   },
   "nav": {

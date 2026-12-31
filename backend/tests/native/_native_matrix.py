@@ -194,6 +194,7 @@ class NativeMatrixApi:
             trust_env=False,
         )
         self._token_issued_at: float | None = None
+        self._workspace_id: str | None = None
 
     async def close(self) -> None:
         await self._client.aclose()
@@ -254,9 +255,23 @@ class NativeMatrixApi:
         payload = _require_ok(response, f"POST /api/v1/environment-profiles ({name})")
         return str(payload["id"])
 
+    async def _default_workspace_id(self) -> str:
+        if self._workspace_id is None:
+            response = await self._client.get("/api/v1/workspaces", params={"page": 1, "page_size": 100})
+            payload = _require_ok(response, "GET /api/v1/workspaces")
+            items = payload.get("items", [])
+            if not items:
+                raise NativeMatrixError("GET /api/v1/workspaces returned no workspaces for pipeline creation")
+            self._workspace_id = str(items[0]["id"])
+        return self._workspace_id
+
     async def create_pipeline(self, name: str) -> str:
         await self._ensure_fresh_token()
-        response = await self._client.post("/api/v1/pipelines", json={"name": name, "max_concurrent_runs": 10})
+        workspace_id = await self._default_workspace_id()
+        response = await self._client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": workspace_id, "name": name, "max_concurrent_runs": 10},
+        )
         payload = _require_ok(response, f"POST /api/v1/pipelines ({name})")
         return str(payload["id"])
 

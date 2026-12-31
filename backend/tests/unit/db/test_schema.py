@@ -240,12 +240,14 @@ def test_initial_schema_contains_required_tables() -> None:
         "trigger_event_findings",
         "trigger_events",
         "triggers",
+        "typed_judge_backends",
         "unattributed_error_aggregates",
         "variant_batch_state",
         "variant_groups",
         "webhook_dedup_hashes",
         "webhook_payloads",
         "web_vital_events",
+        "workspaces",
     }
 
     assert required == set(Base.metadata.tables)

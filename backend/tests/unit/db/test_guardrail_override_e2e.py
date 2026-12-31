@@ -73,6 +73,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.db.models.workspace import Workspace
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -132,7 +133,7 @@ async def _seed(session: AsyncSession) -> None:
 
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
@@ -475,7 +476,7 @@ async def _seed_pg(session: AsyncSession) -> None:
     # so the (fail-open) audit write does not log a foreign-key violation.
     session.add(Account(id=_ACTOR, email="actor@example.com", display_name="actor"))
     await session.flush()
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace=Workspace(organisation_id=_ORG, name=f"Workspace {uuid.uuid4().hex[:8]}")))
     await session.flush()
     from tests.helpers.run_binding import seed_bound_local_profile
 

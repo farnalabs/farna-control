@@ -22,10 +22,11 @@ import fixtures from './fixtures/typed-judge-payload.json'
 const SRC_ROOT = join(__dirname, '..')
 
 /**
- * The exact payload the builder must emit. It is ONE shared artefact: this
+ * The exact payload the builder emits once the explicit hosted-egress opt-in
+ * is selected for a decision-model backing. It is ONE shared artefact: this
  * suite proves the builder round-trips it byte-for-byte, and the backend test
  * `tests/unit/core/check_engine/test_typed_judge_wire_contract.py` proves the
- * real `validate_typed_judge_config` accepts it.
+ * real `validate_typed_judge_config` accepts the unmodified fixtures.
  */
 const WIRE_FIXTURE = fixtures.modelBackendJudge as Record<string, unknown>
 const DECISION_MODEL_FIXTURE = fixtures.decisionModelJudge as Record<string, unknown>
@@ -99,18 +100,31 @@ describe('typedJudge — default draft and builder', () => {
     expect(config.field).toBe('')
   })
 
-  it('emits the decision-model backing keys, including an authored model_class', () => {
+  it('emits the decision-model backing keys and requires the hosted-egress opt-in', () => {
     const draft = createDefaultDraft()
     draft.backingKind = 'decision_model'
     draft.decisionVendor = 'Jev'
+    expect(draft.hostedEgressOptIn).toBe(false)
+    // Unchecked: the host-egress key is omitted and client validation blocks.
     expect(buildTypedJudgeConfig(draft).backing).toEqual({ kind: 'decision_model', vendor: 'Jev' })
+    expect(errorKeys(draft)).toContain('hostedEgressRequired')
+
+    draft.hostedEgressOptIn = true
+    expect(buildTypedJudgeConfig(draft).backing).toEqual({
+      kind: 'decision_model',
+      vendor: 'Jev',
+      allow_hosted_egress: true,
+    })
+    expect(validateTypedJudgeDraft(draft)).toEqual([])
 
     draft.decisionModelClass = 'system_one'
     expect(buildTypedJudgeConfig(draft).backing).toEqual({
       kind: 'decision_model',
       vendor: 'Jev',
       model_class: 'system_one',
+      allow_hosted_egress: true,
     })
+    expect(validateTypedJudgeDraft(draft)).toEqual([])
   })
 
   it('does not normalise an unparseable numeric field to a number', () => {
@@ -234,7 +248,7 @@ describe('typedJudge — contract round-trip', () => {
     )
     checkPayload(
       buildTypedJudgeConfig(draftFromConfig(DECISION_MODEL_FIXTURE) as TypedJudgeDraft),
-      new Set(['kind', 'vendor', 'model_class']),
+      new Set(['kind', 'vendor', 'model_class', 'allow_hosted_egress']),
       'decisionModel',
     )
 
@@ -276,6 +290,33 @@ describe('typedJudge — draftFromConfig', () => {
     expect(draft.cascade).not.toBe(DECISION_MODEL_FIXTURE.cascade)
   })
 
+  it('restores the hosted-egress opt-in from an opted-in decision-model fixture', () => {
+    const draft = draftFromConfig(DECISION_MODEL_FIXTURE) as TypedJudgeDraft
+    expect(draft.hostedEgressOptIn).toBe(true)
+    expect(validateTypedJudgeDraft(draft)).toEqual([])
+  })
+
+  it('restores a legacy decision-model config without the opt-in as unchecked and invalid', () => {
+    const legacy = structuredClone(DECISION_MODEL_FIXTURE) as Record<string, unknown>
+    delete (legacy.backing as Record<string, unknown>).allow_hosted_egress
+    const draft = draftFromConfig(legacy) as TypedJudgeDraft
+    expect(draft.hostedEgressOptIn).toBe(false)
+    expect(buildTypedJudgeConfig(draft).backing).toEqual({
+      kind: 'decision_model',
+      vendor: 'Jev',
+      model_class: 'system_one',
+    })
+    expect(errorKeys(draft)).toContain('hostedEgressRequired')
+  })
+
+  it('does not treat a non-boolean stored opt-in as opted in', () => {
+    const stored = structuredClone(DECISION_MODEL_FIXTURE) as Record<string, unknown>
+    ;(stored.backing as Record<string, unknown>).allow_hosted_egress = 'true'
+    const draft = draftFromConfig(stored) as TypedJudgeDraft
+    expect(draft.hostedEgressOptIn).toBe(false)
+    expect(errorKeys(draft)).toContain('hostedEgressRequired')
+  })
+
   it('tolerates a malformed stored config without inventing values', () => {
     const draft = draftFromConfig({
       answer_contract: 'typed_questions',
@@ -295,6 +336,7 @@ describe('typedJudge — draftFromConfig', () => {
     expect(draft.backingKind).toBe('model_backend')
     expect(draft.modelBackendId).toBe('')
     expect(draft.decisionVendor).toBe('Jev')
+    expect(draft.hostedEgressOptIn).toBe(false)
     expect(draft.questions).toHaveLength(1)
     expect(draft.threshold).toBe('0.5')
     expect(draft.perQuestionSeconds).toBe('10')
@@ -504,6 +546,19 @@ describe('typedJudge — client validation mirrors the server bounds', () => {
     const badId = createDefaultDraft()
     badId.modelBackendId = 'not-a-uuid'
     expect(errorKeys(badId)).toContain('backingIdInvalid')
+  })
+
+  it('requires the explicit hosted-egress opt-in for a decision model', () => {
+    const draft = createDefaultDraft()
+    draft.backingKind = 'decision_model'
+    draft.decisionVendor = 'Jev'
+    expect(errorKeys(draft)).toContain('hostedEgressRequired')
+    expect(validateTypedJudgeDraft(draft).find((error) => error.key === 'hostedEgressRequired')?.path).toBe(
+      'backing.allow_hosted_egress',
+    )
+
+    draft.hostedEgressOptIn = true
+    expect(errorKeys(draft)).not.toContain('hostedEgressRequired')
   })
 })
 

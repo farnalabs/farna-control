@@ -52,6 +52,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.workspace import Workspace
 from farna.settings import get_settings
 
 pytestmark = pytest.mark.integration
@@ -72,6 +73,7 @@ _BASE_TIME = datetime(2026, 12, 15, 9, 0, 0, tzinfo=UTC)
 async def _seed_run(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     run_id = uuid.uuid4()
@@ -80,7 +82,23 @@ async def _seed_run(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID]:
         session.add(Organisation(id=org_id, name="Egress Integration Org", slug=f"egint-{org_id.hex[:8]}"))
         session.add(Account(id=account_id, email=f"egint-{account_id.hex[:8]}@example.com", display_name="Egress User"))
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Egress Integration Pipeline", account_id=account_id))
+        session.add(
+            Workspace(
+                id=workspace_id,
+                organisation_id=org_id,
+                name=f"Egress Integration Workspace {workspace_id.hex[:8]}",
+                visibility="org",
+            )
+        )
+        session.add(
+            Pipeline(
+                id=pipeline_id,
+                organisation_id=org_id,
+                workspace_id=workspace_id,
+                name="Egress Integration Pipeline",
+                account_id=account_id,
+            )
+        )
         await session.flush()
         session.add(
             PipelineSnapshot(

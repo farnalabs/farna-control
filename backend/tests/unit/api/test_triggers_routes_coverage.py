@@ -1069,6 +1069,7 @@ async def test_test_polling_condition_real_autobegin_false_session_returns_poll_
                         organisation_id=_ORG_ID,
                         name="poll-test-pipeline",
                         account_id=_USER_ID,
+                        workspace_id=uuid.uuid4(),
                     )
                 )
                 session.add(

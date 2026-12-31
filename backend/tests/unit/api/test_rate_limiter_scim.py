@@ -231,6 +231,20 @@ class TestScimPathAndBuckets:
         assert resp.status_code == 200
         assert not registry.checked
 
+    def test_rotated_scim_token_is_recognised_without_a_restart(self) -> None:
+        """FAR-3661: the limiter's valid-token check follows a runtime override."""
+        from farna.core.runtime_config.store import get_runtime_config_store
+
+        app = _make_app(settings=_settings(scim_token=_TOKEN_A))
+        middleware = ScimRateLimitMiddleware(app, settings=_settings(scim_token=_TOKEN_A))
+        store = get_runtime_config_store()
+        store.set_override("FARNA_CONTROL_SCIM_TOKEN", _TOKEN_B)
+        try:
+            assert middleware._presented_token_is_valid(_TOKEN_B) is True
+            assert middleware._presented_token_is_valid(_TOKEN_A) is False
+        finally:
+            store.clear_override("FARNA_CONTROL_SCIM_TOKEN")
+
     def test_token_fingerprint_is_never_the_raw_credential(self) -> None:
         registry = _FakeRegistry()
         with TestClient(_make_app(registry=registry)) as client:

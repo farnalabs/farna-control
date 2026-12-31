@@ -14,6 +14,7 @@ unit-tests:
   - backend/tests/unit/api/test_break_glass_mint_deny.py
   - backend/tests/unit/core/test_fernet_rotation.py
   - backend/tests/integration/test_fernet_rotation_triggers_jsonb_set.py
+  - backend/tests/integration/test_fernet_rotation_system_config.py
 bdd: []
 depends-on: [feat-core-secrets-backend]
 status: covered
@@ -92,15 +93,17 @@ documented key-rotation procedure.
 - [x] The background task runs on the cross-org system session factory and
       re-encrypts every encrypted store through
       `rotate_all_encrypted_data` (secrets, connector instances, model backends,
-      notification endpoints, OTel config, checkpoints / checkpoint blobs /
+      notification endpoints, triggers, OTel config, durable runtime-config
+      overrides stored in `system_config`, checkpoints / checkpoint blobs /
       writes), appending `fernet_key_rotation_completed` with the
       `tables_processed` / `total_rows_reencrypted` counts in the SAME
       transaction as the re-encryption, then stores the completed result. The
       lock is released in `finally` on success, failure and crash recovery
       (`core/fernet_rotation.py`, `admin_rotation.py`;
       `test_fernet_rotation.py`,
-      `test_fernet_rotation_triggers_jsonb_set.py`).
-      <!-- behaviour: key-rotation-10 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_uses_system_factory, backend/tests/unit/api/test_toctou_fixes.py::test_background_task_releases_with_acquired_token, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates -->
+      `test_fernet_rotation_triggers_jsonb_set.py`,
+      `test_fernet_rotation_system_config.py`).
+      <!-- behaviour: key-rotation-10 | tests: backend/tests/unit/api/test_break_glass_rotation_mint_deny.py::test_run_rotation_background_uses_system_factory, backend/tests/unit/api/test_toctou_fixes.py::test_background_task_releases_with_acquired_token, backend/tests/unit/core/test_fernet_rotation.py::test_rotates_all_stores_and_aggregates, backend/tests/unit/core/test_fernet_rotation.py::test_re_encrypts_durable_override_via_narrow_jsonb_set, backend/tests/unit/core/test_fernet_rotation.py::test_system_config_failure_propagates_instead_of_reporting_success, backend/tests/integration/test_fernet_rotation_system_config.py::test_rotates_durable_runtime_config_override -->
 - [x] A failed rotation appends `fernet_key_rotation_failed` to the initiating
       org's audit chain with the error type and a bounded, key-redacted message
       on a fresh app-role session (RLS set to that org, so the failure is
@@ -133,6 +136,13 @@ documented key-rotation procedure.
   per-org rotation scope, matching the single-key `fernet` backend.
 
 ## QA History
+
+- 2026-12-29: **FAR-3661** - added the durable runtime-config overrides in
+  `system_config` to the rotated-store list in `key-rotation-10` and bound the
+  new unit and integration rotation tests
+  (`test_fernet_rotation_system_config.py`,
+  `test_re_encrypts_durable_override_via_narrow_jsonb_set`,
+  `test_system_config_failure_propagates_instead_of_reporting_success`).
 
 - 2026-12-24: **Improve Architecture product-map walk** - closed the
   audit-on-failure gap: `_run_rotation_background` now appends

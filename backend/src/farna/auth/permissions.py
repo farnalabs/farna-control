@@ -102,6 +102,12 @@ PERMISSIONS: dict[str, str] = {
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # ADR 077 §1 / FAR-3678: Workspace grouping container. Reads are viewer
+    # floor; create/update/delete are org-admin only in Phase 1 and every phase.
+    "workspace.list": "viewer",
+    "workspace.create": "admin",
+    "workspace.update": "admin",
+    "workspace.delete": "admin",
     # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
     # repository source and drift states; viewer-floor read, never a write.
     "workspace_rules.read": "viewer",
@@ -236,6 +242,10 @@ PERMISSIONS: dict[str, str] = {
     "model_backend.update": "operator",
     "model_backend.delete": "operator",
     "model_backend.list": "viewer",
+    # typed judge backends (ADR 066 S3): namespace-qualified keys chosen to
+    # avoid one-character near-collisions with existing permissions.
+    "judge.backend.read": "viewer",
+    "judge.backend.manage": "operator",
     # agent runner bindings (FAR-592 / D6): standing-credential injection —
     # guarded at the operator level, same as model-credential management.
     "model_backend.binding.manage": "operator",

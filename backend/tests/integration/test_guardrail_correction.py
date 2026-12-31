@@ -110,7 +110,11 @@ async def correction_rig(
     graph = {"nodes": [{"id": node_id, "node_type": "agent", "agent_id": None}]}
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::json)"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :uid, 10"
+                ", 30, 300, '{}'::json, (:graph)::json, test_default_workspace(:oid))"
+            ),
             {
                 "id": str(pipeline_id),
                 "oid": str(test_org),

@@ -51,6 +51,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.workspace import Workspace
 
 _PG_URL_ENV = "GUARDRAIL_OVERRIDE_TEST_PG_URL"
 
@@ -214,7 +215,7 @@ async def _seed(session: AsyncSession) -> None:
     # so the (fail-open) audit write does not log a foreign-key violation.
     session.add(Account(id=_ACTOR, email="actor@example.com", display_name="actor"))
     await session.flush()
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace=Workspace(organisation_id=_ORG, name=f"Workspace {uuid.uuid4().hex[:8]}")))
     await session.flush()
     from tests.helpers.run_binding import seed_bound_local_profile
 

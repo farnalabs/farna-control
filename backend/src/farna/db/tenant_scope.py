@@ -86,7 +86,7 @@ __all__ = [
 # rls_team_isolation alongside check_datasets and check_suites: 13 total. A
 # change to that number is a reviewed act (Phase 1B flips the runs family), so
 # the number lives next to the declaration it constrains.
-ADR_070_TEAM_TABLE_COUNT = 13
+ADR_070_TEAM_TABLE_COUNT = 14
 
 # An org-wide declaration must say what the data is and why it cannot be
 # narrowed. The banned list is two-tier on purpose: exact matches catch a
@@ -222,6 +222,10 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("model_backends", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("pipelines", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("system_maps", TenantScope.TEAM, owner_column="owner_team_id"),
+    # ADR 077 §1 / FAR-3678: the workspace grouping container is team-scoped
+    # (owner_team_id + visibility, rls_team_isolation); Phase 1 exposes only
+    # org-visible rows, the policy still carries the full team matrix for Phase 2.
+    TableScope("workspaces", TenantScope.TEAM, owner_column="owner_team_id"),
     # ── account: the row is private to one account ──────────────────────────
     # Three of these carry the identity indirectly: a message inherits its
     # session's account, a notification is addressed to target_user_id (the
@@ -291,6 +295,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("schema_folders", TenantScope.ORG_GLOBAL, justification="Schema folders are org-level navigation for the schema list; the tree is browsed by every team and account_id records the creator only (Phase 2 with schemas)."),
     TableScope("parameter_schemas", TenantScope.ORG_GLOBAL, justification="Parameter schemas are org-wide reusable definitions, deferred with schemas to ADR 070 Phase 2; every pipeline in the org may reference one."),
     TableScope("parameter_sets", TenantScope.ORG_GLOBAL, justification="Parameter sets belong to an org-wide parameter schema, so narrowing the child would contradict the parent's declared scope (Phase 2)."),
+    TableScope("typed_judge_backends", TenantScope.ORG_GLOBAL, justification="Declared judge backings are org-level configuration (a vault reference or a linked org model backend) shared across teams; the row carries no team or account owner."),
     TableScope("composite_templates", TenantScope.ORG_GLOBAL, justification="Org-wide reusable template catalogue: a template is composed into pipelines of any team, so a team predicate would hide it from the pipelines that use it."),
     TableScope("connector_profiles", TenantScope.ORG_GLOBAL, justification="Runtime profile (base URL, method, auth shape) of a connector instance: a 1:1 configuration child whose visibility follows its connector, with no team column of its own."),
     TableScope("node_categories", TenantScope.ORG_GLOBAL, justification="Node catalogue taxonomy named in ADR 070 §6; a built-in org-wide vocabulary that every pipeline editor reads."),
