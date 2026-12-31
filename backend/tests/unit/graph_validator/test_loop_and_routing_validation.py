@@ -10,7 +10,10 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from farna.core.graph_validator import GraphValidator, ValidationResult
+from farna.core.graph_validator._types import validate_edge_max_iterations
 from tests.unit.graph_validator._helpers import codes_of as _codes
 
 # ---------------------------------------------------------------------------
@@ -82,7 +85,9 @@ def test_loop_edge_negative_max_iterations_is_error():
         {"a", "b"},
         result,
     )
-    assert "LOOP_INVALID_MAX_ITERATIONS" in _codes(result)
+    issue = next(i for i in result.issues if i.code == "LOOP_INVALID_MAX_ITERATIONS")
+    assert issue.node_id == "a"
+    assert "max_iterations must be a non-negative integer (got -1)" in issue.message
 
 
 def test_loop_edge_boolean_max_iterations_is_error():
@@ -342,3 +347,19 @@ def test_llm_routing_valid_config_is_valid():
         result,
     )
     assert result.is_valid
+
+
+def test_validate_edge_max_iterations_accepts_none():
+    assert validate_edge_max_iterations(None) is None
+
+
+@pytest.mark.parametrize("value", [0, 1, 7])
+def test_validate_edge_max_iterations_accepts_non_negative_int(value: int):
+    assert validate_edge_max_iterations(value) == value
+
+
+@pytest.mark.parametrize("value", [-1, True, False, "5", 1.5])
+def test_validate_edge_max_iterations_rejects_invalid_value(value: object):
+    with pytest.raises(ValueError, match="max_iterations must be a non-negative integer") as exc_info:
+        validate_edge_max_iterations(value)
+    assert str(exc_info.value) == "max_iterations must be a non-negative integer"
