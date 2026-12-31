@@ -119,18 +119,33 @@ describe('resolveDefaultWorkspaceId', () => {
 })
 
 describe('blockingPipelineCount', () => {
-  it('reads the structured pipeline_count from a conflict error', () => {
-    expect(blockingPipelineCount({ pipeline_count: 3, detail: 'Workspace cannot be deleted' }, 9)).toBe(3)
+  it('reads the count from the real problem detail body', () => {
+    const problem = {
+      type: 'urn:problem:conflict',
+      title: 'Conflict',
+      status: 409,
+      detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it',
+      code: 'workspace_has_pipelines',
+    }
+    expect(blockingPipelineCount(problem, 9)).toBe(2)
   })
 
-  it('falls back to the count named in the detail message', () => {
-    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it' }, 9)).toBe(2)
+  it('ignores a phantom top-level pipeline_count field', () => {
+    const problem = {
+      detail: 'Workspace cannot be deleted while 3 pipeline(s) reference it',
+      pipeline_count: 99,
+    }
+    expect(blockingPipelineCount(problem, 9)).toBe(3)
   })
 
-  it('falls back to the supplied item count when no count is present', () => {
-    expect(blockingPipelineCount({ detail: 'Cannot delete' }, 4)).toBe(4)
+  it('falls back to the supplied item count when the detail has no count', () => {
+    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted' }, 4)).toBe(4)
     expect(blockingPipelineCount({}, 7)).toBe(7)
     expect(blockingPipelineCount('not an object', 5)).toBe(5)
-    expect(blockingPipelineCount(null, null)).toBe(0)
+  })
+
+  it('returns null when neither the detail nor the fallback supplies a count', () => {
+    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted' }, null)).toBeNull()
+    expect(blockingPipelineCount(null, null)).toBeNull()
   })
 })

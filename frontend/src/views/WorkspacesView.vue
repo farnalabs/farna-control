@@ -24,6 +24,13 @@
       data-testid="workspaces-status"
     >{{ statusMessage }}</output>
 
+    <p
+      v-if="lookupNotice"
+      class="mt-2 text-xs text-muted-foreground"
+      aria-live="polite"
+      data-testid="workspaces-lookup-notice"
+    >{{ lookupNotice }}</p>
+
     <TableSkeleton
       v-if="loading"
       class="mt-6"
@@ -37,7 +44,7 @@
       v-else-if="loadError"
       class="mt-6"
       :message="loadError"
-      :on-retry="loadWorkspaces"
+      :on-retry="() => loadWorkspaces()"
       data-testid="workspaces-load-error"
     />
 
@@ -80,18 +87,18 @@
             v-if="group.label"
             class="mb-2 text-sm font-semibold uppercase tracking-wider text-muted-foreground"
           >
-            {{ group.label }} ({{ group.rows.length }})
+            {{ $t('views.WorkspacesView.group_heading', { label: group.label, count: group.rows.length }) }}
           </h2>
           <div class="table-wrapper">
             <table class="w-full text-left text-sm">
               <thead>
                 <tr>
-                  <th class="table-header">{{ $t('views.WorkspacesView.column_name') }}</th>
-                  <th class="table-header">{{ $t('views.WorkspacesView.column_owner_team') }}</th>
-                  <th class="table-header">{{ $t('views.WorkspacesView.column_visibility') }}</th>
-                  <th class="table-header table-cell-numeric">{{ $t('views.WorkspacesView.column_items') }}</th>
-                  <th class="table-header">{{ $t('views.WorkspacesView.column_created') }}</th>
-                  <th v-if="isAdmin" class="table-header table-cell-numeric">{{ $t('views.WorkspacesView.column_actions') }}</th>
+                  <th scope="col" class="table-header">{{ $t('views.WorkspacesView.column_name') }}</th>
+                  <th scope="col" class="table-header">{{ $t('views.WorkspacesView.column_owner_team') }}</th>
+                  <th scope="col" class="table-header">{{ $t('views.WorkspacesView.column_visibility') }}</th>
+                  <th scope="col" class="table-header table-cell-numeric">{{ $t('views.WorkspacesView.column_items') }}</th>
+                  <th scope="col" class="table-header">{{ $t('views.WorkspacesView.column_created') }}</th>
+                  <th v-if="isAdmin" scope="col" class="table-header table-cell-numeric">{{ $t('views.WorkspacesView.column_actions') }}</th>
                 </tr>
               </thead>
               <tbody class="divide-y divide-border">
@@ -194,6 +201,8 @@ const teamNames = ref<Record<string, string>>({})
 const myTeamIds = ref<Set<string>>(new Set())
 const membershipKnown = ref(false)
 const statusRef = ref<HTMLElement | null>(null)
+const teamLookupFailed = ref(false)
+const countLookupFailed = ref(false)
 
 const formOpen = ref(false)
 const editing = ref<WorkspaceItem | null>(null)
@@ -206,6 +215,7 @@ let deleteTrigger: HTMLElement | null = null
 let loadSequence = 0
 
 const columnCount = computed(() => (isAdmin.value ? 6 : 5))
+const lookupNotice = computed(() => teamLookupFailed.value || countLookupFailed.value ? t('views.WorkspacesView.lookup_warning') : '')
 const showFilter = computed(() => workspaces.value.length > GROUP_THRESHOLD)
 
 const filtered = computed<WorkspaceRow[]>(() => {
@@ -250,7 +260,9 @@ function visibilityLabel(workspace: WorkspaceItem): string {
 }
 
 function itemCountLabel(workspace: WorkspaceRow): string {
-  return workspace.itemCount === null ? '—' : String(workspace.itemCount)
+  return workspace.itemCount === null
+    ? t('views.WorkspacesView.item_count_unavailable')
+    : String(workspace.itemCount)
 }
 
 function showsAdminViewMarker(workspace: WorkspaceItem): boolean {
@@ -276,19 +288,24 @@ async function fetchAllWorkspaces(): Promise<WorkspaceItem[]> {
 async function fetchPipelineCount(workspaceId: string): Promise<number | null> {
   try {
     const result = await api.GET('/api/v1/pipelines', {
-      params: { query: { workspace_id: workspaceId, page_size: 1 } },
+      params: { query: { workspace_id: workspaceId, page_size: 1, include_archived: true } },
     })
-    if (result.error) return null
-    return typeof result.data?.total === 'number' ? result.data.total : null
+    if (result.error || typeof result.data?.total !== 'number') {
+      countLookupFailed.value = true
+      return null
+    }
+    return result.data.total
   } catch {
+    countLookupFailed.value = true
     return null
   }
 }
 
-async function loadWorkspaces(): Promise<void> {
+async function loadWorkspaces(silent = false): Promise<void> {
   const sequence = ++loadSequence
-  loading.value = true
+  if (!silent) loading.value = true
   loadError.value = ''
+  countLookupFailed.value = false
   try {
     const items = await fetchAllWorkspaces()
     const counts = await Promise.all(items.map(async (workspace) => {
@@ -310,6 +327,7 @@ async function loadWorkspaces(): Promise<void> {
 }
 
 async function loadTeamContext(): Promise<void> {
+  teamLookupFailed.value = false
   const [teamsResult, mineResult] = await Promise.allSettled([
     api.GET('/api/v1/teams', { params: { query: { page: 1, page_size: 100 } } }),
     api.GET('/api/v1/teams/my'),
@@ -318,11 +336,15 @@ async function loadTeamContext(): Promise<void> {
     const names: Record<string, string> = {}
     for (const team of teamsResult.value.data.items ?? []) names[team.id] = team.name
     teamNames.value = names
+  } else {
+    teamLookupFailed.value = true
   }
   if (mineResult.status === 'fulfilled' && Array.isArray(mineResult.value.data)) {
     const memberships = mineResult.value.data as TeamMembership[]
     myTeamIds.value = new Set(memberships.map((membership) => membership.team_id))
     membershipKnown.value = true
+  } else {
+    teamLookupFailed.value = true
   }
 }
 
@@ -387,7 +409,7 @@ function onSaved(payload: { name: string; created: boolean }): void {
     ? t('views.WorkspacesView.status_created', { name: payload.name })
     : t('views.WorkspacesView.status_updated', { name: payload.name })
   focusOnNextTick(trigger)
-  void loadWorkspaces()
+  void loadWorkspaces(true)
 }
 
 function onDeleteClosed(): void {

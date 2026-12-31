@@ -40,13 +40,15 @@
         />
       </Field>
       <Field
+        v-slot="{ id, labelId }"
         :label="$t('views.WorkspacesView.field_visibility')"
         :help="$t('views.WorkspacesView.field_visibility_help')"
       >
         <RadioGroup
           v-model="visibility"
+          :id="id"
           :options="visibilityOptions"
-          :aria-label="$t('views.WorkspacesView.field_visibility')"
+          :aria-labelledby="labelId"
           name="workspace-visibility"
           option-class="flex items-start gap-2"
           label-class="text-sm font-medium"
@@ -87,7 +89,7 @@ const { t } = useI18n()
 
 const name = ref(props.workspace?.name ?? '')
 const description = ref(props.workspace?.description ?? '')
-const visibility = ref('org')
+const visibility = ref(props.workspace?.visibility ?? 'org')
 const saving = ref(false)
 const error = ref('')
 
@@ -116,24 +118,27 @@ async function submit(): Promise<void> {
   error.value = ''
   saving.value = true
   try {
+    const nameValue = name.value.trim()
+    const descriptionValue = description.value.trim() || null
+    const visibilityChanged = !props.workspace || visibility.value !== props.workspace.visibility
     const body = {
-      name: name.value.trim(),
-      description: description.value.trim() || null,
-      visibility: visibility.value,
+      name: nameValue,
+      description: descriptionValue,
+      ...(visibilityChanged ? { visibility: visibility.value } : {}),
     }
     const result = props.workspace
       ? await api.PATCH('/api/v1/workspaces/{workspace_id}', {
         params: { path: { workspace_id: props.workspace.id } },
         body,
       })
-      : await api.POST('/api/v1/workspaces', { body })
+      : await api.POST('/api/v1/workspaces', { body: { ...body, visibility: visibility.value } })
     if (result.error) {
       error.value = formatApiError(result.error)
       return
     }
     const created = !props.workspace
     emit('update:open', false)
-    emit('saved', { name: body.name, created })
+    emit('saved', { name: nameValue, created })
   } catch (err) {
     error.value = formatApiError(err)
   } finally {

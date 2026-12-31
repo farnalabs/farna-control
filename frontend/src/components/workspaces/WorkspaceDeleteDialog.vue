@@ -18,16 +18,21 @@
         {{ $t('views.WorkspacesView.delete_warning', { name: workspace.name }) }}
       </p>
       <div
-        v-if="blockedCount !== null"
+        v-if="blocked"
         class="rounded-lg border border-destructive/50 bg-destructive/10 p-3"
         aria-live="polite"
         data-testid="workspaces-delete-blocked"
       >
         <p class="text-sm font-medium text-destructive-text">
-          {{ $t('views.WorkspacesView.delete_blocked', { count: blockedCount }, blockedCount) }}
+          <template v-if="blockedCount === null">
+            {{ $t('views.WorkspacesView.delete_blocked_unknown') }}
+          </template>
+          <template v-else>
+            {{ $t('views.WorkspacesView.delete_blocked', { count: blockedCount }, blockedCount) }}
+          </template>
         </p>
         <RouterLink
-          to="/pipelines"
+          :to="`/pipelines?workspace_id=${encodeURIComponent(workspace.id)}`"
           class="mt-1 inline-block text-sm font-medium underline"
           data-testid="workspaces-delete-blocked-link"
         >
@@ -65,6 +70,7 @@ const emit = defineEmits<{
 
 const deleting = ref(false)
 const error = ref('')
+const blocked = ref(false)
 const blockedCount = ref<number | null>(null)
 
 function onOpenChange(open: boolean | undefined): void {
@@ -74,6 +80,7 @@ function onOpenChange(open: boolean | undefined): void {
 async function submit(): Promise<void> {
   if (deleting.value) return
   error.value = ''
+  blocked.value = false
   blockedCount.value = null
   deleting.value = true
   try {
@@ -83,6 +90,7 @@ async function submit(): Promise<void> {
     if (result.error) {
       const problem: unknown = result.error
       if (getProblemCode(problem) === 'workspace_has_pipelines') {
+        blocked.value = true
         blockedCount.value = blockingPipelineCount(problem, props.workspace.itemCount)
         return
       }

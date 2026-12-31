@@ -329,6 +329,8 @@ describe('WorkspacesView', () => {
     expect(view.get('[data-testid="workspaces-status"]').text()).toContain('Workspace Docs created.')
     expect(view.find('[data-testid="workspaces-form-name"]').exists()).toBe(false)
     expect(view.text()).toContain('Docs')
+    expect(document.activeElement).toBe(view.get('[data-testid="workspaces-create"]').element)
+    expect(view.find('[data-testid="workspaces-loading"]').exists()).toBe(false)
   })
 
   it('creates a workspace with no description and reports an empty name guard', async () => {
@@ -390,10 +392,36 @@ describe('WorkspacesView', () => {
 
     expect(mockPatch).toHaveBeenCalledWith('/api/v1/workspaces/{workspace_id}', {
       params: { path: { workspace_id: 'ws-1' } },
-      body: { name: 'Renamed', description: 'New description', visibility: 'org' },
+      body: { name: 'Renamed', description: 'New description' },
     })
     expect(view.get('[data-testid="workspaces-status"]').text()).toContain('Workspace Renamed updated.')
     expect(view.text()).toContain('Renamed')
+    expect(document.activeElement).toBe(view.get('[data-testid="workspaces-edit-ws-1"]').element)
+  })
+
+  it('preserves a team visibility workspace when editing without a visibility change', async () => {
+    server.workspaces = [makeWorkspace({ visibility: 'team', owner_team_id: 'team-2' })]
+    server.counts = { 'ws-1': 0 }
+    server.teams = [{ id: 'team-2', name: 'Growth' }]
+    server.myTeams = [{ team_id: 'team-1', team_name: 'Platform', role: 'operator' }]
+    const view = mountView()
+    await settle()
+
+    await view.get('[data-testid="workspaces-edit-ws-1"]').trigger('click')
+    await settle()
+    const group = view.get('[data-testid="workspaces-visibility"]')
+    const teamRadio = group.get('input[value="team"]')
+    expect((teamRadio.element as HTMLInputElement).checked).toBe(true)
+    await view.get('[data-testid="workspaces-form-name"]').setValue('Team workspace')
+    await view.get('[data-testid="workspaces-form-submit"]').trigger('click')
+    await settle()
+
+    expect(mockPatch).toHaveBeenCalledWith('/api/v1/workspaces/{workspace_id}', {
+      params: { path: { workspace_id: 'ws-1' } },
+      body: { name: 'Team workspace', description: 'Default workspace' },
+    })
+    expect(view.get('[data-testid="workspaces-status"]').text()).toContain('Workspace Team workspace updated.')
+    expect(view.text()).toContain('Only Growth')
   })
 
   it('shows a form error when creating a workspace fails', async () => {
@@ -432,6 +460,10 @@ describe('WorkspacesView', () => {
     await settle()
 
     const group = view.get('[data-testid="workspaces-visibility"]')
+    expect(group.attributes('role')).toBe('radiogroup')
+    const labelledBy = group.attributes('aria-labelledby')
+    expect(labelledBy).toBeTruthy()
+    expect(view.get(`#${labelledBy}`).text()).toContain('Who can open this workspace')
     expect(group.text()).toContain('Everyone in the organisation')
     expect(group.text()).toContain('Any member of the organisation can open this workspace.')
     expect(group.text()).toContain('Only one team')
@@ -550,7 +582,11 @@ describe('WorkspacesView', () => {
 
     const rows = view.findAll('[data-testid^="workspaces-row-"]')
     expect(rows).toHaveLength(3)
-    for (const row of rows) expect(row.text()).toContain('—')
+    for (const row of rows) expect(row.text()).toContain('Unavailable')
+    expect(view.find('[data-testid="workspaces-lookup-notice"]').exists()).toBe(true)
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/pipelines', {
+      params: { query: { workspace_id: 'ws-a', page_size: 1, include_archived: true } },
+    })
   })
 
   it('ignores a stale workspace response that resolves after a newer load', async () => {
@@ -626,6 +662,7 @@ describe('WorkspacesView', () => {
     expect(view.find('[data-testid="workspaces-row-ws-1"]').exists()).toBe(true)
     expect(view.find('[data-testid="workspaces-admin-view-marker-ws-1"]').exists()).toBe(false)
     expect(view.text()).toContain('Team team-1')
+    expect(view.get('[data-testid="workspaces-lookup-notice"]').text()).toContain('could not be loaded')
   })
 
   it('ignores team responses without items or a membership array', async () => {
@@ -695,7 +732,6 @@ describe('WorkspacesView', () => {
       status: 409,
       detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it',
       code: 'workspace_has_pipelines',
-      pipeline_count: 5,
     }
     const view = mountView()
     await settle()
@@ -709,10 +745,31 @@ describe('WorkspacesView', () => {
       params: { path: { workspace_id: 'ws-1' } },
     })
     const blocked = view.get('[data-testid="workspaces-delete-blocked"]')
-    expect(blocked.text()).toContain('5 pipelines still reference it')
+    expect(blocked.text()).toContain('2 pipelines still reference it')
     const link = view.get('[data-testid="workspaces-delete-blocked-link"]')
-    expect(link.attributes('href')).toBe('/pipelines')
+    expect(link.attributes('href')).toBe('/pipelines?workspace_id=ws-1')
     expect(view.find('[data-testid="workspaces-row-ws-1"]').exists()).toBe(true)
+  })
+
+  it('shows unknown count wording when a blocked delete has no derivable count', async () => {
+    server.workspaces = [makeWorkspace()]
+    server.deleteError = {
+      type: 'urn:problem:conflict',
+      title: 'Conflict',
+      status: 409,
+      detail: 'Workspace cannot be deleted while pipelines still reference it',
+      code: 'workspace_has_pipelines',
+    }
+    const view = mountView()
+    await settle()
+
+    await view.get('[data-testid="workspaces-delete-ws-1"]').trigger('click')
+    await settle()
+    await view.get('[data-testid="workspaces-delete-submit"]').trigger('click')
+    await settle()
+
+    expect(view.get('[data-testid="workspaces-delete-blocked"]').text()).toContain('could not be determined')
+    expect(view.get('[data-testid="workspaces-delete-blocked-link"]').attributes('href')).toBe('/pipelines?workspace_id=ws-1')
   })
 
   it('shows the server error when deleting is refused for another reason', async () => {
@@ -842,5 +899,32 @@ describe('WorkspacesView', () => {
     await nextTick()
 
     expect(document.activeElement).toBe(remove.element)
+  })
+
+  it('exposes accessible table headers, radiogroup name and live status region', async () => {
+    server.workspaces = [makeWorkspace()]
+    server.counts = { 'ws-1': 0 }
+    const view = mountView()
+    await settle()
+
+    const headers = view.findAll('thead th')
+    expect(headers.length).toBeGreaterThan(0)
+    for (const header of headers) expect(header.attributes('scope')).toBe('col')
+    await view.get('[data-testid="workspaces-create"]').trigger('click')
+    await settle()
+    await view.get('[data-testid="workspaces-form-name"]').setValue('Accessible')
+    await view.get('[data-testid="workspaces-form-submit"]').trigger('click')
+    await settle()
+    const status = view.get('[data-testid="workspaces-status"]')
+    expect(status.attributes('aria-live')).toBe('polite')
+    await view.get('[data-testid="workspaces-create"]').trigger('click')
+    await settle()
+    const group = view.get('[data-testid="workspaces-visibility"]')
+    expect(group.attributes('role')).toBe('radiogroup')
+    const labelledBy = group.attributes('aria-labelledby')
+    expect(view.get(`#${labelledBy}`).text()).toBe('Who can open this workspace')
+    for (const button of view.findAll('button')) {
+      expect(button.text().trim().length > 0 || Boolean(button.attributes('aria-label'))).toBe(true)
+    }
   })
 })

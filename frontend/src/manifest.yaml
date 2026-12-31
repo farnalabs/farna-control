@@ -2850,6 +2850,9 @@ elements:
       - testid: workspaces-status
         type: element
         dynamic_testid: false
+      - testid: workspaces-lookup-notice
+        type: element
+        dynamic_testid: false
       - testid: workspaces-loading
         type: element
         dynamic_testid: false
@@ -11779,11 +11782,11 @@ features:
         behaviours:
             - "[x] The /workspaces page lists every workspace the caller can open with its owner team and visibility stated as consequences, its pipeline item count and created date, and groups the list with a filter input once more than eight workspaces exist (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
             - "[x] Organisation admins create, rename and describe workspaces and see the visibility control state its consequences while the team-private option stays disabled and explained as a later phase; non-admin callers see no create edit or delete controls (frontend/src/components/workspaces/WorkspaceFormDialog.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
-            - "[x] Deleting a workspace blocked by referencing pipelines shows the blocking count and a link to the pipelines page instead of removing the workspace (frontend/src/components/workspaces/WorkspaceDeleteDialog.vue, frontend/src/lib/api/workspaces.ts, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Deleting a workspace blocked by referencing pipelines shows the blocking count and a link to the pipelines list filtered to that workspace instead of removing the workspace (frontend/src/components/workspaces/WorkspaceDeleteDialog.vue, frontend/src/lib/api/workspaces.ts, frontend/src/__tests__/WorkspacesView.spec.ts)"
             - "[x] An admin opening a workspace owned by a team they do not belong to sees an admin view marker, and the empty and error states explain the workspace concept and offer retry and create actions (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
         deferrals:
             - "Phase 1 exposes org-visible workspaces only; team-private workspace creation is unavailable until a later phase (ADR 077 section 12)"
-            - "The pipelines page has no workspace filter yet, so the delete-blocked link points at the pipelines page rather than a workspace-filtered list"
+            - "Item counts issue one pipeline-list request per workspace (N+1) until the workspace API exposes a pipeline count field"
 sidebar_groups:
     pipelines:
         label: PIPELINES

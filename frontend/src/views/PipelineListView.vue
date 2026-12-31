@@ -107,6 +107,7 @@
              them from the list page, so it sits above the loading/error/empty/
              table branches rather than inside the table branch — an empty or
              failed list must not strand the user with the toggle unreachable. -->
+        <p v-if="workspaceFilterId" class="mb-3 text-sm text-muted-foreground">{{ $t('views.PipelineListView.filtered_to_workspace') }} <router-link to="/pipelines" class="font-medium underline">{{ $t('views.PipelineListView.clear_workspace_filter') }}</router-link></p>
         <div class="mb-4 flex items-center">
           <Checkbox
             :model-value="showArchived"
@@ -480,7 +481,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch, nextTick } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import PageHeader from '../components/shared/PageHeader.vue'
 import CardTable from '../components/ui/CardTable.vue'
@@ -555,7 +556,7 @@ interface RunListItem {
   created_at: string
 }
 
-const router = useRouter()
+const router = useRouter(); const route = useRoute()
 const { t } = useI18n()
 const { get, patch: patchUntyped } = useApi()
 const { canCreatePipeline } = usePipelineEditorPermissions()
@@ -566,6 +567,7 @@ const { canCreatePipeline } = usePipelineEditorPermissions()
 const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
 const selectedFolderId = ref<string | null>(null)
+const workspaceFilterId = computed<string | null>(() => { const raw = route.query.workspace_id; return typeof raw === 'string' && raw.trim() ? raw.trim() : null })
 
 // FAR-3647: archived pipelines (archived_at set) are hidden by the API unless
 // the list request opts in. The toggle defaults to OFF, which keeps the list
@@ -583,6 +585,7 @@ const { loading, error, data: pipelinesResp, load: loadPipelines } = useDataFetc
     if (selectedFolderId.value) {
       params.folder_id = selectedFolderId.value
     }
+    if (workspaceFilterId.value) params.workspace_id = workspaceFilterId.value
     if (showArchived.value) {
       params.include_archived = true
     }
@@ -683,6 +686,7 @@ watch(selectedFolderId, () => {
   void loadTriggers()
   void loadLastRunDates()
 })
+watch(workspaceFilterId, () => { void loadPipelines(); void loadTotalCount() })
 const totalPipelineCount = ref(0)
 const folderPipelineCounts = computed(() => {
   const counts: Record<string, number> = {}
@@ -705,9 +709,8 @@ async function loadTotalCount() {
     // mode it must match the scope of the archived-inclusive list beside it —
     // never a silently active-only figure next to archived rows.
     const query: PipelinesQuery = { page_size: 1 }
-    if (showArchived.value) {
-      query.include_archived = true
-    }
+    if (showArchived.value) { query.include_archived = true }
+    if (workspaceFilterId.value) query.workspace_id = workspaceFilterId.value
     const response = await api.GET('/api/v1/pipelines', { params: { query } })
     if (response.error) return console.warn('Failed to load the total pipeline count', formatApiError(response.error))
     if (response.data) {
