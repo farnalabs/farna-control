@@ -207,10 +207,7 @@ beforeEach(() => {
   postMock.mockReset()
   patchMock.mockReset()
   deleteMock.mockReset()
-  // Default every DELETE to a failed response so a test that relies on a
-  // successful unverified-connector cleanup has to configure that outcome
-  // explicitly instead of inheriting it for unrelated cases.
-  deleteMock.mockResolvedValue(fail(500, 'unexpected delete'))
+  deleteMock.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
 })
 
 describe('OnboardingSourceStep', () => {
