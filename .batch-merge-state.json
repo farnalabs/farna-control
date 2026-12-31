@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "ceaf362fd3dfad31ee74d489c9255543c7985338",
+  "batch_head_sha": "064701c55d5fc656038cce3fdc8938f39412c30f",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -487,9 +487,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "ceaf362fd3dfad31ee74d489c9255543c7985338"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: backend lint",
+      "group_total": 14,
+      "partial": false,
+      "sha": "064701c55d5fc656038cce3fdc8938f39412c30f"
     }
   ],
-  "repair_commit": "ceaf362fd3dfad31ee74d489c9255543c7985338",
+  "repair_commit": "064701c55d5fc656038cce3fdc8938f39412c30f",
   "repair_progress": {
     "groups": [
       {
@@ -615,12 +624,13 @@
       "file:frontend/src/__tests__/PipelineEditorView.spec.ts",
       "file:frontend/src/__tests__/PipelineEditorViewBranch.spec.ts",
       "file:frontend/src/__tests__/RunsListLegibility.spec.ts",
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06"
+      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
+      "job:Validation: backend lint"
     ],
     "run_id": 52884005678
   },
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:38:57Z",
+  "updated_at": "2026-12-31T02:40:25Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
