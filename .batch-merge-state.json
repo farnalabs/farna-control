@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "504d5d83e5fe823c4ea049e9dd9c8e5f3f69452e",
+  "batch_head_sha": "45f7a72430a3221df4bdbadd76503ec64ac37e80",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -541,9 +541,18 @@
       "group_total": 3,
       "partial": false,
       "sha": "504d5d83e5fe823c4ea049e9dd9c8e5f3f69452e"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "job:Validation: backend lint",
+      "group_total": 3,
+      "partial": false,
+      "sha": "45f7a72430a3221df4bdbadd76503ec64ac37e80"
     }
   ],
-  "repair_commit": "504d5d83e5fe823c4ea049e9dd9c8e5f3f69452e",
+  "repair_commit": "45f7a72430a3221df4bdbadd76503ec64ac37e80",
   "repair_progress": {
     "groups": [
       {
@@ -574,12 +583,13 @@
       }
     ],
     "groups_done": [
-      "file:tests/docker/test_two_runners_capacity_e2e.py"
+      "file:tests/docker/test_two_runners_capacity_e2e.py",
+      "job:Validation: backend lint"
     ],
     "run_id": 52861817821
   },
   "run_id": 52861817821,
-  "updated_at": "2026-12-31T00:01:11Z",
+  "updated_at": "2026-12-31T00:01:55Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
