@@ -357,8 +357,8 @@ SCIM-managed (an exempt account instead keeps that SCIM-managed team membership
 and removes the rest). The
 user's organisation role, a team's description and its members' team roles stay
 editable. The lock lifts whenever SCIM is not operating for the organisation
-(disabled, token removed, another organisation is the target, or the plan lacks
-`scim`) and there is no override; system-admin and break-glass accounts are
+(disabled, no static token or live OAuth client configured, another organisation
+is the target, or the plan lacks `scim`) and there is no override; system-admin and break-glass accounts are
 never locked, including by the team-membership guards, and their SCIM-managed
 team memberships are preserved when they are deactivated or removed. The admin
 user list, team reads and the system-admin org member list report `scim_managed`

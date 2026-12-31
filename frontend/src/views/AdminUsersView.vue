@@ -80,13 +80,19 @@
                     <span
                       v-if="u.scim_managed"
                       class="inline-flex items-center rounded-full bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground"
-                      :title="$t('views.AdminUsersView.scim_managed_hint')"
                       data-testid="admin-users-scim-managed-badge"
                     >
                       {{ $t('views.AdminUsersView.scim_managed_badge') }}
                     </span>
                   </div>
                   <span class="block text-xs text-muted-foreground">{{ u.email }}</span>
+                  <p
+                    v-if="u.scim_managed"
+                    class="mt-0.5 text-xs text-muted-foreground"
+                    data-testid="admin-users-scim-managed-hint"
+                  >
+                    {{ $t('views.AdminUsersView.scim_managed_hint') }}
+                  </p>
                 </div>
               </div>
             </td>
@@ -460,6 +466,7 @@ interface UserItem {
   is_active: boolean
   is_system_admin: boolean
   scim_managed?: boolean
+  scim_managed_anywhere?: boolean
   auth_provider: string
   created_at: string
   last_login: string | null
@@ -779,7 +786,7 @@ function rowActions(u: UserItem) {
     key: 'reset-password',
     label: t('views.AdminUsersView.reset_password'),
     onClick: () => resetPassword(u),
-    disabled: u.scim_managed || actionLoading.value[u.id],
+    disabled: u.scim_managed || u.scim_managed_anywhere || actionLoading.value[u.id],
   })
   if (u.is_active) {
     actions.push({

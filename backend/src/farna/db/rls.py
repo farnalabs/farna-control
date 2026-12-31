@@ -491,6 +491,21 @@ async def clear_rls_bootstrap_context(session: AsyncSession) -> None:
         _log.debug("rls.bootstrap_context_clear_failed — transaction already unwound", exc_info=True)
 
 
+async def clear_rls_org(session: AsyncSession) -> None:
+    """Clear the transaction's organisation RLS scope back to unset.
+
+    Postgres: resets ``app.organisation_id`` to the empty string, which the
+    fail-closed RLS predicate treats as no organisation. Generic backend
+    (SQLite, test-only): removes the tenant key from ``session.info`` so the
+    tenant filter stops scoping reads.
+    """
+    dialect = await _ensure_active_transaction(session)
+    if dialect == "postgresql":
+        await _set_org_scope(session, "")
+    else:
+        session.info.pop(_TENANT_KEY, None)
+
+
 @asynccontextmanager
 async def bootstrap_read(session: AsyncSession) -> AsyncIterator[None]:
     """Scope the pre-auth bootstrap grant to one pinned lookup.

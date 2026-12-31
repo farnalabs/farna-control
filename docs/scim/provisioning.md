@@ -81,7 +81,8 @@ re-creating a user after `DELETE` work as before.
 
 SCIM marks an organisation membership or team when SCIM writes it (a create,
 replace, patch or delete). While SCIM is operating for the organisation (the
-surface is enabled, a token is configured, the organisation is the configured
+surface is enabled, a static `FARNA_CONTROL_SCIM_TOKEN` or a live SCIM OAuth
+client is configured, the organisation is the configured
 `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` target and the plan includes `scim`), a
 marked record is locked against the changes the identity provider owns:
 
@@ -149,11 +150,17 @@ keeps that SCIM-managed team membership and removes the rest).
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report
-`scim_managed` while the lock applies. The admin UI shows a Managed by SCIM
-badge and hint on the Users, Teams and System Admin organizations pages and
-disables the matching hand-edit controls. The lock lifts whenever SCIM is not
-operating for the organisation (disabled, token removed, another organisation
-is the target, or the plan lacks `scim`); the stored marker is kept, so the lock
+`scim_managed` while the lock applies. The admin user list (and the single-row
+user update, system-admin, deactivate and reactivate responses) also report
+`scim_managed_anywhere`, true when the account is SCIM-managed in any
+organisation where SCIM is enforced, so the Users page disables reset-password
+for an account managed in another organisation as well. The admin UI shows a
+Managed by SCIM badge and visible hint on the Users page (and a badge and hint
+on the Teams and System Admin organizations pages) and disables the matching
+hand-edit controls. The lock lifts whenever SCIM is not
+operating for the organisation (disabled, no static token or live OAuth client
+configured, another organisation is the target, or the plan lacks `scim`); the
+stored marker is kept, so the lock
 and the marking return when SCIM operates again. There is no override.
 System-admin and break-glass accounts are never locked, including by the
 team-membership guards, and their SCIM-managed team memberships are preserved
