@@ -811,15 +811,16 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
     return blocking_table is not None, blocking_table
 
 
+#: DDL/DCL/utility operations forbidden in the executable code of every DO
+#: body, whether or not the body also contains a dynamic EXECUTE. Plain DML
+#: (INSERT/UPDATE/DELETE/MERGE) and read-only queries stay allowed so stamp,
+#: backfill and diagnostic DO blocks remain resolvable. Quoted literals and
+#: comments are blanked before this runs, so keywords inside them are ignored.
 _DO_FORBIDDEN_BODY_RE = re.compile(
-    r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|UPDATE|INSERT|DELETE|MERGE|COPY)\b",
-    re.IGNORECASE,
-)
-#: A DO body with no dynamic EXECUTE may still run DML (a stamp/backfill or a
-#: read-only diagnostic), but not DDL/DCL or utility commands.
-_DO_FORBIDDEN_PLAIN_BODY_RE = re.compile(
     r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COPY|CALL|VACUUM|REINDEX|"
-    r"REFRESH\s+MATERIALIZED\s+VIEW|SECURITY\s+LABEL|COMMENT\s+ON)\b",
+    r"REFRESH\s+MATERIALIZED\s+VIEW|SECURITY\s+LABEL|COMMENT\s+ON|REASSIGN\s+OWNED|"
+    r"SET\s+ROLE|SET\s+SESSION\s+AUTHORIZATION|RESET\s+ROLE|RESET\s+SESSION\s+AUTHORIZATION|"
+    r"CLUSTER|LOCK\s+TABLE|ANALYZE|LOAD)\b",
     re.IGNORECASE,
 )
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -1012,18 +1013,17 @@ def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
 def _do_body_is_resolvable_additive(body: str) -> bool:
     """Whether a DO block is a resolvable additive/read-only body.
 
-    A dynamic ``EXECUTE`` must be a single recognised additive GRANT/REVOKE/
-    OWNER statement and the rest of the body must contain no forbidden
-    operation. A body with no dynamic ``EXECUTE`` may run plain DML (stamp or
-    backfill) or read-only diagnostics, but must not contain DDL/DCL/utility
-    commands outside quoted literals.
+    Plain DML (stamp or backfill) and read-only diagnostics are allowed. Every
+    DO body, with or without a dynamic ``EXECUTE``, is checked against the same
+    forbidden DDL/DCL/utility set in executable code outside quoted literals and
+    comments. A dynamic ``EXECUTE`` must additionally be a single recognised
+    additive GRANT/REVOKE/OWNER statement.
     """
     scanned = _scan_do_body_code(body)
     if scanned is None:
         return False
-    code, found_execute = scanned
-    forbidden = _DO_FORBIDDEN_BODY_RE if found_execute else _DO_FORBIDDEN_PLAIN_BODY_RE
-    return forbidden.search(code) is None
+    code, _found_execute = scanned
+    return _DO_FORBIDDEN_BODY_RE.search(code) is None
 
 
 def _raw_unresolved_block(sql: str) -> str | None:

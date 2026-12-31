@@ -650,6 +650,29 @@ def test_execute_additive_sql_plain_do_block_with_ddl_is_rejected(tmp_path: Path
     assert "unresolved DO" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; COMMENT ON TABLE public.runs IS 'x'; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REFRESH MATERIALIZED VIEW public.mv; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REASSIGN OWNED BY app TO other; END $$;",
+        "DO $$ BEGIN SET ROLE other; END $$;",
+        "DO $$ BEGIN LOCK TABLE public.runs IN ACCESS EXCLUSIVE MODE; END $$;",
+    ],
+    ids=["dynamic-comment-on", "dynamic-refresh-matview", "dynamic-reassign-owned", "plain-set-role", "plain-lock-table"],
+)
+def test_execute_additive_sql_do_block_with_forbidden_code_is_rejected(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_do_forbidden_code.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert "unresolved DO" in violations[0].detail
+
+
 def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -930,6 +953,91 @@ def test_do_body_plain_dml_and_read_only_bodies_are_resolvable(body: str) -> Non
 )
 def test_do_body_with_forbidden_operation_without_execute_is_rejected(body: str) -> None:
     assert not gate._do_body_is_resolvable_additive(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "BEGIN REASSIGN OWNED BY app TO other; END",
+        "BEGIN SET ROLE other; END",
+        "BEGIN SET SESSION AUTHORIZATION other; END",
+        "BEGIN RESET ROLE; END",
+        "BEGIN RESET SESSION AUTHORIZATION; END",
+        "BEGIN CLUSTER public.runs; END",
+        "BEGIN LOCK TABLE public.runs IN ACCESS EXCLUSIVE MODE; END",
+        "BEGIN ANALYZE public.runs; END",
+        "BEGIN LOAD 'auto_explain'; END",
+        "BEGIN VACUUM public.runs; END",
+        "BEGIN REINDEX TABLE public.runs; END",
+        "BEGIN CALL public.evil(); END",
+        "BEGIN COMMENT ON TABLE public.runs IS 'x'; END",
+        "BEGIN SECURITY LABEL ON TABLE public.runs IS 'x'; END",
+        "BEGIN REFRESH MATERIALIZED VIEW public.mv; END",
+    ],
+    ids=[
+        "reassign-owned",
+        "set-role",
+        "set-session-authorization",
+        "reset-role",
+        "reset-session-authorization",
+        "cluster",
+        "lock-table",
+        "analyze",
+        "load",
+        "vacuum",
+        "reindex",
+        "call",
+        "comment-on",
+        "security-label",
+        "refresh-materialized-view",
+    ],
+)
+def test_do_body_rejects_ddl_dcl_and_utility_operations_in_code(body: str) -> None:
+    assert not gate._do_body_is_resolvable_additive(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; COMMENT ON TABLE public.runs IS 'x'; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; SECURITY LABEL ON TABLE public.runs IS 'x'; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REFRESH MATERIALIZED VIEW public.mv; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; CALL public.evil(); END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REASSIGN OWNED BY app TO other; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; SET ROLE other; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; SET SESSION AUTHORIZATION other; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; RESET ROLE; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; CLUSTER public.runs; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; LOCK TABLE public.runs IN ACCESS EXCLUSIVE MODE; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; ANALYZE public.runs; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; LOAD 'auto_explain'; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; VACUUM public.runs; END",
+        "BEGIN EXECUTE 'GRANT SELECT ON public.runs TO app'; REINDEX TABLE public.runs; END",
+    ],
+    ids=[
+        "comment-on",
+        "security-label",
+        "refresh-materialized-view",
+        "call",
+        "reassign-owned",
+        "set-role",
+        "set-session-authorization",
+        "reset-role",
+        "cluster",
+        "lock-table",
+        "analyze",
+        "load",
+        "vacuum",
+        "reindex",
+    ],
+)
+def test_do_body_with_safe_execute_rejects_forbidden_operations_in_code(body: str) -> None:
+    assert not gate._do_body_is_resolvable_additive(body)
+
+
+def test_do_body_with_safe_execute_allows_forbidden_keywords_in_literals_and_comments() -> None:
+    body = "BEGIN EXECUTE 'GRANT SELECT ON t TO a'; RAISE NOTICE 'COMMENT ON TABLE t; LOCK TABLE t'; -- CALL x\n END"
+    assert gate._do_body_is_resolvable_additive(body)
 
 
 def test_safe_execute_statement_requires_one_anchored_statement() -> None:
