@@ -1,7 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { FOCUSABLE_SELECTOR } from '../../composables/useFocusTrap'
 import type { Node as FlowNode } from '@vue-flow/core'
-import { mount, flushPromises } from '@vue/test-utils'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick } from 'vue'
 
@@ -84,6 +84,11 @@ vi.mock('vue-router', () => ({
 import CompositeEditorView from '../../views/pipeline/CompositeEditorView.vue'
 import { usePlanStore } from '../../stores/planStore'
 import { useApiFns } from '../helpers/pipelineEditorViewApi'
+
+// Every test mounts the full editor view, which starts fetches and may leave
+// pending work behind; tear wrappers down after each test so a failed
+// assertion cannot leak a mounted view into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 function fakeJwt(orgRole: string): string {
   const header = btoa(JSON.stringify({ alg: 'HS256', typ: 'JWT' }))
@@ -746,6 +751,21 @@ describe('CompositeEditorView', () => {
 })
 
 describe('CompositeEditorView — defensive payload edges', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    vi.clearAllMocks()
+    routeState.params = { id: 'tpl-1' }
+    routeState.query = {}
+    routerPush.mockClear()
+    getAccessTokenMock.mockReturnValue(fakeJwt('admin'))
+    postMock.mockResolvedValue({ data: { id: 'new-tpl' }, error: undefined })
+    putMock.mockResolvedValue({ data: undefined, error: undefined })
+    useApiFns.get.mockResolvedValue({ items: [] })
+    useApiFns.post.mockResolvedValue({})
+    useApiFns.put.mockResolvedValue({})
+    useApiFns.delete.mockResolvedValue({})
+  })
+
   it('starts with empty ports and no name when the template payload is absent', async () => {
     // The template GET resolves with no data (an empty/failed envelope still
     // resolves rather than rejecting). The editor must not crash: it falls back
