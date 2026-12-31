@@ -131,6 +131,54 @@ def _sync_url(raw: str) -> str:
     return re.sub(r"^postgresql(\+[a-z0-9]+)?://", "postgresql+psycopg://", raw, flags=re.IGNORECASE)
 
 
+class _FakeOp:
+    def get_bind(self) -> object:
+        return object()
+
+    def execute(self, sql: object) -> None:
+        return None
+
+
+def _stub_upgrade_collaborators(monkeypatch: pytest.MonkeyPatch, module: ModuleType) -> tuple[list[bool], dict[str, object]]:
+    calls: list[bool] = []
+    state: dict[str, object] = {}
+
+    def _set_force_rls(force: bool) -> None:
+        calls.append(force)
+
+    def _verify(bind: object, before: dict[str, int]) -> None:
+        if state.get("fail"):
+            raise RuntimeError("verify failed")
+
+    monkeypatch.setattr(module, "op", _FakeOp())
+    monkeypatch.setattr(module, "_set_force_rls", _set_force_rls)
+    monkeypatch.setattr(module, "_table_counts", lambda bind: dict.fromkeys(module._WORKSPACE_TABLES, 0))
+    monkeypatch.setattr(module, "_add_visibility_columns", lambda: None)
+    monkeypatch.setattr(module, "_add_workspace_columns", lambda bind: None)
+    monkeypatch.setattr(module, "_verify", _verify)
+    return calls, state
+
+
+def test_upgrade_restores_force_rls_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_migration()
+    calls, _ = _stub_upgrade_collaborators(monkeypatch, module)
+
+    module.upgrade()
+
+    assert calls == [False, True]
+
+
+def test_upgrade_does_not_restore_force_rls_after_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    module = _load_migration()
+    calls, state = _stub_upgrade_collaborators(monkeypatch, module)
+    state["fail"] = True
+
+    with pytest.raises(RuntimeError, match="verify failed"):
+        module.upgrade()
+
+    assert calls == [False]
+
+
 def _docker_daemon_socket_present() -> bool:
     if os.environ.get("DOCKER_HOST"):
         return True
@@ -278,3 +326,88 @@ def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine
         required_names = {f"ck_{table}_workspace_id_required" for table in module._WORKSPACE_TABLES}
         assert len([row for row in checked if row.conname in required_names]) == 4
         assert all(row.convalidated is True for row in checked if row.conname in required_names)
+        fk_names = {f"{table}_workspace_id_fkey" for table in module._WORKSPACE_TABLES} | {f"{table}_owner_team_id_fkey" for table in module._NEW_VISIBILITY_TABLES}
+        fks = conn.execute(sa.text("SELECT conname, convalidated, confdeltype FROM pg_constraint WHERE conname = ANY(:names)"), {"names": list(fk_names)}).all()
+        assert {row.conname for row in fks} == fk_names
+        assert all(row.convalidated is True for row in fks)
+        assert {row.confdeltype for row in fks} == {"r"}
+
+    with engine.begin() as conn:
+        for table, entries in rows.items():
+            row_id = entries[0][0]
+            sp = conn.begin_nested()
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.execute(sa.text(f"UPDATE {table} SET workspace_id = NULL WHERE id = :id"), {"id": row_id})  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            sp.rollback()
+        for table, entries in rows.items():
+            if table not in module._NEW_VISIBILITY_TABLES:
+                continue
+            row_id = entries[0][0]
+            sp = conn.begin_nested()
+            with pytest.raises(sa.exc.IntegrityError):
+                conn.execute(sa.text(f"UPDATE {table} SET visibility = 'team' WHERE id = :id"), {"id": row_id})  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            sp.rollback()
+
+
+def test_upgrade_works_under_non_bypass_owner_role(pg_url: str) -> None:
+    module = _load_migration()
+    base_url = make_url(pg_url)
+    admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
+    database = f"m0417_owner_{uuid.uuid4().hex[:12]}"
+    role = f"m0417_owner_{uuid.uuid4().hex[:10]}"
+    test_engine: sa.Engine | None = None
+    with admin.connect() as conn:
+        conn.exec_driver_sql(f'CREATE ROLE "{role}" NOLOGIN NOSUPERUSER NOBYPASSRLS')
+        conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
+    try:
+        test_engine = sa.create_engine(base_url.set(database=database))
+        org_id = uuid.uuid4()
+        row_id = uuid.uuid4()
+        with test_engine.begin() as conn:
+            conn.exec_driver_sql(f'GRANT USAGE, CREATE ON SCHEMA public TO "{role}"')
+            conn.exec_driver_sql(f'SET LOCAL ROLE "{role}"')
+            conn.exec_driver_sql(_PRE_0417_DDL)
+            conn.exec_driver_sql(
+                """
+                ALTER TABLE public.workspaces ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE public.workspaces FORCE ROW LEVEL SECURITY;
+                CREATE POLICY rls_team_isolation ON public.workspaces FOR ALL
+                    USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)
+                    WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid);
+                ALTER TABLE public.external_agents ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE public.external_agents FORCE ROW LEVEL SECURITY;
+                CREATE POLICY rls_team_isolation ON public.external_agents FOR ALL
+                    USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)
+                    WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid);
+                ALTER TABLE public.mcp_servers ENABLE ROW LEVEL SECURITY;
+                ALTER TABLE public.mcp_servers FORCE ROW LEVEL SECURITY;
+                CREATE POLICY rls_team_isolation ON public.mcp_servers FOR ALL
+                    USING (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid)
+                    WITH CHECK (organisation_id = NULLIF(current_setting('app.organisation_id', true), '')::uuid);
+                """
+            )
+            conn.execute(sa.text("INSERT INTO organisations (id) VALUES (:a)"), {"a": org_id})
+            conn.exec_driver_sql("ALTER TABLE public.external_agents NO FORCE ROW LEVEL SECURITY")
+            conn.exec_driver_sql("ALTER TABLE public.mcp_servers NO FORCE ROW LEVEL SECURITY")
+            _insert_row(conn, "external_agents", row_id, org_id)
+            _insert_row(conn, "mcp_servers", uuid.uuid4(), org_id)
+            _insert_row(conn, "parameter_schemas", uuid.uuid4(), org_id)
+            _insert_row(conn, "composite_templates", uuid.uuid4(), org_id)
+            conn.exec_driver_sql("ALTER TABLE public.external_agents FORCE ROW LEVEL SECURITY")
+            conn.exec_driver_sql("ALTER TABLE public.mcp_servers FORCE ROW LEVEL SECURITY")
+            with Operations.context(MigrationContext.configure(conn)):
+                module.upgrade()
+        assert test_engine is not None
+        with test_engine.connect() as conn:
+            assignment = conn.execute(sa.text("SELECT workspace_id FROM external_agents WHERE id = :id"), {"id": row_id}).scalar_one()
+            assert assignment is not None
+            assert conn.execute(sa.text("SELECT count(*) FROM workspaces WHERE lower(name) = 'default'")).scalar_one() == 1
+            force = conn.execute(sa.text("SELECT relname, relforcerowsecurity FROM pg_class WHERE relname = ANY(:names)"), {"names": list(module._FORCE_RLS_TABLES)}).all()
+            assert all(row.relforcerowsecurity is True for row in force)
+    finally:
+        if test_engine is not None:
+            test_engine.dispose()
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
+            conn.exec_driver_sql(f'DROP ROLE IF EXISTS "{role}"')
+        admin.dispose()

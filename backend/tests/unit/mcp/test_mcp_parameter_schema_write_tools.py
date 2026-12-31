@@ -10,6 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
+from fastapi import HTTPException
 from sqlalchemy.exc import IntegrityError, ProgrammingError
 
 from farna.api.mcp_server import (
@@ -194,6 +195,32 @@ class TestCreateParameterSchema(AuthContext):
         assert str(open_mock.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
         assert str(mock_create.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
 
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_workspace_not_found_maps_to_code(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_session.return_value = make_session_context(make_session_scope())
+        denied = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+        with patch("farna.db.crud.workspace.require_workspace_open", new=AsyncMock(side_effect=denied)):
+            result = await create_parameter_schema(name="scoped", workspace_id=_WORKSPACE_ID)
+        assert result["code"] == "workspace_not_found"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_workspace_access_denied_maps_to_code(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        mock_session.return_value = make_session_context(make_session_scope())
+        denied = HTTPException(status_code=403, detail={"error": "workspace_access_denied"})
+        with patch("farna.db.crud.workspace.require_workspace_open", new=AsyncMock(side_effect=denied)):
+            result = await create_parameter_schema(name="scoped", workspace_id=_WORKSPACE_ID)
+        assert result["code"] == "workspace_access_denied"
+
 
 # ---------------------------------------------------------------------------
 # update_parameter_schema
@@ -358,6 +385,9 @@ class TestRestoreParameterSchema(AuthContext):
         result = await restore_parameter_schema(schema_id=str(existing.id))
         assert result["data"]["id"] == str(restored.id)
         assert result["data"]["version"] == 1
+        assert result["data"]["visibility"] == "org"
+        assert result["data"]["owner_team_id"] is None
+        assert result["data"]["workspace_id"] == _WORKSPACE_ID
 
 
 # ---------------------------------------------------------------------------
@@ -714,5 +744,23 @@ class TestListParameterSchemasWorkspace(AuthContext):
         with patch("farna.db.crud.workspace.require_workspace_open", new_callable=AsyncMock) as open_mock:
             result = await list_parameter_schemas(workspace_id=_WORKSPACE_ID)
         assert result["total"] == 1
+        assert result["data"][0]["visibility"] == "org"
+        assert result["data"][0]["owner_team_id"] is None
+        assert result["data"][0]["workspace_id"] == _WORKSPACE_ID
         open_mock.assert_awaited_once()
         assert str(mock_list.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_workspace_not_found_maps_to_code(
+        self,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import list_parameter_schemas
+
+        mock_session.return_value = make_session_context(make_session_scope())
+        denied = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+        with patch("farna.db.crud.workspace.require_workspace_open", new=AsyncMock(side_effect=denied)):
+            result = await list_parameter_schemas(workspace_id=_WORKSPACE_ID)
+        assert result["code"] == "workspace_not_found"

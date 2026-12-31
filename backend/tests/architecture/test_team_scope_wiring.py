@@ -292,7 +292,8 @@ class TestTeamScopeWiring:
             "workspaces",
             # FAR-3679: parameter schemas and composite templates acquire the
             # visibility pair with workspace containment; registered for
-            # completeness, enforced by DB RLS alone.
+            # completeness. DB RLS is org-only in Phase 1 (no team predicate),
+            # so a team-visible row is not enforced by DB RLS until Phase 2.
             "parameter_schemas",
             "composite_templates",
         }

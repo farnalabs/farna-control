@@ -78,7 +78,8 @@ def _mask_sub_pipeline_graph(graph: dict[str, Any] | None) -> dict[str, Any]:
 
     Every org member who holds the viewer-level ``pipeline.graph.read``
     permission can read a template (JWT or ``mk_`` org API key, no team gate —
-    composite templates have no team owner), and ``save-as-composite`` can
+    Phase 1 templates are org-visible; ``visibility`` and ``owner_team_id``
+    exist for Phase 2 but no writer sets a team owner yet), and ``save-as-composite`` can
     copy a pipeline's node ``env_vars`` verbatim, so the template's
     ``sub_pipeline_graph_json`` must never surface a raw secret. Reuses the
     same per-node masker the pipeline graph read applies — no new detection
@@ -305,10 +306,10 @@ async def _validate_sub_graph_environment_profiles(  # NOSONAR S3776 - recursive
 ) -> None:
     """Validate a composite template graph via the shared binding helper.
 
-    Templates are org-wide (no owner team), so the helper runs in its
-    composite-template mode: it traverses nested composite templates, rejects
-    the server-reserved runtime stamp, and refuses team-private profiles that
-    an org-wide template cannot safely bind.
+    Templates are org-wide in Phase 1 (``owner_team_id`` is unused until
+    Phase 2), so the helper runs in its composite-template mode: it traverses
+    nested composite templates, rejects the server-reserved runtime stamp, and
+    refuses team-private profiles that an org-wide template cannot safely bind.
     """
     raw_nodes = graph.get("nodes")
     if not isinstance(raw_nodes, list):

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
@@ -490,7 +491,7 @@ class TestUpdateCompositeTemplateCommit:
         ):
             resp = client.patch(
                 f"/api/v1/composite-templates/{_TEMPLATE_ID}",
-                json={"workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": new_graph},
+                json={"sub_pipeline_graph_json": new_graph},
             )
             read_resp = client.get(f"/api/v1/composite-templates/{_TEMPLATE_ID}")
 
@@ -1379,7 +1380,6 @@ class TestCompositeTemplateMasking:
             resp = client.patch(
                 f"/api/v1/composite-templates/{_TEMPLATE_ID}",
                 json={
-                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {
                         "nodes": [
                             {
@@ -1431,7 +1431,6 @@ class TestCompositeTemplateMasking:
             resp = client.patch(
                 f"/api/v1/composite-templates/{_TEMPLATE_ID}",
                 json={
-                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {
                         "nodes": [
                             {
@@ -1467,7 +1466,6 @@ class TestCompositeTemplateMasking:
             resp = client.patch(
                 f"/api/v1/composite-templates/{_TEMPLATE_ID}",
                 json={
-                    "workspace_id": str(_WORKSPACE_ID),
                     "sub_pipeline_graph_json": {
                         "nodes": [
                             {
@@ -1515,7 +1513,7 @@ class TestCompositeTemplateMasking:
         ):
             resp = client.patch(
                 f"/api/v1/composite-templates/{uuid.uuid4()}",
-                json={"workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {"nodes": [{"id": "n1"}], "edges": []}},
+                json={"sub_pipeline_graph_json": {"nodes": [{"id": "n1"}], "edges": []}},
             )
         assert resp.status_code == 404
 
@@ -1538,7 +1536,7 @@ class TestCompositeTemplateMasking:
         ):
             resp = client.patch(
                 f"/api/v1/composite-templates/{_TEMPLATE_ID}",
-                json={"workspace_id": str(_WORKSPACE_ID), "sub_pipeline_graph_json": {"nodes": [{"id": "n1"}], "edges": []}},
+                json={"sub_pipeline_graph_json": {"nodes": [{"id": "n1"}], "edges": []}},
             )
         assert resp.status_code == 200
         assert upd.await_args.args[2]["sub_pipeline_graph_json"]["nodes"] == [{"id": "n1"}]
@@ -1583,3 +1581,18 @@ class TestCompositeTemplateWorkspaceScope:
         open_mock.assert_awaited_once()
         assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
         assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+    def test_update_model_does_not_expose_visibility_or_workspace_fields(self) -> None:
+        from farna.api.routes.composite_templates import CompositeTemplateUpdate
+
+        assert {"visibility", "owner_team_id", "workspace_id"}.isdisjoint(CompositeTemplateUpdate.model_fields)
+
+    def test_list_workspace_not_found(self, client: TestClient) -> None:
+        missing = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+        with (
+            patch("farna.api.routes.composite_templates.require_workspace_open", new_callable=AsyncMock, side_effect=missing),
+            patch("farna.api.routes.composite_templates.list_composite_templates", new_callable=AsyncMock),
+        ):
+            resp = client.get("/api/v1/composite-templates", params={"workspace_id": str(_WORKSPACE_ID)})
+        assert resp.status_code == 404
+        assert resp.json()["code"] == "workspace_not_found"

@@ -91,17 +91,7 @@ async def list_parameter_schemas(
             result = await db_list_parameter_schemas(s, org_id=org_id, workspace_id=parsed_workspace_id, cursor=cursor, limit=lim)
 
         return {
-            "data": [
-                {
-                    "id": str(ps.id),
-                    "name": ps.name,
-                    "description": ps.description,
-                    "version": ps.version,
-                    "parameters": ps.parameters or [],
-                    "created_at": ps.created_at.isoformat() if ps.created_at else None,
-                }
-                for ps in result.items
-            ],
+            "data": [_schema_to_dict(ps, include_updated=False) for ps in result.items],
             "total": result.total,
             "next_cursor": result.next_cursor,
             "has_more": result.has_more,
@@ -405,16 +395,7 @@ async def restore_parameter_schema(
         if schema is None:
             return {"error": "not_found", "detail": _MSG_PARAM_SCHEMA_NOT_FOUND_OR_DELETED}
 
-        return {
-            "data": {
-                "id": str(schema.id),
-                "name": schema.name,
-                "version": schema.version,
-                "parameters": schema.parameters or [],
-                "created_at": schema.created_at.isoformat() if schema.created_at else None,
-                "updated_at": schema.updated_at.isoformat() if schema.updated_at else None,
-            }
-        }
+        return {"data": _schema_to_dict(schema)}
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
     except ProgrammingError:

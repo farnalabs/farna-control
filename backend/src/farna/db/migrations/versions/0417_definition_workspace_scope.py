@@ -17,6 +17,15 @@ validated. The final ``NOT NULL`` column rewrite belongs to the contract
 release, matching the repository's expand-only migration gate (the 0413
 pipeline pattern).
 
+RLS handling
+------------
+``workspaces`` (0413) and ``external_agents`` / ``mcp_servers`` (0351 baseline)
+have FORCE ROW LEVEL SECURITY. A non-superuser table owner permitted by the
+Helm deployment would therefore see no rows and fail the backfill/seed under
+FORCE RLS with no request context bound. The upgrade temporarily switches
+FORCE off on those three tables and restores it before returning; an aborted
+transaction rolls the switch back with the rest of the migration.
+
 Verification
 ------------
 The migration captures each table's row count before the change and fails
@@ -52,6 +61,7 @@ _MIN_UUID = "00000000-0000-0000-0000-000000000000"
 _EXISTING_VISIBILITY_TABLES: tuple[str, ...] = ("external_agents", "mcp_servers")
 _NEW_VISIBILITY_TABLES: tuple[str, ...] = ("parameter_schemas", "composite_templates")
 _WORKSPACE_TABLES: tuple[str, ...] = _EXISTING_VISIBILITY_TABLES + _NEW_VISIBILITY_TABLES
+_FORCE_RLS_TABLES: tuple[str, ...] = ("workspaces", "external_agents", "mcp_servers")
 
 _SEED_DEFAULT_WORKSPACES_SQL = """
 INSERT INTO public.workspaces (organisation_id, name, description, visibility)
@@ -202,14 +212,32 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
         raise RuntimeError(f"0417_definition_workspace_scope: {missing_orgs} organisation(s) left without a Default workspace")
 
 
+def _set_force_rls(force: bool) -> None:
+    clause = "FORCE" if force else "NO FORCE"
+    for raw_table in _FORCE_RLS_TABLES:
+        table = _validate_identifier(raw_table)
+        sql = f"ALTER TABLE public.{table} {clause} ROW LEVEL SECURITY"
+        # migration-gate: additive-sql
+        op.execute(sql)
+
+
 def upgrade() -> None:
     bind = op.get_bind()
-    before = _table_counts(bind)
-    # migration-gate: additive-sql
-    op.execute(_SEED_DEFAULT_WORKSPACES_SQL)
-    _add_visibility_columns()
-    _add_workspace_columns(bind)
-    _verify(bind, before)
+    failed = False
+    try:
+        _set_force_rls(False)
+        before = _table_counts(bind)
+        # migration-gate: additive-sql
+        op.execute(_SEED_DEFAULT_WORKSPACES_SQL)
+        _add_visibility_columns()
+        _add_workspace_columns(bind)
+        _verify(bind, before)
+    except BaseException:
+        failed = True
+        raise
+    finally:
+        if not failed:
+            _set_force_rls(True)
 
 
 def downgrade() -> None:

@@ -12,6 +12,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 
@@ -1460,3 +1461,22 @@ def test_list_schemas_workspace_filter_validates_open_and_forwards(client: TestC
     open_mock.assert_awaited_once()
     assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
     assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_schema_update_does_not_expose_visibility_fields() -> None:
+    from farna.api.routes.parameter_schemas import SchemaUpdate
+
+    assert {"visibility", "owner_team_id", "workspace_id"}.isdisjoint(SchemaUpdate.model_fields)
+
+
+def test_list_schemas_workspace_not_found(client: TestClient) -> None:
+    missing = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+    with (
+        patch("farna.api.routes.parameter_schemas.require_workspace_open", new_callable=AsyncMock, side_effect=missing),
+        patch("farna.api.routes.parameter_schemas.list_schemas", new_callable=AsyncMock),
+        patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.parameter_schemas.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.get("/api/v1/parameter-schemas", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 404
+    assert resp.json()["code"] == "workspace_not_found"

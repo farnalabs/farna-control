@@ -894,6 +894,17 @@ def test_list_external_agents_refused_when_workspace_not_open(client: TestClient
     list_mock.assert_not_awaited()
 
 
+def test_list_external_agents_workspace_not_found(client: TestClient) -> None:
+    missing = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+    with (
+        patch.object(ext_mod, "require_workspace_open", AsyncMock(side_effect=missing)),
+        patch.object(ext_mod, "list_external_agents", AsyncMock()),
+    ):
+        resp = client.get(AGENTS, params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 404
+    assert resp.json()["code"] == "workspace_not_found"
+
+
 def test_create_mcp_server_requires_workspace_id(client: TestClient) -> None:
     with patch.object(mcp_mod, "create_mcp_server", AsyncMock()) as create:
         resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
@@ -927,3 +938,14 @@ def test_list_mcp_servers_workspace_filter_validates_open_and_forwards(client: T
     assert resp.status_code == 200, resp.text
     open_mock.assert_awaited_once()
     assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_mcp_servers_workspace_not_found(client: TestClient) -> None:
+    missing = HTTPException(status_code=404, detail={"error": "workspace_not_found"})
+    with (
+        patch.object(mcp_mod, "require_workspace_open", AsyncMock(side_effect=missing)),
+        patch.object(mcp_mod, "list_mcp_servers", AsyncMock()),
+    ):
+        resp = client.get(SERVERS, params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 404
+    assert resp.json()["code"] == "workspace_not_found"

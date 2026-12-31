@@ -142,6 +142,8 @@ class TestParameterSchemaCRUD:
         assert schema.organisation_id == org_id
         assert schema.name == "Test Schema"
         assert schema.account_id == account_id
+        assert schema.visibility == "org"
+        assert schema.owner_team_id is None
 
     @pytest.mark.asyncio
     async def test_get_schema_none(self, mock_session) -> None:
