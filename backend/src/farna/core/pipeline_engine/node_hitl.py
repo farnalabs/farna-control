@@ -140,7 +140,7 @@ def _normalize_required_team_id(review_id: str, raw: Any) -> str | None:
 
 
 class ApprovalRevisionStaleError(RuntimeError):
-    """A human gate decision was bound to a code revision the run has left.
+    """A human gate decision was bound to a governance revision the run has left.
 
     FAR-2837 / FAR-3694: an approval (``approved`` / ``deliver_manual``) is
     recorded against the revision the gate was raised for
@@ -153,7 +153,7 @@ class ApprovalRevisionStaleError(RuntimeError):
     (``_validate_approved_revision``) and the executor terminalises the run with
     ``error_code="hitl.approval_stale"`` — the operator re-triggers to obtain a
     fresh gate against the new revision, rather than silently applying an
-    approval for code the approver never saw. A ``rejected`` decision is a
+    approval for state the approver never saw. A ``rejected`` decision is a
     refusal, never an unsafe authorisation, so it is NOT subject to this check.
     """
 

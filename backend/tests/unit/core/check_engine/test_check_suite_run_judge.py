@@ -944,3 +944,88 @@ def test_a_raw_backend_not_found_from_a_judge_is_a_configuration_error(
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "not an active model backend" in exc_info.value.detail
+
+
+def test_a_raw_backend_initialisation_error_surfaces_its_cause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A judge that leaks BackendInitialisationError surfaces the real
+    init-failure cause (it subclasses BackendNotFoundError, so the init arm
+    must be checked first)."""
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+
+    class _LeakingJudge:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise init_exc
+
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.llm_judge.build_model_judge_callable",
+        lambda hub, key: _LeakingJudge(),
+    )
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(backend_id)))
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(init_exc) in exc_info.value.detail
+    assert "KeyError: missing" in exc_info.value.detail
+    assert "not an active model backend" not in exc_info.value.detail
+
+
+async def test_a_resolve_time_init_failure_surfaces_through_the_typed_async_engine() -> None:
+    """A real ``_ModelJudgeCallable.ajudge`` on the typed path maps a hub.get
+    init failure through CheckEngine to a coded configuration error, not
+    JUDGE_UNAVAILABLE with the cause dropped."""
+    from farna.core.check_engine import CheckEngine
+    from farna.core.model_backend_hub import BackendInitialisationError
+    from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+
+    class _GetRaisingHub:
+        async def get(self, backend_id: uuid.UUID, **kwargs: Any) -> Any:
+            raise init_exc
+
+    check_def = CheckDefinition(
+        id=uuid.uuid4(),
+        org_id=uuid.uuid4(),
+        node_id="n1",
+        name="judge",
+        check_type=CheckType.MODEL_JUDGE,
+        config={
+            "answer_contract": "typed_questions",
+            "field": "output",
+            "backing": {"kind": "model_backend", "model_backend_id": str(backend_id)},
+            "questions": [{"id": "q", "type": "noul", "weight": 1.0}],
+            "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+        },
+        failure_behaviour="warn",
+    )
+    judge = build_model_judge_callable(_GetRaisingHub(), str(backend_id))
+
+    result = await CheckEngine().evaluate_result_async(
+        {"output": "agent output"},
+        check_def,
+        model_judge_callable=judge,
+    )
+
+    assert result.outcome is JudgeOutcome.ERROR
+    assert result.passed is False
+    assert result.judge_verdict is not None
+    assert result.judge_verdict.error_code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "KeyError: missing" in result.detail
