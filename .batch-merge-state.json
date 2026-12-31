@@ -164,6 +164,47 @@
       "title": "chore(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
+  "failed_at": "2026-12-31T15:05:09Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164046939007,
+      "name": "Validation: frontend checks and build"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164060005823,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164060208217,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 3,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164046939007,
+        "name": "Validation: frontend checks and build"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164060005823,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164060208217,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52983129018
+  },
   "included": [
     {
       "head_ref": "far-3701-check-barrier-gate",
@@ -255,7 +296,7 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52942563908,
     52965619508
@@ -652,7 +693,8 @@
   ],
   "repair_commit": "1efa8e5d13abb652d7b5e09a2830d286f6d87340",
   "run_id": 52983129018,
-  "updated_at": "2026-12-31T14:37:47Z",
+  "updated_at": "2026-12-31T15:05:09Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
 }
