@@ -433,15 +433,6 @@ _ENV_FILE_CANDIDATES_SEAM = "farna.db.migrations.env._env_file_candidates"
 
 @pytest.fixture(autouse=True)
 def _isolate_env_file_candidates(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep an ambient ``backend/.env`` out of every suite.
-
-    The API boot's role bootstrap and release-alignment path read role URLs
-    from the env-file candidate chain (launcher-pinned config, ``backend/.env``,
-    cwd ``.env``). A developer checkout's quickstart ``.env`` must not change
-    test outcomes, so the shared seam resolves no files by default. A test that
-    exercises env-file behaviour opts in by monkeypatching this seam to its own
-    fixture file.
-    """
     monkeypatch.setattr(_ENV_FILE_CANDIDATES_SEAM, list)
 
 
