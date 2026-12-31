@@ -186,7 +186,7 @@ class TestCandidates:
         resp = client.get(CANDIDATES_URL)
         assert resp.status_code == 403
 
-    def test_returns_503_on_db_error(self) -> None:
+    def test_returns_500_on_unexpected_error(self) -> None:
         session = _make_session()
         client = _build(session, _principal())
         with (
@@ -198,6 +198,29 @@ class TestCandidates:
         ):
             resp = client.get(CANDIDATES_URL)
         assert resp.status_code == 500
+
+    @pytest.mark.parametrize(
+        ("exc", "expected", "detail"),
+        [
+            (ProgrammingError("s", {}, Exception()), 501, "Feature is not available. Run database migrations to enable it."),
+            (SQLAlchemyError("boom"), 503, "Database temporarily unavailable."),
+            (HTTPException(status_code=403, detail="nope"), 403, "nope"),
+        ],
+        ids=["programming-501", "sqlalchemy-503", "http-exception-passthrough"],
+    )
+    def test_maps_candidate_db_and_http_errors(self, exc: Exception, expected: int, detail: str) -> None:
+        session = _make_session()
+        client = _build(session, _principal())
+        with (
+            patch("farna.api.routes.admin_run_retention.set_rls_org", new=AsyncMock()),
+            patch(
+                "farna.api.routes.admin_run_retention.list_retention_candidates",
+                new=AsyncMock(side_effect=exc),
+            ),
+        ):
+            resp = client.get(CANDIDATES_URL)
+        assert resp.status_code == expected, resp.text
+        assert resp.json()["detail"] == detail
 
 
 # ---------------------------------------------------------------------------
@@ -488,6 +511,47 @@ class TestPurge:
         client = _build(session, _principal(role="operator"))
         resp = client.post(PURGE_URL, json={"confirm": True})
         assert resp.status_code == 403
+
+    @pytest.mark.parametrize(
+        ("exc", "expected", "detail"),
+        [
+            (ProgrammingError("s", {}, Exception()), 501, "Feature is not available. Run database migrations to enable it."),
+            (SQLAlchemyError("boom"), 503, "Database temporarily unavailable."),
+            (RuntimeError("boom"), 500, "An unexpected error occurred."),
+            (HTTPException(status_code=403, detail="nope"), 403, "nope"),
+        ],
+        ids=["programming-501", "sqlalchemy-503", "unexpected-500", "http-exception-passthrough"],
+    )
+    def test_maps_purge_errors(self, exc: Exception, expected: int, detail: str) -> None:
+        session = _make_session()
+        client = _build(session, _principal())
+        with (
+            patch("farna.api.routes.admin_run_retention.set_rls_org", new=AsyncMock()),
+            patch(
+                "farna.api.routes.admin_run_retention.purge_terminal_runs",
+                new=AsyncMock(side_effect=exc),
+            ),
+        ):
+            resp = client.post(PURGE_URL, json={"confirm": True})
+        assert resp.status_code == expected, resp.text
+        assert resp.json()["detail"] == detail
+
+
+def test_delete_run_artifacts_logs_when_store_unavailable() -> None:
+    with patch("farna.core.artifacts.store.get_store", side_effect=RuntimeError("no store")):
+        route._delete_run_artifacts([], None)
+
+
+def test_delete_run_artifacts_logs_per_run_failure_and_continues() -> None:
+    first = MagicMock(organisation_id=_ORG, id=uuid.uuid4())
+    second = MagicMock(organisation_id=_ORG, id=uuid.uuid4())
+    store = MagicMock()
+    store.delete_run.side_effect = [RuntimeError("delete failed"), None]
+    with patch("farna.core.artifacts.store.get_store", return_value=store):
+        route._delete_run_artifacts([first, second], _ORG)
+    assert store.delete_run.call_count == 2
+    store.delete_run.assert_any_call(str(_ORG), str(first.id))
+    store.delete_run.assert_any_call(str(_ORG), str(second.id))
 
 
 # ---------------------------------------------------------------------------
