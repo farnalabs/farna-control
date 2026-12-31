@@ -137,6 +137,17 @@ on:
         required: false
         type: boolean
         default: true
+      approved_read_credential_addition:
+        description: >-
+          Fail-closed approval marker for a justified ADDED jwt_only entry in
+          read_credential_jwt_only_allowlist.txt. Set true ONLY when the source
+          PR carries the human-applied GitHub label
+          `read-credential-addition-approved`; default false keeps the ratchet
+          shrink-only. Passed to the guard as
+          RATCHET_READ_CREDENTIAL_ADDITION_APPROVED.
+        required: false
+        type: boolean
+        default: false
     secrets:
       SECRET_KEY:
         required: false
@@ -179,6 +190,16 @@ on:
         required: false
         type: boolean
         default: true
+      approved_read_credential_addition:
+        description: >-
+          Fail-closed approval marker for a justified ADDED jwt_only entry in
+          read_credential_jwt_only_allowlist.txt. Set true ONLY when the source
+          PR carries the human-applied GitHub label
+          `read-credential-addition-approved`; default false keeps the ratchet
+          shrink-only.
+        required: false
+        type: boolean
+        default: false
 
 env:
   # Fixed, non-production test fallbacks (same shape as ci.yml / bdd.yml): a
@@ -551,10 +572,16 @@ jobs:
       - name: Fail on a loosened shrink-only baseline
         # The base is named explicitly: this runs on a train branch, so
         # GITHUB_BASE_REF is empty and the resolver would fall through to HEAD^.
+        # The read-credential approval input defaults false (shrink-only); a
+        # caller must set it true ONLY when the source PR carries the
+        # `read-credential-addition-approved` label. The input is passed
+        # verbatim; the guard validates it and fails closed on a malformed
+        # value.
         working-directory: .
         shell: bash
         env:
           TRAIN_BASE_REF: ${{ inputs.base_ref }}
+          RATCHET_READ_CREDENTIAL_ADDITION_APPROVED: ${{ inputs.approved_read_credential_addition }}
         run: |
           if ! git rev-parse --verify --quiet "origin/${TRAIN_BASE_REF}" >/dev/null 2>&1; then
             git fetch --no-tags origin "${TRAIN_BASE_REF}:refs/remotes/origin/${TRAIN_BASE_REF}"

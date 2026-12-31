@@ -67,6 +67,24 @@ _READ_CREDENTIAL_NON_SCIM_SHARED_ADDED = "# Frozen (test):\n#   read routes tota
 _READ_CREDENTIAL_STALE_HEADER = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\treason extra\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
 _READ_CREDENTIAL_BAD_ARITHMETIC = "# Frozen (test):\n#   read routes total: 9\n#   jwt_only: 1   shared_secret: 1   any_credential: 1   public/exempt: 0\njwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
 
+# FAR-3769: justified ADDED jwt_only entry (5 fields: reason + named owner),
+# with the frozen header counts updated consistently (jwt_only 1 -> 2 and
+# read routes total 3 -> 4 together).
+APPROVAL_LABEL = "read-credential-addition-approved"
+_READ_CREDENTIAL_JUSTIFIED_HEADER = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 2   shared_secret: 1   any_credential: 1   public/exempt: 0\n"
+_READ_CREDENTIAL_JUSTIFIED_ADDED = _READ_CREDENTIAL_JUSTIFIED_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\thuman-only admin read\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
+_READ_CREDENTIAL_JUSTIFIED_ADDED_LEGACY = _READ_CREDENTIAL_JUSTIFIED_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\thuman-only admin read\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
+_READ_CREDENTIAL_JUSTIFIED_STALE_HEADER = _READ_CREDENTIAL_BASE_HEADER + ("jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\thuman-only admin read\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n")
+_READ_CREDENTIAL_JUSTIFIED_BAD_ARITHMETIC = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 2   shared_secret: 1   any_credential: 2   public/exempt: 0\n" + (
+    "jwt_only\tGET\t/api/v1/a\treason a\njwt_only\tGET\t/api/v1/extra\thuman-only admin read\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
+)
+_READ_CREDENTIAL_NON_SCIM_SHARED_ADDED_OWNED = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 1   shared_secret: 2   any_credential: 1   public/exempt: 0\n" + (
+    "jwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/api/v1/extra\treason extra\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n"
+)
+_READ_CREDENTIAL_SCIM_ADDED_OWNED = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 1   shared_secret: 2   any_credential: 1   public/exempt: 0\n" + (
+    "jwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\nshared_secret\tGET\t/scim/v2/Schemas\tSCIM shared secret\n"
+)
+
 # FAR-3184: the no-explicit-any bulk-suppression ratchet is a coupled pair - the
 # JS gate's ``const BASELINE = N`` and the committed per-file counts.
 ESLINT_SCRIPT = "frontend/scripts/check-eslint-suppressions.mjs"
@@ -788,6 +806,350 @@ def test_read_credential_allowlist_added_shared_secret_route_outside_scim_is_a_l
 
 
 # ---------------------------------------------------------------------------
+# FAR-3769: justified addition path for the read-credential allowlist
+# ---------------------------------------------------------------------------
+def _approved() -> mod.ReadCredentialApproval:
+    return mod.ReadCredentialApproval(True, f"PR approval label {APPROVAL_LABEL}")
+
+
+def _write_event_file(tmp_path: Path, payload: object) -> str:
+    path = tmp_path / "github-event.json"
+    text = payload if isinstance(payload, str) else json.dumps(payload)
+    path.write_text(text, encoding="utf-8")
+    return str(path)
+
+
+def _pr_labels_env(tmp_path: Path, *labels: str) -> dict[str, str]:
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": label} for label in labels]}})
+    return {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": event_path}
+
+
+def test_read_credential_allowlist_parses_five_field_entry_owner_and_reason():
+    parsed = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="t")
+
+    assert parsed.entries[("GET", "/api/v1/extra")] == "jwt_only"
+    assert parsed.reasons[("GET", "/api/v1/extra")] == "human-only admin read"
+    assert parsed.owners[("GET", "/api/v1/extra")] == "security-team"
+    assert not parsed.owners[("GET", "/api/v1/a")]
+
+
+def test_read_credential_allowlist_legacy_four_field_entry_parses_without_owner():
+    parsed = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="t")
+
+    assert not parsed.owners[("GET", "/api/v1/a")]
+    assert parsed.reasons[("GET", "/api/v1/a")] == "reason a"
+
+
+@pytest.mark.parametrize(
+    ("line", "match"),
+    [
+        ("jwt_only\tGET\t/api/v1/extra\t\tsecurity-team\n", "needs a reason"),
+        ("jwt_only\tGET\t/api/v1/extra\treason\t\n", "non-empty owner"),
+        ("jwt_only\tGET\t/api/v1/extra\treason\towner\textra\n", "expected 4 tab-separated fields"),
+        ("jwt_only\tGET\t/api/v1/extra\n", "expected 4 tab-separated fields"),
+        ("jwt_only\tGET\t\tFLAG\n", "non-empty method and path"),
+        ("jwt_only\t\t/api/v1/extra\treason\n", "non-empty method and path"),
+    ],
+)
+def test_read_credential_allowlist_rejects_malformed_entries(line, match):
+    header = "# Frozen (test):\n#   read routes total: 4\n#   jwt_only: 2   shared_secret: 1   any_credential: 1   public/exempt: 0\n"
+    text = header + "jwt_only\tGET\t/api/v1/a\treason a\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n" + line
+
+    with pytest.raises(mod.RatchetError, match=match):
+        mod._parse_read_credential_allowlist(text, source="t")
+
+
+def test_approved_five_field_jwt_only_addition_passes_with_evidence():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not findings
+    assert evidence == [f"ALLOWED ADDED jwt_only GET /api/v1/extra via PR approval label {APPROVAL_LABEL}; owner security-team"]
+
+
+def test_unapproved_jwt_only_addition_fails_naming_route_and_label_path():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, mod._NO_READ_CREDENTIAL_APPROVAL)
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "ADDED jwt_only GET /api/v1/extra" in findings[0]
+    assert APPROVAL_LABEL in findings[0]
+    assert "owner" in findings[0]
+
+
+def test_approved_legacy_four_field_addition_fails_naming_missing_owner():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED_LEGACY, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "ADDED jwt_only GET /api/v1/extra" in findings[0]
+    assert "missing the named owner" in findings[0]
+
+
+def test_approved_addition_missing_reason_fails_naming_reason():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    key = ("GET", "/api/v1/extra")
+    current = mod.ReadCredentialAllowlist(
+        entries={**base.entries, key: "jwt_only"},
+        counts=base.counts,
+        reasons={**base.reasons, key: ""},
+        owners={**base.owners, key: "security-team"},
+    )
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "ADDED jwt_only GET /api/v1/extra" in findings[0]
+    assert "missing a reason" in findings[0]
+
+
+def test_kind_change_fails_even_with_approval():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_KIND_CHANGED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "CHANGED GET /api/v1/a: kind jwt_only -> shared_secret" in findings[0]
+    assert APPROVAL_LABEL in findings[0]
+
+
+def test_approved_non_scim_shared_secret_addition_still_fails():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_NON_SCIM_SHARED_ADDED_OWNED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not evidence
+    assert len(findings) == 1
+    assert "ADDED shared_secret GET /api/v1/extra" in findings[0]
+    assert "cannot be approved" in findings[0]
+
+
+def test_approved_scim_shared_secret_addition_still_passes():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_SCIM_ADDED_OWNED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not findings
+    assert not evidence
+
+
+def test_removed_route_still_passes_with_approval():
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_TIGHTENED, source="current")
+
+    findings, evidence = mod._read_credential_loosenings_with_approval(base, current, _approved())
+
+    assert not findings
+    assert not evidence
+
+
+@pytest.mark.parametrize(
+    ("env_value", "approved", "evidence"),
+    [
+        ("", False, ""),
+        ("   ", False, ""),
+        ("false", False, ""),
+        (APPROVAL_LABEL, True, f"{mod.READ_CREDENTIAL_APPROVAL_ENV_VAR}={APPROVAL_LABEL}"),
+        ("true", True, f"{mod.READ_CREDENTIAL_APPROVAL_ENV_VAR} approval input for PR label {APPROVAL_LABEL}"),
+    ],
+)
+def test_env_approval_marker_states(env_value, approved, evidence):
+    result = mod._read_credential_env_approval(env_value)
+
+    assert result.approved is approved
+    assert result.evidence == evidence
+
+
+@pytest.mark.parametrize("env_value", ["yes", "1", "TRUE", f"{APPROVAL_LABEL} extra"])
+def test_env_approval_marker_malformed_fails_closed(env_value):
+    with pytest.raises(mod.RatchetError, match="malformed"):
+        mod._read_credential_env_approval(env_value)
+
+
+def test_event_approval_reads_the_pr_label(tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
+
+    result = mod._read_credential_event_approval("pull_request", event_path)
+
+    assert result.approved is True
+    assert result.evidence == f"PR approval label {APPROVAL_LABEL}"
+
+
+def test_event_approval_absent_label_is_unapproved(tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": "other-label"}]}})
+
+    result = mod._read_credential_event_approval("pull_request", event_path)
+
+    assert result.approved is False
+    assert not result.evidence
+
+
+def test_event_approval_uses_payload_with_pull_request_for_non_pr_event(tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
+
+    result = mod._read_credential_event_approval("push", event_path)
+
+    assert result.approved is True
+    assert result.evidence == f"PR approval label {APPROVAL_LABEL}"
+
+
+def test_event_approval_non_pr_payload_without_pull_request_is_unapproved(tmp_path):
+    event_path = _write_event_file(tmp_path, {"ref": "refs/heads/main"})
+
+    result = mod._read_credential_event_approval("push", event_path)
+
+    assert result.approved is False
+    assert not result.evidence
+
+
+def test_event_approval_without_event_path_or_name_is_unapproved():
+    result = mod._read_credential_event_approval("", "")
+
+    assert result.approved is False
+    assert not result.evidence
+
+
+@pytest.mark.parametrize(
+    ("event_name", "payload", "match"),
+    [
+        ("pull_request", None, "GITHUB_EVENT_PATH is not set"),
+        ("pull_request", "not json", "not valid JSON"),
+        ("pull_request", "[]", "must contain a JSON object"),
+        ("pull_request", {}, "no 'pull_request' object"),
+        ("pull_request", {"pull_request": None}, "'pull_request' must be an object"),
+        ("pull_request", {"pull_request": {"labels": "nope"}}, "labels' must be a list"),
+        ("pull_request", {"pull_request": {"labels": ["nope"]}}, "label must be an object"),
+        ("pull_request", {"pull_request": {"labels": [{"name": 1}]}}, "string 'name'"),
+        ("push", {"pull_request": {"labels": "nope"}}, "labels' must be a list"),
+    ],
+    ids=[
+        "missing-path",
+        "invalid-json",
+        "non-object",
+        "no-pull-request",
+        "pull-request-null",
+        "labels-not-list",
+        "label-not-object",
+        "label-name-not-string",
+        "non-pr-malformed-pr",
+    ],
+)
+def test_event_approval_malformed_payload_fails_closed(tmp_path, event_name, payload, match):
+    event_path = "" if payload is None else _write_event_file(tmp_path, payload)
+
+    with pytest.raises(mod.RatchetError, match=match):
+        mod._read_credential_event_approval(event_name, event_path)
+
+
+def test_event_approval_unreadable_event_path_fails_closed(tmp_path):
+    missing = str(tmp_path / "missing-event.json")
+
+    with pytest.raises(mod.RatchetError, match="could not read"):
+        mod._read_credential_event_approval("pull_request", missing)
+
+
+def test_event_approval_non_pr_unreadable_payload_is_unapproved(tmp_path):
+    missing = str(tmp_path / "missing-event.json")
+
+    result = mod._read_credential_event_approval("push", missing)
+
+    assert result.approved is False
+
+
+def test_event_approval_non_pr_invalid_json_is_unapproved(tmp_path):
+    event_path = _write_event_file(tmp_path, "not json")
+
+    result = mod._read_credential_event_approval("push", event_path)
+
+    assert result.approved is False
+    assert not result.evidence
+
+
+def test_event_approval_non_pr_non_object_payload_is_unapproved(tmp_path):
+    event_path = _write_event_file(tmp_path, "[]")
+
+    result = mod._read_credential_event_approval("push", event_path)
+
+    assert result.approved is False
+    assert not result.evidence
+
+
+def test_read_credential_context_check_reads_the_approval_marker(monkeypatch):
+    base = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_BASE, source="base")
+    current = mod._parse_read_credential_allowlist(_READ_CREDENTIAL_JUSTIFIED_ADDED, source="current")
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+
+    findings, evidence = mod._read_credential_context_check(Path(), "HEAD", base, current)
+
+    assert not findings
+    assert len(evidence) == 1
+    assert evidence[0].startswith("ALLOWED ADDED jwt_only GET /api/v1/extra")
+
+
+def test_addition_approval_prefers_event_label_over_env(monkeypatch, tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", event_path)
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+
+    result = mod._read_credential_addition_approval()
+
+    assert result.approved is True
+    assert result.evidence == f"PR approval label {APPROVAL_LABEL}"
+
+
+def test_addition_approval_uses_env_marker_when_no_event_context(monkeypatch):
+    monkeypatch.delenv("GITHUB_EVENT_NAME", raising=False)
+    monkeypatch.delenv("GITHUB_EVENT_PATH", raising=False)
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "true")
+
+    result = mod._read_credential_addition_approval()
+
+    assert result.approved is True
+    assert APPROVAL_LABEL in result.evidence
+
+
+def test_addition_approval_malformed_env_fails_even_with_event_label(monkeypatch, tmp_path):
+    event_path = _write_event_file(tmp_path, {"pull_request": {"labels": [{"name": APPROVAL_LABEL}]}})
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "pull_request")
+    monkeypatch.setenv("GITHUB_EVENT_PATH", event_path)
+    monkeypatch.setenv(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, "yes")
+
+    with pytest.raises(mod.RatchetError, match="malformed"):
+        mod._read_credential_addition_approval()
+
+
+def test_apply_rename_mappings_preserves_reason_and_owner():
+    header = "# Frozen (test):\n#   read routes total: 3\n#   jwt_only: 1   shared_secret: 1   any_credential: 1   public/exempt: 0\n"
+    base = mod._parse_read_credential_allowlist(header + "jwt_only\tGET\t/api/v1/a\treason a\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n", source="base")
+    current = mod._parse_read_credential_allowlist(header + "jwt_only\tGET\t/api/v1/renamed\treason a\tsecurity-team\nshared_secret\tGET\t/scim/v2/b\tSCIM shared secret\n", source="current")
+    mappings = _rename_mappings("read-credential-allowlist", "GET /api/v1/a", "GET /api/v1/renamed")
+
+    result = mod._apply_rename_mappings("read-credential-allowlist", base, current, mappings)
+
+    assert result.entries[("GET", "/api/v1/renamed")] == "jwt_only"
+    assert result.reasons[("GET", "/api/v1/renamed")] == "reason a"
+    assert result.owners[("GET", "/api/v1/renamed")] == "security-team"
+    assert ("GET", "/api/v1/a") not in result.reasons
+    assert ("GET", "/api/v1/a") not in result.owners
+
+
+# ---------------------------------------------------------------------------
 # Reviewed rename map: validation, proofs, and application
 # ---------------------------------------------------------------------------
 def _rename_mapping_entry(
@@ -1021,10 +1383,13 @@ def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 
 def _clean_env() -> dict[str, str]:
-    """Drop CI base hints so each test controls base resolution explicitly."""
+    """Drop CI base and approval hints so each test controls resolution explicitly."""
     env = dict(os.environ)
     env.pop("GITHUB_BASE_REF", None)
     env.pop("RATCHET_BASE_REV", None)
+    env.pop("GITHUB_EVENT_PATH", None)
+    env.pop("GITHUB_EVENT_NAME", None)
+    env.pop(mod.READ_CREDENTIAL_APPROVAL_ENV_VAR, None)
     return env
 
 
@@ -1553,6 +1918,147 @@ def test_end_to_end_read_credential_header_drift_fails_closed(tmp_path):
     assert proc.returncode == 1, proc.stderr
     assert "FAILED CLOSED" in proc.stderr
     assert "[read-credential-allowlist]" in proc.stderr
+
+
+def test_end_to_end_approved_justified_addition_passes_with_evidence(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_ADDED)
+    _commit_all(repo, "add a justified human-only admin read")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert f"ALLOWED ADDED jwt_only GET /api/v1/extra via PR approval label {APPROVAL_LABEL}; owner security-team" in proc.stderr
+
+
+def test_end_to_end_approved_justified_addition_via_workflow_input_passes(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_ADDED)
+    _commit_all(repo, "add a justified human-only admin read")
+
+    proc = _run_script(
+        repo,
+        "--base",
+        "HEAD^",
+        extra_env={mod.READ_CREDENTIAL_APPROVAL_ENV_VAR: "true"},
+    )
+
+    assert proc.returncode == 0, proc.stderr
+    assert "ALLOWED ADDED jwt_only GET /api/v1/extra" in proc.stderr
+    assert f"PR label {APPROVAL_LABEL}" in proc.stderr
+
+
+def test_end_to_end_unapproved_justified_addition_fails_with_path_guidance(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_ADDED)
+    _commit_all(repo, "add a human-only admin read without approval")
+
+    proc = _run_script(repo, "--base", "HEAD^")
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert "ADDED jwt_only GET /api/v1/extra" in proc.stderr
+    assert APPROVAL_LABEL in proc.stderr
+    assert "owner" in proc.stderr
+
+
+def test_end_to_end_approved_addition_missing_owner_fails(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_ADDED_LEGACY)
+    _commit_all(repo, "add an approved four-field entry without an owner")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert "ADDED jwt_only GET /api/v1/extra" in proc.stderr
+    assert "missing the named owner" in proc.stderr
+
+
+def test_end_to_end_approved_addition_stale_header_fails_closed(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_STALE_HEADER)
+    _commit_all(repo, "add an approved entry without updating the frozen header")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "FAILED CLOSED" in proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+
+
+def test_end_to_end_approved_addition_inconsistent_header_arithmetic_fails_closed(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_BAD_ARITHMETIC)
+    _commit_all(repo, "add an approved entry with inconsistent four-way counts")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "FAILED CLOSED" in proc.stderr
+    assert "frozen header is inconsistent" in proc.stderr
+
+
+def test_end_to_end_malformed_event_payload_fails_closed_even_with_justified_addition(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_JUSTIFIED_ADDED)
+    _commit_all(repo, "add a justified human-only admin read")
+    event_path = _write_event_file(tmp_path, "not json")
+
+    proc = _run_script(
+        repo,
+        "--base",
+        "HEAD^",
+        extra_env={"GITHUB_EVENT_NAME": "pull_request", "GITHUB_EVENT_PATH": event_path},
+    )
+
+    assert proc.returncode == 1, proc.stderr
+    assert "FAILED CLOSED" in proc.stderr
+    assert "not valid JSON" in proc.stderr
+
+
+def test_end_to_end_kind_change_fails_even_with_approval(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_KIND_CHANGED)
+    _commit_all(repo, "change an allowlisted route's credential kind")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert "CHANGED GET /api/v1/a: kind jwt_only -> shared_secret" in proc.stderr
+
+
+def test_end_to_end_non_scim_shared_secret_addition_fails_even_with_approval(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_NON_SCIM_SHARED_ADDED_OWNED)
+    _commit_all(repo, "add a shared-secret route outside SCIM")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 1, proc.stderr
+    assert "[read-credential-allowlist]" in proc.stderr
+    assert "ADDED shared_secret GET /api/v1/extra" in proc.stderr
+    assert "cannot be approved" in proc.stderr
+
+
+def test_end_to_end_scim_shared_secret_addition_passes_with_approval(tmp_path):
+    repo = _make_all_ratchets_repo(tmp_path)
+    _write_file(repo, READ_CREDENTIAL_ALLOWLIST, _READ_CREDENTIAL_SCIM_ADDED_OWNED)
+    _commit_all(repo, "add a sanctioned SCIM shared-secret read")
+    env = _pr_labels_env(tmp_path, APPROVAL_LABEL)
+
+    proc = _run_script(repo, "--base", "HEAD^", extra_env=env)
+
+    assert proc.returncode == 0, proc.stderr
+    assert "none of the checked ratchets is loosened" in proc.stderr
 
 
 # --- reviewed rename map (end-to-end) --------------------------------------
@@ -2173,3 +2679,26 @@ def test_merge_train_feeds_the_ratchet_guard_the_train_base():
     run = step.get("run") or ""
     assert '--base "origin/${TRAIN_BASE_REF}"' in run
     assert "git fetch" in run
+
+
+def test_merge_validate_declares_the_read_credential_approval_input_fail_closed():
+    """Both triggers declare the optional boolean input, defaulting false."""
+    workflow = yaml.safe_load(VALIDATE_WORKFLOW.read_text(encoding="utf-8"))
+    triggers = workflow.get("on") or workflow.get(True)
+    assert isinstance(triggers, dict), "merge-validate.yml has no trigger mapping"
+    for trigger_name in ("workflow_call", "workflow_dispatch"):
+        inputs = triggers[trigger_name].get("inputs")
+        assert isinstance(inputs, dict), f"{trigger_name} declares no inputs"
+        assert "approved_read_credential_addition" in inputs, f"{trigger_name} is missing approved_read_credential_addition"
+        definition = inputs["approved_read_credential_addition"]
+        assert definition.get("type") == "boolean"
+        assert definition.get("required") is False
+        assert definition.get("default") is False, "the approval input must default false (shrink-only)"
+
+
+def test_merge_train_passes_the_read_credential_approval_input_to_the_guard():
+    """The caller input reaches the guard through the documented env var."""
+    step = _ratchet_guard_step()
+    env = step.get("env")
+    assert isinstance(env, dict)
+    assert env.get("RATCHET_READ_CREDENTIAL_ADDITION_APPROVED") == "${{ inputs.approved_read_credential_addition }}"
