@@ -16796,9 +16796,9 @@ export interface components {
         ComponentsInventory: {
             /**
              * Schema Version
-             * @default 3
+             * @constant
              */
-            schema_version: number;
+            schema_version: 3;
             reference_stack: components["schemas"]["ReferenceStackRecord"];
             /**
              * Supported Stack Tuples
