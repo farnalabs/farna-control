@@ -604,14 +604,16 @@ def _classify_execute(
     annotation_cache: dict[str, list[str]],
     revision: str,
     recreated_index_names: set[str] | None = None,
+    replaced_index_names: set[str] | None = None,
 ) -> Violation | None:
     """Classify an ``op.execute`` / bind execute statement.
 
     Annotated additive SQL is checked for contraction tokens and for a raw
     non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE INDEX`` on a table the
     migration does not itself create; a justified plain build needs a declared
-    acceptance for the migration revision. A raw drop that only replaces an
-    index recreated by the same migration is permitted.
+    acceptance for the migration revision. A same-name index replacement, a
+    raw drop recreated by the same migration or a raw create rebuilding an
+    index dropped by the same migration, is permitted.
     """
     label = "op.execute" if op.name == "execute" else op.name
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
@@ -645,7 +647,7 @@ def _classify_execute(
             remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
             lineno=op.lineno,
         )
-    return _classify_execute_statements(op, sql, created_tables, revision)
+    return _classify_execute_statements(op, sql, created_tables, revision, replaced_index_names)
 
 
 def _raw_created_tables(sql: str) -> set[str]:
@@ -689,13 +691,23 @@ def _raw_create_outcome(stripped: str, tables: set[str]) -> tuple[str | None, bo
     return index_table, False
 
 
-def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
+def _creates_replaced_index(stripped: str, replaced_index_names: set[str]) -> bool:
+    match = _CREATE_INDEX_NAME_RE.match(stripped)
+    return match is not None and _index_name_key(match.group("name")) in replaced_index_names
+
+
+def _raw_blocking_index(
+    sql: str,
+    created_tables: set[str],
+    replaced_index_names: set[str] | None = None,
+) -> tuple[bool, str | None]:
     """Find a raw non-concurrent index build on an existing table in *sql*.
 
     Returns ``(found, table)``; *table* is ``None`` when a CREATE INDEX target
     could not be resolved. Raw ``CREATE TABLE`` statements without
     ``IF NOT EXISTS`` in the text are treated as new tables for a later index in
-    the same text without mutating the caller's set.
+    the same text without mutating the caller's set. A same-name replacement of
+    an index dropped by the same migration is not blocking.
     """
     tables = set(created_tables)
     blocking_table: str | None = None
@@ -703,6 +715,8 @@ def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str |
     for statement in _split_sql_statements(sql):
         stripped = _strip_sql_comments(statement).strip()
         if _first_keyword(stripped) != "CREATE":
+            continue
+        if replaced_index_names and _creates_replaced_index(stripped, replaced_index_names):
             continue
         blocking, statement_unresolved = _raw_create_outcome(stripped, tables)
         if statement_unresolved:
@@ -721,8 +735,9 @@ def _classify_execute_statements(
     sql: str,
     created_tables: set[str],
     revision: str,
+    replaced_index_names: set[str] | None = None,
 ) -> Violation | None:
-    found, table = _raw_blocking_index(sql, created_tables)
+    found, table = _raw_blocking_index(sql, created_tables, replaced_index_names)
     if found and table is None:
         return Violation(
             path=Path(op.filename).name,
@@ -787,6 +802,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = _created_tables_for_ops(ops)
     recreated_index_names = _recreated_index_names(ops)
+    dropped_index_names = {name for op in ops if (name := _dropped_index_name(op)) is not None}
+    replaced_index_names = dropped_index_names & recreated_index_names
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
@@ -805,7 +822,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
         elif op.name == "drop_index":
             result = _classify_drop_index(op, recreated_index_names)
         elif op.name in {"execute", _BIND_EXECUTE}:
-            result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names)
+            result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
         elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,
