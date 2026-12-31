@@ -119,7 +119,7 @@ import ssl
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 from urllib.parse import urlparse
 
 import httpcore
@@ -1051,7 +1051,7 @@ class _PinnedAsyncNetworkBackend(httpcore.AnyIOBackend):
             exhausted_message="ssrf: round-robin failover exhausted with no recorded exception",
         )
         self.connect_calls += 1
-        return stream
+        return cast(httpcore.AsyncNetworkStream, stream)
 
     async def connect_tcp(
         self,
@@ -1395,7 +1395,7 @@ class PinnedAsyncHTTPTransport(_PinnedTransportMixin, httpx.AsyncHTTPTransport):
         self._pin_proven = True
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        return await await_request_with_pin_liveness(self, request, super().handle_async_request)
+        return cast(httpx.Response, await await_request_with_pin_liveness(self, request, super().handle_async_request))
 
 
 async def pinned_async_transport(
