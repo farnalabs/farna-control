@@ -80,15 +80,21 @@ with the following defaults:
 
 | Variable | Default |
 |---|---|
-| `POSTGRES_USER` | `farna_control` |
+| `POSTGRES_USER` | `farna_control` (cluster owner) |
 | `POSTGRES_PASSWORD` | `changeme` |
 | `POSTGRES_DB` | `farna_control` |
-| `DATABASE_URL` | `postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control` |
+| `DATABASE_URL` | `postgresql+asyncpg://farna_control_app:changeme@localhost:5434/farna_control` |
+| `DATABASE_ADMIN_URL` | `postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control` |
+| `FARNA_CONTROL_SYSTEM_DATABASE_URL` | `postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control` |
 | `REDIS_URL` | `redis://localhost:6380/0` |
 
-`POSTGRES_PASSWORD` defaults to `changeme`. `docs/quickstart.md` exports
-`POSTGRES_PASSWORD=farna_control` instead and pairs it with the matching
-`DATABASE_URL`, so keep the password and the URL in step with each other.
+`POSTGRES_PASSWORD` defaults to `changeme`. `docs/quickstart.md` sets
+`POSTGRES_PASSWORD=farna_control` instead and pairs it with matching URLs, so
+keep the password and the `DATABASE_URL` / `DATABASE_ADMIN_URL` /
+`FARNA_CONTROL_SYSTEM_DATABASE_URL` values in step with each other. The API
+boot creates the `farna_control_app` app role and the `farna_control_system`
+system role from those URLs; `farna_control` is the owner role
+`DATABASE_ADMIN_URL` connects as.
 
 PostgreSQL is the only supported runtime database engine, and the tested server
 versions are 16, 17 and 18 (ADR 068 establishes the engine; ADR 071,
@@ -131,7 +137,9 @@ cd ..
 $env:SECRET_KEY = "dev-secret-key-32-bytes-at-least-here!"
 # Generate your own key, e.g.: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 $env:FERNET_KEY = "<generate-your-own-fernet-key>"
-$env:DATABASE_URL = "postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control"
+$env:DATABASE_URL = "postgresql+asyncpg://farna_control_app:changeme@localhost:5434/farna_control"
+$env:DATABASE_ADMIN_URL = "postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control"
+$env:FARNA_CONTROL_SYSTEM_DATABASE_URL = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
 $env:REDIS_URL = "redis://localhost:6380/0"
 $env:FARNA_CONTROL_USERS = "admin:admin"
 ```

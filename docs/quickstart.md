@@ -96,7 +96,7 @@ cat > .env <<EOF
 # The app connects as the least-privilege farna_control_app role, which the API
 # boot creates with this password; migrations and the role bootstrap connect as
 # the farna_control superuser. The compose db-local service creates farna_control
-# with the POSTGRES_PASSWORD exported in step 1.
+# with the POSTGRES_PASSWORD from step 1.
 DATABASE_URL=postgresql+asyncpg://farna_control_app:farna_control@localhost:5434/farna_control
 DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
 # Cross-org system crons (dispatcher_reconcile gates /healthz/ready) connect as

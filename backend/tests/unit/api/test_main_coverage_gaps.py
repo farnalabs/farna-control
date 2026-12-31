@@ -50,11 +50,6 @@ def _audit_append_spy(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return spy
 
 
-@pytest.fixture(autouse=True)
-def _isolate_env_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr("farna.db.migrations.env._env_file_candidates", list)
-
-
 # ── _seed_modulo_users / _seed_modulo_user / _rehash_existing_user ──
 
 
@@ -1368,6 +1363,80 @@ async def test_alignment_report_uses_admin_url_from_env_file(tmp_path: Path, mon
     report = await _REAL_ALIGNMENT_REPORT(_make_settings())
     assert report is not None
     assert seen == [admin_url]
+
+
+@pytest.mark.anyio
+async def test_run_bootstrap_ignores_ambient_dotenv_without_opt_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (tmp_path / ".env").write_text(
+        "DATABASE_ADMIN_URL=postgresql+asyncpg://ambient_admin:pw@localhost:5434/farna_control\nFARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://ambient_system:pw@localhost:5434/farna_control\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+    monkeypatch.delenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", raising=False)
+    bootstrap_roles = AsyncMock()
+    monkeypatch.setattr("farna.db.bootstrap_role.bootstrap_roles", bootstrap_roles)
+    settings = _make_settings()
+    await main._run_bootstrap(settings)
+    bootstrap_roles.assert_awaited_once_with(settings.database_url, settings.database_url)
+    assert "FARNA_CONTROL_SYSTEM_DATABASE_URL" not in os.environ
+
+
+@pytest.mark.anyio
+async def test_run_bootstrap_treats_empty_process_env_as_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
+    system_url = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        f"DATABASE_ADMIN_URL={admin_url}\nFARNA_CONTROL_SYSTEM_DATABASE_URL={system_url}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("DATABASE_ADMIN_URL", "")
+    monkeypatch.setenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", "")
+    monkeypatch.setattr("farna.db.migrations.env._env_file_candidates", lambda: [env_file])
+    observed: dict[str, str] = {}
+
+    async def _bootstrap(admin: str, _app_url: str) -> None:
+        observed["admin_arg"] = admin
+        observed["system"] = os.environ.get("FARNA_CONTROL_SYSTEM_DATABASE_URL", "")
+
+    monkeypatch.setattr("farna.db.bootstrap_role.bootstrap_roles", _bootstrap)
+    settings = _make_settings()
+    await main._run_bootstrap(settings)
+    assert observed["admin_arg"] == admin_url
+    assert observed["system"] == system_url
+    assert not os.environ["DATABASE_ADMIN_URL"]
+    assert not os.environ["FARNA_CONTROL_SYSTEM_DATABASE_URL"]
+
+
+def test_database_admin_url_treats_empty_process_env_as_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
+    env_file = _admin_env_file(tmp_path, admin_url)
+    monkeypatch.setenv("DATABASE_ADMIN_URL", "")
+    monkeypatch.setattr("farna.db.migrations.env._env_file_candidates", lambda: [env_file])
+    assert main._database_admin_url(_make_settings()) == admin_url
+
+
+def test_database_admin_url_prefers_exported_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    exported = "postgresql+asyncpg://exported:pw@localhost:5434/farna_control"
+    monkeypatch.setenv("DATABASE_ADMIN_URL", exported)
+    assert main._database_admin_url(_make_settings()) == exported
+
+
+@pytest.mark.anyio
+async def test_alignment_report_fails_open_when_env_file_read_fails(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("dotenv unavailable")
+
+    monkeypatch.setattr("farna.db.migrations.env.load_env_file", _boom)
+
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        report = await _REAL_ALIGNMENT_REPORT(_make_settings())
+
+    assert report is None
+    assert "startup.alignment_check_failed" in caplog.text
 
 
 @pytest.mark.anyio

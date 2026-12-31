@@ -8,7 +8,7 @@ Complete reference for all environment variables supported by Farna Control. Var
 
 | Variable | Description | Example |
 |----------|-------------|---------|
-| `DATABASE_URL` | Async PostgreSQL connection string | `postgresql+asyncpg://farna_control:pass@localhost:5434/farna_control` |
+| `DATABASE_URL` | Async PostgreSQL connection string (the least-privilege app role) | `postgresql+asyncpg://farna_control_app:pass@localhost:5434/farna_control` |
 | `SECRET_KEY` | JWT signing key, minimum 32 bytes | `openssl rand -base64 32` |
 | `FERNET_KEY` | Fernet encryption key, 44-char base64 | `python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 
@@ -20,8 +20,8 @@ The application refuses to start if any required variable is absent or invalid.
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
-| `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://user:pass@host:port/db` |
-| `DATABASE_ADMIN_URL` | No | – | Privileged owner-role connection string read directly by Alembic from the process environment, the launcher-pinned config, or the `.env` file in `backend/` (not a `Settings` field). When set it wins over `DATABASE_URL` for migrations, so `uv run alembic upgrade heads` runs as the table owner rather than the RLS-bound app role. It is also the privileged connection for the role bootstrap (`python -m farna.db.bootstrap_role` requires it) and the URL `farna-control restore --db-url` points at. If neither it nor `DATABASE_URL` is set, migrations refuse to run instead of defaulting to a local database (FAR-2183). |
+| `DATABASE_URL` | **Yes** | – | `postgresql+asyncpg://farna_control_app:pass@host:port/db` |
+| `DATABASE_ADMIN_URL` | No | – | Privileged owner-role connection string (not a `Settings` field) read from the process environment, the launcher-pinned config, or the `.env` file in `backend/`. When set it wins over `DATABASE_URL` for migrations, so `uv run alembic upgrade heads` runs as the table owner rather than the RLS-bound app role. The API lifespan also reads it (process environment or env file) for the role bootstrap and the release-alignment check, `python -m farna.db.bootstrap_role` requires it, and `farna-control restore --db-url` points at it. For the bundled install it is `farna_control` while `DATABASE_URL` is `farna_control_app`. If neither it nor `DATABASE_URL` is set, migrations refuse to run instead of defaulting to a local database (FAR-2183). |
 | `FARNA_CONTROL_DB` | No | `postgres` | Supported: `postgres` only. `sqlite` is refused unless the test-only `FARNA_CONTROL_ALLOW_SQLITE=1` opt-in is also set (never an operator option, never a deployment backend). `mariadb` and `mysql` are rejected at startup. |
 | `FARNA_CONTROL_ALLOW_SQLITE` | No | `false` | **TEST-ONLY escape hatch, not an operator option.** Permits `FARNA_CONTROL_DB=sqlite` for the automated test suite, and only together with a SQLite `DATABASE_URL`. Never set it in a deployment; PostgreSQL 16, 17 and 18 are the only supported runtime versions (ADR 071 amends ADR 068; see [`docs/system-requirements.md`](./system-requirements.md)). |
 | `FARNA_CONTROL_SYSTEM_DATABASE_URL` | No | `""` | Dedicated connection string for cross-org system cron jobs (`farna_control_system` role). The system worker's cross-org crons (including `dispatcher_reconcile`, which gates `/healthz/ready`) **require** a value and fail closed without one: there is no silent fallback to the RLS-bound `DATABASE_URL`, which would read zero rows. The shipped compose files and the native launcher supply it; a plain-process deployment must set it explicitly (in the test suite, point it at the same in-memory database). |
@@ -1349,9 +1349,13 @@ forwarded, and `FARNA_CONTROL_FIRST_RUN_SETUP` comes from `config.env`). See
 
 ```env
 # Required
-DATABASE_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
+DATABASE_URL=postgresql+asyncpg://farna_control_app:farna_control@localhost:5434/farna_control
+DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
 SECRET_KEY=<random-64-char-string>
 FERNET_KEY=<random-44-char-base64>
+
+# System worker (cross-org cron jobs, including dispatcher_reconcile)
+FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control
 
 # Server
 FARNA_CONTROL_PUBLIC_URL=https://farna-control.example.com
