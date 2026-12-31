@@ -207,7 +207,6 @@ beforeEach(() => {
   postMock.mockReset()
   patchMock.mockReset()
   deleteMock.mockReset()
-  deleteMock.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
 })
 
 describe('OnboardingSourceStep', () => {
