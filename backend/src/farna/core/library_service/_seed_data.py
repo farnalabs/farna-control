@@ -34,12 +34,14 @@ _SEED_CODE_REVIEW = "code-review"
 _SEED_COMMENT_GENERATOR = "comment-generator"
 _SEED_COUNCIL_MEDIATOR = "council-mediator"
 _SEED_DECISION_AGENT = "decision-agent"
+_SEED_FIXER = "fixer"
 _SEED_FIXER_BASE = "fixer-base"
 _SEED_HARNESS_GUIDANCE = "harness-guidance"
 _SEED_HARNESS_LAUNCH_COMMAND = "opencode run --model {{ model }}"
 _SEED_HARNESS_OPENCODEV1 = "harness:opencodev1"
 _SEED_HARNESS_ROLE = "harness-role"
 _SEED_HITL_GATE = "hitl-gate"
+_SEED_IMPLEMENTER = "implementer"
 _SEED_IMPLEMENTER_BASE = "implementer-base"
 _SEED_ISSUE_TRIAGE_AGENT = "issue-triage-agent"
 _SEED_LICENSE_CHECKER_AGENT = "license-checker-agent"
@@ -54,6 +56,7 @@ _SEED_RELEASE_NOTES = "release-notes"
 _SEED_RELEASE_NOTES_AGENT = "release-notes-agent"
 _SEED_RELEASE_NOTES_WRITER = "release-notes-writer"
 _SEED_REMEDIATION_AGENT = "remediation-agent"
+_SEED_REVIEWER = "reviewer"
 _SEED_REVIEWER_BASE = "reviewer-base"
 _SEED_RUNBOOK_MATCHER = "runbook-matcher"
 _SEED_SEVERITY_CLASSIFIER = "severity-classifier"
@@ -382,6 +385,13 @@ _VUE_TYPESCRIPT_STACK_PRESET_BODY = (
     "- A successful build or dev server does not prove type-checking or tests pass; run the project's own type-check and test commands.\n"
     "- Follow the component, styling and text conventions found in the existing code and configuration rather than assuming a framework version or file layout.\n"
 )
+_GENERIC_DISCOVERY_GUIDANCE_SLUG = "generic-check-discovery-guidance"
+_GENERIC_DISCOVERY_GUIDANCE_BODY = (
+    "Repository discovery guidance:\n"
+    "- Before running or recommending a check, inspect the repository's own configuration, package scripts, CI workflows and documentation for its test, lint, type-check and format commands and conventions, and use the commands it defines.\n"
+    "- Use the repository's configured toolchain, package manager and pinned versions; a different interpreter or tool version measures a different result.\n"
+    "- When the repository defines no check commands, choose the commands its language and tooling imply instead of assuming a framework.\n"
+)
 _MIGRATION_SAFETY_GUIDANCE_BODY = (
     "Migration safety guidance (read when touching migrations):\n"
     "- Keep a schema change compatible with the code running before and after it, because a rolling deploy runs both versions during the transition.\n"
@@ -416,6 +426,14 @@ def _vue_typescript_stack_preset() -> dict[str, Any]:
         "vue-typescript-stack-preset",
         "TypeScript and Vue Stack Preset",
         _VUE_TYPESCRIPT_STACK_PRESET_BODY,
+    )
+
+
+def _generic_discovery_guidance() -> dict[str, Any]:
+    return _guidance_snippet(
+        _GENERIC_DISCOVERY_GUIDANCE_SLUG,
+        "Generic Check Discovery Guidance",
+        _GENERIC_DISCOVERY_GUIDANCE_BODY,
     )
 
 
@@ -924,6 +942,91 @@ _BUILTIN_PRIMITIVES: list[LibraryPrimitive] = [
             snippets=[_vue_typescript_stack_preset()],
         ),
         tags=["agent", "harness", "specialization", "vue", "typescript", "fixer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BB",
+        primitive_type="agent",
+        name="Implementer",
+        slug=_SEED_IMPLEMENTER,
+        description=(
+            "Stack-independent generic default executable Implementer for any repository. Extends implementer-base v1 and adds only "
+            "discover-first guidance to inspect the repository's own project configuration, package scripts, CI and docs "
+            "for its real check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_IMPLEMENTER,
+            base_slug=_SEED_IMPLEMENTER_BASE,
+            prompt_template="You are the Implementer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "implementer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BC",
+        primitive_type="agent",
+        name="Reviewer",
+        slug=_SEED_REVIEWER,
+        description=(
+            "Stack-independent generic default executable Reviewer for any repository. Extends reviewer-base v1, keeps the inherited "
+            "read-only permissions and reviewer verdict contract, and adds only discover-first guidance to inspect the "
+            "repository's own project configuration, package scripts, CI and docs for its real check commands and "
+            "conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_REVIEWER,
+            base_slug=_SEED_REVIEWER_BASE,
+            prompt_template="You are the Reviewer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "deny",
+                "edit": "deny",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "deny",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "reviewer"],
+    ),
+    _make_native(
+        pid="00000000-0000-0000-0000-0000000000BD",
+        primitive_type="agent",
+        name="Fixer",
+        slug=_SEED_FIXER,
+        description=(
+            "Stack-independent generic default executable Fixer for any repository. Extends fixer-base v1 and adds only discover-first "
+            "guidance to inspect the repository's own project configuration, package scripts, CI and docs for its real "
+            "check commands and conventions; stack specializations are optional presets."
+        ),
+        content_json=_specialization_content(
+            slug=_SEED_FIXER,
+            base_slug=_SEED_FIXER_BASE,
+            prompt_template="You are the Fixer.",
+            agent_commands=[_SEED_HARNESS_LAUNCH_COMMAND],
+            permissions_json={
+                "read": "allow",
+                "write": "allow",
+                "edit": "allow",
+                "shell": "ask",
+                "network": "deny",
+                "mcp": "ask",
+                "task": "deny",
+            },
+            snippets=[_generic_discovery_guidance()],
+        ),
+        tags=["agent", "harness", "generic", "starter", "default", "fixer"],
     ),
     # -----------------------------------------------------------------------
     # Simplest Workflow primitives (agent + workflow)
