@@ -882,8 +882,26 @@
     ],
     "run_id": 52942563908
   },
+  "repair_retries": {
+    "52942563908::file:src/__tests__/DashboardView.spec.ts": {
+      "agent_returncode": 124,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "\"New Check\\\",\\n\",\"exit\":0,\"truncated\":false},\"title\":\"cd /tmp/batch-merge-repair-p472ed74/repo && git show 58273e18f -- frontend/src/__tests__/AdminFeaturesView.spec.ts && git show f6d432c3b -- frontend/src/__tests__/AgentEditorResources.spec.ts | head -120 && git show 44dda6a49 -- frontend/src/__tests__/AnalyticsView.spec.ts && git show dd33c97d0 -- frontend/src/locales/en-US.js\",\"time\":{\"start\":1798715104256,\"end\":1798715104306}},\"id\":\"prt_2cbc65a32001fWzLkOPGmdhw0B\",\"sessionID\":\"ses_d343b4467ffegciHqNHyDcvrYW\",\"messageID\":\"msg_2cbc62857001DglElFSVfE7q37\"}}\n{\"type\":\"step_finish\",\"timestamp\":1798715104326,\"sessionID\":\"ses_d343b4467ffegciHqNHyDcvrYW\",\"part\":{\"id\":\"prt_2cbc65c35001whHEVXXd8GoNGh\",\"reason\":\"tool-calls\",\"messageID\":\"msg_2cbc62857001DglElFSVfE7q37\",\"sessionID\":\"ses_d343b4467ffegciHqNHyDcvrYW\",\"type\":\"step-finish\",\"tokens\":{\"total\":81429,\"input\":4073,\"output\":278,\"reasoning\":1046,\"cache\":{\"write\":0,\"read\":76032}},\"cost\":0}}\n{\"type\":\"step_start\",\"timestamp\":1798715109431,\"sessionID\":\"ses_d343b4467ffegciHqNHyDcvrYW\",\"part\":{\"id\":\"prt_2cbc67032001NIYnXy1ZCiV35D\",\"messageID\":\"msg_2cbc65c3e001EmOUzOF0G0W7KA\",\"sessionID\":\"ses_d343b4467ffegciHqNHyDcvrYW\",\"type\":\"step-start\"}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "file:src/__tests__/DashboardView.spec.ts",
+      "last_failure_at": "2026-12-31T11:05:11Z",
+      "last_reason": "repair_failed_agent_timeout",
+      "run_id": 52942563908,
+      "timed_out": true,
+      "timeout_seconds": 116.7
+    }
+  },
   "run_id": 52942563908,
-  "updated_at": "2026-12-31T11:03:12Z",
+  "updated_at": "2026-12-31T11:05:11Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
