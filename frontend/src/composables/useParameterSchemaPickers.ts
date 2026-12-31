@@ -8,10 +8,6 @@ export interface ModelBackendItem {
   name: string
 }
 
-/**
- * Loads the model-backend and schema lists backing the parameter-schema ref
- * pickers, and exposes them as select options.
- */
 export function useParameterSchemaPickers() {
   const modelBackends = ref<ModelBackendItem[]>([])
   const allSchemas = ref<{ id: string; name?: string }[]>([])
