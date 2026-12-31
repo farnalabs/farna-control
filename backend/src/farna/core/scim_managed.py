@@ -22,6 +22,7 @@ There is no override.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 from typing import Any, Final
 
 from sqlalchemy import select
@@ -32,6 +33,7 @@ from farna.core.runtime_config.key_bridge import override_or
 from farna.db.crud.org_membership import lock_memberships_for_account
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.team import get_team_for_update
+from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import bootstrap_read
 from farna.settings import Settings
@@ -41,12 +43,16 @@ SCIM_MANAGED_TEAM_DETAIL: Final = "scim_managed: This team is managed by SCIM. R
 SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL: Final = "scim_managed: This user belongs to a SCIM-managed team. Remove them from that team in your identity provider first."
 
 
-def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
+def _configured_target_org_id(settings: Settings) -> uuid.UUID | None:
     configured = override_or("FARNA_CONTROL_SCIM_DEFAULT_ORG_ID", settings.scim_default_org_id)
     try:
-        return uuid.UUID(str(configured)) == org_id
+        return uuid.UUID(str(configured))
     except ValueError:
-        return False
+        return None
+
+
+def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
+    return _configured_target_org_id(settings) == org_id
 
 
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
@@ -153,3 +159,44 @@ async def account_is_scim_managed_anywhere(session: AsyncSession, settings: Sett
         if is_scim_marked_user(account, membership) and await scim_enforced_for_org(session, settings, membership.organisation_id):
             return True
     return False
+
+
+async def account_ids_scim_managed_anywhere(
+    session: AsyncSession,
+    settings: Settings,
+    accounts: Iterable[Any],
+) -> set[uuid.UUID]:
+    """Bulk, read-only form of :func:`account_is_scim_managed_anywhere`.
+
+    Returns the ids of the *accounts* that are SCIM-marked in any organisation
+    where SCIM is enforced. Reads take NO membership row lock, so a read path
+    (such as the admin user list) never serialises against the SCIM/hand-write
+    lock order. Exempt accounts (system-admin, break-glass) never report as
+    managed. SCIM enforcement is resolved at most once per organisation, and
+    the helper short-circuits when SCIM is not enabled or has no valid target.
+    """
+    if not settings.scim_enabled or not settings.scim_token or _configured_target_org_id(settings) is None:
+        return set()
+    candidates = {account.id: account for account in accounts if getattr(account, "id", None) is not None}
+    if not candidates:
+        return set()
+    async with bootstrap_read(session):
+        result = await session.execute(
+            select(OrgMembership).where(
+                OrgMembership.account_id.in_(candidates),
+                OrgMembership.scim_managed.is_(True),
+            )
+        )
+        memberships = list(result.scalars().all())
+    enforced_by_org: dict[uuid.UUID, bool] = {}
+    managed: set[uuid.UUID] = set()
+    for membership in memberships:
+        account = candidates[membership.account_id]
+        if not is_scim_marked_user(account, membership):
+            continue
+        org_id = membership.organisation_id
+        if org_id not in enforced_by_org:
+            enforced_by_org[org_id] = await scim_enforced_for_org(session, settings, org_id)
+        if enforced_by_org[org_id]:
+            managed.add(membership.account_id)
+    return managed

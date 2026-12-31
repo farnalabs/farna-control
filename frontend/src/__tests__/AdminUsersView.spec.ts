@@ -1127,4 +1127,56 @@ describe('AdminUsersView — SCIM-managed users', () => {
     expect(plain.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(false)
     expect(plain.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
   })
+
+  it('shows the SCIM-managed hint visibly and keeps the badge free of a title tooltip', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const scimRow = wrapper.findAll('table tbody tr')[0]
+    const badge = scimRow.find('[data-testid="admin-users-scim-managed-badge"]')
+    expect(badge.exists()).toBe(true)
+    expect(badge.attributes('title')).toBeUndefined()
+    const hint = scimRow.find('[data-testid="admin-users-scim-managed-hint"]')
+    expect(hint.exists()).toBe(true)
+    expect(hint.text()).toBe('Status, name, email and membership are changed in your identity provider. The role can be changed here.')
+
+    const plainRow = wrapper.findAll('table tbody tr')[2]
+    expect(plainRow.find('[data-testid="admin-users-scim-managed-hint"]').exists()).toBe(false)
+  })
+
+  it('disables reset-password when the account is SCIM-managed only in another organisation', async () => {
+    const ANYWHERE_RESPONSE = {
+      items: [
+        {
+          ...USERS_RESPONSE.items[0],
+          id: 'u-anywhere',
+          email: 'anywhere@example.com',
+          display_name: 'Managed Elsewhere',
+          scim_managed: false,
+          scim_managed_anywhere: true,
+        },
+        { ...USERS_RESPONSE.items[1], id: 'u-plain', email: 'plain@example.com', display_name: 'Plain User', is_active: true },
+      ],
+      total: 2,
+      page: 1,
+      page_size: 50,
+    }
+    mockUsersResponse(ANYWHERE_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const anywhereRow = wrapper.findAll('table tbody tr')[0]
+    const resetAction = anywhereRow.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-anywhere/reset-password')
+
+    const plainRow = wrapper.findAll('table tbody tr')[1]
+    expect(plainRow.find('[data-testid="table-action-reset-password"]').attributes('disabled')).toBeUndefined()
+  })
 })

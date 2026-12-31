@@ -4165,10 +4165,10 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/admin/runs/purge": {"purged_count": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}/reassign-all": {"reassigned": 0},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/invite": {"id": "", "invite_url": "", "expires_at": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/deactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}/reactivate": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     "/api/v1/admin/users/{user_id}/reset-password": {"temporary_password": ""},  # FAR-3177 admin round-trip
-    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": "", "scim_managed": False},
+    "/api/v1/admin/users/{user_id}/system-admin": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": True, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},
     "/api/v1/admin/publishers/{publisher_id}": {"id": "", "name": "", "contact_email": "", "public_key_hex": "", "trust_tier": "", "verified_since": "", "website_url": "", "created_at": "", "updated_at": ""},  # FAR-3177 admin round-trip
     "/api/v1/admin/teams/{team_id}": {"id": "", "name": "", "account_id": "", "created_at": "", "member_count": 0, "owned_resource_count": 0, "updated_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
     # FAR-3646 added ``scim_managed`` to the team read/update responses.
@@ -4217,7 +4217,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "role": "operator",
         "created_at": "2026-01-02T03:04:05Z",
     },
-    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False},  # FAR-3177 admin round-trip
+    "/api/v1/admin/users/{user_id}": {"id": "", "email": "", "display_name": "", "org_role": "", "is_active": False, "is_system_admin": False, "auth_provider": "", "created_at": "", "scim_managed": False, "scim_managed_anywhere": False},  # FAR-3177 admin round-trip
     # FAR-3177 service-account lifecycle round-trip payloads (required keys +
     # types, validated against both the OpenAPI schema and the generated
     # frontend type). The list read shares its path with the create POST, so

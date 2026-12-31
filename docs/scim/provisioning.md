@@ -149,9 +149,14 @@ keeps that SCIM-managed team membership and removes the rest).
 
 The admin user list, team reads (`GET /api/v1/teams`, `GET /api/v1/teams/{id}`,
 `GET /api/v1/admin/teams`) and the system-admin org member list report
-`scim_managed` while the lock applies. The admin UI shows a Managed by SCIM
-badge and hint on the Users, Teams and System Admin organizations pages and
-disables the matching hand-edit controls. The lock lifts whenever SCIM is not
+`scim_managed` while the lock applies. The admin user list (and the single-row
+user update, system-admin, deactivate and reactivate responses) also report
+`scim_managed_anywhere`, true when the account is SCIM-managed in any
+organisation where SCIM is enforced, so the Users page disables reset-password
+for an account managed in another organisation as well. The admin UI shows a
+Managed by SCIM badge and visible hint on the Users page (and a badge and hint
+on the Teams and System Admin organizations pages) and disables the matching
+hand-edit controls. The lock lifts whenever SCIM is not
 operating for the organisation (disabled, token removed, another organisation
 is the target, or the plan lacks `scim`); the stored marker is kept, so the lock
 and the marking return when SCIM operates again. There is no override.

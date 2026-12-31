@@ -69,6 +69,7 @@ from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
     account_has_scim_locked_team_membership,
+    account_ids_scim_managed_anywhere,
     account_is_scim_exempt,
     account_is_scim_managed_anywhere,
     is_scim_marked_team,
@@ -586,6 +587,7 @@ def _to_user_list_item(
     org_membership: OrgMembership | None = None,
     *,
     scim_enforced: bool = False,
+    scim_managed_anywhere: bool = False,
 ) -> "UserListItem":
     """Serialise an account for the caller's org view.
 
@@ -604,6 +606,7 @@ def _to_user_list_item(
         is_active=bool(account.active) and org_active,
         is_system_admin=bool(account.is_system_admin),
         scim_managed=scim_enforced and is_scim_marked_user(account, org_membership),
+        scim_managed_anywhere=scim_managed_anywhere,
         auth_provider=account.auth_provider,
         created_at=account.created_at.isoformat(),
         last_login=account.last_login.isoformat() if account.last_login else None,
@@ -1533,6 +1536,7 @@ class UserListItem(BaseModel):
     is_active: bool
     is_system_admin: bool
     scim_managed: bool = False
+    scim_managed_anywhere: bool = False
     auth_provider: str
     created_at: str
     last_login: str | None = None
@@ -1578,6 +1582,11 @@ async def admin_list_users(
                 current_user.organisation_id,
                 any_marked=any(is_scim_marked_user(a, m) for a, m in accounts_memberships),
             )
+            scim_managed_anywhere_ids = await account_ids_scim_managed_anywhere(
+                session,
+                settings,
+                [a for a, _ in accounts_memberships],
+            )
 
     except ProgrammingError:
         logger.exception(_CODE_ROUTES_ADMIN)
@@ -1585,7 +1594,16 @@ async def admin_list_users(
         _raise_this_feature_not_available()
 
     return UserListResponse(
-        items=[_to_user_list_item(a, m.role, org_membership=m, scim_enforced=scim_enforced) for a, m in accounts_memberships],
+        items=[
+            _to_user_list_item(
+                a,
+                m.role,
+                org_membership=m,
+                scim_enforced=scim_enforced,
+                scim_managed_anywhere=a.id in scim_managed_anywhere_ids,
+            )
+            for a, m in accounts_memberships
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -1796,6 +1814,7 @@ async def admin_update_user(
         )
 
     org_role = ""
+    scim_managed_anywhere = False
     try:
         # This endpoint owns the mutation transaction.  A nested savepoint would
         # release the role/deactivation writes when the surrounding request
@@ -1816,6 +1835,7 @@ async def admin_update_user(
             # post-commit refresh or lookup: the DI session uses autobegin=False
             # and cannot implicitly begin that read.
             org_role = target_role_after
+            scim_managed_anywhere = bool(await account_ids_scim_managed_anywhere(session, settings, [account]))
 
     except LastAdminLockoutError as exc:
         raise HTTPException(
@@ -1833,7 +1853,13 @@ async def admin_update_user(
 
         _raise_this_feature_not_available()
 
-    return _to_user_list_item(account, org_role, org_membership=target_membership, scim_enforced=scim_locked)
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=target_membership,
+        scim_enforced=scim_locked,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 class SystemAdminUpdateRequest(BaseModel):
@@ -1864,6 +1890,7 @@ async def admin_update_system_admin(
     current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
     audit_principal: Annotated[TenantPrincipal, Depends(resolve_audit_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> UserListItem:
     """Grant or revoke the instance-wide system-admin flag on a human account.
 
@@ -1892,6 +1919,7 @@ async def admin_update_system_admin(
     """
     org_id = audit_principal.organisation_id
     changed = False
+    scim_managed_anywhere = False
     try:
         async with session.begin():
             # FAR-1825: bound the row locks in this transaction (the
@@ -1937,12 +1965,18 @@ async def admin_update_system_admin(
                 )
             membership = await get_membership_by_account_and_org(session, user_id, org_id)
             org_role = membership.role if membership is not None else ""
+            scim_managed_anywhere = bool(await account_ids_scim_managed_anywhere(session, settings, [account]))
     except LastSystemAdminLockoutError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason) from None
 
     if not changed:
         request.state.audit_no_change = True
-    return _to_user_list_item(account, org_role, org_membership=membership)
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 async def _get_org_role(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> str:
@@ -2177,7 +2211,13 @@ async def admin_deactivate_user(
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
-    return _to_user_list_item(account, org_role, org_membership=membership)
+        scim_managed_anywhere = bool(await account_ids_scim_managed_anywhere(session, settings, [account]))
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 @router.post(
@@ -2288,7 +2328,13 @@ async def admin_reactivate_user(
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
-    return _to_user_list_item(account, org_role, org_membership=membership)
+        scim_managed_anywhere = bool(await account_ids_scim_managed_anywhere(session, settings, [account]))
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 class AdminResetPasswordResponse(BaseModel):
