@@ -1,10 +1,37 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { createPinia, type Pinia } from 'pinia'
 import { nextTick, type Plugin } from 'vue'
 import { usePlanStore } from '../stores/planStore'
 import { resetHitlReviewState } from '../composables/useHitlReviewState'
+
+// Every test mounts the view; tear wrappers down after each test so pending
+// stream fallback polls and request timers cannot leak into a later spec.
+enableAutoUnmount(afterEach)
+
+// The view starts the run-event stream for non-terminal runs. In jsdom the
+// relative fetch URLs cannot be parsed, so provide a transport that refuses the
+// ws-token mint (forcing the REST fallback) and returns an empty event batch
+// instead of logging a failed fetch on every non-terminal test mount.
+function stubRunStreamFetch() {
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockImplementation((url: string) => {
+      if (typeof url === 'string' && url.includes('/events')) {
+        return Promise.resolve({ ok: true, status: 200, json: async () => ({ events: [] }) })
+      }
+      return Promise.resolve({
+        ok: false,
+        status: 500,
+        statusText: 'Server Error',
+        json: async () => ({ detail: 'stream transport unavailable in tests' }),
+      })
+    }),
+  )
+}
+
+const routerLinkStub = { props: ['to'], template: '<a :href="to"><slot /></a>' }
 
 interface ApiRequestOptions {
   params?: {
@@ -248,6 +275,7 @@ describe('RunDetailView', () => {
     mockEvidencePackResponse = { data: null, error: undefined }
     mockEvidenceKeyResponse = { data: null, error: undefined }
     sessionRole.role = 'operator'
+    stubRunStreamFetch()
   })
 
   afterEach(() => {
@@ -263,7 +291,7 @@ describe('RunDetailView', () => {
     // mount gets a Pinia — a caller can pass its own to preset store state.
     const stores: Plugin[] = extraPlugins.length ? extraPlugins : [createPinia()]
     return mount(RunDetailView, {
-      global: { plugins: [router, ...stores] },
+      global: { plugins: [router, ...stores], stubs: { RouterLink: routerLinkStub } },
       attachTo: div
     })
   }
@@ -1922,12 +1950,18 @@ describe('RunDetailView', () => {
 
   it('keeps the plain linked badge when the enrichment request throws (FAR-737)', async () => {
     mockEnrichmentThrow = true
-    const wrapper = await mountWithDetail({ ...baseDetail(), work_item_refs: prRefs() })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const wrapper = await mountWithDetail({ ...baseDetail(), work_item_refs: prRefs() })
 
-    const section = wrapper.find('[data-testid="run-detail-work-items"]')
-    expect(section.attributes('data-enrichment')).toBe('absent')
-    expect(section.find('[data-testid="run-detail-pr-link-0"]').exists()).toBe(true)
-    wrapper.unmount()
+      const section = wrapper.find('[data-testid="run-detail-work-items"]')
+      expect(section.attributes('data-enrichment')).toBe('absent')
+      expect(section.find('[data-testid="run-detail-pr-link-0"]').exists()).toBe(true)
+      expect(warn).toHaveBeenCalledWith('Failed to load PR work-item enrichment', expect.any(Error))
+      wrapper.unmount()
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   it('handles an enrichment payload with no items field (FAR-737)', async () => {
@@ -2689,7 +2723,7 @@ describe('RunDetailView', () => {
   // stores, so every mount gets a Pinia unless the caller supplies one.
   const stores: Plugin[] = extraPlugins.length ? extraPlugins : [createPinia()]
   return mount(RunDetailView, {
-    global: { plugins: [router, ...stores] },
+    global: { plugins: [router, ...stores], stubs: { RouterLink: routerLinkStub } },
     attachTo: div
   })
 }
@@ -2697,6 +2731,7 @@ describe('RunDetailView', () => {
 // Reset the appended describes' shared mock state before every test in the
 // file (the original describe keeps its own equivalent beforeEach).
 beforeEach(() => {
+  stubRunStreamFetch()
   mockPendingGates = []
   mockWorkspaceLease = null
   mockNodeLabels = null
