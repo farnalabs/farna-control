@@ -1,5 +1,5 @@
 {
-  "attempt": 3,
+  "attempt": 4,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
   "batch_head_sha": "84d36c50d0531853b0864e2fbd75cb2bddfa1be0",
   "batch_id": "1798709133-f1b152ab",
@@ -15,7 +15,6 @@
       "pr_number": 4991
     }
   ],
-  "continuation_run_id": "c97e1983-fb0f-4fce-96a3-2c52b3c762d6",
   "created_at": "2026-12-31T09:25:33Z",
   "deterministic_repair": {
     "at": "2026-12-31T15:05:51Z",
@@ -29,7 +28,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T14:37:14Z",
+  "dispatched_at": "2026-12-31T15:12:57Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -164,47 +163,6 @@
       "title": "chore(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T15:05:09Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164046939007,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164060005823,
-      "name": "Validation: new issues gate (SonarCloud)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164060208217,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 3,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164046939007,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164060005823,
-        "name": "Validation: new issues gate (SonarCloud)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164060208217,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52983129018
-  },
   "included": [
     {
       "head_ref": "far-3701-check-barrier-gate",
@@ -296,10 +254,11 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52942563908,
-    52965619508
+    52965619508,
+    52983129018
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -710,34 +669,8 @@
     }
   ],
   "repair_commit": "84d36c50d0531853b0864e2fbd75cb2bddfa1be0",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "job:Validation: frontend checks and build",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: new issues gate (SonarCloud)"
-        ],
-        "key": "job:Validation: new issues gate (SonarCloud)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "job:Validation: frontend checks and build",
-      "job:Validation: new issues gate (SonarCloud)"
-    ],
-    "run_id": 52983129018
-  },
-  "run_id": 52983129018,
-  "updated_at": "2026-12-31T15:12:54Z",
-  "validation_conclusion": "failure",
+  "run_id": 52988394711,
+  "updated_at": "2026-12-31T15:13:28Z",
   "validation_pr_number": 5020,
   "version": 1
 }
