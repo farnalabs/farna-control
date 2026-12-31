@@ -29,8 +29,14 @@ from farna.auth.scim_oauth import (
     ScimTokenClaims,
     decode_access_token,
 )
+from farna.core.rate_limiter import (
+    AUTH_RATELIMIT_UNAVAILABLE_ERRORS,
+    RateLimiterRegistry,
+    RateLimitRule,
+    TokenBucket,
+    auth_ratelimit_unavailable,
+)
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
-from farna.core.rate_limiter import RateLimiterRegistry, RateLimitRule, TokenBucket
 from farna.core.runtime_config.key_bridge import override_or
 from farna.scim.schema import SCIM_PATH_PREFIX as SCIM_API_PATH_PREFIX
 from farna.settings import Settings, get_settings
@@ -620,7 +626,14 @@ class AuthRateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         ip = self._client_ip(request)
-        allowed, retry_after = await self._rate_limiter.check_login(ip)
+        try:
+            allowed, retry_after = await self._rate_limiter.check_login(ip)
+        except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+            detail, retry_after_value = auth_ratelimit_unavailable("Authentication is temporarily unavailable", ip)
+            return ProblemDetail.from_type(
+                ProblemType.SERVICE_UNAVAILABLE,
+                detail=detail,
+            ).to_response(headers={RETRY_AFTER_HEADER: retry_after_value})
         if not allowed:
             _log.warning("auth_ratelimit.exceeded", extra={"ip": ip, "retry_after": retry_after})
             return ProblemDetail.from_type(
