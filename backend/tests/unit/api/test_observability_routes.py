@@ -621,6 +621,14 @@ class TestDegradedReadDoesNotHideSessionContractViolations:
 # ── FAR-3764: opt-in agent trace destination settings ──────────────────────
 
 
+def _merged_otel(existing: dict[str, object], updates: dict[str, object], nested_patch: dict[str, dict[str, object]] | None) -> dict[str, object]:
+    merged = {**existing, **updates}
+    for key, sub_fields in (nested_patch or {}).items():
+        current = merged.get(key)
+        merged[key] = {**(current if isinstance(current, dict) else {}), **sub_fields}
+    return merged
+
+
 class TestAgentTraceSettings:
     """The agent_trace block defaults off, validates refs and never echoes secrets."""
 
@@ -656,9 +664,16 @@ class TestAgentTraceSettings:
         existing = {**dict(_DEFAULT_OTEL_CONFIG), "otlp_endpoint": "http://keep:4318"}
         captured: dict[str, object] = {}
 
-        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
-            captured.update(updates)
-            return {**existing, **updates}
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured["updates"] = updates
+            captured["nested_patch"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
 
         with (
             patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
@@ -684,11 +699,39 @@ class TestAgentTraceSettings:
         assert body["agent_trace"]["has_public_key_ref"] is True
         assert body["agent_trace"]["has_secret_key_ref"] is True
         assert "secretref://" not in resp.text
-        persisted = captured["agent_trace"]
+        updates = captured["updates"]
+        assert isinstance(updates, dict)
+        assert "agent_trace" not in updates
+        assert updates["otlp_endpoint"] == "http://keep:4318"
+        nested = captured["nested_patch"]
+        assert isinstance(nested, dict)
+        persisted = nested["agent_trace"]
         assert isinstance(persisted, dict)
         assert persisted["public_key_ref"] == "secretref://langfuse-public"
         assert persisted["secret_key_ref"] == "secretref://langfuse-secret"
-        assert captured["otlp_endpoint"] == "http://keep:4318"
+        assert persisted["host"] == "https://langfuse.example.com"
+
+    def test_put_empty_agent_trace_update_writes_no_nested_patch(self, free_client: TestClient) -> None:
+        existing = {**dict(_DEFAULT_OTEL_CONFIG)}
+        captured: dict[str, object] = {}
+
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured["nested_patch"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
+
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.observability.update_otel_config", new=_update),
+        ):
+            resp = free_client.put("/api/v1/settings/observability", json={"agent_trace": {}})
+        assert resp.status_code == 200
+        assert captured["nested_patch"] is None
 
     def test_put_enable_without_required_fields_is_422(self, free_client: TestClient) -> None:
         with (
@@ -779,9 +822,16 @@ class TestAgentTraceSettings:
         }
         captured: dict[str, object] = {}
 
-        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
-            captured.update(updates)
-            return {**existing, **updates}
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured["updates"] = updates
+            captured["nested_patch"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
 
         with (
             patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
@@ -792,11 +842,16 @@ class TestAgentTraceSettings:
                 json={"agent_trace": {"enabled": False}},
             )
         assert resp.status_code == 200
-        persisted = captured["agent_trace"]
-        assert isinstance(persisted, dict)
-        assert persisted["enabled"] is False
-        assert persisted["host"] == "https://langfuse.example.com"
-        assert persisted["project_id"] == "proj-1"
+        updates = captured["updates"]
+        assert isinstance(updates, dict)
+        assert "agent_trace" not in updates
+        nested = captured["nested_patch"]
+        assert isinstance(nested, dict)
+        assert nested["agent_trace"] == {"enabled": False}
+        body = resp.json()
+        assert body["agent_trace"]["enabled"] is False
+        assert body["agent_trace"]["host"] == "https://langfuse.example.com"
+        assert body["agent_trace"]["project_id"] == "proj-1"
 
     def test_put_disable_allows_empty_provider(self, free_client: TestClient) -> None:
         existing = {
@@ -811,8 +866,17 @@ class TestAgentTraceSettings:
             },
         }
 
-        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
-            return {**existing, **updates}
+        captured_nested: dict[str, object] = {}
+
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            captured_nested["nested"] = nested_patch
+            return _merged_otel(existing, updates, nested_patch)
 
         with (
             patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
@@ -824,6 +888,9 @@ class TestAgentTraceSettings:
             )
         assert resp.status_code == 200
         assert resp.json()["agent_trace"]["enabled"] is False
+        nested = captured_nested["nested"]
+        assert isinstance(nested, dict)
+        assert nested["agent_trace"] == {"enabled": False, "provider": ""}
 
 
 class TestAgentTraceValidationBranches:
@@ -863,8 +930,16 @@ class TestAgentTraceValidationBranches:
         update_mock.assert_not_awaited()
 
     def test_put_disable_without_refs_skips_ref_validation(self, free_client: TestClient) -> None:
-        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
-            return {**dict(_DEFAULT_OTEL_CONFIG), **updates}
+        base = dict(_DEFAULT_OTEL_CONFIG)
+
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            return _merged_otel(base, updates, nested_patch)
 
         with (
             patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
@@ -880,8 +955,14 @@ class TestAgentTraceValidationBranches:
     def test_put_accepts_existing_non_dict_trace_block(self, free_client: TestClient) -> None:
         existing = {**dict(_DEFAULT_OTEL_CONFIG), "agent_trace": "corrupt"}
 
-        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
-            return {**existing, **updates}
+        async def _update(
+            session: object,
+            org_id: object,
+            updates: dict[str, object],
+            *,
+            nested_patch: dict[str, dict[str, object]] | None = None,
+        ) -> dict[str, object]:
+            return _merged_otel(existing, updates, nested_patch)
 
         with (
             patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),

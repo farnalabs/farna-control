@@ -661,9 +661,9 @@ def _fake_trace_session_factory() -> MagicMock:
 
 
 def _trace_payload() -> "object":
-    from farna.core.opencode_trace_config import AgentTracePayload
+    from farna.core.opencode_trace_config import LangfuseDestination
 
-    return AgentTracePayload(
+    return LangfuseDestination(
         base_url="https://langfuse.example.com",
         public_key="pk-lf-test-value",
         secret_key="sk-lf-test-value",

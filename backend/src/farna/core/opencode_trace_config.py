@@ -37,9 +37,9 @@ LANGFUSE_BASE_URL_ENV = "LANGFUSE_BASE_URL"
 
 AGENT_TRACE_PROVIDER_LANGFUSE = "langfuse"
 
-#: Sandbox templates that are the OpenCode runtime (see graph_validator's
-#: ``_KNOWN_SANDBOX_TEMPLATES``).
-_OPENCODE_TEMPLATE_IDS: frozenset[str] = frozenset({"opencode", "modulo-opencode"})
+#: The OpenCode sandbox template and the suffix used by its managed variant.
+_OPENCODE_TEMPLATE_ID = "opencode"
+_OPENCODE_TEMPLATE_SUFFIX = "-opencode"
 #: An ``opencode`` executable token in a configured agent command.
 _OPENCODE_COMMAND_RE = re.compile(r"(?:^|[\s;&|/])opencode(?:\.exe)?(?:\s|$)")
 #: Explicit harness names that mean an OpenCode agent runtime.
@@ -66,11 +66,11 @@ class AgentTraceUnavailableError(AgentTraceError):
 
 
 @dataclass(frozen=True)
-class AgentTracePayload:
-    """Resolved trace destination for one dispatch.
+class LangfuseDestination:
+    """Resolved Langfuse destination for one dispatch.
 
     The key values are excluded from ``repr`` so an accidental log or traceback
-    formatting of the payload never embeds a Langfuse credential.
+    formatting of the destination never embeds a Langfuse credential.
     """
 
     base_url: str
@@ -160,37 +160,28 @@ def build_agent_trace_tags(
     *,
     run_id: str,
     node_id: str,
-    attempt_number: str,
+    attempt: int,
 ) -> tuple[str, ...]:
-    """Return the exact farna correlation tags passed to the trace plugin."""
-    values = {"run_id": run_id, "node_id": node_id, "attempt": attempt_number}
-    for name, value in values.items():
+    """Return the farna correlation tags via the shared ``trace_refs.build_tags`` formatter."""
+    for name, value in (("run_id", run_id), ("node_id", node_id)):
         if not isinstance(value, str) or not value.strip():
             raise AgentTraceUnavailableError(f"agent trace tag {name} cannot be built from an empty value")
-    return (
-        f"farna:run_id={run_id}",
-        f"farna:node_id={node_id}",
-        f"farna:attempt={attempt_number}",
-    )
+    from farna.core.trace_refs import build_tags
+
+    return build_tags(run_id=run_id, node_id=node_id, attempt=attempt)
 
 
-def attempt_suffix_from_attempt_key(attempt_key: str | None) -> str:
-    """Return the attempt suffix used for the ``farna:attempt`` tag.
+def attempt_number_from_attempt_key(attempt_key: str | None) -> int:
+    """Return the attempt number for the ``farna:attempt`` tag.
 
     The dispatch attempt_key has the shape
-    ``run:<run_id>:node:<node_id>:<claim_count>``; the suffix IS the claim
-    count on the DB-atomic dispatch path (and the claim-token discriminator on
-    the fail-open path). This reuses the one shared parser instead of
-    inventing a second counter.
+    ``run:<run_id>:node:<node_id>:<claim_count>``. This reuses the shared
+    ``trace_refs.parse_attempt_number`` parser so the plugin tag and the
+    trace-ref discovery row carry the same attempt value and cannot drift.
     """
-    if not isinstance(attempt_key, str) or not attempt_key.strip():
-        raise AgentTraceUnavailableError("agent tracing is enabled but this dispatch has no attempt_key to derive the farna:attempt tag from")
-    from farna.db.crud.run_node_outputs import marker_attempt_suffix
+    from farna.core.trace_refs import parse_attempt_number
 
-    suffix = marker_attempt_suffix(attempt_key)
-    if suffix is None:
-        raise AgentTraceUnavailableError(f"agent tracing is enabled but the dispatch attempt_key {attempt_key!r} has no run:<run_id>:node:<node_id>:<suffix> shape")
-    return suffix
+    return parse_attempt_number(attempt_key)
 
 
 def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) -> tuple[bool, str]:
@@ -201,8 +192,9 @@ def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) ->
     decides from what the node definition carries: script mode is never an
     OpenCode agent, an explicit ``harness``/``agent_harness`` field wins, an
     ``opencode`` command token is determinable, and the known OpenCode sandbox
-    templates (``opencode`` / ``modulo-opencode``) are treated as the OpenCode
-    runtime. Anything else is not determinable as OpenCode and fails loud.
+    templates (the default template or its managed prefixed variant) are
+    treated as the OpenCode runtime. Anything else is not determinable as
+    OpenCode and fails loud.
     """
     if sandbox_mode == "script":
         return False, "script-mode sandbox nodes have no OpenCode agent harness"
@@ -222,7 +214,7 @@ def node_supports_opencode_trace(node_def: dict[str, Any], sandbox_mode: str) ->
         commands.append(raw_command)
     if any(_OPENCODE_COMMAND_RE.search(cmd) for cmd in commands):
         return True, "agent command invokes opencode"
-    template_id = str(node_def.get("template_id") or "opencode").strip().lower()
-    if template_id in _OPENCODE_TEMPLATE_IDS:
+    template_id = str(node_def.get("template_id") or _OPENCODE_TEMPLATE_ID).strip().lower()
+    if template_id == _OPENCODE_TEMPLATE_ID or template_id.endswith(_OPENCODE_TEMPLATE_SUFFIX):
         return True, f"template {template_id!r} is the OpenCode sandbox runtime"
     return False, f"cannot determine that the node runs OpenCode (template_id={template_id!r}, no opencode command or harness)"

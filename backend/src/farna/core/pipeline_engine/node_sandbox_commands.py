@@ -64,10 +64,10 @@ from farna.core.opencode_trace_config import (
     LANGFUSE_PUBLIC_KEY_ENV,
     LANGFUSE_SECRET_KEY_ENV,
     OPENCODE_TRACE_PLUGIN_SPEC,
-    AgentTracePayload,
     AgentTraceUnavailableError,
+    LangfuseDestination,
     OpenCodeTraceConfigError,
-    attempt_suffix_from_attempt_key,
+    attempt_number_from_attempt_key,
     build_agent_trace_tags,
     build_opencode_trace_config,
     node_supports_opencode_trace,
@@ -1154,7 +1154,7 @@ async def _resolve_agent_trace_payload(
     attempt_key: str | None,
     node_def: dict[str, Any],
     sandbox_mode: str,
-) -> AgentTracePayload | None:
+) -> LangfuseDestination | None:
     """Resolve an org's opt-in Langfuse trace destination for one dispatch.
 
     Returns ``None`` when tracing is off (the default, or when no org DB context
@@ -1190,9 +1190,9 @@ async def _resolve_agent_trace_payload(
     if not supported:
         raise AgentTraceUnavailableError(f"agent tracing is enabled for this organisation but node {node_id!r} cannot be traced: {reason}")
     public_key, secret_key = await _resolve_agent_trace_credentials(session_factory, org_uuid, public_key_ref, secret_key_ref)
-    attempt_suffix = attempt_suffix_from_attempt_key(attempt_key)
-    tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt_number=attempt_suffix)
-    return AgentTracePayload(
+    attempt = attempt_number_from_attempt_key(attempt_key)
+    tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=attempt)
+    return LangfuseDestination(
         base_url=base_url,
         public_key=public_key,
         secret_key=secret_key,
@@ -1213,7 +1213,7 @@ def _build_sandbox_envs(
     provider_type: str | None = None,
     node_id: str | None = None,
     mediated_egress: MediatedEgress | None = None,
-    agent_trace: AgentTracePayload | None = None,
+    agent_trace: LangfuseDestination | None = None,
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 

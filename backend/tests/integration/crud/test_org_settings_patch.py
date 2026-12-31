@@ -1346,3 +1346,43 @@ async def test_otel_agent_trace_block_round_trips_without_touching_otel_keys(db_
     assert second["agent_trace"] == trace_block
     stored = await _read_otel(db_engine, org_id)
     assert stored["agent_trace"] == trace_block
+
+
+async def test_otel_agent_trace_nested_patch_composes_sibling_subfields(db_engine: AsyncEngine) -> None:
+    """FAR-3764: nested patches on otel_config_json compose without clobbering siblings."""
+    from farna.db.crud.observability import update_otel_config
+
+    org_id = await _create_org(db_engine, f"org-{uuid.uuid4().hex[:8]}")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    session = factory()
+    await session.begin()
+    await set_rls_org(session, org_id)
+    first = await update_otel_config(
+        session,
+        org_id,
+        {"otlp_endpoint": "http://keep:4317"},
+        nested_patch={"agent_trace": {"enabled": True, "provider": "langfuse"}},
+    )
+    await session.commit()
+
+    await session.begin()
+    await set_rls_org(session, org_id)
+    second = await update_otel_config(
+        session,
+        org_id,
+        {},
+        nested_patch={"agent_trace": {"host": "https://langfuse.example.com", "project_id": "proj-1"}},
+    )
+    await session.commit()
+    await session.close()
+
+    assert first["otlp_endpoint"] == "http://keep:4317"
+    assert second["otlp_endpoint"] == "http://keep:4317"
+    assert second["agent_trace"] == {
+        "enabled": True,
+        "provider": "langfuse",
+        "host": "https://langfuse.example.com",
+        "project_id": "proj-1",
+    }
+    stored = await _read_otel(db_engine, org_id)
+    assert stored["agent_trace"] == second["agent_trace"]

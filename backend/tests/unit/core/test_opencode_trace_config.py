@@ -8,10 +8,10 @@ import pytest
 
 from farna.core.opencode_trace_config import (
     OPENCODE_TRACE_PLUGIN_SPEC,
-    AgentTracePayload,
     AgentTraceUnavailableError,
+    LangfuseDestination,
     OpenCodeTraceConfigError,
-    attempt_suffix_from_attempt_key,
+    attempt_number_from_attempt_key,
     build_agent_trace_tags,
     build_opencode_trace_config,
     node_supports_opencode_trace,
@@ -73,7 +73,7 @@ def test_build_trace_config_rejects_empty_tags_and_plugin_spec() -> None:
 
 
 def test_build_agent_trace_tags_exact_values() -> None:
-    assert build_agent_trace_tags(run_id="r1", node_id="n1", attempt_number="3") == (
+    assert build_agent_trace_tags(run_id="r1", node_id="n1", attempt=3) == (
         "farna:run_id=r1",
         "farna:node_id=n1",
         "farna:attempt=3",
@@ -82,22 +82,19 @@ def test_build_agent_trace_tags_exact_values() -> None:
 
 def test_build_agent_trace_tags_rejects_empty_value() -> None:
     with pytest.raises(AgentTraceUnavailableError):
-        build_agent_trace_tags(run_id="", node_id="n1", attempt_number="1")
+        build_agent_trace_tags(run_id="", node_id="n1", attempt=1)
 
 
-def test_attempt_suffix_from_attempt_key_uses_shared_parser() -> None:
-    assert attempt_suffix_from_attempt_key("run:r1:node:n1:7") == "7"
-
-
-def test_attempt_suffix_rejects_missing_or_malformed_key() -> None:
-    with pytest.raises(AgentTraceUnavailableError):
-        attempt_suffix_from_attempt_key(None)
-    with pytest.raises(AgentTraceUnavailableError):
-        attempt_suffix_from_attempt_key("not-an-attempt-key")
+def test_attempt_number_from_attempt_key_uses_shared_parser() -> None:
+    assert attempt_number_from_attempt_key("run:r1:node:n1:7") == 7
+    assert attempt_number_from_attempt_key("run:r1:node:n1:deadbeef") == 1
+    assert attempt_number_from_attempt_key(None) == 1
 
 
 def test_node_supports_opencode_trace_determines_harness() -> None:
     supported, _reason = node_supports_opencode_trace({"template_id": "opencode"}, "llm")
+    assert supported is True
+    supported, _reason = node_supports_opencode_trace({"template_id": "managed-opencode"}, "llm")
     assert supported is True
     supported, _reason = node_supports_opencode_trace({"agent_commands": ["opencode run --auto"]}, "llm")
     assert supported is True
@@ -113,8 +110,8 @@ def test_node_supports_opencode_trace_determines_harness() -> None:
     assert supported is False
 
 
-def test_agent_trace_payload_repr_hides_credentials() -> None:
-    payload = AgentTracePayload(
+def test_langfuse_destination_repr_hides_credentials() -> None:
+    payload = LangfuseDestination(
         base_url="https://langfuse.example.com",
         public_key="pk-lf-secret-public",
         secret_key="sk-lf-super-secret",

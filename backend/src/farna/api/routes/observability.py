@@ -232,17 +232,24 @@ def _agent_trace_merge_base(existing: Any) -> dict[str, Any]:
     }
 
 
-def _apply_agent_trace_update(merged: dict[str, Any], update: AgentTraceSettingsUpdate) -> None:
-    """Overlay the fields the caller supplied onto *merged*."""
+def _agent_trace_supplied_fields(update: AgentTraceSettingsUpdate) -> dict[str, Any]:
+    """The normalised fields the caller actually supplied (the atomic nested patch)."""
+    supplied_fields: dict[str, Any] = {}
     for field_name in ("enabled", "provider", "host", "project_id", "public_key_ref", "secret_key_ref"):
         supplied = getattr(update, field_name)
         if supplied is None:
             continue
         if isinstance(supplied, str):
             value = supplied.strip()
-            merged[field_name] = value.lower() if field_name == "provider" else value
+            supplied_fields[field_name] = value.lower() if field_name == "provider" else value
         else:
-            merged[field_name] = supplied
+            supplied_fields[field_name] = supplied
+    return supplied_fields
+
+
+def _apply_agent_trace_update(merged: dict[str, Any], update: AgentTraceSettingsUpdate) -> None:
+    """Overlay the fields the caller supplied onto *merged*."""
+    merged.update(_agent_trace_supplied_fields(update))
 
 
 async def _validate_enabled_agent_trace(merged: dict[str, Any]) -> None:
@@ -391,18 +398,27 @@ async def update_observability_settings(
     try:
         async with asyncio.timeout(_DB_TIMEOUT), session.begin():
             await set_rls_org(session, principal.organisation_id)
+            nested_patch: dict[str, dict[str, Any]] | None = None
             if req.agent_trace is not None:
                 current = await get_otel_config(session, principal.organisation_id)
-                # The agent_trace block is persisted as one complete top-level
-                # key of otel_config_json (the shared patch's nested-subfield
-                # SQL branch exists only for settings_json), so compose it from
-                # the current block; sibling otel/LangSmith keys are preserved
-                # by the top-level merge.
-                updates["agent_trace"] = await _merge_and_validate_agent_trace_settings(
+                # Validate the effective block (stored + supplied) without
+                # writing it back as a whole: the write below is a single
+                # atomic nested patch of only the supplied sub-fields, so
+                # concurrent partial PUTs compose under the row lock instead
+                # of clobbering each other.
+                await _merge_and_validate_agent_trace_settings(
                     current.get("agent_trace"),
                     req.agent_trace,
                 )
-            merged = await update_otel_config(session, principal.organisation_id, updates)
+                supplied_fields = _agent_trace_supplied_fields(req.agent_trace)
+                if supplied_fields:
+                    nested_patch = {"agent_trace": supplied_fields}
+            merged = await update_otel_config(
+                session,
+                principal.organisation_id,
+                updates,
+                nested_patch=nested_patch,
+            )
         _invalidate_cache(str(principal.organisation_id))
         return _config_to_response(merged)
     except HTTPException:
