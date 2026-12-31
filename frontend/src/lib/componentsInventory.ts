@@ -51,15 +51,6 @@ export function isSafeLicenceUrl(url: string | null | undefined): boolean {
   if (url.length === 0) return false
   if (/\s/.test(url)) return false
   if (url.includes('\\')) return false
-  if (url.startsWith('/')) {
-    if (url.startsWith('//')) return false
-    try {
-      const resolved = new URL(url, 'https://farna.invalid')
-      return resolved.origin === 'https://farna.invalid'
-    } catch {
-      return false
-    }
-  }
   if (!SAFE_LICENCE_URL.test(url)) return false
   const afterScheme = url.slice('https://'.length)
   if (afterScheme.length === 0) return false

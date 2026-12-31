@@ -23,7 +23,7 @@ from farna.components_inventory import (
     render_components_inventory,
     write_components_inventory,
 )
-from farna.version_manifest import load_manifest, validate_manifest_data
+from farna.version_manifest import VersionManifestError, load_manifest, validate_manifest_data
 
 REPO_ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / "scripts" / "generate_version_manifest_tables.py").exists())
 MANIFEST_PATH = REPO_ROOT / "backend" / "src" / "farna" / "version_manifest" / "manifest.yaml"
@@ -415,6 +415,28 @@ def test_components_inventory_rejects_an_incompatible_declaration_listing_versio
 
     with pytest.raises(ComponentsInventoryError, match="must not list compatible versions"):
         build_components_inventory(broken)
+
+
+def test_licence_url_validation_uses_the_shared_backend_frontend_parity_cases() -> None:
+    cases_path = REPO_ROOT / "frontend" / "tests" / "fixtures" / "componentsLicenceUrls.json"
+    cases = json.loads(cases_path.read_text(encoding="utf-8"))
+    manifest = load_manifest()
+
+    for url in cases["valid"]:
+        data = _manifest_data()
+        data["components"][0]["licence_url"] = url
+        validate_manifest_data(data)
+        component = manifest.components[0].model_copy(update={"licence_url": url})
+        build_components_inventory(manifest.model_copy(update={"components": (component, *manifest.components[1:])}))
+
+    for url in cases["invalid"]:
+        data = _manifest_data()
+        data["components"][0]["licence_url"] = url
+        with pytest.raises(VersionManifestError):
+            validate_manifest_data(data)
+        component = manifest.components[0].model_copy(update={"licence_url": url})
+        with pytest.raises(ComponentsInventoryError):
+            build_components_inventory(manifest.model_copy(update={"components": (component, *manifest.components[1:])}))
 
 
 def test_inventory_problems_detects_a_hand_edited_inventory() -> None:

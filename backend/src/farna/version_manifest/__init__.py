@@ -351,16 +351,31 @@ def _validate_digest(label: str, digest: str | None) -> None:
         raise VersionManifestError(f"{label} digest {digest!r} must be a sha256 digest of 64 lowercase hex characters")
 
 
+def licence_url_problem(url: str) -> str | None:
+    """Return why *url* is not a valid absolute https licence URL, or None."""
+    if url != url.strip() or any(character.isspace() for character in url):
+        return "must not contain whitespace"
+    if "\\" in url:
+        return "must not contain a backslash"
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+        hostname = parsed.hostname
+    except ValueError:
+        return "must be an https URL"
+    if parsed.scheme != "https" or not parsed.netloc or not hostname:
+        return "must be an https URL"
+    if "%" in parsed.netloc:
+        return "must be an https URL"
+    return None
+
+
 def _validate_licence_link(label: str, url: str | None) -> None:
     if url is None or not url.strip():
         raise VersionManifestError(f"{label} must record a licence or notices link")
-    if url != url.strip() or any(character.isspace() for character in url):
-        raise VersionManifestError(f"{label} licence link must not contain whitespace")
-    if "\\" in url:
-        raise VersionManifestError(f"{label} licence link must not contain a backslash")
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise VersionManifestError(f"{label} licence link {url!r} must be an https URL")
+    problem = licence_url_problem(url)
+    if problem is not None:
+        raise VersionManifestError(f"{label} licence link {url!r} {problem}")
 
 
 def _validate_presence(label: str, status: str, version: str | None, digest: str | None, pending_reason: str | None, version_source: str | None = None) -> None:

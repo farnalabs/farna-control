@@ -29,7 +29,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Final, Literal
-from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -43,6 +42,7 @@ from farna.version_manifest import (
     FarnaRouterComponent,
     StackTuple,
     VersionManifest,
+    licence_url_problem,
     load_manifest,
 )
 from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
@@ -209,13 +209,9 @@ def _require_text(value: str | None, label: str) -> str:
 def _require_licence_url(value: str | None, label: str) -> str:
     if value is None or not value.strip():
         raise ComponentsInventoryError(f"{label} must record a licence or notices link")
-    if value != value.strip() or any(character.isspace() for character in value):
-        raise ComponentsInventoryError(f"{label} licence link must not contain whitespace")
-    if "\\" in value:
-        raise ComponentsInventoryError(f"{label} licence link must not contain a backslash")
-    parsed = urlsplit(value)
-    if parsed.scheme != "https" or not parsed.netloc:
-        raise ComponentsInventoryError(f"{label} licence link {value!r} must be an https URL")
+    problem = licence_url_problem(value)
+    if problem is not None:
+        raise ComponentsInventoryError(f"{label} licence link {value!r} {problem}")
     return value
 
 

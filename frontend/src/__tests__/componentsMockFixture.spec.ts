@@ -6,6 +6,7 @@ import {
   componentsMockBody,
   mockCompatibilityReport,
 } from '../../tests/e2e/setup/componentsMock'
+import licenceUrlCases from '../../tests/fixtures/componentsLicenceUrls.json'
 import { isCompatibilityReport, isComponentsInventory, isSafeLicenceUrl } from '../lib/componentsInventory'
 
 const component = MOCK_COMPONENTS_INVENTORY.components[0]
@@ -172,25 +173,15 @@ describe('Components E2E mock fixture and route matcher', () => {
     ).toBe(true)
   })
 
-  it('classifies safe and unsafe licence link URLs', () => {
-    expect(isSafeLicenceUrl('https://github.com/farnalabs/farna-control/blob/main/LICENSE')).toBe(true)
-    expect(isSafeLicenceUrl('/docs/licence')).toBe(true)
+  it('classifies safe and unsafe licence link URLs using the shared parity cases', () => {
     expect(isSafeLicenceUrl(null)).toBe(false)
     expect(isSafeLicenceUrl(undefined)).toBe(false)
-    expect(isSafeLicenceUrl('')).toBe(false)
-    expect(isSafeLicenceUrl('   ')).toBe(false)
-    expect(isSafeLicenceUrl('//evil.example')).toBe(false)
-    expect(isSafeLicenceUrl('javascript:alert(1)')).toBe(false)
-    expect(isSafeLicenceUrl('/\\evil.example')).toBe(false)
-    expect(isSafeLicenceUrl('/\t/evil.example')).toBe(false)
-    expect(isSafeLicenceUrl('https:///')).toBe(false)
-    expect(isSafeLicenceUrl('https:///evil.example')).toBe(false)
-    expect(isSafeLicenceUrl('https:////evil.example')).toBe(false)
-    expect(isSafeLicenceUrl('https://')).toBe(false)
-    expect(isSafeLicenceUrl('https://%')).toBe(false)
-    expect(isSafeLicenceUrl('https://?x')).toBe(false)
-    expect(isSafeLicenceUrl('https://example.com\\evil')).toBe(false)
-    expect(isSafeLicenceUrl(' https://example.com')).toBe(false)
+    for (const url of licenceUrlCases.valid) {
+      expect(isSafeLicenceUrl(url), url).toBe(true)
+    }
+    for (const url of licenceUrlCases.invalid) {
+      expect(isSafeLicenceUrl(url), url).toBe(false)
+    }
   })
 
   for (const [label, candidate] of invalidInventories) {

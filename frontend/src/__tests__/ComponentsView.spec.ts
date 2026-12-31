@@ -1103,7 +1103,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.get('[data-testid="components-compatibility-no-stacks"]').text()).toBe('No stack tuples are declared yet.')
   })
 
-  it('renders every safe licence link including a documented path', async () => {
+  it('renders every safe https licence link', async () => {
     mockGet.mockResolvedValue(
       ok(
         inventory({
@@ -1115,7 +1115,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               licence: 'MIT (wrapped gateway); BUSL-1.1 (wrapper)',
               licence_links: [
                 { licence: 'MIT (wrapped gateway)', url: 'https://opensource.org/license/mit' },
-                { licence: 'BUSL-1.1 (wrapper)', url: '/docs/licence' },
+                { licence: 'BUSL-1.1 (wrapper)', url: 'https://github.com/farnalabs/farna-control/blob/main/LICENSE' },
               ],
             }),
           ],
@@ -1131,7 +1131,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     const links = router.findAll('[data-testid="components-item-licence-link"]')
     expect(links).toHaveLength(2)
     expect(links[0].attributes('href')).toBe('https://opensource.org/license/mit')
-    expect(links[1].attributes('href')).toBe('/docs/licence')
+    expect(links[1].attributes('href')).toBe('https://github.com/farnalabs/farna-control/blob/main/LICENSE')
     expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway); BUSL-1.1 (wrapper)')
     expect(links.every((link) => link.attributes('rel') === 'noopener noreferrer')).toBe(true)
   })
@@ -1141,6 +1141,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
       [{ licence: 'PostgreSQL', url: 'javascript:alert(1)' }],
       [{ licence: 'Worker', url: null }],
       [{ licence: 'Queue', url: '' }],
+      [{ licence: 'Relative', url: '/docs/licence' }],
       [],
     ]
     for (const licenceLinks of invalidLinks) {
