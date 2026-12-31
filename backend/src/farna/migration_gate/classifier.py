@@ -281,25 +281,34 @@ def _consume_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tup
     dollar-quoted blocks. Returns the terminator still open, or ``None`` once
     the segment closes.
     """
+    if terminator == "E'":
+        return _consume_escape_quoted(sql, i, buffer)
+    return _consume_delimited_quoted(sql, i, terminator, buffer)
+
+
+def _consume_escape_quoted(sql: str, i: int, buffer: list[str]) -> tuple[int, str | None]:
     char = sql[i]
     buffer.append(char)
-    if terminator == "E'":
-        if char == "\\":
-            if i + 1 < len(sql):
-                buffer.append(sql[i + 1])
-                return i + 2, terminator
-            return i + 1, terminator
-        if char == "'":
-            if i + 1 < len(sql) and sql[i + 1] == "'":
-                buffer.append(sql[i + 1])
-                return i + 2, terminator
-            return i + 1, None
-        return i + 1, terminator
+    if char == "\\":
+        if i + 1 < len(sql):
+            buffer.append(sql[i + 1])
+            return i + 2, "E'"
+        return i + 1, "E'"
+    if char != "'":
+        return i + 1, "E'"
+    if i + 1 < len(sql) and sql[i + 1] == "'":
+        buffer.append(sql[i + 1])
+        return i + 2, "E'"
+    return i + 1, None
+
+
+def _consume_delimited_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tuple[int, str | None]:
+    char = sql[i]
+    buffer.append(char)
     if terminator in ("'", '"'):
         if char != terminator:
             return i + 1, terminator
         if i + 1 < len(sql) and sql[i + 1] == terminator:
-            # A doubled quote is an escaped quote, not a terminator.
             buffer.append(sql[i + 1])
             return i + 2, terminator
         return i + 1, None
@@ -584,30 +593,40 @@ def _statement_replaces_recreated_index(statement: str, recreated_index_names: s
     return _index_name_key(create.group("name")) in recreated_index_names
 
 
-def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) -> bool:
-    if not recreated_index_names:
-        return False
-    found_contraction = False
+def _contractions_are_drop_index(sql: str) -> bool:
+    found = False
     for pattern in _CONTRACTION_PATTERNS:
         for match in pattern.finditer(sql):
             token = " ".join(match.group(0).split()).upper()
             if token != "DROP INDEX":
                 return False
-            found_contraction = True
-    if not found_contraction:
-        return False
+            found = True
+    return found
+
+
+def _single_index_drop_matches(sql: str) -> list[re.Match[str]] | None:
     drop_matches = list(_DROP_INDEX_NAME_RE.finditer(sql))
     if not drop_matches:
-        return False
+        return None
     for match in drop_matches:
         tail = sql[match.end() :]
         statement_end = tail.find(";")
         if statement_end != -1:
             tail = tail[:statement_end]
         if "," in tail:
-            return False
-    if not all(_index_name_key(match.group("name")) in recreated_index_names for match in drop_matches):
+            return None
+    return drop_matches
+
+
+def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) -> bool:
+    if not recreated_index_names or not _contractions_are_drop_index(sql):
         return False
+    drop_matches = _single_index_drop_matches(sql)
+    if drop_matches is None:
+        return False
+    for match in drop_matches:
+        if _index_name_key(match.group("name")) not in recreated_index_names:
+            return False
     statements = _split_sql_statements(sql)
     if not statements:
         return False
@@ -797,6 +816,28 @@ def _raw_blocking_index(
     return False, None
 
 
+def _register_created_table(stripped: str, tables: set[str]) -> None:
+    table_match = _parse_create_table(stripped)
+    if table_match is not None and not table_match[1]:
+        tables.add(table_match[0])
+
+
+def _alter_table_target(stripped: str) -> tuple[str, list[str]] | None:
+    alter_match = _ALTER_TABLE_RE.match(stripped)
+    if alter_match is None:
+        return None
+    table = _normalize_table_name(alter_match.group("table"))
+    actions = _split_alter_table_actions(stripped[alter_match.end() :].strip())
+    return table, actions
+
+
+def _action_adds_blocking_constraint(action: str) -> bool:
+    add_constraint = _ADD_CONSTRAINT_RE.match(action)
+    if add_constraint is None:
+        return False
+    return not _constraint_add_is_additive(add_constraint.group("rest"))
+
+
 def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
     """Find an immediately-valid ADD CONSTRAINT on an existing table in *sql*.
 
@@ -810,27 +851,18 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
         stripped = _strip_sql_comments(statement).strip()
         first = _first_keyword(stripped)
         if first == "CREATE":
-            table_match = _parse_create_table(stripped)
-            if table_match is not None and not table_match[1]:
-                tables.add(table_match[0])
+            _register_created_table(stripped, tables)
             continue
         if first != "ALTER":
             continue
-        alter_match = _ALTER_TABLE_RE.match(stripped)
-        if alter_match is None:
+        located = _alter_table_target(stripped)
+        if located is None:
             continue
-        table = _normalize_table_name(alter_match.group("table"))
+        table, actions = located
         if table in tables:
             continue
-        for action in _split_alter_table_actions(stripped[alter_match.end() :].strip()):
-            add_constraint = _ADD_CONSTRAINT_RE.match(action)
-            if add_constraint is None:
-                continue
-            rest = add_constraint.group("rest")
-            if _constraint_add_is_additive(rest):
-                continue
-            if blocking_table is None:
-                blocking_table = table
+        if blocking_table is None and any(_action_adds_blocking_constraint(action) for action in actions):
+            blocking_table = table
     return blocking_table is not None, blocking_table
 
 
@@ -936,6 +968,27 @@ def _decode_escape_sequence(sql: str, i: int) -> tuple[str, int]:
     return nxt, i + 2
 
 
+def _read_single_quoted(sql: str, i: int, backslash: bool) -> tuple[str, int] | None:
+    characters: list[str] = []
+    length = len(sql)
+    while i < length:
+        char = sql[i]
+        if backslash and char == "\\":
+            decoded, i = _decode_escape_sequence(sql, i)
+            characters.append(decoded)
+            continue
+        if char != "'":
+            characters.append(char)
+            i += 1
+            continue
+        if i + 1 < length and sql[i + 1] == "'":
+            characters.append("'")
+            i += 2
+            continue
+        return "".join(characters), i + 1
+    return None
+
+
 def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
     """Read a quoted or dollar-quoted literal at *i*; return its content and next index."""
     if i >= len(sql):
@@ -945,32 +998,15 @@ def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
         backslash = True
         i += 1
     if sql[i] == "'":
-        i += 1
-        characters: list[str] = []
-        length = len(sql)
-        while i < length:
-            char = sql[i]
-            if backslash and char == "\\":
-                decoded, i = _decode_escape_sequence(sql, i)
-                characters.append(decoded)
-                continue
-            if char == "'":
-                if i + 1 < length and sql[i + 1] == "'":
-                    characters.append("'")
-                    i += 2
-                    continue
-                return "".join(characters), i + 1
-            characters.append(char)
-            i += 1
-        return None
+        return _read_single_quoted(sql, i + 1, backslash)
     dollar = _DOLLAR_QUOTE_RE.match(sql, i)
-    if dollar is not None:
-        tag = dollar.group(0)
-        end = sql.find(tag, dollar.end())
-        if end == -1:
-            return None
-        return sql[dollar.end() : end], end + len(tag)
-    return None
+    if dollar is None:
+        return None
+    tag = dollar.group(0)
+    end = sql.find(tag, dollar.end())
+    if end == -1:
+        return None
+    return sql[dollar.end() : end], end + len(tag)
 
 
 def _extract_do_body(statement: str) -> str | None:
@@ -1122,6 +1158,41 @@ def _consume_do_body_word(sql: str, index: int) -> tuple[str, int]:
     return sql[index:end], end
 
 
+def _scan_do_body_word(cleaned: str, index: int, code: list[str]) -> tuple[int, bool] | None:
+    word, end = _consume_do_body_word(cleaned, index)
+    upper = word.upper()
+    if upper == "DO":
+        if _is_nested_do_statement(cleaned, end):
+            return None
+        code.append(word)
+        return end, False
+    if upper != "EXECUTE":
+        code.append(word)
+        return end, False
+    execute_end = _consume_do_body_execute(cleaned, end)
+    if execute_end is None:
+        return None
+    code.append(" ")
+    return execute_end, True
+
+
+def _scan_do_body_step(cleaned: str, index: int, code: list[str]) -> tuple[int, bool] | None:
+    char = cleaned[index]
+    if char == '"':
+        code.append(" _q_ ")
+        return _skip_double_quoted_identifier(cleaned, index), False
+    if char in ("'", "$") or (char in ("E", "e") and _is_escape_string_start(cleaned, index)):
+        literal_end = _do_body_literal_end(cleaned, index)
+        if literal_end is None:
+            return None
+        code.append(" ")
+        return literal_end, False
+    if not (char.isalpha() or char == "_"):
+        code.append(char)
+        return index + 1, False
+    return _scan_do_body_word(cleaned, index, code)
+
+
 def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
     """Scan a DO body, returning (code without literals/comments, found_execute).
 
@@ -1137,39 +1208,11 @@ def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
     index = 0
     length = len(cleaned)
     while index < length:
-        char = cleaned[index]
-        if char == '"':
-            index = _skip_double_quoted_identifier(cleaned, index)
-            code.append(" _q_ ")
-            continue
-        if char in ("'", "$") or (char in ("E", "e") and _is_escape_string_start(cleaned, index)):
-            literal_end = _do_body_literal_end(cleaned, index)
-            if literal_end is None:
-                return None
-            index = literal_end
-            code.append(" ")
-            continue
-        if not (char.isalpha() or char == "_"):
-            code.append(char)
-            index += 1
-            continue
-        word, end = _consume_do_body_word(cleaned, index)
-        if word.upper() == "DO":
-            if _is_nested_do_statement(cleaned, end):
-                return None
-            code.append(word)
-            index = end
-            continue
-        if word.upper() != "EXECUTE":
-            code.append(word)
-            index = end
-            continue
-        found_execute = True
-        execute_end = _consume_do_body_execute(cleaned, end)
-        if execute_end is None:
+        stepped = _scan_do_body_step(cleaned, index, code)
+        if stepped is None:
             return None
-        index = execute_end
-        code.append(" ")
+        index, found = stepped
+        found_execute = found_execute or found
     return "".join(code), found_execute
 
 
