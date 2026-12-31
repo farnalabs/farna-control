@@ -83,12 +83,10 @@
             "test": "9.1.1",
             "lint": "0.17.8"
           },
-          "status": "compatible",
-          "compatible": true,
-          "versions": [
-            "3.12.4"
-          ],
-          "reason": null,
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
           "provenance": "declared"
         },
@@ -150,12 +148,10 @@
             "test": "9.1.1",
             "lint": "0.17.8"
           },
-          "status": "compatible",
-          "compatible": true,
-          "versions": [
-            "3.12.4"
-          ],
-          "reason": null,
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.worker.compatibility:python-uv-pytest",
           "provenance": "declared"
         },
@@ -217,12 +213,10 @@
             "test": "9.1.1",
             "lint": "0.17.8"
           },
-          "status": "compatible",
-          "compatible": true,
-          "versions": [
-            "3.12.4"
-          ],
-          "reason": null,
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.postgres.compatibility:python-uv-pytest",
           "provenance": "declared"
         },

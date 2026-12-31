@@ -86,7 +86,7 @@ def test_manifest_component_change_fails_the_generated_inventory_drift_check() -
 
 def test_manifest_compatibility_change_fails_the_generated_inventory_drift_check() -> None:
     data = _manifest_data()
-    data["components"][0]["compatibility"][0]["versions"] = ["3.12.4"]
+    data["components"][0]["compatibility"][1]["versions"] = ["6.0.3"]
     data["components"][3]["compatibility"][0]["reason"] = "The seeded reason explains why the queue cannot be used."
     changed = validate_manifest_data(data)
     committed_text = inventory_path().read_text(encoding="utf-8")
@@ -132,6 +132,7 @@ def test_committed_inventory_covers_every_manifest_component_and_delta_with_ever
             assert entry.reference.strip()
             if entry.compatible:
                 assert entry.status == "compatible"
+                assert entry.stack_status == "supported"
                 assert entry.versions
                 assert entry.reason is None
             else:

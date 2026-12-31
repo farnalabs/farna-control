@@ -16722,6 +16722,12 @@ export interface components {
             declared_versions: string[];
             /** Reference */
             reference: string;
+            /**
+             * Provenance
+             * @default declared
+             * @constant
+             */
+            provenance: "declared";
         };
         /**
          * ComponentCompatibilitySelectionRequest

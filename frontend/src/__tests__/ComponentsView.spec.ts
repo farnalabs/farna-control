@@ -52,17 +52,19 @@ function component(overrides: Record<string, unknown> = {}) {
         versions: ['6.0.2'],
         reason: null,
         reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
+        provenance: 'declared',
       },
       {
         stack_tuple: 'python-uv-pytest',
         stack_name: 'Python with uv and pytest',
         stack_status: 'not_yet_supported',
         stack_versions: { language: '3.12.4', toolchain: '0.11.13', package_manager: '0.11.13', test: '9.1.1', lint: '0.17.8' },
-        status: 'compatible',
-        compatible: true,
-        versions: ['3.12.4'],
-        reason: null,
+        status: 'incompatible',
+        compatible: false,
+        versions: [],
+        reason: 'The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.',
         reference: 'version_manifest.components.control_plane.compatibility:python-uv-pytest',
+        provenance: 'declared',
       },
     ],
     ...overrides,
@@ -514,15 +516,53 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(applicationRows).toHaveLength(2)
     expect(applicationRows[0].text()).toContain('TypeScript with pnpm and vitest')
     expect(applicationRows[0].text()).toContain('Declared compatible')
+    expect(applicationRows[0].get('[data-testid="components-compatibility-stack-status"]').text()).toBe('Supported')
     expect(applicationRows[0].text()).toContain('Versions: 6.0.2')
     expect(applicationRows[1].text()).toContain('Python with uv and pytest')
-    expect(applicationRows[1].text()).toContain('Versions: 3.12.4')
+    expect(applicationRows[1].text()).toContain('Declared not compatible')
+    expect(applicationRows[1].get('[data-testid="components-compatibility-stack-status"]').text()).toBe('Not yet supported')
+    expect(applicationRows[1].get('[data-testid="components-compatibility-reason"]').text()).toContain('is not supported yet')
+    expect(applicationRows[1].find('[data-testid="components-compatibility-versions"]').exists()).toBe(false)
 
     const queue = wrapper.get('[data-testid="components-item-queue"]')
     const queueRow = queue.get('[data-testid="components-compatibility-row"]')
     expect(queueRow.text()).toContain('Declared not compatible')
     expect(queueRow.get('[data-testid="components-compatibility-reason"]').text()).toBe('The reference stack licence policy blocks the Redis 8 queue.')
     expect(wrapper.get('[data-testid="components-compatibility-basis"]').text()).toContain('not a runtime compatibility check')
+  })
+
+  it('never shows a success badge for a compatible declaration on an unsupported stack tuple', async () => {
+    mockComponentsWithReport(
+      inventory({
+        components: [
+          component({
+            id: 'stale_component',
+            name: 'Stale component',
+            compatibility: [
+              {
+                stack_tuple: 'python-uv-pytest',
+                stack_name: 'Python with uv and pytest',
+                stack_status: 'not_yet_supported',
+                stack_versions: { language: '3.12.4' },
+                status: 'compatible',
+                compatible: true,
+                versions: ['3.12.4'],
+                reason: null,
+                reference: 'version_manifest.components.stale_component.compatibility:python-uv-pytest',
+                provenance: 'declared',
+              },
+            ],
+          }),
+        ],
+      }),
+    )
+
+    const wrapper = await mountView()
+
+    const row = wrapper.get('[data-testid="components-item-stale_component"] [data-testid="components-compatibility-row"]')
+    expect(row.get('[data-testid="components-compatibility-status"]').text()).toBe('Declared not compatible')
+    expect(row.get('[data-testid="components-compatibility-stack-status"]').text()).toBe('Not yet supported')
+    expect(row.text()).not.toContain('Declared compatible')
   })
 
   it('explains a compatible selection and the reason an incompatible component cannot be used', async () => {
@@ -729,11 +769,10 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toContain('no passing end-to-end proof is recorded yet.')
   })
 
-  it('renders compatibility declarations with a missing declaration or version list without crashing', async () => {
+  it('renders compatibility declarations with missing versions without crashing', async () => {
     mockComponentsWithReport(
       inventory({
         components: [
-          component({ id: 'worker', name: 'Worker', compatibility: null }),
           component({
             id: 'queue',
             name: 'Queue',
@@ -774,13 +813,25 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     const wrapper = await mountView()
 
-    expect(wrapper.get('[data-testid="components-item-worker"]').findAll('[data-testid="components-compatibility-row"]')).toHaveLength(0)
     const queue = wrapper.get('[data-testid="components-item-queue"]')
     expect(queue.get('[data-testid="components-compatibility-row"]').text()).toContain('Declared not compatible')
     expect(queue.find('[data-testid="components-compatibility-versions"]').exists()).toBe(false)
     const postgres = wrapper.get('[data-testid="components-item-postgres"]')
     expect(postgres.get('[data-testid="components-compatibility-row"]').text()).toContain('Declared compatible')
     expect(postgres.find('[data-testid="components-compatibility-versions"]').exists()).toBe(false)
+  })
+
+  it('rejects a stale inventory response with schema_version 2 or a component missing compatibility', async () => {
+    mockGet.mockResolvedValue(ok(inventory({ schema_version: 2 })))
+    const stale = await mountView()
+    expect(stale.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
+    expect(stale.find('[data-testid="components-list"]').exists()).toBe(false)
+
+    const missingCompatibility = { ...component(), compatibility: undefined }
+    mockGet.mockResolvedValue(ok(inventory({ components: [missingCompatibility] })))
+    const incomplete = await mountView()
+    expect(incomplete.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
+    expect(incomplete.find('[data-testid="components-list"]').exists()).toBe(false)
   })
 
   it('shows the compatibility loading state while the report is pending', async () => {
@@ -806,6 +857,35 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     expect(wrapper.get('[data-testid="components-compatibility-error"]').text()).toContain('Compatibility could not be checked: compat down')
     expect(wrapper.find('[data-testid="components-list"]').exists()).toBe(true)
+  })
+
+  it('announces a compatibility load error assertively and retries on demand', async () => {
+    let compatibilityCalls = 0
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/components/compatibility') {
+        compatibilityCalls += 1
+        if (compatibilityCalls === 1) {
+          return Promise.resolve({ data: undefined, error: 'compat down', response: { status: 500 } })
+        }
+        return Promise.resolve(ok(compatibilityReport()))
+      }
+      return Promise.resolve(ok(inventory()))
+    })
+
+    const wrapper = await mountView()
+
+    const alert = wrapper.get('[data-testid="components-compatibility-error"]')
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.attributes('aria-live')).toBe('assertive')
+    expect(alert.text()).toContain('Compatibility could not be checked: compat down')
+    expect(wrapper.find('[data-testid="components-compatibility-result"]').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="components-compatibility-retry"]').trigger('click')
+    await flushPromises()
+
+    expect(compatibilityCalls).toBe(2)
+    expect(wrapper.find('[data-testid="components-compatibility-error"]').exists()).toBe(false)
+    expect(wrapper.findAll('[data-testid="components-compatibility-result"]').length).toBeGreaterThan(0)
   })
 
   it('shows an incomplete compatibility response error', async () => {
@@ -960,7 +1040,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               id: 'runner_service',
               name: 'Runner service',
               licence: 'Runner service',
-              licence_links: null,
+              licence_links: [],
             }),
           ],
         }),

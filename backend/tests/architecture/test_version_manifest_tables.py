@@ -99,9 +99,9 @@ def test_generated_compatibility_table_matches_every_declared_component_stack_pa
 def test_manifest_compatibility_change_fails_the_generated_tables_drift_check() -> None:
     data: dict[str, Any] = yaml.safe_load(_MANIFEST_PATH.read_text(encoding="utf-8"))
     data = copy.deepcopy(data)
-    data["components"][0]["compatibility"][0]["status"] = "incompatible"
-    data["components"][0]["compatibility"][0]["reason"] = "Seeded reason"
-    data["components"][0]["compatibility"][0].pop("versions")
+    data["components"][0]["compatibility"][1]["status"] = "incompatible"
+    data["components"][0]["compatibility"][1]["reason"] = "Seeded reason"
+    data["components"][0]["compatibility"][1].pop("versions")
     changed = validate_manifest_data(data)
     docs_text = _DOCS.read_text(encoding="utf-8")
 
@@ -181,6 +181,12 @@ def test_supported_stack_end_to_end_test_gate_rejects_missing_and_accepts_dedica
         if existing["status"] == "supported":
             existing["status"] = "not_yet_supported"
             existing["pending_reason"] = "not under test"
+            for component in (*data["components"], data["farna_router"]):
+                for declaration in component.get("compatibility", []):
+                    if declaration.get("stack_tuple") == existing["id"] and declaration.get("status") == "compatible":
+                        declaration["status"] = "incompatible"
+                        declaration.pop("versions", None)
+                        declaration["reason"] = "not under test"
     data["supported_stacks"].append(
         {
             "id": "fake-stack",

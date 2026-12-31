@@ -112,10 +112,10 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert python_declaration.stack_name == "Python with uv and pytest"
     assert python_declaration.stack_status == "not_yet_supported"
     assert python_declaration.stack_versions["language"] == "3.12.4"
-    assert python_declaration.status == "compatible"
-    assert python_declaration.compatible is True
-    assert python_declaration.versions == ("3.12.4",)
-    assert python_declaration.reason is None
+    assert python_declaration.status == "incompatible"
+    assert python_declaration.compatible is False
+    assert not python_declaration.versions
+    assert "stack tuple is not supported yet" in (python_declaration.reason or "")
     assert python_declaration.reference == "version_manifest.components.control_plane.compatibility:python-uv-pytest"
     typescript_declaration = application.compatibility[1]
     assert typescript_declaration.stack_name == "TypeScript with pnpm and vitest"
@@ -294,6 +294,7 @@ def test_components_inventory_records_compatibility_for_every_component_and_decl
             assert entry.provenance == "declared"
             if entry.compatible:
                 assert entry.status == "compatible"
+                assert entry.stack_status == "supported"
                 assert entry.versions
                 assert entry.reason is None
             else:
@@ -303,6 +304,8 @@ def test_components_inventory_records_compatibility_for_every_component_and_decl
 
     by_id = {component.id: component for component in inventory.components}
     assert by_id["postgres"].compatibility[1].compatible is True
+    assert by_id["postgres"].compatibility[0].compatible is False
+    assert by_id["postgres"].compatibility[0].stack_status == "not_yet_supported"
     assert by_id["queue"].compatibility[1].compatible is False
     assert "licence policy" in (by_id["queue"].compatibility[1].reason or "")
     assert by_id["runner_service"].compatibility[0].compatible is False
@@ -360,11 +363,24 @@ def test_components_inventory_rejects_a_duplicate_compatibility_declaration() ->
 def test_components_inventory_rejects_an_invalid_compatible_declaration(update: dict[str, Any], message: str) -> None:
     manifest = load_manifest()
     component = manifest.components[0]
-    declaration = component.compatibility[0].model_copy(update=update)
-    broken_component = component.model_copy(update={"compatibility": (declaration, *component.compatibility[1:])})
+    declaration = component.compatibility[1].model_copy(update=update)
+    broken_component = component.model_copy(update={"compatibility": (component.compatibility[0], declaration)})
     broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
 
     with pytest.raises(ComponentsInventoryError, match=message):
+        build_components_inventory(broken)
+
+
+def test_components_inventory_rejects_a_compatible_declaration_on_an_unsupported_stack() -> None:
+    manifest = load_manifest()
+    component = manifest.components[0]
+    invalid = component.compatibility[0].model_copy(
+        update={"status": "compatible", "compatible": True, "versions": ("3.12.4",), "reason": None, "provenance": "declared"},
+    )
+    broken_component = component.model_copy(update={"compatibility": (invalid, *component.compatibility[1:])})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match="only a supported stack tuple may be declared compatible"):
         build_components_inventory(broken)
 
 

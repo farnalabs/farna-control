@@ -231,6 +231,10 @@ def _component_compatibility_records(
         seen.add(declaration.stack_tuple)
         compatible = declaration.status == "compatible"
         reason = declaration.reason
+        if compatible and stack.status != "supported":
+            raise ComponentsInventoryError(
+                f"component {component_id!r} declares compatible compatibility for stack tuple {declaration.stack_tuple!r} but the stack tuple has status {stack.status!r}; only a supported stack tuple may be declared compatible",
+            )
         if not compatible:
             reason = _require_text(reason, f"component {component_id!r} incompatible compatibility declaration for {declaration.stack_tuple!r} reason")
             if declaration.versions:

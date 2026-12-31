@@ -4207,6 +4207,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "reason": None,
         "declared_versions": ["6.0.2"],
         "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+        "provenance": "declared",
     },
     "/api/v1/runs/{run_id}/workspace-rules": {
         "run_id": "00000000-0000-0000-0000-0000000000a1",

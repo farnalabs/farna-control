@@ -62,6 +62,15 @@ def _manifest_data() -> dict[str, Any]:
     return copy.deepcopy(data)
 
 
+def _demote_stack_compatibility(data: dict[str, Any], stack_id: str, reason: str = "stack is not supported in this test") -> None:
+    for component in (*data["components"], data["farna_router"]):
+        for declaration in component.get("compatibility", []):
+            if declaration.get("stack_tuple") == stack_id and declaration.get("status") == "compatible":
+                declaration["status"] = "incompatible"
+                declaration.pop("versions", None)
+                declaration["reason"] = reason
+
+
 def _promote_stack(data: dict[str, Any], index: int = 0) -> dict[str, Any]:
     stack: dict[str, Any] = data["supported_stacks"][index]
     stack["status"] = "supported"
@@ -574,6 +583,7 @@ def test_generated_block_renders_supported_pending_components_and_capabilities()
     _promote_stack(data)
     pending_stack = data["supported_stacks"][1]
     pending_stack["status"] = "planned"
+    _demote_stack_compatibility(data, pending_stack["id"], "deferred to a later milestone")
     pending_stack["versions"] = dict.fromkeys(TUPLE_VERSION_KEYS)
     pending_stack["support_window"] = None
     pending_stack["repository_probe"] = None
@@ -630,6 +640,7 @@ def test_generated_block_renders_empty_states_and_all_supported_state() -> None:
     data = _manifest_data()
     for index, stack in enumerate(data["supported_stacks"]):
         stack["status"] = "not_yet_supported" if index == 0 else "planned"
+        _demote_stack_compatibility(data, stack["id"], "not yet supported in this test")
         stack["versions"] = dict.fromkeys(TUPLE_VERSION_KEYS)
         stack["support_window"] = None
         stack["repository_probe"] = None
@@ -1069,6 +1080,8 @@ def test_generated_block_reserves_supported_tables_for_passing_proof_cells() -> 
     data["supported_stacks"][0]["pending_reason"] = "proof not recorded yet"
     data["supported_stacks"][1]["status"] = "planned"
     data["supported_stacks"][1]["pending_reason"] = "not promoted in this case"
+    _demote_stack_compatibility(data, data["supported_stacks"][0]["id"], "proof not recorded yet")
+    _demote_stack_compatibility(data, data["supported_stacks"][1]["id"], "not promoted in this case")
     unproven = render_generated_block(validate_manifest_data(data))
     unproven_supported, _, unproven_remainder = unproven.partition("### Supported-stack tuple versions")
     unproven_tuple = unproven_remainder.split("### Declared stack tuples not yet supported", maxsplit=1)[0]
@@ -1339,6 +1352,7 @@ def _append_supported_stack(
             if existing["status"] == "supported":
                 existing["status"] = "not_yet_supported"
                 existing["pending_reason"] = "not under test"
+                _demote_stack_compatibility(data, existing["id"], "not under test")
     data["supported_stacks"].append(
         {
             "id": stack_id,
@@ -6419,6 +6433,7 @@ def test_generated_block_renders_empty_proof_cells_state() -> None:
         stack["status"] = "planned"
         stack["proof_cell"] = None
         stack["pending_reason"] = "no proof cell declared"
+        _demote_stack_compatibility(data, stack["id"], "no proof cell declared")
     data["ci_matrix"]["base_cell"]["id"] = "beta-reference-stack-base"
 
     rendered = render_generated_block(validate_manifest_data(data))

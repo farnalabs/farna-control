@@ -388,6 +388,11 @@ def _validate_component_compatibility(
             raise VersionManifestError(f"{label} declares compatibility for stack tuple {declaration.stack_tuple!r} more than once")
         seen.add(declaration.stack_tuple)
         if declaration.status == "compatible":
+            stack = stacks_by_id[declaration.stack_tuple]
+            if stack.status != "supported":
+                raise VersionManifestError(
+                    f"{label} compatible declaration for stack tuple {declaration.stack_tuple!r} must name a supported stack tuple; {declaration.stack_tuple!r} has status {stack.status!r}",
+                )
             if declaration.reason is not None:
                 raise VersionManifestError(f"{label} compatible declaration for stack tuple {declaration.stack_tuple!r} must not record a reason")
             if not declaration.versions:

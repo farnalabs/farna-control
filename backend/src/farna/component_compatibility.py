@@ -45,6 +45,7 @@ class ComponentCompatibilitySelection(BaseModel):
     reason: None = None
     declared_versions: tuple[str, ...]
     reference: str
+    provenance: Literal["declared"] = "declared"
 
 
 class ComponentCompatibilityDecision(BaseModel):
@@ -271,6 +272,7 @@ def select_component_compatibility(
         version=requested_version,
         declared_versions=decision.declared_versions,
         reference=decision.reference,
+        provenance=decision.provenance,
     )
 
 

@@ -138,13 +138,15 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
     assert compatibility[0]["stack_name"] == "Python with uv and pytest"
     assert compatibility[0]["stack_status"] == "not_yet_supported"
     assert compatibility[0]["stack_versions"]["language"] == "3.12.4"
-    assert compatibility[0]["status"] == "compatible"
-    assert compatibility[0]["compatible"] is True
-    assert compatibility[0]["versions"] == ["3.12.4"]
-    assert compatibility[0]["reason"] is None
+    assert compatibility[0]["status"] == "incompatible"
+    assert compatibility[0]["compatible"] is False
+    assert not compatibility[0]["versions"]
+    assert "stack tuple is not supported yet" in compatibility[0]["reason"]
     assert compatibility[0]["reference"] == "version_manifest.components.control_plane.compatibility:python-uv-pytest"
     assert compatibility[0]["provenance"] == "declared"
     assert compatibility[1]["stack_status"] == "supported"
+    assert compatibility[1]["status"] == "compatible"
+    assert compatibility[1]["compatible"] is True
     assert compatibility[1]["versions"] == ["6.0.2"]
     queue = components["queue"]
     assert queue["curatorial_health"]["state"] == "needs_attention"
@@ -166,6 +168,7 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
             assert entry["reference"].startswith("version_manifest.")
             if entry["compatible"]:
                 assert entry["status"] == "compatible"
+                assert entry["stack_status"] == "supported"
                 assert entry["versions"]
                 assert entry["reason"] is None
             else:
@@ -343,6 +346,7 @@ def test_selection_of_a_compatible_component_returns_the_declaration_it_relied_o
         "reason": None,
         "declared_versions": ["6.0.2"],
         "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+        "provenance": "declared",
     }
 
 

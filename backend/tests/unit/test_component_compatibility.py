@@ -52,6 +52,7 @@ def test_compatible_selection_returns_the_declaration_it_relied_on() -> None:
     assert selection.reason is None
     assert selection.declared_versions == ("6.0.2",)
     assert selection.reference == "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest"
+    assert selection.provenance == "declared"
 
 
 def test_selection_refuses_an_undeclared_stack_with_a_named_reason() -> None:
@@ -204,6 +205,7 @@ def test_compatibility_report_reports_selection_allowed_only_when_every_componen
     assert allowed.components[0].provenance == "declared"
     assert refused.selection_allowed is False
     assert refused.components[0].code == VERSION_NOT_SUPPORTED_CODE
+    assert all(decision.provenance == "declared" for decision in (*allowed.components, *refused.components))
     assert empty.selection_allowed is False
     assert not empty.components
 
@@ -222,10 +224,10 @@ def _compatibility_data(component_id: str) -> tuple[dict[str, Any], dict[str, An
         (lambda entry: entry["compatibility"].append(copy.deepcopy(entry["compatibility"][0])), "more than once"),
         (lambda entry: entry["compatibility"][0].update({"stack_tuple": "rust-cargo"}), "unknown stack tuple"),
         (lambda entry: entry["compatibility"][0].update({"stack_tuple": "   "}), "must record a stack tuple id"),
-        (lambda entry: entry["compatibility"][0].update({"versions": []}), "must record at least one exact version"),
-        (lambda entry: entry["compatibility"][0].update({"versions": ["latest"]}), "is not an exact numeric version"),
-        (lambda entry: entry["compatibility"][0].update({"versions": ["3.12.4", "3.12.4"]}), "repeats a version"),
-        (lambda entry: entry["compatibility"][0].update({"reason": "because"}), "must not record a reason"),
+        (lambda entry: entry["compatibility"][1].update({"versions": []}), "must record at least one exact version"),
+        (lambda entry: entry["compatibility"][1].update({"versions": ["latest"]}), "is not an exact numeric version"),
+        (lambda entry: entry["compatibility"][1].update({"versions": ["6.0.2", "6.0.2"]}), "repeats a version"),
+        (lambda entry: entry["compatibility"][1].update({"reason": "because"}), "must not record a reason"),
     ],
     ids=[
         "empty-compatibility",
@@ -245,6 +247,27 @@ def test_manifest_validation_rejects_invalid_compatible_declarations(mutation: A
 
     with pytest.raises(VersionManifestError, match=message):
         validate_manifest_data(data)
+
+
+def test_manifest_validation_rejects_a_compatible_declaration_on_an_unsupported_stack() -> None:
+    data, control_plane = _compatibility_data("control_plane")
+    python_declaration = next(entry for entry in control_plane["compatibility"] if entry["stack_tuple"] == "python-uv-pytest")
+    python_declaration.update({"status": "compatible", "versions": ["3.12.4"]})
+    python_declaration.pop("reason", None)
+
+    with pytest.raises(VersionManifestError, match="must name a supported stack tuple"):
+        validate_manifest_data(data)
+
+
+def test_every_compatible_declaration_names_a_supported_stack() -> None:
+    manifest = load_manifest()
+    stacks = {stack.id: stack for stack in manifest.supported_stacks}
+
+    for component in (*manifest.components, manifest.farna_router):
+        for declaration in component.compatibility:
+            if declaration.status == "compatible":
+                assert stacks[declaration.stack_tuple].status == "supported"
+                assert declaration.versions
 
 
 def test_manifest_validation_rejects_an_incompatible_declaration_without_a_reason() -> None:

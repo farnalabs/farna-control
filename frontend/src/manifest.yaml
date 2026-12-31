@@ -2567,6 +2567,9 @@ elements:
       - testid: components-compatibility-error
         type: alert
         dynamic_testid: false
+      - testid: components-compatibility-retry
+        type: button
+        dynamic_testid: false
       - testid: components-compatibility-result
         type: element
         dynamic_testid: false
@@ -2589,6 +2592,9 @@ elements:
         type: element
         dynamic_testid: false
       - testid: components-compatibility-status
+        type: element
+        dynamic_testid: false
+      - testid: components-compatibility-stack-status
         type: element
         dynamic_testid: false
       - testid: components-compatibility-versions

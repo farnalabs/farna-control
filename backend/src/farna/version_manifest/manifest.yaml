@@ -80,9 +80,8 @@ components:
     pin_source: "published image ghcr.io/farnalabs/farna-control"
     compatibility:
       - stack_tuple: python-uv-pytest
-        status: compatible
-        versions:
-          - "3.12.4"
+        status: incompatible
+        reason: "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded."
       - stack_tuple: typescript-pnpm-vitest
         status: compatible
         versions:
@@ -98,9 +97,8 @@ components:
     pin_source: "runs the shared backend image"
     compatibility:
       - stack_tuple: python-uv-pytest
-        status: compatible
-        versions:
-          - "3.12.4"
+        status: incompatible
+        reason: "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded."
       - stack_tuple: typescript-pnpm-vitest
         status: compatible
         versions:
@@ -115,9 +113,8 @@ components:
     pin_source: "docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env"
     compatibility:
       - stack_tuple: python-uv-pytest
-        status: compatible
-        versions:
-          - "3.12.4"
+        status: incompatible
+        reason: "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded."
       - stack_tuple: typescript-pnpm-vitest
         status: compatible
         versions:

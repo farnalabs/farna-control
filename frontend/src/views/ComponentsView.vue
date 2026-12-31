@@ -177,15 +177,24 @@
           <p class="mt-1 text-xs text-muted-foreground" data-testid="components-compatibility-basis">
             {{ $t('views.ComponentsView.compatibility_declared_basis') }}
           </p>
-          <div class="mt-4 space-y-2" aria-live="polite" data-testid="components-compatibility-results">
+          <div class="mt-4 space-y-2" data-testid="components-compatibility-results">
             <p class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.compatibility_results_title') }}</p>
-            <p v-if="compatibilityLoading" class="text-sm text-muted-foreground" data-testid="components-compatibility-loading">
+            <p
+              v-if="compatibilityLoading"
+              class="text-sm text-muted-foreground"
+              aria-live="polite"
+              data-testid="components-compatibility-loading"
+            >
               {{ $t('views.ComponentsView.compatibility_loading') }}
             </p>
-            <p v-else-if="compatibilityError" class="text-sm text-destructive" data-testid="components-compatibility-error">
-              {{ $t('views.ComponentsView.compatibility_load_error', { error: compatibilityError }) }}
-            </p>
-            <ul v-else-if="compatibilityReport" class="space-y-1 text-sm">
+            <ErrorAlert
+              v-else-if="compatibilityError"
+              data-testid="components-compatibility-error"
+              :message="$t('views.ComponentsView.compatibility_load_error', { error: compatibilityError })"
+              :on-retry="retryCompatibility"
+              retry-test-id="components-compatibility-retry"
+            />
+            <ul v-else-if="compatibilityReport" class="space-y-1 text-sm" aria-live="polite">
               <li
                 v-for="result in compatibilityReport.components"
                 :key="result.component_id"
@@ -295,9 +304,12 @@
                   data-testid="components-compatibility-row"
                 >
                   <span class="font-medium" data-testid="components-compatibility-stack">{{ decl.stack_name }}</span>
-                  <Badge :variant="decl.compatible ? 'success' : 'warning'" data-testid="components-compatibility-status">
-                    {{ decl.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
+                  <Badge :variant="declarationCompatible(decl) ? 'success' : 'warning'" data-testid="components-compatibility-status">
+                    {{ declarationCompatible(decl) ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
                   </Badge>
+                  <span class="text-muted-foreground" data-testid="components-compatibility-stack-status">
+                    {{ stackStatusLabel(decl.stack_status) }}
+                  </span>
                   <span v-if="declarationVersionText(decl)" class="text-muted-foreground" data-testid="components-compatibility-versions">
                     {{ declarationVersionText(decl) }}
                   </span>
@@ -344,6 +356,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
+import { isCompatibilityReport, isComponentsInventory } from '../lib/componentsInventory'
 import { capabilityDeltaKey } from '@/components/runs/capabilityDeltas'
 import CapabilityDeltaRow from '@/components/runs/CapabilityDeltaRow.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
@@ -375,31 +388,6 @@ const compatibilityReport = ref<ComponentCompatibilityReport | null>(null)
 const compatibilityLoading = ref(false)
 const compatibilityError = ref<string | null>(null)
 let compatibilityRequestId = 0
-
-function isComponentsInventory(data: unknown): data is Inventory {
-  if (!data || typeof data !== 'object') return false
-  const candidate = data as Record<string, unknown>
-  return (
-    Array.isArray(candidate.components)
-    && Array.isArray(candidate.supported_stack_tuples)
-    && Array.isArray(candidate.declared_stack_tuples)
-    && Array.isArray(candidate.capability_deltas)
-    && typeof candidate.reference_stack === 'object'
-    && candidate.reference_stack !== null
-    && typeof candidate.curatorial_health_note === 'string'
-  )
-}
-
-function isCompatibilityReport(data: unknown): data is ComponentCompatibilityReport {
-  if (typeof data !== 'object') return false
-  const candidate = data as Record<string, unknown>
-  return (
-    Array.isArray(candidate.components)
-    && typeof candidate.selection_allowed === 'boolean'
-    && typeof candidate.stack_tuple === 'string'
-    && typeof candidate.version === 'string'
-  )
-}
 
 async function load(): Promise<void> {
   loading.value = true
@@ -440,9 +428,14 @@ function tupleVersionLabel(key: TupleVersionKey): string {
   return labels[key]
 }
 
-function tupleStatusLabel(status: string): string {
+function stackStatusLabel(status: string): string {
+  if (status === 'supported') return t('views.ComponentsView.stack_status_supported')
   if (status === 'planned') return t('views.ComponentsView.stack_status_planned')
   return t('views.ComponentsView.stack_status_not_yet_supported')
+}
+
+function tupleStatusLabel(status: string): string {
+  return stackStatusLabel(status)
 }
 
 function versionText(component: ComponentItem): string {
@@ -538,6 +531,14 @@ function componentCompatibility(component: ComponentItem): ComponentCompatibilit
   return Array.isArray(component.compatibility) ? component.compatibility : []
 }
 
+// A declaration is only shown as compatible when it is declared compatible AND
+// its stack tuple is actually supported. A compatible declaration for a
+// not-yet-supported stack cannot be used, so it must never render a success
+// badge.
+function declarationCompatible(declaration: ComponentCompatibility): boolean {
+  return declaration.compatible === true && declaration.stack_status === 'supported'
+}
+
 function declarationVersionText(declaration: ComponentCompatibility): string {
   const versions = Array.isArray(declaration.versions) ? declaration.versions : []
   if (versions.length === 0) return ''
@@ -569,6 +570,11 @@ watch(
 watch(selectedStackTuple, (stackId) => {
   selectedStackVersion.value = stackLanguageVersion(stackTupleById(stackId))
 })
+
+function retryCompatibility(): void {
+  if (!selectedStackTuple.value) return
+  void loadCompatibility()
+}
 
 async function loadCompatibility(): Promise<void> {
   const requestId = ++compatibilityRequestId
