@@ -93,7 +93,7 @@ describe('FeedbackInboxView', () => {
     let resolveFetch!: (value: unknown) => void
     const pending = new Promise((resolve) => { resolveFetch = resolve })
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementationOnce(() => pending as unknown as ApiResult)
+    vi.mocked(api.GET).mockImplementationOnce((() => pending) as never)
     const wrapper = mount(FeedbackInboxView)
     await nextTick()
     expect(wrapper.find('[data-testid="feedback-inbox-loading"]').exists()).toBe(true)

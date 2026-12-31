@@ -73,12 +73,12 @@ describe('RunnersConcurrencyTab', () => {
 
   it('round-trips an explicit 0 as deny-all and SAVES 0 unchanged', async () => {
     const { api } = await import('../../lib/api/client')
-    ;vi.mocked(api.GET).mockImplementation((path: string) => {
+    ;vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/org/sandbox-concurrency') {
         return Promise.resolve({ data: { sandbox_concurrency_limit: 0, is_default: false }, error: null })
       }
       return Promise.resolve({ data: null, error: null })
-    })
+    }) as never)
 
     const wrapper = mountTab()
     await nextTick()
@@ -98,12 +98,12 @@ describe('RunnersConcurrencyTab', () => {
 
   it('shows an empty input for an explicit null (no gate) and saves null', async () => {
     const { api } = await import('../../lib/api/client')
-    ;vi.mocked(api.GET).mockImplementation((path: string) => {
+    ;vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/org/sandbox-concurrency') {
         return Promise.resolve({ data: { sandbox_concurrency_limit: null, is_default: false }, error: null })
       }
       return Promise.resolve({ data: null, error: null })
-    })
+    }) as never)
 
     const wrapper = mountTab()
     await nextTick()

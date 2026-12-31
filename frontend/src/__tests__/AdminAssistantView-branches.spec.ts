@@ -555,7 +555,7 @@ describe('AdminAssistantView branches — inactive skill toggle', () => {
 describe('AdminAssistantView branches — model-backends payload shape', () => {
   it('treats a missing model-backends payload as an empty backend list', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -575,7 +575,7 @@ describe('AdminAssistantView branches — model-backends payload shape', () => {
         return Promise.resolve({ data: null, error: undefined })
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
 

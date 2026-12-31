@@ -4563,7 +4563,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
 
     // Override the graph GET to return the edge so loadGraph populates rawEdges
     const origGet = vi.mocked(api.GET)
-    origGet.mockImplementation((_url: string) => {
+    origGet.mockImplementation(((_url: string) => {
       if (String(_url).includes('/pipelines/{pipeline_id}/graph')) {
         return Promise.resolve({
           data: {
@@ -4574,7 +4574,7 @@ describe('PipelineEditorView — coverage: loading / error / edge cases', () => 
         })
       }
       return Promise.resolve({ data: { items: [] }, error: undefined })
-    })
+    }) as never)
 
     await vm.saveEdgeConfig()
     await flushPromises()
