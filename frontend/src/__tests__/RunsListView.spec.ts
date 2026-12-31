@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { formatHeartbeatAge, heartbeatDisplayText, heartbeatAgeSeconds, isHeartbeatStale, formatRunDate } from '../utils/runUtils'
 import i18n from '../i18n'
@@ -210,11 +210,23 @@ function mountViewWithRealErrors() {
   })
 }
 
+// Mounted views schedule debounced searches and elapsed timers; tear every
+// wrapper down after each test so pending work cannot leak into a later spec.
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
   vi.clearAllMocks()
   localStorage.clear()
   routeMocks.query = {}
   mockResponses['/api/v1/runs'] = listWith([])
+  ;(api.POST as any).mockReset()
+  ;(api.PUT as any).mockReset()
+  ;(api.PATCH as any).mockReset()
+  ;(api.DELETE as any).mockReset()
+  ;(api.POST as any).mockResolvedValue({ data: null, error: undefined })
+  ;(api.PUT as any).mockResolvedValue({ data: null, error: undefined })
+  ;(api.PATCH as any).mockResolvedValue({ data: null, error: undefined })
+  ;(api.DELETE as any).mockResolvedValue({ data: null, error: undefined })
 })
 
 afterEach(() => {
