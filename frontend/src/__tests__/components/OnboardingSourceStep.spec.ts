@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 
 const getMock = vi.hoisted(() => vi.fn())
@@ -21,6 +21,10 @@ import SourceForgeConnection from '../../components/onboarding/SourceForgeConnec
 import SourceForgeTargetPicker from '../../components/onboarding/SourceForgeTargetPicker.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
 import RadioGroup from '../../components/ui/RadioGroup.vue'
+
+// Every test mounts the step and may start a connection flow; tear wrappers
+// down after each test so pending requests cannot settle into a later spec.
+enableAutoUnmount(afterEach)
 
 const SECRET_TOKEN = 'ghp_secret_token_value_123'
 
@@ -203,6 +207,7 @@ beforeEach(() => {
   postMock.mockReset()
   patchMock.mockReset()
   deleteMock.mockReset()
+  deleteMock.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
 })
 
 describe('OnboardingSourceStep', () => {
