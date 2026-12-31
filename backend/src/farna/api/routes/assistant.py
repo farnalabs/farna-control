@@ -1284,11 +1284,6 @@ async def append_message(
     session: Annotated[AsyncSession, Depends(get_db_session)],
     principal: Annotated[TenantPrincipal, Depends(get_current_tenant_user)],
 ) -> AssistantMessageResponse:
-    """Persist a transcript message only; it does not run a model turn.
-
-    Chat messages use ``POST /sessions/{id}/stream``, the only endpoint that
-    accepts and processes ``page_context``.
-    """
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
