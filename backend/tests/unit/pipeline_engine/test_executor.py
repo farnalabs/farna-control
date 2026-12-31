@@ -30,7 +30,7 @@ from farna.core.pipeline_engine.executor import (
     _seed_state,
     _terminal_failure,
 )
-from farna.core.pipeline_engine.executor_parts.support import _RunScope, _StreamConfig
+from farna.core.pipeline_engine.executor_parts.support import _CheckStreamInputs, _RunScope, _StreamConfig
 from farna.core.pipeline_engine.node_runner import (
     SANDBOX_AGENT_FAILED_SUMMARY,
     ConnectorNodeFailedError,
@@ -6582,8 +6582,8 @@ async def _run_resume_stream_raising(exc: BaseException) -> tuple[str, str | Non
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            check_definitions_by_node={},
             node_type_map={},
+            check_inputs=_CheckStreamInputs(definitions_by_node={}),
         )
 
 
@@ -6642,8 +6642,8 @@ async def _run_resume_stream_scope_entry_raising(
             completed_node_outputs={},
             guard=MagicMock(),
             node_token_budgets={},
-            check_definitions_by_node={},
             node_type_map={},
+            check_inputs=_CheckStreamInputs(definitions_by_node={}),
         )
 
 

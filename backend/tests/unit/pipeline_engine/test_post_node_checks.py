@@ -23,6 +23,7 @@ import pytest
 
 from farna.core.check_engine import CheckDefinition, CheckType
 from farna.core.pipeline_engine.executor import PipelineExecutor
+from farna.core.pipeline_engine.executor_parts.support import _CheckStreamInputs
 
 
 def _node_event(inner: dict[str, Any], name: str = "node-a") -> dict[str, Any]:
@@ -106,7 +107,7 @@ async def _run_stream_graph(
         pipeline_id=uuid.uuid4(),
         org_id=ORG_ID,
         completed_node_outputs=completed_node_outputs,
-        check_definitions_by_node=check_definitions_by_node,
+        check_inputs=_CheckStreamInputs(definitions_by_node=check_definitions_by_node),
     )
     return result, broker
 

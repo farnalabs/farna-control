@@ -51,7 +51,6 @@ from farna.core.check_engine.policy_gate_escalation import (
     policy_gate_escalation_interrupt_payload,
 )
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
-from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
 from farna.core.pipeline_engine.decorator import RunCancelledError
 from farna.core.pipeline_engine.error_codes import exception_error_code, is_check_blocked_code
 from farna.core.pipeline_engine.errors import RouterNoMatchError
@@ -69,7 +68,7 @@ from farna.core.pipeline_engine.runtime_retry import CompensationFailedError
 from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
-from .support import _log, _ref, _StreamContext, _StreamState
+from .support import _CheckStreamInputs, _log, _ref, _StreamContext, _StreamState
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -880,9 +879,8 @@ class StreamingMixin(_ExecutorHost):
         completed_node_outputs: dict[str, Any] | None = None,
         guard: RunawayGuard | None = None,
         node_token_budgets: dict[str, int] | None = None,
-        check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
         node_type_map: dict[str, str] | None = None,
-        block_check_owned_nodes: frozenset[str] = frozenset(),
+        check_inputs: _CheckStreamInputs | None = None,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream graph execution, mapping events to broker publishes.
 
@@ -906,6 +904,7 @@ class StreamingMixin(_ExecutorHost):
             update[_POST_NODE_ESCALATION_COMPLETED_NODE_KEY] = node_name
             await compiled.aupdate_state(config, update, as_node=node_name)
 
+        check_inputs = check_inputs or _CheckStreamInputs()
         ctx = _StreamContext(
             node_ids=node_ids,
             guard=guard,
@@ -916,10 +915,10 @@ class StreamingMixin(_ExecutorHost):
             pipeline_id=pipeline_id,
             org_id=org_id,
             node_token_budgets=node_token_budgets,
-            check_definitions_by_node=check_definitions_by_node,
+            check_definitions_by_node=check_inputs.definitions_by_node,
             node_type_map=node_type_map,
             checkpoint_post_node=_checkpoint_post_node,
-            block_check_owned_nodes=block_check_owned_nodes,
+            block_check_owned_nodes=check_inputs.owned_node_ids,
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}
         # FAR-198: seed the OTel context with the run's deterministic trace id

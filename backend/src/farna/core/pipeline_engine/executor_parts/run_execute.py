@@ -86,7 +86,7 @@ from farna.db.models.run import Run
 from farna.otel_bridge import LangGraphOtelBridge
 
 from .hitl import resolve_post_node_policy_gate_escalation
-from .support import GraphValidationError, RunNotFoundError, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
+from .support import GraphValidationError, RunNotFoundError, _CheckStreamInputs, _ExecuteStreamInputs, _log, _ref, _ResumeStreamRequest, _RunScope, _StreamConfig
 
 
 @dataclass(frozen=True)
@@ -494,9 +494,8 @@ if TYPE_CHECKING:
             completed_node_outputs: dict[str, Any] | None = None,
             guard: RunawayGuard | None = None,
             node_token_budgets: dict[str, int] | None = None,
-            check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
             node_type_map: dict[str, str] | None = None,
-            block_check_owned_nodes: frozenset[str] = frozenset(),
+            check_inputs: _CheckStreamInputs | None = None,
         ) -> tuple[str, str | None, str | None, dict[str, Any] | None]: ...
 
         async def _intercept_node_output_and_run_checks(
@@ -910,9 +909,8 @@ class RunExecuteMixin(_ExecutorHost):
         completed_node_outputs: dict[str, Any],
         guard: Any,
         node_token_budgets: dict[str, int],
-        check_definitions_by_node: dict[str, list[CheckDefDTO]],
         node_type_map: dict[str, str],
-        block_check_owned_nodes: frozenset[str] = frozenset(),
+        check_inputs: _CheckStreamInputs | None = None,
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream the graph and handle errors."""
         from farna.settings import get_settings
@@ -985,9 +983,8 @@ class RunExecuteMixin(_ExecutorHost):
                     completed_node_outputs=completed_node_outputs,
                     guard=guard,
                     node_token_budgets=node_token_budgets,
-                    check_definitions_by_node=check_definitions_by_node,
                     node_type_map=node_type_map,
-                    block_check_owned_nodes=block_check_owned_nodes,
+                    check_inputs=check_inputs,
                 )
         except RuntimeError as exc:
             outcome = self._resume_runtime_error_result(exc, run_id)
@@ -1450,9 +1447,11 @@ class RunExecuteMixin(_ExecutorHost):
                 completed_node_outputs=request.completed_node_outputs,
                 guard=request.guard,
                 node_token_budgets=request.node_token_budgets,
-                check_definitions_by_node=request.check_defs_by_node,
                 node_type_map=request.node_type_map,
-                block_check_owned_nodes=request.block_check_owned_nodes,
+                check_inputs=_CheckStreamInputs(
+                    definitions_by_node=request.check_defs_by_node,
+                    owned_node_ids=request.block_check_owned_nodes,
+                ),
             )
         finally:
             # Teardown MUST stay exception-safe: a CancelledError or a
@@ -3118,9 +3117,11 @@ class RunExecuteMixin(_ExecutorHost):
             completed_node_outputs=config.completed_node_outputs,
             guard=config.guard,
             node_token_budgets=node_token_budgets,
-            check_definitions_by_node=config.check_defs_by_node,
             node_type_map=config.node_type_map,
-            block_check_owned_nodes=_ref("check_barrier_owned_node_ids")(config.graph_json, config.check_defs_by_node),
+            check_inputs=_CheckStreamInputs(
+                definitions_by_node=config.check_defs_by_node,
+                owned_node_ids=_ref("check_barrier_owned_node_ids")(config.graph_json, config.check_defs_by_node),
+            ),
         )
 
     async def _load_transient_state(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[int, str | None, dict[str, Any] | None, bool, str | None]:

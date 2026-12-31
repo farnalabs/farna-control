@@ -27,6 +27,7 @@ from langgraph.graph import END, START, StateGraph
 from farna.core.check_engine.policy_gate_escalation import PolicyGateEscalationRequiredError
 from farna.core.pipeline_engine.executor import PipelineExecutor
 from farna.core.pipeline_engine.executor_parts.streaming import _POST_NODE_ESCALATION_COMPLETED_NODE_KEY
+from farna.core.pipeline_engine.executor_parts.support import _CheckStreamInputs
 from farna.core.pipeline_engine.graph_cache import _pipeline_state_reducer
 
 _RUN_ID = uuid.UUID("66666666-7777-8888-9999-aaaaaaaaaaaa")
@@ -135,7 +136,7 @@ async def test_post_node_escalation_commit_survives_resume_state_update() -> Non
         broker,
         _RUN_ID,
         completed_node_outputs={},
-        check_definitions_by_node={"n1": [check_def]},
+        check_inputs=_CheckStreamInputs(definitions_by_node={"n1": [check_def]}),
     )
 
     assert outcome[0] == "awaiting_human"

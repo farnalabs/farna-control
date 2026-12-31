@@ -384,6 +384,14 @@ class _StreamState:
     terminating_rejected_gates: set[str] = field(default_factory=set)
 
 
+@dataclass(frozen=True)
+class _CheckStreamInputs:
+    """Check definitions and barrier ownership threaded into ``_stream_graph``."""
+
+    definitions_by_node: dict[str, list[CheckDefDTO]] | None = None
+    owned_node_ids: frozenset[str] = field(default_factory=frozenset)
+
+
 @dataclass
 class _StreamContext:
     """Immutable per-run stream context shared by the ``astream_events`` handlers.
