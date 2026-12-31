@@ -220,6 +220,8 @@ TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
         "hitl_review_config",
         "retry",
         "on_failure_target",
+        "max_iterations",
+        "default_target",
         "source_port",
         "target_port",
     }
@@ -2067,6 +2069,11 @@ def _template_edge_entry(edge: dict[str, Any], node_id_map: dict[str, str]) -> d
     failure_target = new_edge.get("on_failure_target")
     if isinstance(failure_target, str) and failure_target in node_id_map:
         new_edge["on_failure_target"] = node_id_map[failure_target]
+    # FAR-3651: a loop edge's default target is also a node reference and must
+    # follow the regenerated ids.
+    default_target = new_edge.get("default_target")
+    if isinstance(default_target, str) and default_target in node_id_map:
+        new_edge["default_target"] = node_id_map[default_target]
     return new_edge
 
 

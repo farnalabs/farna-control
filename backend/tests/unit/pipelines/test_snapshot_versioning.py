@@ -513,6 +513,20 @@ class TestComputeNodeChanges:
         assert not _compute_node_changes(node, node)
 
 
+def test_loop_metadata_changes_are_reported():
+    changes = _compute_edge_changes(
+        {"source": "a", "target": "b", "type": "loop", "max_iterations": 3, "default_target": "exit"},
+        {"source": "a", "target": "b", "type": "loop", "max_iterations": 5, "default_target": "end"},
+    )
+    assert changes["max_iterations"] == {"old": 3, "new": 5}
+    assert changes["default_target"] == {"old": "exit", "new": "end"}
+
+
+def test_identical_loop_metadata_reports_nothing():
+    edge = {"source": "a", "target": "b", "type": "loop", "max_iterations": 3, "default_target": "exit"}
+    assert not _compute_edge_changes(edge, dict(edge))
+
+
 class TestComputeEdgeChanges:
     """Every field that decides what an edge DOES must be reported."""
 
@@ -777,6 +791,18 @@ class TestRebuildGraph:
         rebuilt = _rebuild_graph(snap)
 
         assert rebuilt["edges"][0]["condition_expression"] == "x == 1"
+
+    def test_carries_loop_metadata(self):
+        snap = _mock_snapshot(
+            uuid.uuid4(),
+            1,
+            edges=[{"source": "a", "target": "b", "type": "loop", "max_iterations": 4, "default_target": "exit"}],
+        )
+
+        rebuilt = _rebuild_graph(snap)
+
+        assert rebuilt["edges"][0]["max_iterations"] == 4
+        assert rebuilt["edges"][0]["default_target"] == "exit"
 
     def test_an_id_less_node_fails_loudly(self):
         """A corrupt graph is reported, never collapsed under one ``None`` key.

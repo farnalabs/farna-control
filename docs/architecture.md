@@ -90,7 +90,7 @@ Includes:
 
 ### Pipeline Engine (`farna/core/pipeline_engine/`)
 
-Built on LangGraph's `StateGraph` with `dict[str, Any]` state. Each pipeline snapshot compiles to a StateGraph at run-start. Node types: `agent`, `sandbox_agent`, `manual` (human output), `composite` (expand-only), `router` (ordered JMESPath rules + `default`, lowers to the conditional-edge compile path, FAR-402 P1), `hitl` (human-in-the-loop gate that compiles to the existing synthetic-gate path, FAR-402 P1), `join` (fan-in for scatter/gather patterns), `dispatch` (fires a CI-runner operation through a connector binding, FAR-1141), `connector` (an API-authorable node type whose whole job is its `connector_binding`: the binding is routed to the bound connector by `make_connector_fn`, FAR-2089), and `licence_gate` (a deterministic, model-free gate that reads a manifest snapshot from the run input, evaluates it against the pipeline's collection-install baseline, and fails the run on a blocking licence/dependency verdict, FAR-2935). Edges carry HITL gate config, rejection routing, or a `loop`/`conditional`/`normal`/`reject` edge type.
+Built on LangGraph's `StateGraph` with `dict[str, Any]` state. Each pipeline snapshot compiles to a StateGraph at run-start. Node types: `agent`, `sandbox_agent`, `manual` (human output), `composite` (expand-only), `router` (ordered JMESPath rules + `default`, lowers to the conditional-edge compile path, FAR-402 P1), `hitl` (human-in-the-loop gate that compiles to the existing synthetic-gate path, FAR-402 P1), `join` (fan-in for scatter/gather patterns), `dispatch` (fires a CI-runner operation through a connector binding, FAR-1141), `connector` (an API-authorable node type whose whole job is its `connector_binding`: the binding is routed to the bound connector by `make_connector_fn`, FAR-2089), and `licence_gate` (a deterministic, model-free gate that reads a manifest snapshot from the run input, evaluates it against the pipeline's collection-install baseline, and fails the run on a blocking licence/dependency verdict, FAR-2935). Edges carry HITL gate config, rejection routing, or a `loop`/`conditional`/`normal`/`reject` edge type; a `loop` edge also persists a nullable `max_iterations` cap and a `default_target` exit node id, both threaded through every graph serializer so a saved loop compiles with the same cap and exit the author set.
 
 Key design:
 - Compiled graphs cached by `(pipeline_id, snapshot_id, node_timeout_seconds, struct_hash)` with LRU eviction (see [Graph Cache Strategy](#graph-cache-strategy))
@@ -844,7 +844,7 @@ Organisation
   ├── Pipeline (org-scoped, optional owner_team_id, visibility)
   │   ├── PipelineSnapshot (immutable, run-start freeze)
   │   ├── Trigger (pipeline_id, trigger_type, config_json)
-  │   ├── PipelineEdge (pipeline_id, source, target, edge_type, hitl_review_config)
+  │   ├── PipelineEdge (pipeline_id, source, target, edge_type, hitl_review_config, max_iterations, default_target)
   │   └── Run (pipeline_id, snapshot_id, status, state machine)
   │       ├── hitl_claims (run_id, review_id, claimed_by, claim_token, expires_at)
   │       └── TriggerEvent (trigger_id, validation_result, run_id)

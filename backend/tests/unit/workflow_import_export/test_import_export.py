@@ -884,6 +884,8 @@ def _pipeline_fakes() -> dict[str, Any]:
         hitl_review_config=None,
         retry={"max_attempts": 2, "backoff": 1.0, "on": ["error"]},
         on_failure_target=str(uuid.uuid4()),
+        max_iterations=3,
+        default_target=str(uuid.uuid4()),
     )
     return {
         "pipeline": pipeline,
@@ -1005,6 +1007,8 @@ async def test_export_pipeline_bundle_builds_portable_zip(monkeypatch: pytest.Mo
             "hitl_review_config": None,
             "retry": fakes["edge"].retry,
             "on_failure_target": fakes["edge"].on_failure_target,
+            "max_iterations": 3,
+            "default_target": fakes["edge"].default_target,
         }
     ]
 
@@ -1083,6 +1087,8 @@ async def test_export_pipeline_bundle_without_graph_nodes(monkeypatch: pytest.Mo
             "hitl_review_config": None,
             "retry": fakes["edge"].retry,
             "on_failure_target": fakes["edge"].on_failure_target,
+            "max_iterations": 3,
+            "default_target": fakes["edge"].default_target,
         }
     ]
 
@@ -1380,6 +1386,8 @@ async def test_export_pipeline_bundle_v2_yaml_shape(monkeypatch: pytest.MonkeyPa
     assert workflow["triggers"] == [{"name": "Nightly sync", "trigger_type": "cron", "config": {"schedule": "* * * * *"}, "active": True}]
     assert workflow["agents"][0]["name"] == "Agent A"
     assert workflow["edges"][0]["edge_type"] == "normal"
+    assert workflow["edges"][0]["max_iterations"] == 3
+    assert workflow["edges"][0]["default_target"] == fakes["edge"].default_target
 
 
 async def test_export_pipeline_bundle_v2_falls_back_on_trigger_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -2445,6 +2453,33 @@ async def test_materialize_carries_edge_failure_policy(monkeypatch: pytest.Monke
     added_edge = session.add.call_args.args[0]
     assert added_edge.retry == retry
     assert added_edge.on_failure_target == compensation_target
+
+
+async def test_materialize_carries_loop_edge_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-3651: a bundle-imported loop edge keeps its cap and exit target."""
+    _patch_crud(monkeypatch)
+    session = _FakeSession()
+    exit_target = str(uuid.uuid4())
+    bundle = _make_bundle(
+        pipeline={"name": "Imported", "graph_nodes_json": [], "retry_policy": {}},
+        edges=[
+            {
+                "id": str(uuid.uuid4()),
+                "source_node_id": str(uuid.uuid4()),
+                "target_node_id": str(uuid.uuid4()),
+                "edge_type": "loop",
+                "max_iterations": 4,
+                "default_target": exit_target,
+            }
+        ],
+    )
+    result = await materialize_import(session, _ORG_ID, _ACCOUNT_ID, bundle)
+
+    assert result["edge_count"] == 1
+    added_edge = session.add.call_args.args[0]
+    assert added_edge.edge_type == "loop"
+    assert added_edge.max_iterations == 4
+    assert added_edge.default_target == exit_target
 
 
 async def test_materialize_warns_on_unresolved_agent_refs(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1311,6 +1311,8 @@ async def _clone_edges(
             hitl_review_config=copy.deepcopy(edge["hitl_review_config"]),
             retry=copy.deepcopy(edge.get("retry")),
             on_failure_target=edge.get("on_failure_target"),
+            max_iterations=edge.get("max_iterations"),
+            default_target=edge.get("default_target"),
             source_port=edge.get("source_port") or "out",
             target_port=edge.get("target_port") or "in",
         )
@@ -1501,6 +1503,8 @@ def _edge_to_plain_dict(e: PipelineEdge) -> dict[str, Any]:
         "condition_expression": getattr(e, "condition_expression", None),
         "retry": copy.deepcopy(getattr(e, "retry", None)),
         "on_failure_target": getattr(e, "on_failure_target", None),
+        "max_iterations": getattr(e, "max_iterations", None),
+        "default_target": getattr(e, "default_target", None),
     }
 
 
@@ -2346,6 +2350,8 @@ def _canonical_edge_projection(edge: dict[str, Any]) -> str:
             "hitl": edge.get("hitl_review_config"),
             "retry": edge.get("retry"),
             "on_failure_target": edge.get("on_failure_target"),
+            "max_iterations": edge.get("max_iterations"),
+            "default_target": edge.get("default_target"),
             "source_port": edge.get("source_port") or "out",
             "target_port": edge.get("target_port") or "in",
         },
@@ -2560,6 +2566,8 @@ async def replace_pipeline_graph(
             "hitl_review_config": copy.deepcopy(e.hitl_review_config),
             "retry": copy.deepcopy(getattr(e, "retry", None)),
             "on_failure_target": getattr(e, "on_failure_target", None),
+            "max_iterations": getattr(e, "max_iterations", None),
+            "default_target": getattr(e, "default_target", None),
             "source_port": getattr(e, "source_port", None) or "out",
             "target_port": getattr(e, "target_port", None) or "in",
         }
@@ -2648,6 +2656,8 @@ async def replace_pipeline_graph(
             hitl_review_config=_preserve_omitted_gate_config(edge, old_by_key),
             retry=copy.deepcopy(edge.get("retry")),
             on_failure_target=edge.get("on_failure_target"),
+            max_iterations=edge.get("max_iterations"),
+            default_target=edge.get("default_target"),
             source_port=edge.get("source_port") or "out",
             target_port=edge.get("target_port") or "in",
         )

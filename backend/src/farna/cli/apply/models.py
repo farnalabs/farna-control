@@ -666,6 +666,8 @@ class ApplyGraphEdge(BaseModel):
     condition_expression: str | None = Field(default=None, max_length=500)
     retry: dict[str, Any] | None = None
     on_failure_target: str | None = Field(default=None, max_length=64)
+    max_iterations: int | None = None
+    default_target: str | None = Field(default=None, max_length=64)
     source_port: str = "out"
     target_port: str = "in"
 
@@ -676,6 +678,16 @@ class ApplyGraphEdge(BaseModel):
         from farna.core.pipeline_engine.retry_compensation import validate_edge_retry_field
 
         return validate_edge_retry_field(value)
+
+    @field_validator("max_iterations", mode="before")
+    @classmethod
+    def _validate_max_iterations(cls, value: Any) -> Any:
+        """Mirror the API edge model: only a non-negative int (never bool) is valid."""
+        if value is None:
+            return None
+        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+            raise ValueError("max_iterations must be a non-negative integer")
+        return value
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> ApplyGraphEdge:

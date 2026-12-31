@@ -12873,7 +12873,13 @@ export interface paths {
         /** List Messages */
         get: operations["list_messages_api_v1_assistant_sessions__session_id__messages_get"];
         put?: never;
-        /** Append Message */
+        /**
+         * Append Message
+         * @description Persist a transcript message only; it does not run a model turn.
+         *
+         *     Chat messages use ``POST /sessions/{id}/stream``, the only endpoint that
+         *     accepts and processes ``page_context``.
+         */
         post: operations["append_message_api_v1_assistant_sessions__session_id__messages_post"];
         delete?: never;
         options?: never;
@@ -22656,6 +22662,16 @@ export interface components {
              * @description JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.
              */
             condition_expression?: string | null;
+            /**
+             * Max Iterations
+             * @description Loop edge iteration cap (non-negative integer). None or 0 means no cap.
+             */
+            max_iterations?: number | null;
+            /**
+             * Default Target
+             * @description Node id a loop edge exits to once its iteration cap or condition stops the loop.
+             */
+            default_target?: string | null;
             /**
              * Retry
              * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.

@@ -13,7 +13,7 @@ Farna Control owns the orchestration layer – the visual, composable pipeline o
 
 ## 2. Current state (what already exists – do not reinvent)
 
-- Graph storage: nodes as JSON on `Pipeline.graph_nodes_json`; edges as a real table `PipelineEdge` (`edge_type ∈ {normal,reject,conditional}`, `condition_expression` JMESPath, `hitl_review_config`).
+- Graph storage: nodes as JSON on `Pipeline.graph_nodes_json`; edges as a real table `PipelineEdge` (`edge_type ∈ {normal,reject,conditional,loop}`, `condition_expression` JMESPath, `hitl_review_config`, and for loop edges `max_iterations` + `default_target`).
 - Execution: LangGraph `StateGraph`, compiled per-snapshot, cached by `(pipeline_id, snapshot_id)`. Fan-out is native (multiple normal edges → parallel superstep). Fan-in is implicit via a state reducer (list concat; `run_context` dict last-write-wins – a known hazard).
 - Routing: conditional edges (JMESPath), reject edges (HITL kickback), LLM routing (`routing_mode="llm"` + `routing_label`), and a `loop` edge type that exists *only* in compiled `graph_json` (not in the API schema – a discrepancy).
 - HITL: an **edge gate**, realized as a synthetic `hitl_review_{src}_{tgt}` node at compile time. Separate `manual` node type = human *produces* output.
@@ -80,7 +80,7 @@ A node declares a least-privilege contract: `allowed_connectors: [instance-id|ty
 
 | Entity | Change |
 |---|---|
-| `PipelineEdge` | +`source_port`, `target_port`, `edge_type` adds `loop`+`router`, +`retry` JSON, +`on_failure_target` |
+| `PipelineEdge` | +`source_port`, `target_port`, `edge_type` adds `loop`+`router`, +`retry` JSON, +`on_failure_target`, +`max_iterations`, +`default_target` |
 | `PipelineGraphNode` | +`inputs`/`outputs` ports, +`fan_out`, +`retry`, +`capability_scope`, new `node_type: hitl`/`router`/`join` |
 | `Pipeline` | +live edit-version chain; `retry_policy` becomes *default* (nodes override) |
 | `PipelineSnapshot` | already pins everything; diff gains semantic/impact layer |
