@@ -30,6 +30,18 @@
     }
   ],
   "created_at": "2026-12-31T22:00:36Z",
+  "deterministic_repair": {
+    "at": "2026-12-31T22:48:49Z",
+    "attempt": 1,
+    "attempted_transforms": [],
+    "changed_paths": [],
+    "commands": [],
+    "outcome": "inapplicable",
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: new issues gate (SonarCloud)')",
+    "run_id": 53045216385,
+    "status": "fallback",
+    "transforms": []
+  },
   "dispatched_at": "2026-12-31T22:01:21Z",
   "excluded": [
     {
@@ -252,8 +264,60 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
+  "repair_retries": {
+    "53045216385::job:Validation: new issues gate (SonarCloud)": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "5o88PLP\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798757569042,\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"part\":{\"id\":\"prt_2ce4e5015001crII9MCMKpU13G\",\"messageID\":\"msg_2ce4e4152001Bltay8TrY6wF2b\",\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"type\":\"text\",\"text\":\"Fixed the single SonarCloud blocking issue (`python:S3776`, cognitive complexity 22) by extracting `_case_variants` and `_tally_variants` helpers from `measure_guardrail` in `backend/src/farna/core/guardrails/evasion.py`, preserving behaviour.\\n\\nVerification:\\n- `tests/unit/core/test_guardrail_evasion.py`: 33 passed (via bounded `uv run --offline --frozen`).\\n- `ruff check` and `ruff format --check` on the changed file: passed.\\n- `python3.12 -m py_compile` and `git diff --check`: passed.\",\"time\":{\"start\":1798757568533,\"end\":1798757568991}}}\n{\"type\":\"step_finish\",\"timestamp\":1798757569042,\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"part\":{\"id\":\"prt_2ce4e51e3001qUK3Kp3KGApSBu\",\"reason\":\"stop\",\"messageID\":\"msg_2ce4e4152001Bltay8TrY6wF2b\",\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"type\":\"step-finish\",\"tokens\":{\"total\":49041,\"input\":316,\"output\":140,\"reasoning\":201,\"cache\":{\"write\":0,\"read\":48384}},\"cost\":0}}\n",
+        "quick_gate_failure": "- python_syntax: File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "last_failure_at": "2026-12-31T22:52:49Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/src/farna/core/guardrails/evasion.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax",
+            "name": "python_syntax",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax",
+            "name": "python_syntax"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 53045216385,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 53045216385,
-  "updated_at": "2026-12-31T22:27:49Z",
+  "updated_at": "2026-12-31T22:52:49Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5045,
   "version": 1
