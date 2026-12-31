@@ -6262,7 +6262,7 @@ export default {
       },
       "AgentFileEditor": {
         "add_title": "Add a text file",
-        "add_help": "Paths must be relative and use skill/<id>/..., command/<id>.md or hook/<id>.jsonc.",
+        "add_help": "Paths must be relative and use skill/{'<'}id{'>'}/..., command/{'<'}id{'>'}.md or hook/{'<'}id{'>'}.jsonc.",
         "path": "File path",
         "path_placeholder": "skill/review/SKILL.md",
         "content": "File content",
@@ -6283,7 +6283,7 @@ export default {
         "mode_override": "Override inherited",
         "mode_remove": "Remove inherited",
         "path_required": "Enter a file path.",
-        "file_path_unsafe": "Use a relative normalised path under skill/<id>/..., command/<id>.md or hook/<id>.jsonc.",
+        "file_path_unsafe": "Use a relative normalised path under skill/{'<'}id{'>'}/..., command/{'<'}id{'>'}.md or hook/{'<'}id{'>'}.jsonc.",
         "file_path_identifier_invalid": "The skill, command or hook id must be lower-case letters, digits and hyphens.",
         "path_inherited": "This path is inherited. Use Override to replace it.",
         "path_duplicate": "This path is already declared in this version.",
