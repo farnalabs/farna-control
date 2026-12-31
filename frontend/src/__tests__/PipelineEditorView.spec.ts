@@ -895,6 +895,87 @@ describe('PipelineEditorView', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: transport/timeout rejections (not just resolved `{ error }`
+  // envelopes) must also log and degrade to an empty picker, never silently
+  // swallowing the failure.
+  it('loadCatalog logs each catalogue leg that rejects and keeps loading (FAR-3797)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        const target = String(url)
+        if (target.includes('/api/v1/parameter-schemas')) return Promise.reject(new Error('parameter schemas timeout'))
+        if (target.includes('/api/v1/schemas')) return Promise.reject(new Error('schemas timeout'))
+        if (target.includes('/api/v1/connectors')) return Promise.reject(new Error('connectors timeout'))
+        if (target.includes('/snapshots')) return Promise.reject(new Error('snapshots timeout'))
+        if (target.includes('/api/v1/model-backends')) return Promise.reject(new Error('model backends timeout'))
+        return defaultGet(target)
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.connectors).toEqual([])
+      expect(vm.modelBackends).toEqual([])
+      expect(vm.schemas).toEqual([])
+      expect(vm.snapshots).toEqual([])
+      expect(vm.paramSchemas).toEqual([])
+      // The healthy leg still loads: one rejected catalogue never blanks the rest.
+      expect(vm.agents.length).toBeGreaterThan(0)
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load model backends'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+
+      // A rejected agents leg logs and leaves the catalogue loaded flag false.
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/api/v1/agents')) return Promise.reject(new Error('agents timeout'))
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.agents).toEqual([])
+      expect(messages.length).toBeGreaterThan(0)
+      expect(warn.mock.calls.map((call) => String(call[0]))).toContainEqual(
+        expect.stringContaining('Failed to load agents'),
+      )
+
+      // A resolved agents error envelope is thrown by the leg and logged by its
+      // catch handler, leaving the catalogue empty.
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/api/v1/agents')) {
+          return Promise.resolve({ data: undefined, error: { detail: 'agents unavailable' } })
+        }
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.agents).toEqual([])
+      expect(warn.mock.calls.map((call) => String(call[0]))).toContainEqual(
+        expect.stringContaining('Failed to load agents'),
+      )
+
+      // A settled agents envelope without items degrades to an empty list.
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/api/v1/agents')) return Promise.resolve({ data: undefined, error: undefined })
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.agents).toEqual([])
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
   it('names the model-backend prerequisite and links to the page when a run is refused with none configured (FAR-2891)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()

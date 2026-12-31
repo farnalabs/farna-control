@@ -127,15 +127,6 @@ function enclosingScope(node: ts.Node): ts.Node {
   return enclosingFunction(node) ?? node.getSourceFile()
 }
 
-function statementOf(node: ts.Node): ts.Statement | null {
-  let cur: ts.Node | undefined = node
-  while (cur) {
-    if (ts.isStatement(cur)) return cur
-    cur = cur.parent
-  }
-  return null
-}
-
 /** Local identifier bound to the `error` property of an object binding pattern, if any. */
 function objectErrorBindingName(pattern: ts.ObjectBindingPattern): string | null {
   for (const element of pattern.elements) {
@@ -309,6 +300,100 @@ function destructuredErrorUsed(pattern: ts.ObjectBindingPattern, declNode: ts.Va
   return identifierUsedIn(enclosingScope(declNode), local, declNode.getEnd(), () => true)
 }
 
+const ELEMENT_HANDLING_METHODS = new Set([
+  'some',
+  'every',
+  'find',
+  'findIndex',
+  'findLast',
+  'findLastIndex',
+  'filter',
+  'map',
+  'flatMap',
+  'forEach',
+  'reduce',
+  'reduceRight',
+])
+
+/**
+ * True when a reference to a result variable is itself used to derive an
+ * `.error` / `.response` read: `res.error`, `res.response`, `res.data?.error`,
+ * `responses[0].error`, or an element of `responses` read in an array callback
+ * such as `responses.some((r) => r.response.status === 403)`.
+ * An unrelated `.error` elsewhere in the same statement (e.g.
+ * `if (!res.data) return form.error`) does NOT count.
+ */
+function referenceReadsError(ref: ts.Identifier): boolean {
+  let cur: ts.Node = ref
+  while (cur.parent) {
+    const parent = cur.parent
+    if (
+      (ts.isParenthesizedExpression(parent) ||
+        ts.isAsExpression(parent) ||
+        ts.isTypeAssertionExpression(parent) ||
+        ts.isSatisfiesExpression(parent) ||
+        ts.isNonNullExpression(parent) ||
+        ts.isAwaitExpression(parent)) &&
+      parent.expression === cur
+    ) {
+      cur = parent
+      continue
+    }
+    if (ts.isPropertyAccessExpression(parent) && parent.expression === cur) {
+      const prop = parent.name.text
+      if (prop === 'error' || prop === 'response') return true
+      // `request.data` / `response.data` is the payload; an `.error` read on
+      // its contents is not reading the openapi-fetch envelope error.
+      if (prop === 'data') return false
+      const call = parent.parent
+      if (ts.isCallExpression(call) && call.expression === parent) {
+        const cb = call.arguments[0]
+        const callback = cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb)) ? cb : null
+        if (callback && (prop === 'then' || ELEMENT_HANDLING_METHODS.has(prop))) {
+          for (let i = 0; i < callback.parameters.length; i++) {
+            if (functionReadsErrorOnParam(callback, i)) return true
+          }
+        }
+        if (prop === 'at' || prop === 'slice' || ELEMENT_HANDLING_METHODS.has(prop)) {
+          cur = call
+          continue
+        }
+      }
+      cur = parent
+      continue
+    }
+    if (ts.isElementAccessExpression(parent) && parent.expression === cur) {
+      cur = parent
+      continue
+    }
+    if (ts.isArrayLiteralExpression(parent) && parent.elements.includes(cur as ts.Expression)) {
+      const access = parent.parent
+      if (ts.isPropertyAccessExpression(access) && access.expression === parent) {
+        const call = access.parent
+        if (
+          ts.isCallExpression(call) &&
+          call.expression === access &&
+          ELEMENT_HANDLING_METHODS.has(access.name.text)
+        ) {
+          const cb = call.arguments[0]
+          if (cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
+            for (let i = 0; i < cb.parameters.length; i++) {
+              if (functionReadsErrorOnParam(cb, i)) return true
+            }
+          }
+          if (cb && ts.isIdentifier(cb)) {
+            const local = findLocalFunction(ref.getSourceFile(), cb.text)
+            if (local && functionReadsErrorOnParam(local, 0)) return true
+          }
+        }
+      }
+      break
+    }
+    break
+  }
+  return false
+}
+
 function variableReadsError(
   declName: string,
   declNode: ts.Node,
@@ -382,10 +467,9 @@ function variableReadsError(
     if (ts.isCallExpression(p) && p.arguments.includes(ref)) {
       if (callHelperReadsError(p, p.arguments.indexOf(ref), sourceFile)) return true
     }
-    // the variable is used in an expression that reads `.error` / `.response`
-    // (e.g. `responses.some((r) => r.response.status === 403)`)
-    const stmt = statementOf(ref)
-    if (stmt && /\.(error|response)\b/.test(stmt.getText())) return true
+    // the reference is itself used to derive a `.error` / `.response` read
+    // (e.g. `res.error` or `responses.some((r) => r.response.status === 403)`)
+    if (referenceReadsError(ref)) return true
     return false
   })
 }
@@ -774,6 +858,53 @@ describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
     )
     expect(violations).toHaveLength(1)
     expect(violations[0].reason).toContain('var-without-error-read')
+  })
+
+  it('flags a result whose error is not read even when the statement mentions an unrelated .error', () => {
+    const { violations } = scanSource(
+      `export async function submit() {
+        const res = await api.POST('/api/v1/things', { body: {} })
+        if (!res.data) return form.error
+        return res.data
+      }`,
+      'synthetic.ts',
+    )
+    expect(violations).toHaveLength(1)
+    expect(violations[0].reason).toBe('var-without-error-read(res)')
+
+    const unrelatedResponse = scanSource(
+      `export async function submit() {
+        const res = await api.POST('/api/v1/things', { body: {} })
+        if (!res.data) return other.response
+        return res.data
+      }`,
+      'synthetic.ts',
+    )
+    expect(unrelatedResponse.violations).toHaveLength(1)
+    expect(unrelatedResponse.violations[0].reason).toBe('var-without-error-read(res)')
+
+    const nestedPayloadError = scanSource(
+      `export async function submit() {
+        const res = await api.POST('/api/v1/things', { body: {} })
+        if (res.data?.some((row) => row.error)) return null
+        return res.data
+      }`,
+      'synthetic.ts',
+    )
+    expect(nestedPayloadError.violations).toHaveLength(1)
+    expect(nestedPayloadError.violations[0].reason).toBe('var-without-error-read(res)')
+  })
+
+  it('accepts an error read through an array callback over the result variable', () => {
+    const { violations } = scanSource(
+      `export async function collect() {
+        const responses = await Promise.all([api.GET('/api/v1/a'), api.GET('/api/v1/b')])
+        if (responses.some((r) => r.response?.status === 403)) return 'forbidden'
+        return responses.map((r) => r.data)
+      }`,
+      'synthetic.ts',
+    )
+    expect(violations).toEqual([])
   })
 
   it('flags a discarded result and a .then that drops the error', () => {

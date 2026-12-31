@@ -3227,20 +3227,42 @@ async function loadCatalog() {
       withTimeout((signal) => api.GET('/api/v1/agents', { signal }).then((r) => {
         if (r.error) throw new Error('agents request failed')
         return { loaded: true, items: r.data?.items ?? [] }
-      })).catch(() => ({ loaded: false, items: [] })),
-      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load connector options', formatApiError(r.error)); return r.data?.items ?? [] })).catch(() => []),
+      })).catch((err) => {
+        console.warn('[PipelineEditorView] Failed to load agents', formatApiError(err))
+        return { loaded: false, items: [] }
+      }),
+      withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load connector options', formatApiError(r.error)); return r.data?.items ?? [] }))
+        .catch((err) => {
+          console.warn('[PipelineEditorView] Failed to load connector options', formatApiError(err))
+          return []
+        }),
       withTimeout((signal) => fetchAllModelBackends({ signal, requireOkResponse: true })
         .then((items) => {
           modelBackendsLoaded.value = true
           return items
         })
-        .catch(() => [])),
-      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load schema options', formatApiError(r.error)); return r.data?.items ?? [] })).catch(() => []),
+        .catch((err) => {
+          console.warn('[PipelineEditorView] Failed to load model backends', formatApiError(err))
+          return []
+        })),
+      withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load schema options', formatApiError(r.error)); return r.data?.items ?? [] }))
+        .catch((err) => {
+          console.warn('[PipelineEditorView] Failed to load schema options', formatApiError(err))
+          return []
+        }),
       withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}/snapshots', {
         params: { path: { pipeline_id: pipelineId }, query: { page_size: SNAPSHOT_PAGE_SIZE } },
         signal,
-      }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load snapshot options', formatApiError(r.error)); return r.data?.items ?? [] })).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load parameter schema options', formatApiError(r.error)); return r.data?.items ?? [] })).catch(() => []),
+      }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load snapshot options', formatApiError(r.error)); return r.data?.items ?? [] }))
+        .catch((err) => {
+          console.warn('[PipelineEditorView] Failed to load snapshot options', formatApiError(err))
+          return []
+        }),
+      withTimeout((signal) => api.GET('/api/v1/parameter-schemas', { signal }).then((r) => { if (r.error) console.warn('[PipelineEditorView] Failed to load parameter schema options', formatApiError(r.error)); return r.data?.items ?? [] }))
+        .catch((err) => {
+          console.warn('[PipelineEditorView] Failed to load parameter schema options', formatApiError(err))
+          return []
+        }),
     ])
     agents.value = agentsResult.items
     // FAR-2901: gate the "no agents yet - create one" empty-state on the
