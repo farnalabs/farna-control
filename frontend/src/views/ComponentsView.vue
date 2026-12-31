@@ -146,24 +146,24 @@
               <label for="components-compatibility-stack-select" class="text-xs font-medium text-muted-foreground">
                 {{ $t('views.ComponentsView.compatibility_stack_label') }}
               </label>
-              <select
-                id="components-compatibility-stack-select"
+              <AppSelect
                 v-model="selectedStackTuple"
-                class="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm"
+                input-id="components-compatibility-stack-select"
+                :aria-label="$t('views.ComponentsView.compatibility_stack_label')"
+                :options="stackOptions"
+                option-label="label"
+                option-value="value"
+                class="mt-1"
                 data-testid="components-compatibility-stack-select"
-              >
-                <option v-for="tuple in allStackTuples" :key="tuple.id" :value="tuple.id">
-                  {{ tuple.name }} ({{ tuple.id }})
-                </option>
-              </select>
+              />
             </div>
             <div>
               <label for="components-compatibility-version-input" class="text-xs font-medium text-muted-foreground">
                 {{ $t('views.ComponentsView.compatibility_version_label') }}
               </label>
-              <input
-                id="components-compatibility-version-input"
+              <Input
                 v-model="selectedStackVersion"
+                :aria-label="$t('views.ComponentsView.compatibility_version_label')"
                 type="text"
                 class="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm"
                 data-testid="components-compatibility-version-input"
@@ -336,12 +336,14 @@ import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { capabilityDeltaKey } from '@/components/runs/capabilityDeltas'
 import CapabilityDeltaRow from '@/components/runs/CapabilityDeltaRow.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import BaseCard from '../components/ui/BaseCard.vue'
 import CardHeader from '../components/ui/CardHeader.vue'
 import Badge from '../components/ui/Badge.vue'
+import Input from '../components/ui/Input.vue'
 import type { components } from '../lib/api/schema'
 
 type Inventory = components['schemas']['ComponentsInventory']
@@ -492,6 +494,10 @@ const allStackTuples = computed<StackTupleItem[]>(() => {
   if (!current) return []
   return [...current.supported_stack_tuples, ...current.declared_stack_tuples]
 })
+
+const stackOptions = computed(() =>
+  allStackTuples.value.map((tuple) => ({ label: `${tuple.name} (${tuple.id})`, value: tuple.id })),
+)
 
 function stackTupleById(id: string): StackTupleItem | undefined {
   return allStackTuples.value.find((tuple) => tuple.id === id)

@@ -15,6 +15,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import ComponentsView from '../views/ComponentsView.vue'
+import AppSelect from '../components/shared/AppSelect.vue'
 
 function ok<T>(data: T) {
   return { data, error: undefined, response: { status: 200 } }
@@ -477,7 +478,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     const wrapper = await mountView()
 
-    expect((wrapper.get('[data-testid="components-compatibility-stack-select"]').element as HTMLSelectElement).value).toBe('typescript-pnpm-vitest')
+    expect(wrapper.findComponent(AppSelect).props('modelValue')).toBe('typescript-pnpm-vitest')
     expect((wrapper.get('[data-testid="components-compatibility-version-input"]').element as HTMLInputElement).value).toBe('6.0.2')
     const results = wrapper.findAll('[data-testid="components-compatibility-result"]')
     expect(results[0].text()).toContain('Farna Control application')
@@ -504,7 +505,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     mockGet.mockResolvedValue(ok(inventory()))
 
     const wrapper = await mountView()
-    await wrapper.get('[data-testid="components-compatibility-stack-select"]').setValue('python-uv-pytest')
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', 'python-uv-pytest')
     await flushPromises()
 
     expect((wrapper.get('[data-testid="components-compatibility-version-input"]').element as HTMLInputElement).value).toBe('3.12.4')
