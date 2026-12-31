@@ -22,6 +22,7 @@ import asyncio
 import logging
 import os
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
@@ -211,31 +212,175 @@ def _first_session_id(raw_values: list[Any]) -> str | None:
     return None
 
 
+def _telemetry_observations(telemetry: Any) -> Iterator[tuple[str, int, Any]]:
+    if not isinstance(telemetry, dict):
+        return
+    for raw_node_id, entry in telemetry.items():
+        if not isinstance(entry, dict):
+            continue
+        node_id = _parse_node_id(raw_node_id)
+        if node_id is None:
+            continue
+        attempt_key = entry.get("attempt_key")
+        attempt = parse_attempt_number(attempt_key if isinstance(attempt_key, str) else None)
+        yield node_id, attempt, entry.get("agent_stdout")
+
+
+def _marker_observations(markers: Any) -> Iterator[tuple[str, int, Any]]:
+    if not isinstance(markers, dict):
+        return
+    for storage_key, marker in markers.items():
+        if not isinstance(marker, dict):
+            continue
+        node_id = _parse_node_id(marker.get("node_id"))
+        if node_id is None:
+            continue
+        attempt_key = marker.get("attempt_key")
+        if not isinstance(attempt_key, str):
+            attempt_key = storage_key if isinstance(storage_key, str) else None
+        yield node_id, parse_attempt_number(attempt_key), marker.get("raw_output")
+
+
 def _collect_observations(telemetry: Any, markers: Any) -> dict[tuple[str, int], list[Any]]:
     grouped: dict[tuple[str, int], list[Any]] = {}
-    if isinstance(telemetry, dict):
-        for raw_node_id, entry in telemetry.items():
-            if not isinstance(entry, dict):
-                continue
-            node_id = _parse_node_id(raw_node_id)
-            if node_id is None:
-                continue
-            attempt_key = entry.get("attempt_key")
-            attempt = parse_attempt_number(attempt_key if isinstance(attempt_key, str) else None)
-            grouped.setdefault((node_id, attempt), []).append(entry.get("agent_stdout"))
-    if isinstance(markers, dict):
-        for storage_key, marker in markers.items():
-            if not isinstance(marker, dict):
-                continue
-            node_id = _parse_node_id(marker.get("node_id"))
-            if node_id is None:
-                continue
-            attempt_key = marker.get("attempt_key")
-            if not isinstance(attempt_key, str):
-                attempt_key = storage_key if isinstance(storage_key, str) else None
-            attempt = parse_attempt_number(attempt_key)
-            grouped.setdefault((node_id, attempt), []).append(marker.get("raw_output"))
+    for node_id, attempt, raw_output in _telemetry_observations(telemetry):
+        grouped.setdefault((node_id, attempt), []).append(raw_output)
+    for node_id, attempt, raw_output in _marker_observations(markers):
+        grouped.setdefault((node_id, attempt), []).append(raw_output)
     return grouped
+
+
+@dataclass(frozen=True)
+class _TraceRefWrite:
+    organisation_id: uuid.UUID
+    run_id: uuid.UUID
+    node_id: str
+    attempt: int
+    provider: str
+    host: str | None
+    project_id: str | None
+    session_id: str | None
+    link: str | None
+    link_kind: str | None
+    run_tag: str
+    node_tag: str
+    attempt_tag: str
+    status: str
+    requested_status: str | None
+    provenance: dict[str, str]
+    confirmed_at: datetime | None
+
+
+def _new_trace_ref(record: _TraceRefWrite) -> RunTraceRef:
+    return RunTraceRef(
+        organisation_id=record.organisation_id,
+        run_id=record.run_id,
+        node_id=record.node_id,
+        attempt=record.attempt,
+        provider=record.provider,
+        host=record.host,
+        project_id=record.project_id,
+        run_tag=record.run_tag,
+        node_tag=record.node_tag,
+        attempt_tag=record.attempt_tag,
+        session_id=record.session_id,
+        link=record.link,
+        link_kind=record.link_kind,
+        status=record.status,
+        provenance=record.provenance,
+        confirmed_at=record.confirmed_at,
+    )
+
+
+def _merge_trace_status(existing_status: str, requested_status: str | None, candidate_status: str) -> str:
+    if existing_status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE}:
+        if requested_status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE}:
+            return requested_status
+        return existing_status
+    if requested_status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE}:
+        return requested_status
+    if _STATUS_RANK.get(candidate_status, 0) >= _STATUS_RANK.get(existing_status, 0):
+        return candidate_status
+    return existing_status
+
+
+def _existing_link(existing: RunTraceRef, host: str | None, project_id: str | None, session_id: str | None) -> tuple[str | None, str | None]:
+    if existing.link is not None:
+        return existing.link, existing.link_kind
+    return build_trace_link(host=host, project_id=project_id, session_id=session_id)
+
+
+def _apply_existing(existing: RunTraceRef, record: _TraceRefWrite) -> None:
+    effective_host = existing.host or record.host
+    effective_project = existing.project_id or record.project_id
+    effective_session = existing.session_id or record.session_id
+    effective_link, effective_link_kind = _existing_link(existing, effective_host, effective_project, effective_session)
+    candidate_status = record.requested_status or derive_trace_status(
+        session_id=effective_session,
+        host=effective_host,
+        project_id=effective_project,
+    )
+    existing.host = effective_host
+    existing.project_id = effective_project
+    existing.run_tag = record.run_tag
+    existing.node_tag = record.node_tag
+    existing.attempt_tag = record.attempt_tag
+    existing.session_id = effective_session
+    existing.link = effective_link
+    existing.link_kind = effective_link_kind
+    existing.status = _merge_trace_status(existing.status, record.requested_status, candidate_status)
+    existing.confirmed_at = record.confirmed_at if record.confirmed_at is not None else existing.confirmed_at
+    existing.provenance = record.provenance
+
+
+def _log_write_failed(record: _TraceRefWrite) -> None:
+    _log.warning(
+        "trace_refs.write_failed",
+        extra={"run_id": str(record.run_id), "node_id": record.node_id, "attempt": record.attempt},
+        exc_info=True,
+    )
+
+
+async def _resolve_trace_write_conflict(
+    session: AsyncSession,
+    select_existing: Any,
+    record: _TraceRefWrite,
+) -> bool:
+    try:
+        async with session.begin_nested():
+            existing = (await session.execute(select_existing)).scalar_one_or_none()
+            if existing is not None:
+                _apply_existing(existing, record)
+                return True
+            _log.warning(
+                "trace_refs.conflict_unresolved",
+                extra={"run_id": str(record.run_id), "node_id": record.node_id, "attempt": record.attempt},
+            )
+            return False
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log_write_failed(record)
+        return False
+
+
+async def _persist_trace_ref(
+    session: AsyncSession,
+    select_existing: Any,
+    record: _TraceRefWrite,
+) -> bool:
+    try:
+        async with session.begin_nested():
+            existing = (await session.execute(select_existing)).scalar_one_or_none()
+            if existing is None:
+                session.add(_new_trace_ref(record))
+            else:
+                _apply_existing(existing, record)
+        return True
+    except asyncio.CancelledError:
+        raise
+    except IntegrityError:
+        return await _resolve_trace_write_conflict(session, select_existing, record)
 
 
 async def record_trace_ref(
@@ -273,49 +418,25 @@ async def record_trace_ref(
     if len(node_tag) > _MAX_TAG_LEN:
         _log.warning("trace_refs.node_tag_too_long", extra={"run_id": str(run_id), "node_id_len": len(safe_node_id)})
         return False
-    derived_status = derive_trace_status(session_id=safe_session, host=safe_host, project_id=safe_project)
-    provenance = trace_ref_provenance()
-
-    def _apply_existing(existing: RunTraceRef) -> None:
-        effective_host = existing.host or safe_host
-        effective_project = existing.project_id or safe_project
-        effective_session = existing.session_id or safe_session
-        effective_link: str | None
-        effective_link_kind: str | None
-        if existing.link is not None:
-            effective_link = existing.link
-            effective_link_kind = existing.link_kind
-        else:
-            effective_link, effective_link_kind = build_trace_link(
-                host=effective_host,
-                project_id=effective_project,
-                session_id=effective_session,
-            )
-        candidate_status = status or derive_trace_status(
-            session_id=effective_session,
-            host=effective_host,
-            project_id=effective_project,
-        )
-        if existing.status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE}:
-            status_value = status if status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE} else existing.status
-        elif status in {TRACE_STATUS_CONFIRMED, TRACE_STATUS_STALE}:
-            status_value = status
-        elif _STATUS_RANK.get(candidate_status, 0) >= _STATUS_RANK.get(existing.status, 0):
-            status_value = candidate_status
-        else:
-            status_value = existing.status
-        existing.host = effective_host
-        existing.project_id = effective_project
-        existing.run_tag = run_tag
-        existing.node_tag = node_tag
-        existing.attempt_tag = attempt_tag
-        existing.session_id = effective_session
-        existing.link = effective_link
-        existing.link_kind = effective_link_kind
-        existing.status = status_value
-        existing.confirmed_at = confirmed_at if confirmed_at is not None else existing.confirmed_at
-        existing.provenance = provenance
-
+    record = _TraceRefWrite(
+        organisation_id=organisation_id,
+        run_id=run_id,
+        node_id=safe_node_id,
+        attempt=attempt,
+        provider=provider,
+        host=safe_host,
+        project_id=safe_project,
+        session_id=safe_session,
+        link=link,
+        link_kind=link_kind,
+        run_tag=run_tag,
+        node_tag=node_tag,
+        attempt_tag=attempt_tag,
+        status=status or derive_trace_status(session_id=safe_session, host=safe_host, project_id=safe_project),
+        requested_status=status,
+        provenance=trace_ref_provenance(),
+        confirmed_at=confirmed_at,
+    )
     select_existing = select(RunTraceRef).where(
         RunTraceRef.organisation_id == organisation_id,
         RunTraceRef.run_id == run_id,
@@ -323,63 +444,12 @@ async def record_trace_ref(
         RunTraceRef.attempt == attempt,
         RunTraceRef.provider == provider,
     )
-    status_value = status or derived_status
     try:
-        async with session.begin_nested():
-            existing = (await session.execute(select_existing)).scalar_one_or_none()
-            if existing is None:
-                session.add(
-                    RunTraceRef(
-                        organisation_id=organisation_id,
-                        run_id=run_id,
-                        node_id=safe_node_id,
-                        attempt=attempt,
-                        provider=provider,
-                        host=safe_host,
-                        project_id=safe_project,
-                        run_tag=run_tag,
-                        node_tag=node_tag,
-                        attempt_tag=attempt_tag,
-                        session_id=safe_session,
-                        link=link,
-                        link_kind=link_kind,
-                        status=status_value,
-                        provenance=provenance,
-                        confirmed_at=confirmed_at,
-                    ),
-                )
-            else:
-                _apply_existing(existing)
-        return True
+        return await _persist_trace_ref(session, select_existing, record)
     except asyncio.CancelledError:
         raise
-    except IntegrityError:
-        try:
-            async with session.begin_nested():
-                existing = (await session.execute(select_existing)).scalar_one_or_none()
-                if existing is None:
-                    _log.warning(
-                        "trace_refs.conflict_unresolved",
-                        extra={"run_id": str(run_id), "node_id": safe_node_id, "attempt": attempt},
-                    )
-                    return False
-                _apply_existing(existing)
-            return True
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            _log.warning(
-                "trace_refs.write_failed",
-                extra={"run_id": str(run_id), "node_id": safe_node_id, "attempt": attempt},
-                exc_info=True,
-            )
-            return False
     except Exception:
-        _log.warning(
-            "trace_refs.write_failed",
-            extra={"run_id": str(run_id), "node_id": safe_node_id, "attempt": attempt},
-            exc_info=True,
-        )
+        _log_write_failed(record)
         return False
 
 
