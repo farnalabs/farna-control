@@ -242,6 +242,7 @@ interface PipelineEditorVm {
   connectionAnnouncement: string
   // catalogs
   agents: AgentFixture[]
+  agentCatalogLoaded: boolean
   connectors: ConnectorFixture[]
   modelBackends: ModelBackendFixture[]
   modelBackendsLoaded: boolean
