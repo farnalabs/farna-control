@@ -849,6 +849,52 @@ describe('PipelineEditorView', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: the best-effort catalogue legs log a resolved `{ error }`
+  // envelope and degrade to an empty picker (fail-open with a log) instead of
+  // silently dropping the error.
+  it('loadCatalog logs each failed catalogue leg on an error envelope and keeps loading (FAR-3797)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const failedLeg = (label: string) => Promise.resolve({
+      data: undefined,
+      error: { detail: `${label} unavailable` },
+      response: { ok: false, status: 500 },
+    })
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        const target = String(url)
+        if (target.includes('/api/v1/parameter-schemas')) return failedLeg('parameter schemas')
+        if (target.includes('/api/v1/schemas')) return failedLeg('schemas')
+        if (target.includes('/api/v1/connectors')) return failedLeg('connectors')
+        if (target.includes('/snapshots')) return failedLeg('snapshots')
+        return defaultGet(target)
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.connectors).toEqual([])
+      expect(vm.schemas).toEqual([])
+      expect(vm.snapshots).toEqual([])
+      expect(vm.paramSchemas).toEqual([])
+      // The healthy leg still loads: one failed catalogue never blanks the rest.
+      expect(vm.agents.length).toBeGreaterThan(0)
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
   it('names the model-backend prerequisite and links to the page when a run is refused with none configured (FAR-2891)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
@@ -3057,6 +3103,30 @@ describe('PipelineEditorView — dialogs', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: openapi-fetch RESOLVES 4xx/5xx as `{ error }`; the conversion
+  // must reject that envelope into the picker's error state instead of
+  // closing the picker as if the node had been converted.
+  it('shows a conversion failure inline when the POST resolves an error envelope', async () => {
+    const wrapper = await mountWithManualNode()
+    const vm = editorVm(wrapper)
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'agent_missing' },
+      response: { status: 409 },
+    })
+    await wrapper.find('[data-testid="pipeline-editor-convert-to-agent"]').trigger('click')
+    await nextTick()
+    vm.pickerAgentId = 'agent-1'
+    vm.pickerConnectorId = 'conn-1'
+    await nextTick()
+    await vm.convertToAgent()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('agent_missing')
+    expect(vm.showAgentPicker).toBe(true)
+    wrapper.unmount()
+  })
+
   it('reverts an agent node to manual via a snapshot', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
@@ -3119,6 +3189,38 @@ describe('PipelineEditorView — dialogs', () => {
     expect(document.body.textContent).toContain('revert_denied')
     // Dense dialog/panel context: the shared alert renders in its compact density.
     expect(wrapper.findComponent({ name: 'ErrorAlert' }).props('compact')).toBe(true)
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved `{ error }` envelope must keep the revert dialog open
+  // and surface the failure instead of closing as if the revert succeeded.
+  it('shows a revert failure inline when the POST resolves an error envelope', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'Agent Node', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.onNodeClick({ node: { id: 'node-1' } })
+    await nextTick()
+
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'revert_denied' },
+      response: { status: 409 },
+    })
+    await wrapper.find('[data-testid="pipeline-editor-revert-to-manual"]').trigger('click')
+    await nextTick()
+    vm.revertSnapshotId = 'snap-1'
+    await nextTick()
+    await vm.revertToManual()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('revert_denied')
+    expect(vm.showRevertDialog).toBe(true)
     wrapper.unmount()
   })
 
@@ -3189,6 +3291,37 @@ describe('PipelineEditorView — dialogs', () => {
     expect(document.body.textContent).toContain('composite_denied')
     // Dense dialog/panel context: the shared alert renders in its compact density.
     expect(wrapper.findComponent({ name: 'ErrorAlert' }).props('compact')).toBe(true)
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved `{ error }` envelope must surface the failure and
+  // keep the wizard open instead of navigating to the library as if it saved.
+  it('shows a save-as-composite failure inline when the POST resolves an error envelope', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = await mountEditorLoaded()
+    const vm = editorVm(wrapper)
+    vm.rawNodes = [
+      { id: 'node-1', node_type: 'agent', agent_id: 'agent-1', label: 'Agent Node', description: '', position: { x: 0, y: 0 } },
+    ]
+    vm.flowNodes = [{ id: 'node-1', type: 'agent', data: { label: 'Agent Node', description: '' } }]
+    vm.showSaveAsComposite = true
+    vm.saveAsName = 'My Composite'
+    vm.saveAsSelectedNodeIds = ['node-1']
+    await nextTick()
+    const pushSpy = vi.spyOn(router, 'push')
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'composite_denied' },
+      response: { status: 409 },
+    })
+    await vm.handleSaveAsComposite()
+    await flushPromises()
+    await nextTick()
+    expect(document.body.textContent).toContain('composite_denied')
+    expect(vm.showSaveAsComposite).toBe(true)
+    expect(pushSpy).not.toHaveBeenCalledWith({ name: 'library' })
+    pushSpy.mockRestore()
     wrapper.unmount()
   })
 })

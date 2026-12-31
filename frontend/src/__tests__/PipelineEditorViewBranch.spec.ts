@@ -190,6 +190,33 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: openapi-fetch RESOLVES 4xx/5xx as `{ error }` — the save must
+  // treat that envelope as a failure, not as a successful save.
+  it('saveEdgeConfig surfaces an error-envelope PUT response', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    vm.rawEdges = [
+      { id: 'e1', source_node_id: 'n1', target_node_id: 'n2', edge_type: 'normal', hitl_review_config: null },
+    ]
+    vm.selectedEdgeData = vm.rawEdges[0]
+    vm.populateEdgeForm(vm.rawEdges[0])
+    vm.edgeForm.hitl_enabled = false
+
+    ;(api.PUT as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'graph_conflict' },
+      response: { status: 409 },
+    })
+    await vm.saveEdgeConfig()
+    await flushPromises()
+    expect(vm.edgeSaveError).toContain('graph_conflict')
+    expect(vm.savingEdge).toBe(false)
+    wrapper.unmount()
+  })
+
   // -- triggerRun: empty prompt warning path --
   it('triggerRun shows empty run warning on first empty submit', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
@@ -302,6 +329,33 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: a resolved `{ error }` envelope must keep the dialog open and
+  // the pipeline name unchanged (before the fix the PATCH result was
+  // destructured for `data` only, silently blanking the pipeline name).
+  it('handleRename surfaces an error-envelope PATCH response and keeps the dialog open', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    vm.pipeline = { id: 'test-pipeline-id', name: 'Original Name' }
+    vm.renameName = 'New Name'
+    vm.showRenameDialog = true
+
+    ;(api.PATCH as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'name_taken' },
+      response: { status: 409 },
+    })
+    await vm.handleRename()
+    await flushPromises()
+    expect(vm.renameError).toContain('name_taken')
+    expect(vm.showRenameDialog).toBe(true)
+    expect(vm.pipeline?.name).toBe('Original Name')
+    expect(vm.renaming).toBe(false)
+    wrapper.unmount()
+  })
+
   // -- handleArchive error path --
   it('handleArchive sets pageError on failure', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
@@ -347,6 +401,30 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     await vm.handleDelete()
     await flushPromises()
     expect(vm.deleteError).toContain('delete_fail')
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a resolved `{ error }` envelope must be reported instead of
+  // navigating away as if the pipeline had been deleted.
+  it('handleDelete surfaces an error-envelope DELETE response and does not navigate', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    vm.showDeleteConfirm = true
+    const pushSpy = vi.spyOn(router, 'push')
+
+    ;(api.DELETE as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Forbidden', status: 403, detail: 'pipeline_delete_forbidden' },
+      response: { status: 403 },
+    })
+    await vm.handleDelete()
+    await flushPromises()
+    expect(vm.deleteError).toContain('pipeline_delete_forbidden')
+    expect(pushSpy).not.toHaveBeenCalledWith({ name: 'library' })
+    pushSpy.mockRestore()
     wrapper.unmount()
   })
 
