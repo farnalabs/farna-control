@@ -1323,7 +1323,7 @@ async def test_run_bootstrap_admin_url_falls_back_to_app_url(tmp_path: Path, mon
 
 @pytest.mark.anyio
 async def test_run_bootstrap_exports_env_file_role_urls_for_bootstrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    system_url = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+    system_url = "postgresql+asyncpg://farna_control_system:syspw@localhost:5434/farna_control"
     admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
     env_file = tmp_path / ".env"
     env_file.write_text(
@@ -1385,7 +1385,7 @@ async def test_run_bootstrap_ignores_ambient_dotenv_without_opt_in(tmp_path: Pat
 @pytest.mark.anyio
 async def test_run_bootstrap_treats_empty_process_env_as_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
-    system_url = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+    system_url = "postgresql+asyncpg://farna_control_system:syspw@localhost:5434/farna_control"
     env_file = tmp_path / ".env"
     env_file.write_text(
         f"DATABASE_ADMIN_URL={admin_url}\nFARNA_CONTROL_SYSTEM_DATABASE_URL={system_url}\n",
