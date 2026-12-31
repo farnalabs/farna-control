@@ -616,6 +616,14 @@ accepted plain build passes the pre-deploy gate and is treated as additive for
 the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
 carry a declared acceptance entry.
 
+A same-name CHECK constraint replacement (a drop followed by a
+`create_check_constraint` of the same name with `postgresql_not_valid=True`, then
+a `VALIDATE`) is also contraction unless the migration revision carries a
+rationale of at least 10 characters in
+`backend/src/farna/migration_gate/acceptances.py` (`CHECK_REPLACEMENT_ACCEPTANCES`).
+The declaration only waives the drop-and-recreate shape for a CHECK constraint
+that is recreated NOT VALID; the replacement is still held to the NOT VALID rule.
+
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the
 structured Alembic operation objects with their resolved arguments

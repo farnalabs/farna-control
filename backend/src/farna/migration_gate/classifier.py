@@ -20,10 +20,12 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
-from .acceptances import blocking_index_acceptance_rationale
+from .acceptances import blocking_index_acceptance_rationale, check_replacement_acceptance_rationale
 from .model import RecordedOp, Violation
 
 _ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
+
+_CONTRACTION_REMEDY = "land it in a later release behind a declared upgrade stop"
 
 #: First significant keyword a statement declared ``data-only`` must start with.
 _DML_FIRST_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "WITH", "SELECT", "MERGE"})
@@ -793,7 +795,51 @@ def _classify_drop_index(op: RecordedOp, recreated_index_names: set[str]) -> Vio
         revision="",
         operation=op.name,
         detail=f"{op.name} is contraction: a running previous release still references the old shape",
-        remedy="land it in a later release behind a declared upgrade stop",
+        remedy=_CONTRACTION_REMEDY,
+        lineno=op.lineno,
+    )
+
+
+def _recreated_not_valid_check_constraints(ops: Sequence[RecordedOp]) -> set[tuple[str, str]]:
+    """(normalized table, constraint name) for each NOT VALID CHECK re-created here."""
+    recreated: set[tuple[str, str]] = set()
+    for op in ops:
+        if op.name != "create_check_constraint":
+            continue
+        if op.kwargs.get("postgresql_not_valid") is not True:
+            continue
+        raw_name = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("constraint_name")
+        raw_table = op.args[1] if len(op.args) > 1 and isinstance(op.args[1], str) else op.kwargs.get("table_name")
+        if isinstance(raw_name, str) and raw_table is not None:
+            recreated.add((_normalize_table_name(str(raw_table)), raw_name.lower()))
+    return recreated
+
+
+def _drop_constraint_identity(op: RecordedOp) -> tuple[str, str, str | None] | None:
+    raw_name = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("constraint_name")
+    raw_table = op.args[1] if len(op.args) > 1 and isinstance(op.args[1], str) else op.kwargs.get("table_name")
+    raw_type = op.args[2] if len(op.args) > 2 and isinstance(op.args[2], str) else op.kwargs.get("type_")
+    if not isinstance(raw_name, str) or raw_table is None:
+        return None
+    return _normalize_table_name(str(raw_table)), raw_name.lower(), raw_type
+
+
+def _classify_drop_constraint(
+    op: RecordedOp,
+    recreated_checks: set[tuple[str, str]],
+    revision: str,
+) -> Violation | None:
+    identity = _drop_constraint_identity(op)
+    if identity is not None:
+        table, name, type_ = identity
+        if type_ == "check" and (table, name) in recreated_checks and check_replacement_acceptance_rationale(revision) is not None:
+            return None
+    return Violation(
+        path=Path(op.filename).name,
+        revision="",
+        operation=op.name,
+        detail=f"{op.name} is contraction: a running previous release still references the old shape",
+        remedy=_CONTRACTION_REMEDY,
         lineno=op.lineno,
     )
 
@@ -802,6 +848,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = _created_tables_for_ops(ops)
     recreated_index_names = _recreated_index_names(ops)
+    recreated_checks = _recreated_not_valid_check_constraints(ops)
     dropped_index_names = {name for op in ops if (name := _dropped_index_name(op)) is not None}
     replaced_index_names = dropped_index_names & recreated_index_names
     annotation_cache: dict[str, list[str]] = {}
@@ -821,15 +868,17 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_create_constraint(op, created_tables)
         elif op.name == "drop_index":
             result = _classify_drop_index(op, recreated_index_names)
+        elif op.name == "drop_constraint":
+            result = _classify_drop_constraint(op, recreated_checks, revision)
         elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
-        elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
+        elif op.name in {"drop_column", "drop_table", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,
                 revision="",
                 operation=op.name,
                 detail=f"{op.name} is contraction: a running previous release still references the old shape",
-                remedy="land it in a later release behind a declared upgrade stop",
+                remedy=_CONTRACTION_REMEDY,
                 lineno=op.lineno,
             )
         elif op.name == "alter_column":

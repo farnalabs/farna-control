@@ -706,7 +706,7 @@ def test_acceptance_keys_name_existing_migration_revisions() -> None:
         match = _REVISION_RE.search(path.read_text(encoding="utf-8"))
         if match:
             revisions.add(match.group(1))
-    missing = set(acceptances.BLOCKING_INDEX_ACCEPTANCES) - revisions
+    missing = (set(acceptances.BLOCKING_INDEX_ACCEPTANCES) | set(acceptances.CHECK_REPLACEMENT_ACCEPTANCES)) - revisions
     assert not missing
 
 
@@ -736,6 +736,78 @@ def test_execute_only_replaces_indexes_rejects_non_replacement_shapes() -> None:
 def test_drop_constraint_is_still_a_contraction() -> None:
     violations = gate.classify_ops([_op("drop_constraint", "ck_t", "t")], "r")
     assert violations[0].operation == "drop_constraint"
+
+
+def _accepted_check_replacement_ops() -> list[gate.RecordedOp]:
+    return [
+        _op("drop_constraint", "ck_t", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "x IN ('a', 'b')", postgresql_not_valid=True),
+    ]
+
+
+def test_declared_check_replacement_is_allowed_when_recreated_not_valid(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        acceptances,
+        "CHECK_REPLACEMENT_ACCEPTANCES",
+        {"accepted_widen": "widens the constraint predicate over a strict superset"},
+    )
+    assert not gate.classify_ops(_accepted_check_replacement_ops(), "accepted_widen")
+
+
+def test_check_replacement_requires_a_declared_acceptance(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        acceptances,
+        "CHECK_REPLACEMENT_ACCEPTANCES",
+        {"other_revision": "widens the constraint predicate over a strict superset"},
+    )
+    violations = gate.classify_ops(_accepted_check_replacement_ops(), "unlisted_revision")
+    assert [violation.operation for violation in violations] == ["drop_constraint"]
+
+
+def test_check_replacement_requires_not_valid_recreation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        acceptances,
+        "CHECK_REPLACEMENT_ACCEPTANCES",
+        {"accepted_widen": "widens the constraint predicate over a strict superset"},
+    )
+    ops = [
+        _op("drop_constraint", "ck_t", "t", type_="check"),
+        _op("create_check_constraint", "ck_t", "t", "x IN ('a', 'b')"),
+    ]
+    violations = gate.classify_ops(ops, "accepted_widen")
+    assert sorted(violation.operation for violation in violations) == [
+        "create_check_constraint",
+        "drop_constraint",
+    ]
+
+
+def test_check_replacement_requires_same_name_and_check_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        acceptances,
+        "CHECK_REPLACEMENT_ACCEPTANCES",
+        {"accepted_widen": "widens the constraint predicate over a strict superset"},
+    )
+    assert gate.classify_ops(
+        [
+            _op("drop_constraint", "ck_other", "t", type_="check"),
+            _op("create_check_constraint", "ck_t", "t", "x IN ('a', 'b')", postgresql_not_valid=True),
+        ],
+        "accepted_widen",
+    )
+    assert gate.classify_ops(
+        [
+            _op("drop_constraint", "ck_t", "t", type_="foreignkey"),
+            _op("create_check_constraint", "ck_t", "t", "x IN ('a', 'b')", postgresql_not_valid=True),
+        ],
+        "accepted_widen",
+    )
+
+
+def test_check_replacement_acceptance_rationale_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "CHECK_REPLACEMENT_ACCEPTANCES", {"short": "tiny", "ok": "widens the predicate"})
+    assert acceptances.check_replacement_acceptance_rationale("missing") is None
+    assert acceptances.check_replacement_acceptance_rationale("short") is None
+    assert acceptances.check_replacement_acceptance_rationale("ok") == "widens the predicate"
 
 
 @pytest.mark.parametrize("default", [sa.text("NULL"), sa.text("NULL::text")])

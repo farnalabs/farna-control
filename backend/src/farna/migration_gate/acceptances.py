@@ -1,4 +1,5 @@
-"""Declared acceptance record for justified non-concurrent raw-SQL index builds.
+"""Declared acceptance record for justified non-concurrent raw-SQL index builds
+and same-name CHECK constraint widenings.
 
 The classifier rejects a non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE
 INDEX`` on a table the migration does not create, both as ``op.create_index``
@@ -7,6 +8,13 @@ accepted by listing its Alembic revision id here with a rationale of at least
 ``MIN_ACCEPTANCE_RATIONALE`` characters. The rationale is the declared
 acceptance: without an entry the gate rejects the build, and an entry with a
 missing or too-short rationale is not accepted.
+
+A same-name CHECK constraint replacement (``op.drop_constraint`` followed by
+``op.create_check_constraint`` with the same name, ``postgresql_not_valid=True``
+and a later VALIDATE) is likewise contraction unless the revision is listed in
+``CHECK_REPLACEMENT_ACCEPTANCES`` with a rationale. The declaration only waives
+the drop-and-recreate shape for a CHECK constraint that is recreated NOT VALID;
+the replacement itself is still held to the NOT VALID rule.
 """
 
 from __future__ import annotations
@@ -27,10 +35,22 @@ BLOCKING_INDEX_ACCEPTANCES: dict[str, str] = {
     "0416_run_budget_reservations_terminal_prune_index": "the single-transaction migration cannot build concurrently; the partial terminal-state prune index is bounded by the 90-day retention window and the single-transaction build matches the house pattern",
 }
 
+CHECK_REPLACEMENT_ACCEPTANCES: dict[str, str] = {
+    "0418_pipeline_edge_loop_fields": "widens ck_pipeline_edges_type to admit loop edges; the same-name drop+recreate is NOT VALID then VALIDATEd in one transaction and the widened predicate is a strict superset the previous release's inserts satisfy",
+}
+
 
 def blocking_index_acceptance_rationale(revision: str) -> str | None:
     """Return the declared rationale for *revision*, or ``None`` when unaccepted."""
     rationale = BLOCKING_INDEX_ACCEPTANCES.get(revision, "").strip()
+    if len(rationale) < MIN_ACCEPTANCE_RATIONALE:
+        return None
+    return rationale
+
+
+def check_replacement_acceptance_rationale(revision: str) -> str | None:
+    """Return the declared rationale for a CHECK replacement *revision*, or ``None``."""
+    rationale = CHECK_REPLACEMENT_ACCEPTANCES.get(revision, "").strip()
     if len(rationale) < MIN_ACCEPTANCE_RATIONALE:
         return None
     return rationale

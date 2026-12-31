@@ -10,7 +10,11 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from farna.core.graph_validator import GraphValidator, ValidationResult
+from farna.core.graph_validator._types import is_non_negative_int, validate_edge_max_iterations
+from tests.unit.graph_validator._helpers import UUID_A, UUID_B, session_returning
 from tests.unit.graph_validator._helpers import codes_of as _codes
 
 # ---------------------------------------------------------------------------
@@ -194,6 +198,38 @@ def test_loop_edge_non_string_condition_expression_skipped():
         result,
     )
     assert result.is_valid
+
+
+@pytest.mark.parametrize("invalid_max_iterations", [-1, True, "5", 1.5])
+async def test_validate_definition_reports_invalid_loop_max_iterations(invalid_max_iterations: Any) -> None:
+    graph = {
+        "nodes": [{"id": UUID_A}, {"id": UUID_B}],
+        "edges": [
+            {
+                "source": UUID_A,
+                "target": UUID_B,
+                "type": "loop",
+                "default_target": UUID_A,
+                "max_iterations": invalid_max_iterations,
+            }
+        ],
+    }
+    result = await GraphValidator().validate_definition(graph, session_returning([]))
+    assert "LOOP_INVALID_MAX_ITERATIONS" in _codes(result)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(None, True), (0, True), (3, True), (-1, False), (True, False), ("5", False), (1.5, False)])
+def test_validate_edge_max_iterations_matches_the_shared_predicate(value: Any | None, expected: bool) -> None:
+    if expected:
+        assert validate_edge_max_iterations(value) == value
+    else:
+        with pytest.raises(ValueError, match="non-negative integer"):
+            validate_edge_max_iterations(value)
+
+
+@pytest.mark.parametrize(("value", "expected"), [(0, True), (3, True), (-1, False), (True, False), (False, False), ("5", False), (1.5, False)])
+def test_is_non_negative_int_predicate(value: Any, expected: bool) -> None:
+    assert is_non_negative_int(value) is expected
 
 
 def test_loop_edge_multiple_issues_collected():

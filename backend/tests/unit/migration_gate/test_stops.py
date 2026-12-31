@@ -136,6 +136,20 @@ def test_classify_stop_treats_an_accepted_blocking_index_as_additive(tmp_path: P
     assert stops.classify_stop(accepted) is None
 
 
+def test_classify_stop_treats_an_accepted_check_replacement_as_additive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        acceptances,
+        "CHECK_REPLACEMENT_ACCEPTANCES",
+        {"accepted": "widens the constraint predicate over a strict superset"},
+    )
+    accepted = tmp_path / "accepted.py"
+    accepted.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.drop_constraint('ck_t', 't', type_='check')\n    op.create_check_constraint('ck_t', 't', 'x IN (1, 2)', postgresql_not_valid=True)\n",
+        encoding="utf-8",
+    )
+    assert stops.classify_stop(accepted) is None
+
+
 def test_classify_stop_records_a_rejected_raw_blocking_index(tmp_path: Path) -> None:
     rejected = tmp_path / "rejected.py"
     rejected.write_text(

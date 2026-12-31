@@ -14,9 +14,12 @@ predicate is satisfied by every existing row.
 
 Cost / safety
 -------------
-Drop-and-recreate a CHECK constraint plus two nullable ``ADD COLUMN``
-statements on ``pipeline_edges``. Widening the vocabulary only grows the
-accepted set, and nullable adds do not rewrite the table on PostgreSQL 11+.
+Same-name CHECK replacement plus two nullable ``ADD COLUMN`` statements on
+``pipeline_edges``. The replacement is created ``NOT VALID`` and then validated
+so no write-locking table scan happens during the add; widening the vocabulary
+only grows the accepted set, and the replacement is declared in
+``farna.migration_gate.acceptances.CHECK_REPLACEMENT_ACCEPTANCES``. Nullable adds
+do not rewrite the table on PostgreSQL 11+.
 
 Downgrade
 ---------
@@ -47,13 +50,23 @@ PREVIOUS_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional')"
 WIDENED_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional', 'loop')"
 
 
+_VALIDATE_WIDENED_CHECK_SQL = f"ALTER TABLE public.{_TABLE_NAME} VALIDATE CONSTRAINT {_CHECK_CONSTRAINT_NAME}"
+
+
 def _replace_type_check(predicate: str) -> None:
     op.drop_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, type_="check")
     op.create_check_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, predicate)
 
 
 def upgrade() -> None:
-    _replace_type_check(WIDENED_TYPE_CHECK)
+    op.drop_constraint(_CHECK_CONSTRAINT_NAME, _TABLE_NAME, type_="check")
+    op.create_check_constraint(
+        _CHECK_CONSTRAINT_NAME,
+        _TABLE_NAME,
+        WIDENED_TYPE_CHECK,
+        postgresql_not_valid=True,
+    )
+    op.execute(_VALIDATE_WIDENED_CHECK_SQL)  # migration-gate: additive-sql
     op.add_column("pipeline_edges", sa.Column("max_iterations", sa.Integer(), nullable=True))
     op.add_column("pipeline_edges", sa.Column("default_target", sa.String(length=64), nullable=True))
 

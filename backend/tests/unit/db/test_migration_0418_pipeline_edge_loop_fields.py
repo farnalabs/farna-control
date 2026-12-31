@@ -42,12 +42,8 @@ def test_revision_continues_the_current_head() -> None:
     assert assert_single_linear_head(script_directory()) == "0418_pipeline_edge_loop_fields"
 
 
-def test_classifies_as_a_constraint_replacement_stop() -> None:
-    impact = classify_stop(_MIGRATION_PATH)
-
-    assert impact is not None
-    assert "constraint-replacement" in impact.kind
-    assert impact.revision == "0418_pipeline_edge_loop_fields"
+def test_classifies_as_an_accepted_expand_only_replacement() -> None:
+    assert classify_stop(_MIGRATION_PATH) is None
 
 
 def test_upgrade_widens_the_check_and_adds_nullable_columns(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -55,6 +51,7 @@ def test_upgrade_widens_the_check_and_adds_nullable_columns(monkeypatch: pytest.
     dropped: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     created: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
     added: list[tuple[str, Any]] = []
+    executed: list[Any] = []
 
     def _record(target: list[tuple[tuple[Any, ...], dict[str, Any]]]):
         def _inner(*args: Any, **kwargs: Any) -> None:
@@ -65,6 +62,7 @@ def test_upgrade_widens_the_check_and_adds_nullable_columns(monkeypatch: pytest.
     monkeypatch.setattr(op, "drop_constraint", _record(dropped))
     monkeypatch.setattr(op, "create_check_constraint", _record(created))
     monkeypatch.setattr(op, "add_column", lambda table, column: added.append((table, column)))
+    monkeypatch.setattr(op, "execute", lambda sql: executed.append(sql))
 
     migration.upgrade()
 
@@ -76,6 +74,8 @@ def test_upgrade_widens_the_check_and_adds_nullable_columns(monkeypatch: pytest.
     assert created[0][0][0] == "ck_pipeline_edges_type"
     assert created[0][0][1] == "pipeline_edges"
     assert created[0][0][2] == migration.WIDENED_TYPE_CHECK
+    assert created[0][1] == {"postgresql_not_valid": True}
+    assert executed == ["ALTER TABLE public.pipeline_edges VALIDATE CONSTRAINT ck_pipeline_edges_type"]
     assert [(table, column.name) for table, column in added] == [
         ("pipeline_edges", "max_iterations"),
         ("pipeline_edges", "default_target"),
