@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "5a29f375aac2921855f37dc4345ca1c5475b3d3a",
+  "batch_head_sha": "5412402b832a4c575c5a6ecc202cb1beb803662f",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -496,9 +496,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "5a29f375aac2921855f37dc4345ca1c5475b3d3a"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 21,
+      "group_key": "file:tests/unit/api/test_auth_rate_limiter.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "5412402b832a4c575c5a6ecc202cb1beb803662f"
     }
   ],
-  "repair_commit": "5a29f375aac2921855f37dc4345ca1c5475b3d3a",
+  "repair_commit": "5412402b832a4c575c5a6ecc202cb1beb803662f",
   "repair_progress": {
     "groups": [
       {
@@ -812,12 +821,13 @@
       "file:tests/unit/api/test_agents_routes_coverage.py",
       "file:tests/unit/api/test_analytics_triage_fallback_route.py",
       "file:tests/unit/api/test_assistant_role_gate.py",
-      "file:tests/unit/api/test_audit_evidence_pack_route.py"
+      "file:tests/unit/api/test_audit_evidence_pack_route.py",
+      "file:tests/unit/api/test_auth_rate_limiter.py"
     ],
     "run_id": 52999857883
   },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T18:15:18Z",
+  "updated_at": "2026-12-31T18:17:31Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
