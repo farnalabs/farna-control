@@ -1197,7 +1197,6 @@ async function doValidate() {
   }
 }
 
-// Model backends and schemas for ref pickers
 const modelBackends = ref<ModelBackendItem[]>([])
 const allSchemas = ref<{ id: string; name?: string }[]>([])
 const modelBackendOptions = computed(() => [
@@ -1214,20 +1213,12 @@ async function loadPickers() {
     fetchAllModelBackends(),
     api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
   ])
-  if (backendsResult.status === 'fulfilled') {
-    modelBackends.value = backendsResult.value as ModelBackendItem[]
-  } else {
-    console.warn('Failed to load model backends for pickers', formatApiError(backendsResult.reason))
-  }
+  if (backendsResult.status === 'fulfilled') modelBackends.value = backendsResult.value as ModelBackendItem[]
+  else console.warn('Failed to load model backend picker options', formatApiError(backendsResult.reason))
   if (schemasResult.status === 'fulfilled') {
-    if (schemasResult.value.error) {
-      console.warn('Failed to load schema picker options', formatApiError(schemasResult.value.error))
-    } else if (schemasResult.value.data) {
-      allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
-    }
-  } else {
-    console.warn('Failed to load schemas for pickers', formatApiError(schemasResult.reason))
-  }
+    if (schemasResult.value.error) console.warn('Failed to load schema picker options', formatApiError(schemasResult.value.error))
+    else if (schemasResult.value.data) allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
+  } else console.warn('Failed to load schemas for pickers', formatApiError(schemasResult.reason))
 }
 void loadPickers()
 </script>

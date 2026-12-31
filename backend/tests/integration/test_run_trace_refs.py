@@ -17,6 +17,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_trace_ref import RunTraceRef
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org
 
 pytestmark = pytest.mark.integration
@@ -45,7 +46,15 @@ async def _seed(db_engine: AsyncEngine) -> tuple[uuid.UUID, uuid.UUID, uuid.UUID
             ),
         )
         await session.flush()
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_a, name="Trace Refs Pipeline", account_id=account_id))
+        session.add(
+            Pipeline(
+                id=pipeline_id,
+                organisation_id=org_a,
+                name="Trace Refs Pipeline",
+                account_id=account_id,
+                workspace=Workspace(organisation_id=org_a, name=f"Workspace {uuid.uuid4().hex[:8]}"),
+            ),
+        )
         await session.flush()
         session.add(
             PipelineSnapshot(

@@ -1262,6 +1262,7 @@ class TestRouteTraceRefHelpers:
             status="complete",
             trigger_type="manual",
             run_number=1,
+            queue_priority=5,
             langgraph_thread_id="thread-trace-refs",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
@@ -1290,6 +1291,7 @@ class TestRouteTraceRefHelpers:
             status="complete",
             trigger_type="manual",
             run_number=1,
+            queue_priority=5,
             langgraph_thread_id="thread-trace-refs",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
         )

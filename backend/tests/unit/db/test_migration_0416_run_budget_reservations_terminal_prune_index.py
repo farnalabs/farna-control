@@ -38,7 +38,7 @@ def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     assert migration.revision == _EXPECTED_REVISION
     assert migration.down_revision == _EXPECTED_DOWN_REVISION
-    assert assert_single_linear_head(script_directory()) == _EXPECTED_REVISION
+    assert assert_single_linear_head(script_directory()) == "0417_run_trace_refs"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 
