@@ -1,7 +1,7 @@
 {
   "attempt": 7,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "f8a9e3cd8678616f2e726a21bafda27c0c0aa3e1",
+  "batch_head_sha": "208eb64940bd5a6394ad271937e19a798b73d194",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -709,9 +709,18 @@
       "group_total": 5,
       "partial": false,
       "sha": "f8a9e3cd8678616f2e726a21bafda27c0c0aa3e1"
+    },
+    {
+      "attempt": 7,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "file:src/__tests__/PipelineEditorView.spec.ts",
+      "group_total": 5,
+      "partial": false,
+      "sha": "208eb64940bd5a6394ad271937e19a798b73d194"
     }
   ],
-  "repair_commit": "f8a9e3cd8678616f2e726a21bafda27c0c0aa3e1",
+  "repair_commit": "208eb64940bd5a6394ad271937e19a798b73d194",
   "repair_progress": {
     "groups": [
       {
@@ -766,7 +775,8 @@
       }
     ],
     "groups_done": [
-      "file:src/__tests__/LibraryPipelineWizard.spec.ts"
+      "file:src/__tests__/LibraryPipelineWizard.spec.ts",
+      "file:src/__tests__/PipelineEditorView.spec.ts"
     ],
     "run_id": 52918894987
   },
@@ -783,7 +793,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T07:26:22Z",
+  "updated_at": "2026-12-31T07:28:39Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
