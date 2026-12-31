@@ -287,7 +287,8 @@ def _backend_initialisation_error(
 
     Unlike a plain ``BackendNotFoundError`` ("not an active backend"), the row
     exists and the hub recorded WHY it could not be built (credential
-    decryption failure or a provider-build error). Surface that cause so the
+    fetch/decryption failure (including a malformed secret) or a provider-build
+    error). Surface that cause so the
     operator fixes the backend instead of chasing a nonexistent id.
     """
     detail = f"model_judge check's model_backend_id {backend_id} failed to initialise: {exc}"
@@ -466,6 +467,10 @@ async def _ajudge_typed(
             _timeout_detail(),
             judge=_typed_identity(backend_id),
         ) from exc
+    except (KeyboardInterrupt, SystemExit, asyncio.CancelledError):
+        raise
+    except Exception as exc:
+        raise _backend_failure(backend_id, _typed_identity(backend_id), exc) from exc
     handle = _backend_handle(backend, backend_id)
     per_question, per_definition = judge_timeout_seconds(config)
     try:

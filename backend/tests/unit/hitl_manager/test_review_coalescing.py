@@ -671,6 +671,7 @@ class TestCrossSnapshotRevisionBinding:
         outcome = await evaluate_gate_coalescing(session, run_id=RUN_ID, review_id=GATE, pipeline_id=PIPELINE_ID, org_id=ORG_ID)
         assert outcome == "raise"
         assert len(session.statements) == 5
+        assert audit.await_args_list[0].kwargs["event_type"] == "hitl.gate_decided"
         assert audit.await_args_list[-1].kwargs["event_type"] == "hitl.gate_superseded"
 
     @patch("farna.core.hitl_manager.gate_coalescing.append_audit_event", new_callable=AsyncMock)

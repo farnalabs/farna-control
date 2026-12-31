@@ -133,7 +133,8 @@ class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
     unchanged (the judge path maps it to a coded no-verdict configuration
     error, rotation treats it as unavailable), so an initialisation failure
     never escapes as a raw 500. It is a distinct class so the real cause —
-    credential decryption failure or a provider-build failure, carried in
+    credential fetch/decryption failure (including a malformed secret) or a
+    provider-build failure, carried in
     ``reason`` and the exception message — is still typed and identifiable
     instead of collapsing to a generic "not found" or "unavailable" error.
     """

@@ -15,6 +15,7 @@ pins the branches they do not reach:
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from typing import Any
 from unittest.mock import patch
@@ -319,6 +320,26 @@ class _RaisingHub:
         return self._backend
 
 
+class _ResolveRaisingHub:
+    """Hub whose resolve (``get``) fails before any backend is returned."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self._exc = exc
+
+    async def get(self, backend_id: uuid.UUID, **kwargs: Any) -> Any:
+        raise self._exc
+
+
+def _typed_questions_config(backend_id: uuid.UUID) -> dict[str, Any]:
+    return {
+        "answer_contract": "typed_questions",
+        "field": "content",
+        "backing": {"kind": "model_backend", "model_backend_id": str(backend_id)},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "instructions": "ok?"}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+
+
 class _PlainBackend:
     """Backend whose invoke returns a bare string (no ``.content``)."""
 
@@ -499,6 +520,67 @@ def test_an_uninitialisable_backend_is_a_configuration_error_with_its_cause() ->
     assert "credentials could not be resolved or decrypted" in exc_info.value.detail
     assert "KeyError: missing" in exc_info.value.detail
     assert "not an active" not in exc_info.value.detail
+
+
+async def test_typed_async_path_surfaces_a_resolve_time_init_failure_cause() -> None:
+    """The typed async path maps a hub.get init failure like the sync path:
+    a coded JUDGE_CONFIGURATION carrying the init reason, never a raw escape."""
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    init_exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub",
+        reason="KeyError: missing",
+        credentials_failed=True,
+    )
+    check_def = _make_check_def(config=_typed_questions_config(backend_id))
+    judge = llm_judge.build_model_judge_callable(_ResolveRaisingHub(init_exc), str(backend_id))
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        await judge.ajudge({"content": "some output"}, check_def)
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "credentials could not be resolved or decrypted" in exc_info.value.detail
+    assert "KeyError: missing" in exc_info.value.detail
+    assert "not an active" not in exc_info.value.detail
+
+
+async def test_typed_async_path_maps_a_resolve_time_not_found_to_configuration() -> None:
+    from farna.core.model_backend_hub import BackendNotFoundError
+
+    backend_id = uuid.uuid4()
+    check_def = _make_check_def(config=_typed_questions_config(backend_id))
+    judge = llm_judge.build_model_judge_callable(_ResolveRaisingHub(BackendNotFoundError(backend_id)), str(backend_id))
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        await judge.ajudge({"content": "some output"}, check_def)
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert "not an active model backend" in exc_info.value.detail
+
+
+async def test_typed_async_path_times_out_on_a_hung_resolve() -> None:
+    backend_id = uuid.uuid4()
+    check_def = _make_check_def(config=_typed_questions_config(backend_id))
+    judge = llm_judge.build_model_judge_callable(_ResolveRaisingHub(TimeoutError("resolve bound fired")), str(backend_id))
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        await judge.ajudge({"content": "some output"}, check_def)
+
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_TIMEOUT
+
+
+async def test_typed_async_path_never_swallows_cancellation() -> None:
+    backend_id = uuid.uuid4()
+    check_def = _make_check_def(config=_typed_questions_config(backend_id))
+    judge = llm_judge.build_model_judge_callable(
+        _ResolveRaisingHub(asyncio.CancelledError()),
+        str(backend_id),
+    )
+
+    with pytest.raises(asyncio.CancelledError):
+        await judge.ajudge({"content": "some output"}, check_def)
 
 
 @pytest.mark.parametrize(
