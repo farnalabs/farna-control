@@ -6253,6 +6253,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/components/compatibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Components Compatibility
+         * @description Explain every component's compatibility for a selected stack tuple and version.
+         *
+         *     The report evaluates the generated compatibility declarations for each
+         *     component and names why an unsupported stack, version or component
+         *     declaration cannot be used.
+         */
+        get: operations["get_components_compatibility_api_v1_components_compatibility_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/components/compatibility/selection": {
         parameters: {
             query?: never;
@@ -16581,6 +16605,38 @@ export interface components {
             source_identity: string;
         };
         /**
+         * ComponentCompatibilityDecision
+         * @description One component's compatibility verdict for a selected stack tuple and version.
+         */
+        ComponentCompatibilityDecision: {
+            /** Component Id */
+            component_id: string;
+            /** Component Name */
+            component_name: string;
+            /** Compatible */
+            compatible: boolean;
+            /** Reason */
+            reason?: string | null;
+            /** Code */
+            code?: string | null;
+            /**
+             * Declared Versions
+             * @default []
+             */
+            declared_versions: string[];
+            /**
+             * Reference
+             * @default
+             */
+            reference: string;
+            /**
+             * Provenance
+             * @default declared
+             * @constant
+             */
+            provenance: "declared";
+        };
+        /**
          * ComponentCompatibilityRecord
          * @description One component compatibility declaration published on the Components page.
          */
@@ -16614,6 +16670,30 @@ export interface components {
             reason?: string | null;
             /** Reference */
             reference: string;
+            /**
+             * Provenance
+             * @default declared
+             * @constant
+             */
+            provenance: "declared";
+        };
+        /**
+         * ComponentCompatibilityReport
+         * @description Every component's compatibility verdict for one selected stack tuple and version.
+         */
+        ComponentCompatibilityReport: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Stack Name */
+            stack_name?: string | null;
+            /** Stack Status */
+            stack_status?: ("supported" | "not_yet_supported" | "planned") | null;
+            /** Version */
+            version: string;
+            /** Selection Allowed */
+            selection_allowed: boolean;
+            /** Components */
+            components: components["schemas"]["ComponentCompatibilityDecision"][];
         };
         /**
          * ComponentCompatibilitySelection
@@ -42358,6 +42438,46 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ComponentsInventory"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_components_compatibility_api_v1_components_compatibility_get: {
+        parameters: {
+            query: {
+                stack_tuple: string;
+                version?: string;
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentCompatibilityReport"];
                 };
             };
             /** @description Validation Error */

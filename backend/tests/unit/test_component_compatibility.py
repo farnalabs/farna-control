@@ -17,6 +17,7 @@ from farna.component_compatibility import (
     VERSION_NOT_SUPPORTED_CODE,
     ComponentCompatibilityRefusalError,
     ComponentCompatibilityUnknownComponentError,
+    build_compatibility_report,
     select_component_compatibility,
 )
 from farna.components_inventory import build_components_inventory
@@ -187,6 +188,26 @@ def test_selection_refuses_a_blank_version() -> None:
     assert "declared compatible version(s): 6.0.2" in exc_info.value.reason
 
 
+def test_compatibility_report_reports_selection_allowed_only_when_every_component_is_compatible() -> None:
+    inventory = build_components_inventory()
+    postgres = next(component for component in inventory.components if component.id == "postgres")
+    single = inventory.model_copy(update={"components": (postgres,)})
+
+    allowed = build_compatibility_report(single, stack_tuple="typescript-pnpm-vitest", version="6.0.2")
+    refused = build_compatibility_report(single, stack_tuple="typescript-pnpm-vitest", version="9.9.9")
+    empty = build_compatibility_report(single.model_copy(update={"components": ()}), stack_tuple="typescript-pnpm-vitest", version="6.0.2")
+
+    assert allowed.selection_allowed is True
+    assert allowed.stack_name == "TypeScript with pnpm and vitest"
+    assert allowed.stack_status == "supported"
+    assert allowed.components[0].compatible is True
+    assert allowed.components[0].provenance == "declared"
+    assert refused.selection_allowed is False
+    assert refused.components[0].code == VERSION_NOT_SUPPORTED_CODE
+    assert empty.selection_allowed is False
+    assert not empty.components
+
+
 def _compatibility_data(component_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     data = _manifest_data()
     component = next(entry for entry in data["components"] if entry["id"] == component_id)
@@ -205,6 +226,17 @@ def _compatibility_data(component_id: str) -> tuple[dict[str, Any], dict[str, An
         (lambda entry: entry["compatibility"][0].update({"versions": ["latest"]}), "is not an exact numeric version"),
         (lambda entry: entry["compatibility"][0].update({"versions": ["3.12.4", "3.12.4"]}), "repeats a version"),
         (lambda entry: entry["compatibility"][0].update({"reason": "because"}), "must not record a reason"),
+    ],
+    ids=[
+        "empty-compatibility",
+        "missing-stack-declaration",
+        "duplicate-stack-declaration",
+        "unknown-stack",
+        "blank-stack",
+        "no-versions",
+        "non-numeric-version",
+        "duplicate-version",
+        "compatible-with-reason",
     ],
 )
 def test_manifest_validation_rejects_invalid_compatible_declarations(mutation: Any, message: str) -> None:

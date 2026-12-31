@@ -89,7 +89,8 @@
             "3.12.4"
           ],
           "reason": null,
-          "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -108,7 +109,8 @@
             "6.0.2"
           ],
           "reason": null,
-          "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -154,7 +156,8 @@
             "3.12.4"
           ],
           "reason": null,
-          "reference": "version_manifest.components.worker.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.worker.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -173,7 +176,8 @@
             "6.0.2"
           ],
           "reason": null,
-          "reference": "version_manifest.components.worker.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.worker.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -219,7 +223,8 @@
             "3.12.4"
           ],
           "reason": null,
-          "reference": "version_manifest.components.postgres.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.postgres.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -238,7 +243,8 @@
             "6.0.2"
           ],
           "reason": null,
-          "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -283,7 +289,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
-          "reference": "version_manifest.components.queue.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.queue.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -300,7 +307,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
-          "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -344,7 +352,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
-          "reference": "version_manifest.components.runner_service.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.runner_service.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -361,7 +370,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
-          "reference": "version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -405,7 +415,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
-          "reference": "version_manifest.components.per_run_job_container.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.per_run_job_container.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -422,7 +433,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
-          "reference": "version_manifest.components.per_run_job_container.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.per_run_job_container.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -466,7 +478,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
-          "reference": "version_manifest.components.enforcement_sidecar.compatibility:python-uv-pytest"
+          "reference": "version_manifest.components.enforcement_sidecar.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -483,7 +496,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
-          "reference": "version_manifest.components.enforcement_sidecar.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.components.enforcement_sidecar.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     },
@@ -531,7 +545,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The router gateway is not bundled yet, so it cannot be used.",
-          "reference": "version_manifest.farna_router.compatibility:python-uv-pytest"
+          "reference": "version_manifest.farna_router.compatibility:python-uv-pytest",
+          "provenance": "declared"
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -548,7 +563,8 @@
           "compatible": false,
           "versions": [],
           "reason": "The router gateway is not bundled yet, so it cannot be used.",
-          "reference": "version_manifest.farna_router.compatibility:typescript-pnpm-vitest"
+          "reference": "version_manifest.farna_router.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared"
         }
       ]
     }

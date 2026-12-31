@@ -162,6 +162,7 @@
                 {{ $t('views.ComponentsView.compatibility_version_label') }}
               </label>
               <Input
+                id="components-compatibility-version-input"
                 v-model="selectedStackVersion"
                 :aria-label="$t('views.ComponentsView.compatibility_version_label')"
                 type="text"
@@ -173,16 +174,25 @@
           <p class="mt-2 text-xs text-muted-foreground" data-testid="components-compatibility-hint">
             {{ $t('views.ComponentsView.compatibility_hint') }}
           </p>
+          <p class="mt-1 text-xs text-muted-foreground" data-testid="components-compatibility-basis">
+            {{ $t('views.ComponentsView.compatibility_declared_basis') }}
+          </p>
           <div class="mt-4 space-y-2" aria-live="polite" data-testid="components-compatibility-results">
             <p class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.compatibility_results_title') }}</p>
-            <ul class="space-y-1 text-sm">
+            <p v-if="compatibilityLoading" class="text-sm text-muted-foreground" data-testid="components-compatibility-loading">
+              {{ $t('views.ComponentsView.compatibility_loading') }}
+            </p>
+            <p v-else-if="compatibilityError" class="text-sm text-destructive" data-testid="components-compatibility-error">
+              {{ $t('views.ComponentsView.compatibility_load_error', { error: compatibilityError }) }}
+            </p>
+            <ul v-else-if="compatibilityReport" class="space-y-1 text-sm">
               <li
-                v-for="result in selectionResults"
-                :key="result.component.id"
+                v-for="result in compatibilityReport.components"
+                :key="result.component_id"
                 class="flex flex-wrap items-center gap-2"
                 data-testid="components-compatibility-result"
               >
-                <span class="font-medium" data-testid="components-compatibility-result-name">{{ result.component.name }}</span>
+                <span class="font-medium" data-testid="components-compatibility-result-name">{{ result.component_name }}</span>
                 <Badge :variant="result.compatible ? 'success' : 'warning'" data-testid="components-compatibility-result-status">
                   {{ result.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
                 </Badge>
@@ -350,6 +360,7 @@ type Inventory = components['schemas']['ComponentsInventory']
 type ComponentItem = components['schemas']['ComponentRecord']
 type ComponentCompatibility = components['schemas']['ComponentCompatibilityRecord']
 type StackTupleItem = components['schemas']['StackTupleRecord']
+type ComponentCompatibilityReport = components['schemas']['ComponentCompatibilityReport']
 type ComponentCapabilityDelta = components['schemas']['ComponentCapabilityDeltaRecord']
 
 const TUPLE_VERSION_KEYS = ['language', 'toolchain', 'package_manager', 'test', 'lint'] as const
@@ -360,6 +371,10 @@ const loading = ref(true)
 const loadError = ref<string | null>(null)
 const selectedStackTuple = ref('')
 const selectedStackVersion = ref('')
+const compatibilityReport = ref<ComponentCompatibilityReport | null>(null)
+const compatibilityLoading = ref(false)
+const compatibilityError = ref<string | null>(null)
+let compatibilityRequestId = 0
 
 function isComponentsInventory(data: unknown): data is Inventory {
   if (!data || typeof data !== 'object') return false
@@ -372,6 +387,17 @@ function isComponentsInventory(data: unknown): data is Inventory {
     && typeof candidate.reference_stack === 'object'
     && candidate.reference_stack !== null
     && typeof candidate.curatorial_health_note === 'string'
+  )
+}
+
+function isCompatibilityReport(data: unknown): data is ComponentCompatibilityReport {
+  if (typeof data !== 'object') return false
+  const candidate = data as Record<string, unknown>
+  return (
+    Array.isArray(candidate.components)
+    && typeof candidate.selection_allowed === 'boolean'
+    && typeof candidate.stack_tuple === 'string'
+    && typeof candidate.version === 'string'
   )
 }
 
@@ -392,6 +418,7 @@ async function load(): Promise<void> {
     }
     inventory.value = data
     initializeSelection(data)
+    void loadCompatibility()
   } catch (err) {
     inventory.value = null
     loadError.value = formatApiError(err)
@@ -517,76 +544,60 @@ function declarationVersionText(declaration: ComponentCompatibility): string {
   return t('views.ComponentsView.compatibility_declaration_versions', { versions: versions.join(', ') })
 }
 
+let initializingSelection = false
+
 function initializeSelection(current: Inventory): void {
-  const initial = current.supported_stack_tuples[0] ?? current.declared_stack_tuples[0]
-  selectedStackTuple.value = initial?.id ?? ''
-  selectedStackVersion.value = stackLanguageVersion(initial)
+  initializingSelection = true
+  try {
+    const initial = current.supported_stack_tuples[0] ?? current.declared_stack_tuples[0]
+    selectedStackTuple.value = initial?.id ?? ''
+    selectedStackVersion.value = stackLanguageVersion(initial)
+  } finally {
+    initializingSelection = false
+  }
 }
+
+watch(
+  [selectedStackTuple, selectedStackVersion],
+  () => {
+    if (initializingSelection || !selectedStackTuple.value) return
+    void loadCompatibility()
+  },
+  { flush: 'sync' },
+)
 
 watch(selectedStackTuple, (stackId) => {
   selectedStackVersion.value = stackLanguageVersion(stackTupleById(stackId))
 })
 
-function selectionFor(component: ComponentItem): { compatible: boolean; reason: string | null } {
-  const stack = stackTupleById(selectedStackTuple.value)
-  if (!stack) {
-    return {
-      compatible: false,
-      reason: t('views.ComponentsView.compatibility_reason_stack_undeclared', { stack: selectedStackTuple.value }),
+async function loadCompatibility(): Promise<void> {
+  const requestId = ++compatibilityRequestId
+  compatibilityLoading.value = true
+  compatibilityError.value = null
+  try {
+    const { data, error } = await api.GET('/api/v1/components/compatibility', {
+      params: { query: { stack_tuple: selectedStackTuple.value, version: selectedStackVersion.value } },
+    })
+    if (requestId !== compatibilityRequestId) return
+    if (error || !data) {
+      compatibilityReport.value = null
+      compatibilityError.value = formatApiError(error)
+      return
     }
-  }
-  if (stack.status !== 'supported') {
-    const recorded = (stack.pending_reason ?? '').trim()
-    return {
-      compatible: false,
-      reason: t('views.ComponentsView.compatibility_reason_stack_unsupported', {
-        stack: stack.name,
-        reason: recorded.length > 0 ? recorded : t('views.ComponentsView.not_recorded'),
-      }),
+    if (!isCompatibilityReport(data)) {
+      compatibilityReport.value = null
+      compatibilityError.value = t('views.ComponentsView.compatibility_invalid_response')
+      return
     }
+    compatibilityReport.value = data
+  } catch (err) {
+    if (requestId !== compatibilityRequestId) return
+    compatibilityReport.value = null
+    compatibilityError.value = formatApiError(err)
+  } finally {
+    if (requestId === compatibilityRequestId) compatibilityLoading.value = false
   }
-  const declaration = componentCompatibility(component).find((entry) => entry.stack_tuple === stack.id)
-  if (!declaration) {
-    return {
-      compatible: false,
-      reason: t('views.ComponentsView.compatibility_reason_component_not_declared', {
-        component: component.name,
-        stack: stack.name,
-      }),
-    }
-  }
-  if (declaration.status !== 'compatible') {
-    const recorded = (declaration.reason ?? '').trim()
-    return {
-      compatible: false,
-      reason: t('views.ComponentsView.compatibility_reason_component_incompatible', {
-        component: component.name,
-        stack: stack.name,
-        reason: recorded.length > 0 ? recorded : t('views.ComponentsView.not_recorded'),
-      }),
-    }
-  }
-  const version = selectedStackVersion.value.trim()
-  const versions = declaration.versions ?? []
-  if (version.length === 0 || !versions.includes(version)) {
-    return {
-      compatible: false,
-      reason: t('views.ComponentsView.compatibility_reason_version_unsupported', {
-        component: component.name,
-        version: version.length > 0 ? version : t('views.ComponentsView.compatibility_version_empty'),
-        stack: stack.name,
-        versions: versions.length > 0 ? versions.join(', ') : t('views.ComponentsView.not_recorded'),
-      }),
-    }
-  }
-  return { compatible: true, reason: null }
 }
-
-const selectionResults = computed(() => {
-  const current = inventory.value
-  if (!current) return []
-  return current.components.map((component) => ({ component, ...selectionFor(component) }))
-})
 
 onMounted(load)
 </script>

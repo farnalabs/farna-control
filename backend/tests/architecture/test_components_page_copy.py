@@ -123,13 +123,16 @@ def test_components_curatorial_health_is_labelled_a_curation_signal_not_readines
 
 def test_components_compatibility_copy_names_supported_versions_and_unsupported_reasons_in_plain_wording() -> None:
     locale = _locale_block()
-    assert "compatibility_compatible" in locale
-    assert "compatibility_incompatible" in locale
-    assert "compatibility_reason_stack_unsupported" in locale
-    assert "compatibility_reason_version_unsupported" in locale
+    assert '"compatibility_compatible": "Declared compatible"' in locale
+    assert '"compatibility_incompatible": "Declared not compatible"' in locale
+    assert "compatibility_declared_basis" in locale
+    assert "compatibility_load_error" in locale
+    assert "compatibility_invalid_response" in locale
+    assert "not a runtime compatibility check" in locale
     template = _vue_template(VIEW_PATH)
     assert "components-compatibility-check" in template
     assert "components-item-compatibility" in template
+    assert "components-compatibility-basis" in template
     assert not find_excluded_terms(locale + "\n" + _inventory_buyer_strings())
 
 

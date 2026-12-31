@@ -610,6 +610,14 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # COMP-05: the compatibility report explains every component for a
+        # selected stack tuple and version from the generated declarations; the
+        # wire shape is pinned deterministically against ``ComponentCompatibilityReport``.
+        "path": "/api/v1/components/compatibility",
+        "method": "get",
+        "operation_id": "get_components_compatibility_api_v1_components_compatibility_get",
+    },
+    {
         # COMP-05: selecting a component for a stack tuple and version enforces
         # the generated compatibility declarations and refuses unsupported
         # selections with a named 409 reason; the compatible success body is
@@ -4138,6 +4146,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                         "versions": ["6.0.2"],
                         "reason": None,
                         "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest",
+                        "provenance": "declared",
                     }
                 ],
             }
@@ -4158,6 +4167,35 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "curatorial_health_signal": "curation_only",
         "curatorial_health_note": "Curatorial health is a curation signal about the component record, not a readiness assessment.",
+    },
+    "/api/v1/components/compatibility": {
+        "stack_tuple": "typescript-pnpm-vitest",
+        "stack_name": "TypeScript with pnpm and vitest",
+        "stack_status": "supported",
+        "version": "6.0.2",
+        "selection_allowed": False,
+        "components": [
+            {
+                "component_id": "postgres",
+                "component_name": "PostgreSQL",
+                "compatible": True,
+                "reason": None,
+                "code": None,
+                "declared_versions": ["6.0.2"],
+                "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+                "provenance": "declared",
+            },
+            {
+                "component_id": "queue",
+                "component_name": "Queue",
+                "compatible": False,
+                "reason": "Queue cannot be used with TypeScript with pnpm and vitest (typescript-pnpm-vitest) version 6.0.2: The reference stack licence policy blocks the Redis 8 queue.",
+                "code": "component_compatibility.declaration_incompatible",
+                "declared_versions": [],
+                "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest",
+                "provenance": "declared",
+            },
+        ],
     },
     "/api/v1/components/compatibility/selection": {
         "component_id": "postgres",

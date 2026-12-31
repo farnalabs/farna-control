@@ -89,6 +89,7 @@ class ComponentCompatibilityRecord(BaseModel):
     versions: tuple[str, ...] = ()
     reason: str | None = None
     reference: str
+    provenance: Literal["declared"] = "declared"
 
 
 class ComponentRecord(BaseModel):
