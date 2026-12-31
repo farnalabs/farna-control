@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "batch_head_sha": "92b4345728e7ae54bfc7076211c4d0795839ef11",
+  "batch_head_sha": "6be8e1f99fb050100a2745b42eea907a71c03919",
   "batch_id": "1798745130-1676c885",
   "branch": "batch/1798745130-1676c885",
   "checkpointed_at": "2026-12-31T19:25:49Z",
@@ -15,23 +15,6 @@
       "pr_number": 5006
     }
   ],
-  "conflict_retries": {
-    "1798745130-1676c885::5027": {
-      "agent_returncode": -9,
-      "attempts": 2,
-      "batch_id": "1798745130-1676c885",
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2026-12-31T20:06:30Z",
-      "last_reason": "conflict_agent_exit",
-      "pr_number": 5027,
-      "timed_out": false,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "3717b3b0-e3d6-43d6-8c3c-accd9f88fe16",
   "created_at": "2026-12-31T19:25:31Z",
   "dispatched_at": null,
@@ -249,13 +232,7 @@
       ],
       "number": 5026,
       "title": "feat(FAR-3399): stop wizard on unmet requirements and probe declines"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3175-cost-breakdown-spec",
       "head_sha": "3c978210015173425041965cf477fbcb9149c298",
@@ -267,7 +244,13 @@
       ],
       "number": 5027,
       "title": "test(FAR-3175) [partial]: type AdminCostBreakdownView.spec.ts"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3293-next8",
       "head_sha": "2c5b4adcb32f378f9b35d75c34d6647a6a14f38a",
@@ -296,6 +279,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T20:07:19Z",
+  "updated_at": "2026-12-31T20:11:02Z",
   "version": 1
 }
