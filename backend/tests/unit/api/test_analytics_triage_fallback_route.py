@@ -298,6 +298,74 @@ class TestTriageFallbackRoute:
             )
         assert excinfo.value.status_code == 503
 
+    async def test_team_scoped_credential_clamps_the_membership_boundary(self) -> None:
+        own_team = uuid.uuid4()
+        other_team = uuid.uuid4()
+        session = _MembershipSession([own_team, other_team])
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=0, fallbacks=0, auto_applied=0, rate=None)),
+            ) as query,
+        ):
+            await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(org_role="viewer", team_id=own_team),
+                _=None,
+            )
+        assert query.await_args.kwargs["team_ids"] == (own_team,)
+
+    async def test_team_scoped_credential_without_a_matching_membership_is_empty(self) -> None:
+        session = _MembershipSession([uuid.uuid4()])
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=MagicMock(return_value=session)),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(return_value=FallbackRate(total=0, fallbacks=0, auto_applied=0, rate=None)),
+            ) as query,
+        ):
+            await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(org_role="viewer", team_id=uuid.uuid4()),
+                _=None,
+            )
+        assert query.await_args.kwargs["team_ids"] == ()
+
+    async def test_unexpected_error_maps_to_500(self) -> None:
+        with (
+            patch.object(route, "_analytics_session_factory", return_value=_factory()),
+            patch.object(route, "set_rls_org", new=AsyncMock(return_value=None)),
+            patch.object(
+                route,
+                "query_fallback_rate",
+                new=AsyncMock(side_effect=RuntimeError("boom")),
+            ),
+            pytest.raises(HTTPException) as excinfo,
+        ):
+            await route.analytics_triage_fallback_rate(
+                pipeline_id=None,
+                date_from=None,
+                date_to=None,
+                limit=10,
+                settings=MagicMock(),
+                principal=_principal(),
+                _=None,
+            )
+        assert excinfo.value.status_code == 500
+
     async def test_http_exception_is_reraised_unchanged(self) -> None:
         with (
             patch.object(route, "_analytics_session_factory", return_value=_factory()),
