@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "batch_head_sha": "b84db41845d4817dfe31546351300dd2a516cfdf",
+  "batch_head_sha": "92b4345728e7ae54bfc7076211c4d0795839ef11",
   "batch_id": "1798745130-1676c885",
   "branch": "batch/1798745130-1676c885",
   "checkpointed_at": "2026-12-31T19:25:49Z",
@@ -207,13 +207,7 @@
       ],
       "number": 5019,
       "title": "fix(FAR-3794): finish Assistant rename cleanup and remove legacy redirects"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/schema-freshness-main",
       "head_sha": "b9ddd8475c1280628d732303e7aacc27f7629a6b",
@@ -238,7 +232,13 @@
       ],
       "number": 5026,
       "title": "feat(FAR-3399): stop wizard on unmet requirements and probe declines"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-cost-breakdown-spec",
       "head_sha": "3c978210015173425041965cf477fbcb9149c298",
@@ -279,6 +279,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T19:37:14Z",
+  "updated_at": "2026-12-31T19:38:28Z",
   "version": 1
 }
