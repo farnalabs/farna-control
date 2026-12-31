@@ -27,6 +27,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from farna.core.check_engine.typed_judge.cascade import (
+    question_set_hash_from_parts,
+    stamp_verdict_cost,
+)
 from farna.core.check_engine.typed_judge.envelope import (
     JudgeConfidenceKind,
     JudgeErrorCode,
@@ -606,15 +610,19 @@ async def judge_questions_with_jev(
         raise _with_identity(exc, identity) from exc
     except Exception as exc:
         raise _judge_failure(sdk, identity, exc) from exc
-    return JudgeVerdict(
-        outcome=JudgeOutcome.PASS if passed else JudgeOutcome.FAIL,
-        score=aggregate,
-        detail="",
-        questions=verdicts,
-        confidence=confidence,
-        confidence_kind=JEV_CONFIDENCE_KIND,
-        judge=verdict_identity,
-        usage=_usage_from_jev_response(response),
+    return stamp_verdict_cost(
+        JudgeVerdict(
+            outcome=JudgeOutcome.PASS if passed else JudgeOutcome.FAIL,
+            score=aggregate,
+            detail="",
+            questions=verdicts,
+            confidence=confidence,
+            confidence_kind=JEV_CONFIDENCE_KIND,
+            judge=verdict_identity,
+            usage=_usage_from_jev_response(response),
+            vetoed=any(item.vetoed for item in verdicts),
+            question_set_hash=question_set_hash_from_parts(questions, pass_rule),
+        )
     )
 
 

@@ -212,14 +212,12 @@
                       >—</span>
                     </div>
                     <div v-if="getNodeCheckResults(node, v.name).length > 0" class="flex flex-wrap gap-1">
-                      <span
+                      <CheckResultDetail
                         v-for="er in getNodeCheckResults(node, v.name)"
                         :key="er.check_id"
-                        class="inline-flex items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground"
-                        :title="er.detail ?? undefined"
-                      >
-                        {{ er.score !== null ? er.score.toFixed(2) : '-' }}
-                      </span>
+                        :result="er"
+                        :currency-code="currencyCode"
+                      />
                     </div>
                   </div>
                 </td>
@@ -366,6 +364,8 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import FilterBar from '../components/shared/FilterBar.vue'
 import Select from '../components/shared/AppSelect.vue'
 import VariantGroupBuilder from '../components/variants/VariantGroupBuilder.vue'
+import CheckResultDetail from '../components/check/CheckResultDetail.vue'
+import type { VariantBatchRunCheck } from '../lib/api/variantBatches'
 import { DataTable, type Column, type DataTableRow } from '../components/ui/data-table'
 import { formatMoney } from '../lib/money'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
@@ -379,13 +379,7 @@ type VariantGroup = components['schemas']['VariantGroupResponse']
 type PipelineResponse = components['schemas']['PipelineResponse']
 type RunResponse = components['schemas']['RunResponse']
 type RunIOResponse = components['schemas']['RunIOResponse']
-interface RunCheckItem {
-  check_id: string
-  node_id: string
-  passed: boolean
-  score: number | null
-  detail?: string | null
-}
+type RunCheckItem = VariantBatchRunCheck
 
 interface RunCheckListResponse { items?: RunCheckItem[] }
 interface VariantDefinition {

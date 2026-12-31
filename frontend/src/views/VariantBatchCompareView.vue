@@ -127,15 +127,12 @@
             <div v-if="run.check_results.length > 0" class="mb-3">
               <div class="mb-1 text-xs font-medium text-muted-foreground">{{ $t('views.variantBatch.checks') }}</div>
               <div class="flex flex-wrap gap-2">
-                <span
+                <CheckResultDetail
                   v-for="er in run.check_results"
                   :key="er.check_id"
-                  class="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] tabular-nums"
-                  :class="er.passed ? 'text-success-text' : 'text-destructive'"
-                  :title="er.detail ?? undefined"
-                >
-                  {{ er.node_id }}: {{ er.score !== null ? er.score.toFixed(2) : '-' }} {{ $t(er.passed ? 'views.variantBatch.pass' : 'views.variantBatch.fail') }}
-                </span>
+                  :result="er"
+                  :currency-code="currencyCode"
+                />
               </div>
             </div>
             <div v-if="tokenRows(run).length > 0" class="mb-3" data-testid="variant-batch-token-breakdown">
@@ -251,6 +248,7 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import JsonViewer from '../components/shared/JsonViewer.vue'
+import CheckResultDetail from '../components/check/CheckResultDetail.vue'
 import PageHeader from '../components/shared/PageHeader.vue'
 import Button from '../components/ui/Button.vue'
 import EmptyState from '../components/shared/EmptyState.vue'

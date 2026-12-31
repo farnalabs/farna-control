@@ -54,7 +54,7 @@ import logging
 import math
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, cast
@@ -73,6 +73,11 @@ from farna.core.check_engine.suite_run import (
     suite_cumulative_exceeded,
 )
 from farna.core.check_engine.typed_judge import JudgeErrorCode, JudgeOutcome
+from farna.core.check_engine.typed_judge.cascade import (
+    cascade_reservation_units,
+    reset_escalation_reserver,
+    set_escalation_reserver,
+)
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.check import Check as CheckRow
 from farna.db.models.check_dataset import CheckCase, CheckDataset
@@ -436,6 +441,10 @@ def _case_result_row(
         judge_result_json=_scrub_optional_json(_discovery_result_json(result) or (verdict.to_json() if verdict is not None else None)),
         judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None and not is_error else None),
         error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
+        question_set_hash=(getattr(verdict, "question_set_hash", None) if verdict is not None else None),
+        escalated=(bool(getattr(verdict, "escalated", False)) if verdict is not None else False),
+        cost_basis=(verdict.cost_basis.value if verdict is not None and hasattr(verdict, "cost_basis") else None),
+        estimated_cost_usd=(Decimal(str(verdict.estimated_cost_usd)) if verdict is not None and getattr(verdict, "estimated_cost_usd", None) is not None else None),
         detail=(scrub_text_credentials(result.detail or "") or "")[:2000],
         observed=True,
         check_definition_version=check_definition_version,
@@ -572,6 +581,7 @@ async def _case_results_async(
     *,
     check_definition_version: int,
     judging_deadline: float | None = None,
+    reserve_escalation: Callable[[], Awaitable[None]] | None = None,
 ) -> tuple[list[CheckResult], int]:
     """Async twin of :func:`_case_results` (the SAQ suite job is async).
 
@@ -580,40 +590,44 @@ async def _case_results_async(
     """
     results: list[CheckResult] = []
     errored = 0
-    for definition in definitions:
-        try:
-            if _is_discovery_definition(definition):
-                result = _evaluate_case_output(
-                    case,
-                    definition,
+    token = set_escalation_reserver(reserve_escalation)
+    try:
+        for definition in definitions:
+            try:
+                if _is_discovery_definition(definition):
+                    result = _evaluate_case_output(
+                        case,
+                        definition,
+                        run,
+                        engine,
+                        model_judge_callable,
+                        scenario_inputs,
+                    )
+                else:
+                    result = await _evaluate_within_budget(
+                        engine,
+                        _synthesise_output(case, scenario_inputs),
+                        definition,
+                        run,
+                        model_judge_callable,
+                        judging_deadline,
+                    )
+            except SuiteJudgingBudgetExhaustedError:
+                result = _budget_exhausted_result(definition, run)
+            except Exception as exc:
+                result = _error_case_result(definition, run, exc)
+            if result.outcome is JudgeOutcome.ERROR:
+                errored += 1
+            results.append(
+                _case_result_row(
                     run,
-                    engine,
-                    model_judge_callable,
-                    scenario_inputs,
-                )
-            else:
-                result = await _evaluate_within_budget(
-                    engine,
-                    _synthesise_output(case, scenario_inputs),
                     definition,
-                    run,
-                    model_judge_callable,
-                    judging_deadline,
+                    result,
+                    check_definition_version=check_definition_version,
                 )
-        except SuiteJudgingBudgetExhaustedError:
-            result = _budget_exhausted_result(definition, run)
-        except Exception as exc:
-            result = _error_case_result(definition, run, exc)
-        if result.outcome is JudgeOutcome.ERROR:
-            errored += 1
-        results.append(
-            _case_result_row(
-                run,
-                definition,
-                result,
-                check_definition_version=check_definition_version,
             )
-        )
+    finally:
+        reset_escalation_reserver(token)
     return results, errored
 
 
@@ -746,6 +760,13 @@ async def _score_case(
         run.claimed_cost = Decimal(0)
 
     if hasattr(model_judge_callable, "ajudge"):
+        reserve_cb: Callable[[], Awaitable[None]] | None = None
+        if claims_llm:
+
+            async def _reserve_escalation() -> None:
+                await _claim_case_cost(session, run, cost_per_llm_case, suite_ceiling)
+
+            reserve_cb = _reserve_escalation
         return await _case_results_async(
             run,
             case,
@@ -755,9 +776,16 @@ async def _score_case(
             scenario_inputs,
             check_definition_version=check_definition_version,
             judging_deadline=judging_deadline,
+            reserve_escalation=reserve_cb,
         )
     # A synchronous judge cannot be interrupted mid-call; the budget check
-    # above still stops STARTING cases past the deadline.
+    # above still stops STARTING cases past the deadline. It also cannot await a
+    # per-rung DB claim mid-call, so the worst-case escalation reservations are
+    # claimed BEFORE the call (bounding the overshoot, ADR 066 D14).
+    if claims_llm:
+        extra_units = sum(cascade_reservation_units(d.config or {}) for d in suite_defs)
+        if extra_units > 0:
+            await _claim_case_cost(session, run, cost_per_llm_case * extra_units, suite_ceiling)
     return _case_results(
         run,
         case,

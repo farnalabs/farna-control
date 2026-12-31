@@ -434,8 +434,9 @@ def build_check_leaderboard_query(
             "__AXIS_KEY__ AS axis_key, "
             "__AXIS_LABEL__ AS axis_label, "
             "ed.check_type AS check_type, "
-            "COUNT(*) FILTER (WHERE er.passed) AS passed_count, "
-            "COUNT(*) AS total_count, "
+            "COUNT(*) FILTER (WHERE er.passed AND er.outcome IS DISTINCT FROM 'error') AS passed_count, "
+            "COUNT(*) FILTER (WHERE er.outcome IS DISTINCT FROM 'error') AS total_count, "
+            "COUNT(*) FILTER (WHERE er.outcome = 'error') AS error_count, "
             "COUNT(DISTINCT COALESCE(er.suite_run_id, er.run_id)) AS run_count "
             "FROM check_results er "
             "JOIN checks ed ON ed.id = er.check_id "
@@ -481,8 +482,9 @@ def build_check_timeseries_query(
         "SELECT "  # nosec B608 - allowlist-controlled fragments; user inputs are bound
         "DATE_TRUNC('day', er.evaluated_at) AS bucket, "
         "ed.check_type AS check_type, "
-        "COUNT(*) FILTER (WHERE er.passed) AS passed_count, "
-        "COUNT(*) AS total_count, "
+        "COUNT(*) FILTER (WHERE er.passed AND er.outcome IS DISTINCT FROM 'error') AS passed_count, "
+        "COUNT(*) FILTER (WHERE er.outcome IS DISTINCT FROM 'error') AS total_count, "
+        "COUNT(*) FILTER (WHERE er.outcome = 'error') AS error_count, "
         "COUNT(DISTINCT COALESCE(er.suite_run_id, er.run_id)) AS run_count "
         "FROM check_results er "
         "JOIN checks ed ON ed.id = er.check_id "
@@ -554,27 +556,34 @@ def aggregate_check_leaderboard(rows: Sequence[Any], *, group_by: str) -> list[d
                 "by_type": {},
                 "passed": 0,
                 "total": 0,
+                "error_count": 0,
             },
         )
         check_type = getattr(row, "check_type", None) or "unknown"
         passed = int(getattr(row, "passed_count", 0) or 0)
         total = int(getattr(row, "total_count", 0) or 0)
+        error_count = int(getattr(row, "error_count", 0) or 0)
         run_count = int(getattr(row, "run_count", 0) or 0)
-        by_type = entry["by_type"].setdefault(check_type, {"passed": 0, "total": 0, "run_count": 0})
+        by_type = entry["by_type"].setdefault(check_type, {"passed": 0, "total": 0, "error_count": 0, "run_count": 0})
         by_type["passed"] += passed
         by_type["total"] += total
+        by_type["error_count"] += error_count
         by_type["run_count"] += run_count
         entry["passed"] += passed
         entry["total"] += total
+        entry["error_count"] += error_count
 
     entries: list[dict[str, Any]] = []
     for entry in grouped.values():
         total = entry["total"]
+        all_outcomes = total + entry["error_count"]
         entry["pass_rate"] = round(entry["passed"] / total, 4) if total else None
+        entry["error_rate"] = round(entry["error_count"] / all_outcomes, 4) if all_outcomes else None
         entry["by_type"] = {
             check_type: {
                 **by_type,
                 "pass_rate": round(by_type["passed"] / by_type["total"], 4) if by_type["total"] else None,
+                "error_rate": (round(by_type["error_count"] / (by_type["total"] + by_type["error_count"]), 4) if (by_type["total"] + by_type["error_count"]) else None),
             }
             for check_type, by_type in entry["by_type"].items()
         }
@@ -622,9 +631,10 @@ def bucket_check_timeseries(rows: Sequence[Any], *, since: datetime) -> list[dic
         day = _normalise_day(getattr(row, "bucket", None))
         if day is None:
             continue
-        bucket = per_day.setdefault(day, {"passed": 0, "total": 0, "run_count": 0})
+        bucket = per_day.setdefault(day, {"passed": 0, "total": 0, "error_count": 0, "run_count": 0})
         bucket["passed"] += int(getattr(row, "passed_count", 0) or 0)
         bucket["total"] += int(getattr(row, "total_count", 0) or 0)
+        bucket["error_count"] += int(getattr(row, "error_count", 0) or 0)
         bucket["run_count"] += int(getattr(row, "run_count", 0) or 0)
 
     today = datetime.now(UTC).date()
@@ -632,14 +642,18 @@ def bucket_check_timeseries(rows: Sequence[Any], *, since: datetime) -> list[dic
     out: list[dict[str, Any]] = []
     day = start
     while day <= today:
-        bucket = per_day.get(day, {"passed": 0, "total": 0, "run_count": 0})
+        bucket = per_day.get(day, {"passed": 0, "total": 0, "error_count": 0, "run_count": 0})
         total = bucket["total"]
+        error_count = bucket["error_count"]
+        all_outcomes = total + error_count
         out.append(
             {
                 "date": day.isoformat(),
                 "passed": bucket["passed"],
                 "total": total,
+                "error_count": error_count,
                 "pass_rate": round(bucket["passed"] / total, 4) if total else None,
+                "error_rate": round(error_count / all_outcomes, 4) if all_outcomes else None,
                 "run_count": bucket["run_count"],
             }
         )
@@ -651,10 +665,14 @@ def summarise_check_timeseries(buckets: Sequence[dict[str, Any]]) -> dict[str, A
     """Aggregate a time-series bucket list into a window summary."""
     passed = sum(b["passed"] for b in buckets)
     total = sum(b["total"] for b in buckets)
+    error_count = sum(b.get("error_count", 0) for b in buckets)
+    all_outcomes = total + error_count
     return {
         "passed": passed,
         "total": total,
+        "error_count": error_count,
         "pass_rate": round(passed / total, 4) if total else None,
+        "error_rate": round(error_count / all_outcomes, 4) if all_outcomes else None,
         "run_count": sum(b["run_count"] for b in buckets),
     }
 

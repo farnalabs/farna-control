@@ -79,6 +79,7 @@ from farna.core.check_engine.policy_gate import (
     is_policy_gate_weakening,
     validate_binding,
 )
+from farna.core.check_engine.result_serialization import serialize_result_display
 from farna.core.check_engine.suite_run import (
     CHECK_LEADERBOARD_DEFAULT_DAYS,
     CHECK_LEADERBOARD_MAX_DAYS,
@@ -99,7 +100,7 @@ from farna.core.checks.finding_resolver import (
 )
 from farna.core.node_output_split import node_return
 from farna.db.crud._gate_advisory_lock import acquire_gate_advisory_lock, with_gate_advisory_lock
-from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause, non_guardrail_rows_clause
 from farna.db.crud.run_node_outputs import read_run_blobs
 from farna.db.models.check import Check
 from farna.db.models.check_dataset import CheckDataset
@@ -3064,6 +3065,19 @@ class RunCheckResultResponse(BaseModel):
     resolution_reason: str | None
     resolved_at: str | None
     resolved_by: str | None
+    escalated: bool = False
+    vetoed: bool = False
+    confidence: float | None = None
+    confidence_kind: str | None = None
+    confidence_label: str | None = None
+    judge_display: str | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    rungs: list[dict[str, Any]] = Field(default_factory=list)
+    question_set_hash: str | None = None
+    cost_basis: str | None = None
+    estimated_cost_usd: float | None = None
+    cost_available: bool = False
+    cost_label: str | None = None
 
 
 class RunCheckListResponse(BaseModel):
@@ -3123,7 +3137,9 @@ async def list_run_checks(
             base_filters = [
                 CheckResult.run_id == run_id,
                 CheckResult.organisation_id == principal.organisation_id,
-                non_guardrail_check_results_clause(),
+                # Surface instrument errors alongside verdicts in the results
+                # UI; quality aggregates still exclude them from denominators.
+                non_guardrail_rows_clause(),
             ]
             if node_id is not None:
                 base_filters.append(CheckResult.node_id == node_id)
@@ -3184,6 +3200,7 @@ async def list_run_checks(
                 "resolution_reason": r.resolution_reason,
                 "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
                 "resolved_by": str(r.resolved_by) if r.resolved_by else None,
+                **serialize_result_display(r),
             }
             for r in rows
         ],
@@ -4015,6 +4032,7 @@ def _compare_result_payload(result: Any) -> dict[str, Any] | None:
         "passed": result.passed,
         "score": result.score,
         "detail": result.detail,
+        **serialize_result_display(result),
     }
 
 

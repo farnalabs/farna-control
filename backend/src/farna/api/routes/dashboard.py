@@ -23,7 +23,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
 from redis.asyncio import Redis
-from sqlalchemy import Date, case, cast, func, select
+from sqlalchemy import Date, and_, case, cast, func, select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,7 +37,7 @@ from farna.core.analytics.facts_window import facts_window as _facts_window
 from farna.core.assistant.config_service import AssistantConfigService
 from farna.core.feature_flags import PlanContext
 from farna.core.run_provenance import run_provenance_fields
-from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause, non_guardrail_rows_clause
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
@@ -403,6 +403,14 @@ async def _load_team_metrics(
     return team_metrics
 
 
+def _row_error_count(row: Any) -> int:
+    """Read a row's error_count only when it is a real number (not a mock)."""
+    raw = getattr(row, "error_count", 0)
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return 0
+    return int(raw)
+
+
 async def _load_check_stats(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -412,35 +420,39 @@ async def _load_check_stats(
     Returns ``(check_pass_rate, per_team_check)`` where ``per_team_check`` holds the
     aggregated check stats keyed by team id (used to enrich team metrics).
     """
+    not_error = CheckResult.outcome.is_distinct_from("error")
     check_totals_query = (
         select(
-            func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((not_error, 1), else_=0)).label("total"),
+            func.sum(case((and_(not_error, CheckResult.passed.is_(True)), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
         )
         .select_from(CheckResult)
         .where(
             CheckResult.organisation_id == org_id,
-            non_guardrail_check_results_clause(),
+            non_guardrail_rows_clause(),
         )
     )
     check_totals_row = (await session.execute(check_totals_query)).one()
     check_total = int(check_totals_row.total) if check_totals_row.total is not None else 0
     check_passed = int(check_totals_row.passed) if check_totals_row.passed is not None else 0
+    check_error_count = _row_error_count(check_totals_row)
 
     # Superset query: per-team-pipeline check breakdown; derive per-team and per-pipeline client-side
     per_team_pipeline_query = (
         select(
             Run.owner_team_id,
             Run.pipeline_id,
-            func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((not_error, 1), else_=0)).label("total"),
+            func.sum(case((and_(not_error, CheckResult.passed.is_(True)), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
         )
         .select_from(CheckResult)
         .join(Run, CheckResult.run_id == Run.id)
         .where(
             CheckResult.organisation_id == org_id,
             Run.owner_team_id.is_not(None),
-            non_guardrail_check_results_clause(),
+            non_guardrail_rows_clause(),
         )
         .group_by(Run.owner_team_id, Run.pipeline_id)
     )
@@ -453,32 +465,39 @@ async def _load_check_stats(
         pipeline_id = str(row.pipeline_id)
         total = int(row.total)
         passed = int(row.passed)
+        error_count = _row_error_count(row)
         pr = round(passed / total * 100, 1) if total > 0 else 0.0
         per_team_pipeline.setdefault(team_id, {})[pipeline_id] = {
             "total_checks": total,
             "passed_checks": passed,
+            "error_count": error_count,
             "pass_rate": pr,
         }
         # Derive per-team aggregates
-        team_entry = per_team_check.setdefault(team_id, {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0})  # nosec B105 — numeric zero default, not a password
+        team_entry = per_team_check.setdefault(team_id, {"total_checks": 0, "passed_checks": 0, "error_count": 0, "pass_rate": 0.0})  # nosec B105 — numeric zero default, not a password
         team_entry["total_checks"] += total
         team_entry["passed_checks"] += passed
+        team_entry["error_count"] += error_count
         team_entry["pass_rate"] = round(team_entry["passed_checks"] / team_entry["total_checks"] * 100, 1) if team_entry["total_checks"] > 0 else 0.0
         # Derive per-pipeline aggregates
         pipe_entry = per_pipeline.setdefault(
             pipeline_id,
-            {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0},  # nosec B105 — numeric zero default, not a password
+            {"total_checks": 0, "passed_checks": 0, "error_count": 0, "pass_rate": 0.0},  # nosec B105 — numeric zero default, not a password
         )
         pipe_entry["total_checks"] += total
         pipe_entry["passed_checks"] += passed
+        pipe_entry["error_count"] += error_count
         pipe_entry["pass_rate"] = round(pipe_entry["passed_checks"] / pipe_entry["total_checks"] * 100, 1) if pipe_entry["total_checks"] > 0 else 0.0
 
     check_pass_rate: dict[str, Any] | None = None
-    if check_total > 0:
+    if check_total > 0 or check_error_count > 0:
+        all_outcomes = check_total + check_error_count
         check_pass_rate = {
-            "overall_pass_rate": round(check_passed / check_total * 100, 1),
+            "overall_pass_rate": round(check_passed / check_total * 100, 1) if check_total > 0 else None,
             "total_checks": check_total,
             "passed_checks": check_passed,
+            "error_count": check_error_count,
+            "error_rate": round(check_error_count / all_outcomes * 100, 1) if all_outcomes > 0 else None,
             "per_pipeline": per_pipeline,
             "per_team_pipeline": per_team_pipeline,
         }
@@ -519,26 +538,30 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
             float(dr_row.total_spend) if dr_row.total_spend else 0.0,
         )
 
+    not_error = CheckResult.outcome.is_distinct_from("error")
     daily_check_query = (
         select(
             cast(CheckResult.evaluated_at, Date).label("check_date"),
-            func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((not_error, 1), else_=0)).label("total"),
+            func.sum(case((and_(not_error, CheckResult.passed.is_(True)), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
         )
         .where(
             CheckResult.organisation_id == org_id,
             CheckResult.evaluated_at >= seven_days_ago,
-            non_guardrail_check_results_clause(),
+            non_guardrail_rows_clause(),
         )
         .group_by(cast(CheckResult.evaluated_at, Date))
         .order_by(cast(CheckResult.evaluated_at, Date))
     )
     daily_check_rows = (await session.execute(daily_check_query)).all()
     daily_check_map: dict[date, float | None] = {}
+    daily_check_error_map: dict[date, int] = {}
     for de_row in daily_check_rows:
         total = int(de_row.total)
         passed = int(de_row.passed)
         daily_check_map[de_row.check_date] = round(passed / total * 100, 1) if total > 0 else None
+        daily_check_error_map[de_row.check_date] = _row_error_count(de_row)
 
     trend: list[dict[str, Any]] = []
     for i in range(7):
@@ -549,6 +572,7 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
                 "date": d.isoformat(),
                 "run_count": rc,
                 "check_pass_rate": daily_check_map.get(d),
+                "check_error_count": daily_check_error_map.get(d, 0),
                 "token_spend_usd": sp,
             }
         )
@@ -764,16 +788,18 @@ async def build_dashboard_summary(
 
 
 async def _load_trend_check_rates(session: AsyncSession, org_id: uuid.UUID, start_date: date) -> list[dict[str, Any]]:
+    not_error = CheckResult.outcome.is_distinct_from("error")
     check_query = (
         select(
             cast(CheckResult.evaluated_at, Date).label("check_date"),
-            func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((not_error, 1), else_=0)).label("total"),
+            func.sum(case((and_(not_error, CheckResult.passed.is_(True)), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.outcome == "error", 1), else_=0)).label("error_count"),
         )
         .where(
             CheckResult.organisation_id == org_id,
             CheckResult.evaluated_at >= start_date,
-            non_guardrail_check_results_clause(),
+            non_guardrail_rows_clause(),
         )
         .group_by(cast(CheckResult.evaluated_at, Date))
         .order_by(cast(CheckResult.evaluated_at, Date))
@@ -783,12 +809,16 @@ async def _load_trend_check_rates(session: AsyncSession, org_id: uuid.UUID, star
     for row in check_result.all():
         total = int(row.total)
         passed = int(row.passed)
+        error_count = _row_error_count(row)
+        all_outcomes = total + error_count
         check_rates.append(
             {
                 "date": str(row.check_date),
                 "total_checks": total,
                 "passed_checks": passed,
+                "error_count": error_count,
                 "pass_rate": round(passed / total * 100, 1) if total > 0 else None,
+                "error_rate": round(error_count / all_outcomes * 100, 1) if all_outcomes > 0 else None,
             }
         )
     return check_rates

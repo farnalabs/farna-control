@@ -55,6 +55,13 @@ from farna.core.check_engine.typed_judge import (
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
+    JudgeVerdict,
+)
+from farna.core.check_engine.typed_judge.cascade import (
+    cascade_settings,
+    question_set_hash,
+    run_typed_cascade,
+    stamp_verdict_cost,
 )
 from farna.core.check_engine.typed_judge.config import (
     timeout_seconds as judge_timeout_seconds,
@@ -82,6 +89,7 @@ __all__ = [
     "backend_initialisation_detail",
     "build_model_judge_callable",
     "invoke_backend",
+    "judge_model_backend_rung",
     "resolve_model_judge_callable",
     "run_coroutine_sync",
 ]
@@ -455,22 +463,23 @@ def _backend_handle(backend: Any, backend_id: uuid.UUID) -> JudgeBackendHandle:
     )
 
 
-async def _ajudge_typed(
+async def _judge_questions_on_backend(
     hub: Any,
     backend_id: uuid.UUID,
-    output: dict[str, Any],
-    check_def: CheckDefinition,
-) -> dict[str, Any]:
-    """The typed async path: no bridge, no thread — the caller's own loop."""
-    config = dict(check_def.config or {})
-    content = _judge_content(output, config)
+    content: Any,
+    config: dict[str, Any],
+    *,
+    confidence_kind: JudgeConfidenceKind,
+) -> JudgeVerdict:
+    """Ask the typed questions on ONE model backend, with no cascade recursion."""
+    identity = _typed_identity(backend_id)
     try:
         backend = await _resolve_judge_backend(hub, backend_id)
     except TimeoutError as exc:
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_TIMEOUT,
             _timeout_detail(),
-            judge=_typed_identity(backend_id),
+            judge=identity,
         ) from exc
     except JudgeExecutionError:
         raise
@@ -481,19 +490,19 @@ async def _ajudge_typed(
     handle = _backend_handle(backend, backend_id)
     per_question, per_definition = judge_timeout_seconds(config)
     try:
-        verdict = await judge_questions(
+        return await judge_questions(
             handle,
             typed_config_questions(config),
             str(content),
             pass_rule=config.get("pass_rule") if isinstance(config.get("pass_rule"), dict) else None,
-            identity=_typed_identity(backend_id),
+            identity=identity,
             per_question_seconds=per_question,
             per_definition_seconds=per_definition,
             # This transport is ALWAYS a model backend, so its verdict is
             # model self-reported regardless of what the stored config's
             # backing declares. Stored config never decides provenance; the
             # hosted decision-model adapter stamps its own calibrated kind.
-            confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+            confidence_kind=confidence_kind,
         )
     except JudgeExecutionError:
         raise
@@ -503,10 +512,100 @@ async def _ajudge_typed(
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_TIMEOUT,
             _timeout_detail(),
-            judge=_typed_identity(backend_id),
+            judge=identity,
         ) from exc
     except Exception as exc:
-        raise _backend_failure(backend_id, _typed_identity(backend_id), exc) from exc
+        raise _backend_failure(backend_id, identity, exc) from exc
+
+
+async def judge_model_backend_rung(
+    hub: Any,
+    backend_id: uuid.UUID,
+    output: dict[str, Any],
+    check_def: CheckDefinition,
+) -> JudgeVerdict:
+    """Run ONE model-backend judge rung with no cascade of its own.
+
+    Used by the decision-model primary's cascade to escalate onto a model
+    backend without re-entering the cascade wrapper.
+    """
+    config = dict(check_def.config or {})
+    content = _judge_content(output, config)
+    verdict = await _judge_questions_on_backend(
+        hub,
+        backend_id,
+        content,
+        config,
+        confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+    )
+    return stamp_verdict_cost(verdict).model_copy(update={"question_set_hash": question_set_hash(config)})
+
+
+def _escalation_backend_id(config: dict[str, Any]) -> uuid.UUID:
+    settings = cascade_settings(config, JudgeConfidenceKind.MODEL_SELF_REPORTED)
+    if settings is None:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            "cascade escalation was requested but the config has no effective cascade settings",
+        )
+    try:
+        return uuid.UUID(settings.escalate_to_backend_id)
+    except (ValueError, TypeError) as exc:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            f"cascade.escalate_to.model_backend_id {settings.escalate_to_backend_id!r} is not a valid UUID",
+            judge=JudgeIdentity(
+                mechanism="model_backend",
+                judge_backend_id=settings.escalate_to_backend_id,
+            ),
+        ) from exc
+
+
+async def _ajudge_typed_verdict(
+    hub: Any,
+    backend_id: uuid.UUID,
+    output: dict[str, Any],
+    check_def: CheckDefinition,
+    *,
+    allow_cascade: bool = True,
+) -> JudgeVerdict:
+    """The typed async path returning the typed verdict (no JSON round-trip)."""
+    config = dict(check_def.config or {})
+    content = _judge_content(output, config)
+
+    async def _primary() -> JudgeVerdict:
+        return await _judge_questions_on_backend(
+            hub,
+            backend_id,
+            content,
+            config,
+            confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        )
+
+    if not allow_cascade:
+        verdict = await _primary()
+        return stamp_verdict_cost(verdict).model_copy(update={"question_set_hash": question_set_hash(config)})
+
+    async def _escalate() -> JudgeVerdict:
+        escalation_id = _escalation_backend_id(config)
+        return await judge_model_backend_rung(hub, escalation_id, output, check_def)
+
+    return await run_typed_cascade(
+        config,
+        primary_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        primary=_primary,
+        escalation=_escalate,
+    )
+
+
+async def _ajudge_typed(
+    hub: Any,
+    backend_id: uuid.UUID,
+    output: dict[str, Any],
+    check_def: CheckDefinition,
+) -> dict[str, Any]:
+    """The typed async path: no bridge, no thread — the caller's own loop."""
+    verdict = await _ajudge_typed_verdict(hub, backend_id, output, check_def)
     return verdict.to_json()
 
 
@@ -625,6 +724,8 @@ def resolve_model_judge_callable(check_def: CheckDefDTO) -> ModelJudgeCallable |
     config = dict(check_def.config or {})
     dm_backing = decision_model_backing(config)
     if dm_backing is not None:
+        # A decision-model backing must not read the model-backend hub eagerly;
+        # the escalation rung resolves one lazily only when a cascade fires.
         return build_decision_model_judge_callable(dm_backing, org_id=check_def.org_id)
     backend_id = _judge_backend_id(config)
     if not backend_id:

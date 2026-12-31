@@ -172,11 +172,11 @@ describe('VariantBatchCompareView', () => {
     await wrapper.find('[data-testid="variant-batch-expand-r1"]').trigger('click')
     await nextTick()
 
-    const checkTag = wrapper
-      .findAll('span')
-      .find((s) => s.text().includes('node-a:') && s.text().includes('FAIL'))
-    expect(checkTag).toBeDefined()
-    expect(checkTag!.classes()).toContain('text-destructive')
+    const detail = wrapper.find('[data-testid="variant-batch-detail-r1"]')
+    expect(detail.text()).toContain('node-a:')
+    const outcomeTag = detail.find('.check-result-outcome')
+    expect(outcomeTag.text()).toBe('FAIL')
+    expect(outcomeTag.classes()).toContain('text-destructive')
     wrapper.unmount()
   })
 

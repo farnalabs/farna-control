@@ -240,9 +240,30 @@ async def test_admin_check_summary_and_by_type_exclude_error_rows(session: Async
     summary = await _check_summary(session)
     # Two verdicts (one pass, one fail); the error row is neither.
     assert (summary.total_results, summary.passed, summary.failed) == (2, 1, 1)
+    assert summary.error_count == 1
+    assert summary.error_rate == pytest.approx(0.3333)
 
     by_type = await _check_by_type(session, _ORG)
     assert [(row.check_type, row.total, row.passed, row.failed) for row in by_type] == [("regex", 2, 1, 1)]
+    assert by_type[0].error_count == 1
+
+
+async def test_dashboard_check_stats_count_errors_separately(session: AsyncSession):
+    from farna.api.routes.dashboard import _load_check_stats
+
+    run_id = await _seed_run(session)
+    normal_id = await _seed_check_def(session, check_type="regex")
+    await _seed_check_result(session, run_id, normal_id, passed=True)
+    await _seed_check_result(session, run_id, normal_id, passed=False)
+    await _seed_error_result(session, run_id, normal_id)
+
+    check_pass_rate, _ = await _load_check_stats(session, _ORG)
+    assert check_pass_rate is not None
+    assert check_pass_rate["total_checks"] == 2
+    assert check_pass_rate["passed_checks"] == 1
+    assert check_pass_rate["error_count"] == 1
+    assert check_pass_rate["overall_pass_rate"] == 50.0
+    assert check_pass_rate["error_rate"] == pytest.approx(33.3)
 
 
 async def test_variant_batch_check_stats_exclude_error_rows(session: AsyncSession):

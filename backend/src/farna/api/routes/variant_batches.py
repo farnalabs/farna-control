@@ -10,7 +10,7 @@ from collections.abc import Collection
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import case, func, select
 
 from farna.api.db_error_handling import handle_db_errors
@@ -21,8 +21,9 @@ from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
+from farna.core.check_engine.result_serialization import serialize_result_display
 from farna.core.node_output_split import node_return
-from farna.db.crud.check_run import non_guardrail_check_results_clause
+from farna.db.crud.check_run import non_guardrail_check_results_clause, non_guardrail_rows_clause
 from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run_node_outputs import read_run_node_outputs_raw
 from farna.db.crud.variant_group import (
@@ -63,6 +64,20 @@ class VariantBatchRunCheckResponse(BaseModel):
     passed: bool
     score: float | None
     detail: str | None
+    outcome: str | None = None
+    escalated: bool = False
+    vetoed: bool = False
+    confidence: float | None = None
+    confidence_kind: str | None = None
+    confidence_label: str | None = None
+    judge_display: str | None = None
+    questions: list[dict[str, Any]] = Field(default_factory=list)
+    rungs: list[dict[str, Any]] = Field(default_factory=list)
+    question_set_hash: str | None = None
+    cost_basis: str | None = None
+    estimated_cost_usd: float | None = None
+    cost_available: bool = False
+    cost_label: str | None = None
 
 
 class VariantBatchRunResponse(BaseModel):
@@ -167,7 +182,9 @@ async def _batch_load_check_results(
         select(CheckResult)
         .where(
             CheckResult.run_id.in_(run_ids),
-            non_guardrail_check_results_clause(),
+            # List instrument errors alongside verdicts so the results UI shows
+            # the error outcome; quality stats still exclude them from rates.
+            non_guardrail_rows_clause(),
         )
         .order_by(CheckResult.run_id, CheckResult.evaluated_at)
     )
@@ -181,6 +198,7 @@ async def _batch_load_check_results(
                 "passed": er.passed,
                 "score": er.score,
                 "detail": er.detail,
+                **serialize_result_display(er),
             }
         )
     return dict(check_results_by_run)

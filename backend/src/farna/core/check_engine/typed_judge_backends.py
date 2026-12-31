@@ -29,12 +29,17 @@ from farna.core.check_engine.typed_judge import (
     JudgeErrorCode,
     JudgeExecutionError,
     JudgeIdentity,
+    JudgeVerdict,
+)
+from farna.core.check_engine.typed_judge.cascade import (
+    cascade_settings,
+    run_typed_cascade,
 )
 from farna.core.check_engine.typed_judge.config import (
     timeout_seconds as judge_timeout_seconds,
 )
 from farna.core.check_engine.typed_judge.config import typed_config_questions
-from farna.core.check_engine.typed_judge_jev import JEV_MODEL_CLASS, JEV_VENDOR
+from farna.core.check_engine.typed_judge_jev import JEV_CONFIDENCE_KIND, JEV_MODEL_CLASS, JEV_VENDOR
 from farna.core.feature_flags import resolve_typed_judge
 
 if TYPE_CHECKING:
@@ -276,17 +281,17 @@ async def _resolve_decision_model_credentials(
         ) from exc
 
 
-async def _invoke_jev(
+async def _invoke_jev_verdict(
     *,
     config: dict[str, Any],
     content: Any,
     api_key: str,
     base_url: str | None,
     identity: JudgeIdentity,
-) -> dict[str, Any]:
+) -> JudgeVerdict:
     _per_question, per_definition = judge_timeout_seconds(config)
     pass_rule = config.get("pass_rule") if isinstance(config.get("pass_rule"), dict) else None
-    verdict = await typed_judge_jev.judge_questions_with_jev(
+    return await typed_judge_jev.judge_questions_with_jev(
         api_key=api_key,
         questions=typed_config_questions(config),
         content=str(content),
@@ -295,15 +300,36 @@ async def _invoke_jev(
         base_url=base_url,
         per_definition_seconds=per_definition,
     )
-    return verdict.to_json()
 
 
-async def _run_decision_model_judge(
+def _escalation_backend_uuid(config: dict[str, Any]) -> uuid.UUID:
+    settings = cascade_settings(config, JEV_CONFIDENCE_KIND)
+    if settings is None:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            "cascade escalation was requested but the config has no effective cascade settings",
+        )
+    try:
+        return uuid.UUID(settings.escalate_to_backend_id)
+    except (ValueError, TypeError) as exc:
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            f"cascade.escalate_to.model_backend_id {settings.escalate_to_backend_id!r} is not a valid UUID",
+            judge=JudgeIdentity(
+                mechanism="model_backend",
+                judge_backend_id=settings.escalate_to_backend_id,
+            ),
+        ) from exc
+
+
+async def _run_decision_model_judge_verdict(
     backing: Mapping[str, Any],
     org_id: uuid.UUID,
     output: dict[str, Any],
     check_def: Any,
-) -> dict[str, Any]:
+    *,
+    hub: Any = None,
+) -> JudgeVerdict:
     fallback_identity = _fallback_identity(backing)
     identity = fallback_identity
     try:
@@ -328,12 +354,35 @@ async def _run_decision_model_judge(
             vendor=row.vendor,
             model=None,
         )
-        return await _invoke_jev(
-            config=config,
-            content=content,
-            api_key=api_key,
-            base_url=row.base_url,
-            identity=identity,
+
+        async def _primary() -> JudgeVerdict:
+            return await _invoke_jev_verdict(
+                config=config,
+                content=content,
+                api_key=api_key,
+                base_url=row.base_url,
+                identity=identity,
+            )
+
+        async def _escalate() -> JudgeVerdict:
+            from farna.core.pipeline_engine import llm_judge
+            from farna.core.pipeline_engine.decorator import get_model_backend_hub
+
+            active_hub = hub if hub is not None else get_model_backend_hub()
+            if active_hub is None:
+                raise JudgeExecutionError(
+                    JudgeErrorCode.JUDGE_CONFIGURATION,
+                    "cascade escalation to a model backend requires an active model backend hub",
+                    judge=JudgeIdentity(mechanism="model_backend"),
+                )
+            escalation_id = _escalation_backend_uuid(config)
+            return await llm_judge.judge_model_backend_rung(active_hub, escalation_id, output, check_def)
+
+        return await run_typed_cascade(
+            config,
+            primary_kind=JEV_CONFIDENCE_KIND,
+            primary=_primary,
+            escalation=_escalate,
         )
     except JudgeExecutionError as exc:
         if exc.judge is not None:
@@ -353,26 +402,55 @@ async def _run_decision_model_judge(
         ) from exc
 
 
+async def _run_decision_model_judge(
+    backing: Mapping[str, Any],
+    org_id: uuid.UUID,
+    output: dict[str, Any],
+    check_def: Any,
+    *,
+    hub: Any = None,
+) -> dict[str, Any]:
+    verdict = await _run_decision_model_judge_verdict(
+        backing,
+        org_id,
+        output,
+        check_def,
+        hub=hub,
+    )
+    return verdict.to_json()
+
+
 class _DecisionModelJudgeCallable:
     """Decision-model judge supporting the sync bridge and the async path."""
 
-    def __init__(self, backing: Mapping[str, Any], org_id: uuid.UUID) -> None:
+    def __init__(self, backing: Mapping[str, Any], org_id: uuid.UUID, hub: Any = None) -> None:
         self._backing = dict(backing)
         self._org_id = org_id
+        self._hub = hub
 
     def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         from farna.core.pipeline_engine import llm_judge
 
-        return cast(dict[str, Any], llm_judge.run_coroutine_sync(self.ajudge(output, check_def)))
+        return cast(
+            dict[str, Any],
+            llm_judge.run_coroutine_sync(self.ajudge(output, check_def)),
+        )
 
     async def ajudge(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
-        return await _run_decision_model_judge(self._backing, self._org_id, output, check_def)
+        return await _run_decision_model_judge(
+            self._backing,
+            self._org_id,
+            output,
+            check_def,
+            hub=self._hub,
+        )
 
 
 def build_decision_model_judge_callable(
     backing: Mapping[str, Any],
     *,
     org_id: uuid.UUID,
+    hub: Any = None,
 ) -> ModelJudgeCallable:
     """Build the callable for a typed decision-model backing."""
-    return cast("ModelJudgeCallable", _DecisionModelJudgeCallable(backing, org_id))
+    return cast("ModelJudgeCallable", _DecisionModelJudgeCallable(backing, org_id, hub))

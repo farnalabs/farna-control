@@ -9,6 +9,16 @@ from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 
 
+def non_guardrail_rows_clause() -> Any:
+    """Exclude guardrail rows only, KEEPING ``outcome='error'`` rows.
+
+    Use this in aggregates that must exclude errors from the pass-rate
+    denominator while still counting them separately (ADR 066 D18).
+    """
+    checks_table = Check.__table__
+    return CheckResult.check_id.not_in(select(checks_table.c.id).where(checks_table.c.check_type == "guardrail"))
+
+
 def non_guardrail_check_results_clause() -> Any:
     """The check_results quality-consumer contract (FAR-223 item 11 §4d; ADR 066 D18).
 

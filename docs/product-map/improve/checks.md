@@ -250,6 +250,27 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
       gate; malformed operator configs are rejected at the write chokepoint
       (HTTP 422 over REST, `validation_failed` over MCP)
       <!-- behaviour: evals-19 | tests: backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_subset_passes_through_custom_function_check, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_equal_passes_and_rejects_a_difference, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_disjoint_passes_and_rejects_an_overlap, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_evaluates_empty_lists_as_valid_sets, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_malformed_config_fails_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_bad_runtime_values_fail_closed, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_deeply_nested_element_fails_closed_as_an_error, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_set_relation_block_gate_blocks_a_failing_relation, backend/tests/unit/core/check_engine/test_set_relation_operator.py::test_invalid_set_relation_config_raises_422, backend/tests/unit/api/test_checks_endpoint.py::test_create_set_relation_operator_round_trips_frontend_payload, backend/tests/unit/api/test_checks_endpoint.py::test_create_malformed_set_relation_config_returns_422 -->
+- [x] Typed-judge S4 ships the confidence cascade, honest cost estimates and
+      error-aware aggregates (ADR 066 D7/D14/D15/D18): the cascade lives inside
+      the judge call and returns one verdict, thresholds on the derived
+      pass-confidence (never a max-level probability), defaults on only for
+      `vendor_claimed_calibrated` and is explicit opt-in for
+      `model_self_reported`, records every rung (judge identity, vote, score,
+      confidence, confidence kind, latency, usage, cost basis, estimated cost)
+      on the verdict, and turns a failed escalation into `outcome=error` rather
+      than falling back; cost is a nominal per-call estimate with provenance
+      (`vendor_reported` / `provider_reported` / `unpriced`), an absent usage
+      figure is `unpriced` and displays cost unavailable rather than zero, a
+      suite escalation rung claimed before it runs bounds overshoot, and
+      question-set hashes are persisted on `check_results` (cascade rung
+      records live in `judge_result_json`); quality aggregates
+      (`detect_regressions`, suite leaderboards/time series, OKR trend,
+      dashboards, admin check summary, quality reports, variant batch stats)
+      exclude `outcome='error'` from denominators and count it separately, and
+      regression segments include `check_definition_version` and
+      `question_set_hash` so a rubric or threshold edit cannot silently shift a
+      pass rate
+      <!-- behaviour: evals-20 | tests: backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::TestRunTypedCascade::test_low_derived_confidence_escalates_and_returns_one_verdict_with_rungs, backend/tests/unit/core/check_engine/test_typed_judge_cascade.py::TestRunTypedCascade::test_failed_escalation_is_error_not_a_fallback_to_primary, backend/tests/unit/core/check_engine/test_result_serialization.py::test_serializes_questions_rungs_and_naming_labels, frontend/src/__tests__/CheckResultDetail.spec.ts::renders server-supplied confidence judge and cost labels verbatim -->
 
 ## Known Gaps
 

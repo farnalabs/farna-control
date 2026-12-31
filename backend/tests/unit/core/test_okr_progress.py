@@ -539,7 +539,7 @@ class TestOkrProgressEndpoint:
         data = resp.json()
         assert len(data["trend"]) == 4
         for point in data["trend"]:
-            assert set(point.keys()) == {"period", "pass_rate", "total_checks", "passed_checks"}
+            assert set(point.keys()) == {"period", "pass_rate", "total_checks", "passed_checks", "error_checks"}
 
     def test_correct_suite_data(self, client: TestClient) -> None:
         resp = client.get(self.URL)

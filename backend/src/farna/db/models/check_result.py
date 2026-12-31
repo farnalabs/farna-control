@@ -1,5 +1,6 @@
 import uuid
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
@@ -11,6 +12,7 @@ from sqlalchemy import (
     ForeignKeyConstraint,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     Uuid,
@@ -114,6 +116,15 @@ class CheckResult(OrgScoped):
     judge_result_json: Mapped[dict[str, Any] | None] = mapped_column(JSONB_COL, nullable=True)
     # Denormalised confidence provenance (envelope key ``confidence_kind``).
     judge_confidence_kind: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    # ADR 066 D18: question-set identity (sha256 over questions + pass_rule +
+    # verdict_kind) so regression segments never mix question sets.
+    question_set_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    # ADR 066 D7: whether the verdict's cascade ran an escalated rung.
+    escalated: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
+    # ADR 066 D14: estimated judge cost provenance and nominal estimate. NULL on
+    # non-judge rows; ``unpriced`` with NULL estimate means "cost unavailable".
+    cost_basis: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    estimated_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(14, 6), nullable=True)
     # Coded reason when ``outcome == 'error'`` (the judge sub-namespace of the
     # run error taxonomy). NULL on pass/fail.
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)

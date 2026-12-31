@@ -17,6 +17,8 @@ from farna.core.check_engine.typed_judge.config import (
 )
 from farna.core.check_engine.typed_judge.envelope import (
     JUDGE_VERDICT_SCHEMA_VERSION,
+    CascadeRung,
+    CostBasis,
     JudgeConfidenceKind,
     JudgeErrorCode,
     JudgeExecutionError,
@@ -74,7 +76,9 @@ __all__ = [
     "SYSTEM_ONE_MODEL_LABEL",
     "TYPED_ANSWER_CONTRACT",
     "TYPED_QUESTIONS_MECHANISM",
+    "CascadeRung",
     "ChoiceQuestion",
+    "CostBasis",
     "DecisionModelBacking",
     "JudgeConfidenceKind",
     "JudgeConfigWriteError",

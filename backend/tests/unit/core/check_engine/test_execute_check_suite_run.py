@@ -1132,6 +1132,61 @@ def test_case_result_row_scrubs_detail_and_judge_result_json() -> None:
     assert row.judge_result_json["api_key"] == REDACTED_VALUE
 
 
+def test_case_result_row_persists_question_set_cost_and_escalation_columns() -> None:
+    from farna.core.check_engine.typed_judge import CostBasis, JudgeConfidenceKind, JudgeVerdict
+
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    definition = SimpleNamespace(id=uuid.uuid4())
+    verdict = JudgeVerdict(
+        outcome=JudgeOutcome.PASS,
+        score=0.9,
+        confidence=0.95,
+        confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        escalated=True,
+        question_set_hash="a" * 64,
+        cost_basis=CostBasis.PROVIDER_REPORTED,
+        estimated_cost_usd=0.002,
+    )
+    result = SimpleNamespace(
+        outcome=JudgeOutcome.PASS,
+        passed=True,
+        score=0.9,
+        detail="ok",
+        judge_verdict=verdict,
+    )
+
+    row = _case_result_row(run, definition, result, check_definition_version=3)
+
+    assert row.question_set_hash == "a" * 64
+    assert row.escalated is True
+    assert row.cost_basis == "provider_reported"
+    assert row.estimated_cost_usd == Decimal("0.002")
+    assert row.judge_result_json is not None
+    assert not row.judge_result_json["rungs"]
+
+
+def test_case_result_row_unpriced_verdict_leaves_estimate_null() -> None:
+    from farna.core.check_engine.typed_judge import CostBasis, JudgeConfidenceKind, JudgeVerdict
+
+    run = SimpleNamespace(id=uuid.uuid4(), organisation_id=uuid.uuid4())
+    definition = SimpleNamespace(id=uuid.uuid4())
+    verdict = JudgeVerdict(
+        outcome=JudgeOutcome.FAIL,
+        score=0.2,
+        confidence=0.2,
+        confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+        cost_basis=CostBasis.UNPRICED,
+        estimated_cost_usd=None,
+    )
+    result = SimpleNamespace(outcome=JudgeOutcome.FAIL, passed=False, score=0.2, detail="no", judge_verdict=verdict)
+
+    row = _case_result_row(run, definition, result, check_definition_version=1)
+
+    assert row.cost_basis == "unpriced"
+    assert row.estimated_cost_usd is None
+    assert row.escalated is False
+
+
 async def test_fail_run_scrubs_error_detail_before_truncation(monkeypatch) -> None:
     """OBS-02: SuiteRun failure detail is scrubbed before the 2000-char cut."""
     from types import SimpleNamespace

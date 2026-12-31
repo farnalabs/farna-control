@@ -596,6 +596,10 @@ class TestRegressionAlertsEndpoint:
             "drop_pct",
             "trend",
             "affected_run_ids",
+            "check_definition_version",
+            "question_set_hash",
+            "recent_error_count",
+            "baseline_error_count",
         }
         assert a["check_id"] == str(_CHECK_ID_1)
         assert a["check_name"] == "accuracy-check"

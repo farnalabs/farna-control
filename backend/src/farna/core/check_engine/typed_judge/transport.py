@@ -33,6 +33,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any
 
+from farna.core.check_engine.typed_judge.cascade import (
+    question_set_hash_from_parts,
+    stamp_verdict_cost,
+)
 from farna.core.check_engine.typed_judge.envelope import (
     JudgeConfidenceKind,
     JudgeErrorCode,
@@ -335,15 +339,19 @@ def _aggregate(
     verdicts, aggregate, passed = aggregate_typed_answers(questions, answer_map, pass_rule)
     confidence = derived_pass_confidence(verdicts, questions)
     detail = "; ".join(answer.detail for answer in answers if answer.detail)
-    return JudgeVerdict(
-        outcome=JudgeOutcome.PASS if passed else JudgeOutcome.FAIL,
-        score=aggregate,
-        detail=detail[:2000],
-        questions=verdicts,
-        confidence=confidence,
-        confidence_kind=confidence_kind,
-        judge=identity,
-        usage=usage,
+    return stamp_verdict_cost(
+        JudgeVerdict(
+            outcome=JudgeOutcome.PASS if passed else JudgeOutcome.FAIL,
+            score=aggregate,
+            detail=detail[:2000],
+            questions=verdicts,
+            confidence=confidence,
+            confidence_kind=confidence_kind,
+            judge=identity,
+            usage=usage,
+            vetoed=any(item.vetoed for item in verdicts),
+            question_set_hash=question_set_hash_from_parts(questions, pass_rule),
+        )
     )
 
 

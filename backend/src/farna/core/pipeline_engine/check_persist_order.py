@@ -409,6 +409,10 @@ async def _persist_check_outcome(
                 judge_result_json=judge_result_json,
                 judge_confidence_kind=(verdict.confidence_kind.value if verdict is not None else None),
                 error_code=(verdict.error_code.value if verdict is not None and verdict.error_code is not None else None),
+                question_set_hash=(getattr(verdict, "question_set_hash", None) if verdict is not None else None),
+                escalated=(bool(getattr(verdict, "escalated", False)) if verdict is not None else False),
+                cost_basis=(verdict.cost_basis.value if verdict is not None and hasattr(verdict, "cost_basis") else None),
+                estimated_cost_usd=(Decimal(str(verdict.estimated_cost_usd)) if verdict is not None and getattr(verdict, "estimated_cost_usd", None) is not None else None),
                 detail=scrub_text_credentials(check_result.detail) or "",
             )
             session.add(check_result_row)

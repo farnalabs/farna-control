@@ -57,6 +57,19 @@ class JudgeConfidenceKind(StrEnum):
     UNAVAILABLE = "unavailable"
 
 
+class CostBasis(StrEnum):
+    """Where an estimated judge cost figure came from (ADR 066 D14/D15).
+
+    Values are separate provenance classes, never collapsed: a vendor-reported
+    price and a provider-reported usage figure priced at a nominal rate are
+    different claims, and an unpriced driver has no figure at all.
+    """
+
+    VENDOR_REPORTED = "vendor_reported"
+    PROVIDER_REPORTED = "provider_reported"
+    UNPRICED = "unpriced"
+
+
 class JudgeErrorCode(StrEnum):
     """Judge sub-namespace of the run error taxonomy.
 
@@ -113,6 +126,42 @@ class JudgeIdentity(BaseModel):
     model: str | None = None
 
 
+class CascadeRung(BaseModel):
+    """One rung's result inside a cascade verdict (ADR 066 D7/D14/D15).
+
+    Every rung the cascade executed is recorded with its own judge identity,
+    vote, confidence, latency, usage and cost basis. Rung 0 is the primary;
+    rung 1 is the escalation. The final verdict is the escalated rung's own
+    verdict, never a blend of the rungs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    rung: int = Field(ge=0, le=1)
+    judge: JudgeIdentity = Field(default_factory=JudgeIdentity)
+    outcome: JudgeOutcome
+    score: float | None = None
+    confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    confidence_kind: JudgeConfidenceKind = JudgeConfidenceKind.UNAVAILABLE
+    latency_ms: float | None = Field(default=None, ge=0.0)
+    usage: dict[str, Any] | None = None
+    cost_basis: CostBasis = CostBasis.UNPRICED
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    vetoed: bool = False
+    error_code: JudgeErrorCode | None = None
+
+    @model_validator(mode="after")
+    def _validate_error_state(self) -> CascadeRung:
+        if self.outcome is JudgeOutcome.ERROR:
+            if self.error_code is None:
+                raise ValueError("an error rung must carry an error_code")
+            if self.score is not None:
+                raise ValueError("an error rung must not carry a score (use None, never 0.0)")
+        elif self.error_code is not None:
+            raise ValueError("only an error rung may carry an error_code")
+        return self
+
+
 class QuestionVerdict(BaseModel):
     """One question's answer inside a verdict envelope.
 
@@ -131,6 +180,11 @@ class QuestionVerdict(BaseModel):
     #: for ``score``. Never the max-level probability. ``None`` only when the
     #: answer carried no distribution AND no answer could be read (an error).
     pass_confidence: float | None = Field(default=None, ge=0.0, le=1.0)
+    #: The normalised answer distribution the pass-confidence was derived from,
+    #: or ``None`` when the provider returned a bare answer. Kept so the results
+    #: UI can show the per-question distribution without recomputing a verdict.
+    probabilities: dict[str, float] | None = None
+    vetoed: bool = False
     detail: str = ""
 
 
@@ -148,10 +202,21 @@ class JudgeVerdict(BaseModel):
     confidence_kind: JudgeConfidenceKind = JudgeConfidenceKind.UNAVAILABLE
     judge: JudgeIdentity = Field(default_factory=JudgeIdentity)
     escalated: bool = False
+    vetoed: bool = False
     error_code: JudgeErrorCode | None = None
     #: Provider-reported token usage (ADR 066 D14: provenance, never money).
     #: Absent when the provider returned no usage figure — never fabricated.
     usage: dict[str, Any] | None = None
+    #: Every rung the cascade executed, primary first. Empty for a single-rung
+    #: verdict (a non-cascade judge records no rung list).
+    rungs: list[CascadeRung] = Field(default_factory=list)
+    #: Provenance class of ``estimated_cost_usd``; ``UNPRICED`` when no figure
+    #: exists (absent usage, so the estimate is unavailable — never $0).
+    cost_basis: CostBasis = CostBasis.UNPRICED
+    estimated_cost_usd: float | None = Field(default=None, ge=0.0)
+    #: Hash of the question set (questions + pass_rule + verdict_kind) this
+    #: verdict answered, so a regression segment never mixes question sets.
+    question_set_hash: str | None = None
 
     @model_validator(mode="after")
     def _validate_error_state(self) -> JudgeVerdict:
@@ -616,6 +681,8 @@ def _answer_verdict(
     passed: bool,
     qscore: float,
     pass_confidence: float,
+    probabilities: dict[str, float] | None,
+    vetoed: bool,
 ) -> QuestionVerdict:
     return QuestionVerdict(
         question_id=qid,
@@ -623,6 +690,8 @@ def _answer_verdict(
         passed=passed,
         confidence=qscore,
         pass_confidence=pass_confidence,
+        probabilities=probabilities,
+        vetoed=vetoed,
         detail="" if passed else str(question.get("name") or question.get("instructions") or ""),
     )
 
@@ -699,23 +768,6 @@ def _validated_distribution(
     return _scaled_distribution(values, qid)
 
 
-def _noul_pass_confidence(qid: str, passed: bool, probabilities: Any) -> float:
-    """``noul`` derived pass-confidence is p(yes), never the max-level probability."""
-    if probabilities is None:
-        return _binary_score(passed)
-    normalised = _validated_distribution(probabilities, qid, _NOUL_PROBABILITY_KEYS)
-    return normalised["yes"]
-
-
-def _choice_pass_confidence(question: dict[str, Any], qid: str, passed: bool, probabilities: Any) -> float:
-    """``choice`` derived pass-confidence is the summed mass of passing keys."""
-    if probabilities is None:
-        return _binary_score(passed)
-    normalised = _validated_distribution(probabilities, qid, _choice_declared_keys(question, qid))
-    passing = {str(key) for key in _choice_passing_keys(question, qid)}
-    return min(1.0, sum(normalised[key] for key in passing))
-
-
 def _canonical_score_probabilities(probabilities: Any, qid: str) -> dict[str, float]:
     """Canonicalise score-distribution keys to their shortest numeric form.
 
@@ -740,32 +792,48 @@ def _canonical_score_probabilities(probabilities: Any, qid: str) -> dict[str, fl
     return canonical
 
 
-def _score_pass_confidence(question: dict[str, Any], qid: str, passed: bool, probabilities: Any) -> float:
-    """``score`` derived pass-confidence is the mass at or above ``pass_from``."""
+def _question_distribution(
+    question: dict[str, Any],
+    qid: str,
+    probabilities: Any,
+) -> dict[str, float] | None:
+    """Return the validated distribution in canonical form, or ``None`` bare."""
     if probabilities is None:
-        return _binary_score(passed)
-    declared = frozenset(f"{score:g}" for score in _numeric_level_scores(question, qid))
-    normalised = _validated_distribution(_canonical_score_probabilities(probabilities, qid), qid, declared)
-    pass_from = _required_pass_from(question, qid)
-    mass = sum(probability for key, probability in normalised.items() if float(key) >= pass_from)
-    return min(1.0, mass)
+        return None
+    qtype = question.get("type")
+    if qtype == "noul":
+        return _validated_distribution(probabilities, qid, _NOUL_PROBABILITY_KEYS)
+    if qtype == "choice":
+        return _validated_distribution(probabilities, qid, _choice_declared_keys(question, qid))
+    if qtype == "score":
+        declared = frozenset(f"{score:g}" for score in _numeric_level_scores(question, qid))
+        return _validated_distribution(_canonical_score_probabilities(probabilities, qid), qid, declared)
+    raise JudgeExecutionError(
+        JudgeErrorCode.JUDGE_CONFIGURATION,
+        f"question {qid!r} has an unsupported type {qtype!r}",
+    )
 
 
-def _pass_confidence(
+def _pass_confidence_from_distribution(
     question: dict[str, Any],
     qid: str,
     passed: bool,
-    probabilities: Any,
+    normalised: dict[str, float] | None,
 ) -> float:
-    """Derive one question's pass-confidence from its answer distribution."""
+    """Derive pass-confidence from an already validated distribution."""
+    if normalised is None:
+        return _binary_score(passed)
     qtype = question.get("type")
     if qtype == "noul":
-        return _noul_pass_confidence(qid, passed, probabilities)
+        return normalised["yes"]
     if qtype == "choice":
-        return _choice_pass_confidence(question, qid, passed, probabilities)
+        passing = {str(key) for key in _choice_passing_keys(question, qid)}
+        return min(1.0, sum(normalised[key] for key in passing))
     if qtype == "score":
-        return _score_pass_confidence(question, qid, passed, probabilities)
-    raise JudgeExecutionError(  # pragma: no cover - _question_answer_score validates first
+        pass_from = _required_pass_from(question, qid)
+        mass = sum(probability for key, probability in normalised.items() if float(key) >= pass_from)
+        return min(1.0, mass)
+    raise JudgeExecutionError(
         JudgeErrorCode.JUDGE_CONFIGURATION,
         f"question {qid!r} has an unsupported type {qtype!r}",
     )
@@ -810,13 +878,15 @@ def _aggregate_question(question: dict[str, Any], answers: dict[str, Any]) -> _Q
         )
     answer, probabilities = split_answer_payload(answers[qid])
     passed, qscore = _question_answer_score(question, answer)
-    confidence = _pass_confidence(question, qid, passed, probabilities)
-    verdict = _answer_verdict(question, qid, answer, passed, qscore, confidence)
-    if bool(question.get("required", False)):
-        # D4/D7: a required question vetoes when its answer fails OR its derived
-        # pass-confidence is below its own threshold. It never contributes to
-        # the weighted mean (a score below pass_from can still normalise high).
-        vetoed = (not passed) or confidence < _min_pass_confidence(question, qid)
+    distribution = _question_distribution(question, qid, probabilities)
+    confidence = _pass_confidence_from_distribution(question, qid, passed, distribution)
+    required = bool(question.get("required", False))
+    # D4/D7: a required question vetoes when its answer fails OR its derived
+    # pass-confidence is below its own threshold. It never contributes to
+    # the weighted mean (a score below pass_from can still normalise high).
+    vetoed = required and ((not passed) or confidence < _min_pass_confidence(question, qid))
+    verdict = _answer_verdict(question, qid, answer, passed, qscore, confidence, distribution, vetoed)
+    if required:
         return _QuestionAggregate(verdict=verdict, vetoed=vetoed, weighted_total=0.0, weight_sum=0.0)
     weight = _question_weight(question, qid)
     return _QuestionAggregate(
@@ -1034,11 +1104,14 @@ def verdict_from_typed_response(
         questions=verdicts,
         confidence_kind=confidence_kind,
         judge=judge or JudgeIdentity(),
+        vetoed=any(item.vetoed for item in verdicts),
     )
 
 
 __all__ = [
     "JUDGE_VERDICT_SCHEMA_VERSION",
+    "CascadeRung",
+    "CostBasis",
     "JudgeConfidenceKind",
     "JudgeErrorCode",
     "JudgeExecutionError",
