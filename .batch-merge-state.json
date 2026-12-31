@@ -15,6 +15,7 @@
       "pr_number": 4991
     }
   ],
+  "continuation_run_id": "87c51dd1-1783-4a58-b242-4068d346c1ee",
   "created_at": "2026-12-31T09:25:33Z",
   "deterministic_repair": {
     "at": "2026-12-31T12:16:04Z",
@@ -461,7 +462,7 @@
   ],
   "repair_commit": "6c90df37d2ddd7df5864767c528d7509f4c04ef9",
   "run_id": 52965619508,
-  "updated_at": "2026-12-31T12:35:46Z",
+  "updated_at": "2026-12-31T12:35:48Z",
   "validation_pr_number": 5020,
   "version": 1
 }
