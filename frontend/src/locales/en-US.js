@@ -7366,6 +7366,7 @@ export default {
       "saml_label": "SAML 2.0",
       "name": "Name",
       "eg_google_workspace": "e.g. Google Workspace",
+      "eg_1234567890abc123appsgoogleusercontentcom": "e.g. 1234567890abc123.apps.googleusercontent.com",
       "scopes": "Scopes",
       "scopes_hint": "Comma-separated list of scopes",
       "metadata_url": "Metadata URL",

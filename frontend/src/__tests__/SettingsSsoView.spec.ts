@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick as vueNextTick } from 'vue'
 import type { Mock } from 'vitest'
@@ -26,6 +26,10 @@ vi.mock('../stores/planStore', () => ({
 
 import SettingsSsoView from '../views/SettingsSsoView.vue'
 import { api } from '../lib/api/client'
+
+// Every test mounts the view; tear wrappers down after each test so pending
+// provider reads cannot settle into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 const provider = (over: Record<string, unknown> = {}) => ({
   id: 'sso-1',
