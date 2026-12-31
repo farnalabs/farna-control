@@ -2,6 +2,7 @@
   <div
     v-if="store.panelState !== 'closed'"
     class="assistant-panel"
+    data-assistant-context="off"
     :class="panelClasses"
     :style="panelStyle"
   >
@@ -227,16 +228,18 @@ import { Plus } from "@lucide/vue";
 import { shortId } from "@/utils/format";
 import { useAssistantStore } from "@/composables/useAssistantStore";
 import { useAssistantContext } from "@/composables/useAssistantContext";
+import { useAssistantCapabilities } from "@/composables/useAssistantPermissions";
 import Input from "../ui/Input.vue";
 import Button from "../ui/Button.vue";
 import AssistantChat from "./AssistantChat.vue";
 
 const store = useAssistantStore();
-const { pageContext } = useAssistantContext();
+useAssistantContext();
+const { canReadUi } = useAssistantCapabilities();
 watch(
-  pageContext,
-  (ctx) => {
-    store.setPageContext({ ...ctx, entities: [...ctx.entities] });
+  canReadUi,
+  (enabled) => {
+    store.setUiReadEnabled(enabled);
   },
   { immediate: true },
 );
