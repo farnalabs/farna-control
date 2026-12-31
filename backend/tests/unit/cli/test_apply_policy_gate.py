@@ -138,6 +138,7 @@ def _plan(gate: dict[str, str] | None, current_gate: dict[str, str] | None) -> s
     current = {
         "description": None,
         "max_concurrent_runs": 5,
+        "queue_priority": 5,
         "graph": _current_graph(gate=current_gate),
     }
     return plan_entity(KIND_PIPELINE, "sample", view, current).status
@@ -325,6 +326,7 @@ class TestPlanDrift:
         current = {
             "description": "Sample pipeline",
             "max_concurrent_runs": 3,
+            "queue_priority": 5,
             "graph": _current_graph(gate=_gate("block")),
         }
         assert plan_entity(KIND_PIPELINE, "sample", view, current).status == "unchanged"
@@ -524,6 +526,7 @@ def _pipeline_item(name: str, pipeline_id: str) -> dict:
         "description": "Sample pipeline",
         "visibility": "org",
         "max_concurrent_runs": 3,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 300,
         "node_timeout_seconds": 300,
         "run_context_defaults": {},

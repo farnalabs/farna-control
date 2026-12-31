@@ -60,6 +60,7 @@ def _make_pipeline(name: str) -> MagicMock:
     pipeline.id = uuid.uuid4()
     pipeline.name = name
     pipeline.visibility = "org"
+    pipeline.queue_priority = 5
     pipeline.owner_team_id = None
     pipeline.created_at = _NOW
     pipeline.rate_limit_config = None
@@ -75,6 +76,7 @@ def _make_run(pipeline_id: uuid.UUID) -> MagicMock:
     run.pipeline_id = pipeline_id
     run.status = "complete"
     run.trigger_type = "manual"
+    run.queue_priority = 5
     run.created_at = _NOW
     # FAR-1141 / ADR-042: execution provenance is a real, always-present column.
     # FAR-1566 removed the RunSummary before-validator that used to coerce an

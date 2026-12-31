@@ -23,9 +23,11 @@ from collections.abc import AsyncGenerator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import Table, select
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from farna.core.guardrails.config import (
@@ -351,7 +353,15 @@ class TestNoRawPassRate:
 # ---------------------------------------------------------------------------
 
 
-def _report(decision: str, signals: dict[str, sig.SignalEvaluation], triggering: list[str], policy: AutonomyPolicy | None = None) -> sig.PipelineSignalReport:
+def _report(
+    decision: str,
+    signals: dict[str, sig.SignalEvaluation],
+    triggering: list[str],
+    policy: AutonomyPolicy | None = None,
+    incident_identities: dict[str, tuple[str, ...]] | None = None,
+    mode: str = sig.MODE_SHADOW,
+    demotion_applied: bool = False,
+) -> sig.PipelineSignalReport:
     chosen = policy or _policy()
     window_end = datetime(2026, 12, 1, tzinfo=UTC)
     return sig.PipelineSignalReport(
@@ -366,6 +376,9 @@ def _report(decision: str, signals: dict[str, sig.SignalEvaluation], triggering:
         current_level="notify_on_complete",
         proposed_level="manual_approval",
         ceiling="fully_autonomous",
+        mode=mode,
+        demotion_applied=demotion_applied,
+        incident_identities=incident_identities or {},
     )
 
 
@@ -393,6 +406,15 @@ class TestReportAndEvidence:
         report = _report(sig.DECISION_INSUFFICIENT, signals, [])
         assert report.primary_sample_size() == 8
 
+    def test_notification_payload_falls_back_when_optional_ids_are_missing(self) -> None:
+        signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
+        report = _report(decision, signals, triggering)
+        payload = sig._demotion_notification_payload(report)
+        assert payload["pipeline_name"] == str(_PIPELINE)
+        assert payload["owner_team_id"] is None
+        assert payload["reliability_owner_id"] is None
+        assert payload["triggering_signals_label"] == sig.SIGNAL_PERSISTENT_VIOLATIONS
+
     def test_event_type_mapping(self) -> None:
         signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
         demotion = _report(decision, signals, triggering)
@@ -404,6 +426,26 @@ class TestReportAndEvidence:
 
         no_action = _report(sig.DECISION_INSUFFICIENT, signals, [])
         assert no_action.event_type is None
+
+        enforced_applied = _report(decision, signals, triggering, mode=sig.MODE_ENFORCED, demotion_applied=True)
+        assert enforced_applied.event_type == sig.AUTONOMY_DEMOTED
+        enforced_skipped = _report(decision, signals, triggering, mode=sig.MODE_ENFORCED, demotion_applied=False)
+        assert enforced_skipped.event_type is None
+
+    def test_fingerprint_prefers_incident_identity_over_raw_counts(self) -> None:
+        signals_a, decision_a, triggering_a = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=4, escape_runs=2), _policy())
+        signals_b, decision_b, triggering_b = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=10, escape_runs=5), _policy())
+        identities = {sig.SIGNAL_ESCAPES: ("run-1:feedback",)}
+        report_a = _report(decision_a, signals_a, triggering_a, incident_identities=identities)
+        report_b = _report(decision_b, signals_b, triggering_b, incident_identities=identities)
+        assert sig._evidence_fingerprint(report_a) == sig._evidence_fingerprint(report_b)
+
+    def test_fingerprint_falls_back_to_signal_evidence_without_incident_identity(self) -> None:
+        signals_a, decision_a, triggering_a = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=4, escape_runs=2), _policy())
+        signals_b, decision_b, triggering_b = sig.evaluate_signal_rules(sig.SignalCounts(bypassed_runs=10, escape_runs=5), _policy())
+        report_a = _report(decision_a, signals_a, triggering_a)
+        report_b = _report(decision_b, signals_b, triggering_b)
+        assert sig._evidence_fingerprint(report_a) != sig._evidence_fingerprint(report_b)
 
 
 class TestLevelDerivation:
@@ -576,7 +618,15 @@ async def _seed_org(session: AsyncSession, *, autonomy_gating: bool | None = Non
     await session.flush()
 
 
-async def _seed_pipeline(session: AsyncSession, *, default: str = "notify_on_complete", earned: str | None = None, ceiling: str = "fully_autonomous") -> None:
+async def _seed_pipeline(
+    session: AsyncSession,
+    *,
+    default: str = "notify_on_complete",
+    earned: str | None = None,
+    ceiling: str = "fully_autonomous",
+    owner_team_id: uuid.UUID | None = None,
+    reliability_owner_id: uuid.UUID | None = None,
+) -> None:
     session.add(
         Pipeline(
             id=_PIPELINE,
@@ -588,6 +638,8 @@ async def _seed_pipeline(session: AsyncSession, *, default: str = "notify_on_com
             earned_autonomy_level=earned,
             max_autonomy_level=ceiling,
             workspace_id=uuid.uuid4(),
+            owner_team_id=owner_team_id,
+            reliability_owner_id=reliability_owner_id,
         )
     )
     await session.flush()
@@ -700,6 +752,73 @@ async def _shadow_events(session: AsyncSession) -> list[AuditEvent]:
         )
     ).scalars()
     return list(rows.all())
+
+
+async def _demotion_events(session: AsyncSession) -> list[AuditEvent]:
+    rows = (
+        await session.execute(
+            select(AuditEvent).where(AuditEvent.event_type == sig.AUTONOMY_DEMOTED),
+        )
+    ).scalars()
+    return list(rows.all())
+
+
+async def _autonomy_events(session: AsyncSession) -> list[AuditEvent]:
+    rows = (
+        await session.execute(
+            select(AuditEvent).where(
+                AuditEvent.event_type.in_(
+                    (
+                        sig.AUTONOMY_DEMOTED,
+                        sig.AUTONOMY_DEMOTION_SHADOWED,
+                        sig.AUTONOMY_PROMOTION_SHADOWED,
+                    )
+                )
+            )
+        )
+    ).scalars()
+    return list(rows.all())
+
+
+async def _pipeline_row(session: AsyncSession) -> Pipeline:
+    return (await session.execute(select(Pipeline).where(Pipeline.id == _PIPELINE))).scalar_one()
+
+
+async def _seed_escape_evidence(session: AsyncSession, *, now: datetime, run_number: int = 1, created_at: datetime | None = None) -> None:
+    """Seed one bypassed-gate run with failure feedback (one escape)."""
+    stamp = created_at or (now - timedelta(days=1))
+    run_id = await _add_run(session, run_number=run_number, created_at=stamp)
+    await _add_gate_event(session, run_id=run_id, gate_outcome="skipped", created_at=stamp)
+    await _add_feedback(session, run_id=run_id, created_at=stamp + timedelta(minutes=30))
+
+
+class TestRowLockBound:
+    @pytest.mark.asyncio
+    async def test_bounds_row_lock_before_pipeline_row_lock(self, session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        events: list[tuple[str, Any]] = []
+        from farna.db.crud import pipeline as pipeline_crud
+        from farna.db.crud import row_lock as row_lock_crud
+
+        real_get_pipeline_for_update = pipeline_crud.get_pipeline_for_update
+
+        async def _bound(active_session: Any) -> None:
+            events.append(("bound", active_session))
+
+        async def _lock(active_session: Any, pipeline_id: uuid.UUID, *, organisation_id: uuid.UUID | None = None) -> Any:
+            events.append(("lock", active_session))
+            return await real_get_pipeline_for_update(active_session, pipeline_id, organisation_id=organisation_id)
+
+        monkeypatch.setattr(row_lock_crud, "set_mutation_row_lock_timeout", _bound)
+        monkeypatch.setattr(pipeline_crud, "get_pipeline_for_update", _lock)
+        async with session.begin():
+            await _seed_org(session, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session)
+            report = await sig.evaluate_pipeline_in_session(session, org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+
+        assert report is not None
+        assert [name for name, _active_session in events] == ["bound", "lock"]
+        assert all(active_session is session for _name, active_session in events)
 
 
 class TestEscapeJoinAgainstDb:
@@ -950,13 +1069,20 @@ class TestFlagGatingAndFailOpen:
             await _seed_pipeline(session)
             run = await _add_run(session, run_number=1, created_at=now - timedelta(days=1), error_code="check.blocked")
             await _add_gate_event(session, run_id=run, gate_outcome="skipped", created_at=now - timedelta(days=1))
-        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
         assert report is None
+        notifier.dispatch_event.assert_not_awaited()
         async with maker() as session:
             assert not await _shadow_events(session)
+            assert not await _demotion_events(session)
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level is None
+            assert pipeline.earned_autonomy_updated_at is None
+            assert not await _autonomy_events(session)
 
     @pytest.mark.asyncio
-    async def test_flag_on_runs_evaluation_and_emits(self, engine: AsyncEngine) -> None:
+    async def test_flag_on_runs_evaluation_and_enforces_demotion(self, engine: AsyncEngine) -> None:
         now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session, session.begin():
@@ -965,12 +1091,18 @@ class TestFlagGatingAndFailOpen:
             run = await _add_run(session, run_number=1, created_at=now - timedelta(days=1))
             await _add_gate_event(session, run_id=run, gate_outcome="skipped", created_at=now - timedelta(days=1))
             await _add_feedback(session, run_id=run, created_at=now - timedelta(hours=1))
-        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
         assert report is not None
         assert report.decision == sig.DECISION_DEMOTION
+        assert report.demotion_applied is True
+        notifier.dispatch_event.assert_awaited_once()
         async with maker() as session:
-            events = await _shadow_events(session)
-        assert len(events) == 1
+            assert not await _shadow_events(session)
+            events = await _demotion_events(session)
+            assert len(events) == 1
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
 
     @pytest.mark.asyncio
     async def test_instance_kill_switch_suppresses_flag_even_with_org_override(self, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -990,19 +1122,27 @@ class TestFlagGatingAndFailOpen:
         monkeypatch.setattr(ff, "get_registry", lambda: registry)
 
         # Durable per-install kill switch: the org override cannot re-enable it.
+        notifier = AsyncMock()
         registry._apply_catalog_availability([{"name": sig.AUTONOMY_GATING_FLAG, "is_active": False}])
-        killed_report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        killed_report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
         assert killed_report is None
+        notifier.dispatch_event.assert_not_awaited()
         async with maker() as session:
             assert not await _shadow_events(session)
+            assert not await _demotion_events(session)
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level is None
 
         # An available instance still honours the org override.
         registry._apply_catalog_availability([{"name": sig.AUTONOMY_GATING_FLAG, "is_active": True}])
-        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
         assert report is not None
         assert report.decision == sig.DECISION_DEMOTION
+        assert report.demotion_applied is True
         async with maker() as session:
-            assert len(await _shadow_events(session)) == 1
+            assert len(await _demotion_events(session)) == 1
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
 
     @pytest.mark.asyncio
     async def test_flag_read_error_fails_open(self, engine: AsyncEngine) -> None:
@@ -1031,12 +1171,954 @@ class TestFlagGatingAndFailOpen:
         assert await sig.run_autonomy_shadow_evaluation(_exploding_factory, org_id=_ORG, pipeline_id=_PIPELINE) is None
 
     @pytest.mark.asyncio
+    async def test_contended_pipeline_lock_timeout_is_logged_and_isolated(
+        self,
+        engine: AsyncEngine,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+
+        async def _lock_timeout(*_args: Any, **_kwargs: Any) -> Any:
+            raise OperationalError("SELECT ... FOR UPDATE", {}, Exception("canceling statement due to lock timeout"))
+
+        monkeypatch.setattr("farna.db.crud.pipeline.get_pipeline_for_update", _lock_timeout)
+        with caplog.at_level("ERROR", logger="farna.core.run_context.autonomy_signals"):
+            report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+
+        assert report is None
+        assert "autonomy_signals.evaluation_failed" in caplog.text
+
+    @pytest.mark.asyncio
     async def test_enabled_with_missing_pipeline_returns_none(self, engine: AsyncEngine) -> None:
         maker = async_sessionmaker(engine, expire_on_commit=False)
         async with maker() as session, session.begin():
             await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
         report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE)
         assert report is None
+
+
+class TestEnforcedDemotion:
+    @pytest.mark.asyncio
+    async def test_demotes_one_step_with_full_evidence_and_notifies_reliability_owner(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        owner_team_id = uuid.uuid4()
+        reliability_owner_id = uuid.uuid4()
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(
+                session,
+                default="fully_autonomous",
+                ceiling="fully_autonomous",
+                owner_team_id=owner_team_id,
+                reliability_owner_id=reliability_owner_id,
+            )
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.mode == sig.MODE_ENFORCED
+        assert report.decision == sig.DECISION_DEMOTION
+        assert report.demotion_applied is True
+        assert report.current_level == "fully_autonomous"
+        assert report.proposed_level == "notify_on_complete"
+
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert pipeline.earned_autonomy_updated_at is not None
+            events = await _demotion_events(session)
+            assert len(events) == 1
+            event = events[0]
+            assert event.resource_type == "pipeline"
+            assert event.resource_id == _PIPELINE
+            payload = event.payload_json
+            assert payload["mode"] == sig.MODE_ENFORCED
+            assert payload["decision"] == sig.DECISION_DEMOTION
+            assert payload["previous_level"] == "fully_autonomous"
+            assert payload["new_level"] == "notify_on_complete"
+            assert payload["current_level"] == "fully_autonomous"
+            assert payload["proposed_level"] == "notify_on_complete"
+            assert payload["triggering_signals"] == [sig.SIGNAL_ESCAPES]
+            assert payload["policy_hash"] == hash_autonomy_policy(load_config_set(_POLICY_YAML).autonomy_policy)
+            assert payload["window"]["days"] == 7
+            assert payload["window"]["start"] == report.window_start.isoformat()
+            assert payload["window"]["end"] == report.window_end.isoformat()
+            assert payload["sample_size"] == 1
+            assert payload["signals"][sig.SIGNAL_ESCAPES]["value"] == pytest.approx(1.0)
+            assert payload["cooldown_days"] == 3
+            assert payload["demoted_at"] == now.isoformat()
+            assert payload["cooldown_until"] == (now + timedelta(days=3)).isoformat()
+            assert len(payload["evidence_fingerprint"]) == 64
+            assert payload["decision_metadata"]["evidence_fingerprint"] == payload["evidence_fingerprint"]
+            assert payload["decision_metadata"]["cooldown_days"] == 3
+            assert payload["decision_metadata"]["policy_hash"] == payload["policy_hash"]
+            assert payload["actor"] == "system"
+            assert "demoted" in payload["summary"]
+
+        notifier.dispatch_event.assert_awaited_once()
+        args = notifier.dispatch_event.await_args.args
+        assert args[0] == _ORG
+        assert args[1] == "autonomy_demoted"
+        sent_payload = args[2]
+        assert sent_payload["pipeline_id"] == str(_PIPELINE)
+        assert sent_payload["pipeline_name"] == "pipeline"
+        assert sent_payload["previous_level"] == "fully_autonomous"
+        assert sent_payload["new_level"] == "notify_on_complete"
+        assert sent_payload["triggering_signals"] == [sig.SIGNAL_ESCAPES]
+        assert sent_payload["policy_hash_short"] == report.policy_hash[:12]
+        assert sent_payload["reliability_owner_id"] == str(reliability_owner_id)
+        assert sent_payload["owner_team_id"] == str(owner_team_id)
+        assert notifier.dispatch_event.await_args.kwargs["team_id"] == owner_team_id
+        assert notifier.dispatch_event.await_args.kwargs["target_user_id"] == reliability_owner_id
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_owner_team_when_reliability_owner_absent(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        owner_team_id = uuid.uuid4()
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(
+                session,
+                default="fully_autonomous",
+                ceiling="fully_autonomous",
+                owner_team_id=owner_team_id,
+                reliability_owner_id=None,
+            )
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.demotion_applied is True
+        notifier.dispatch_event.assert_awaited_once()
+        kwargs = notifier.dispatch_event.await_args.kwargs
+        assert kwargs["team_id"] == owner_team_id
+        assert kwargs["target_user_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_floor_at_manual_approval_changes_nothing_and_emits_nothing(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="manual_approval", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.decision == sig.DECISION_DEMOTION
+        assert report.current_level == "manual_approval"
+        assert report.proposed_level == "manual_approval"
+        assert report.demotion_applied is False
+        notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level is None
+            assert pipeline.earned_autonomy_updated_at is None
+            assert not await _demotion_events(session)
+
+    @pytest.mark.asyncio
+    async def test_same_evidence_does_not_double_demote_across_moving_windows(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first_notifier = AsyncMock()
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=first_notifier)
+        assert first is not None
+        assert first.demotion_applied is True
+
+        second_notifier = AsyncMock()
+        later = now + timedelta(hours=2)
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=later, notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.demotion_applied is False
+        assert second.window_end == later
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_non_triggering_human_gate_change_does_not_rearm_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+
+        # A human decision on a fired gate moves only the non-triggering
+        # human-rejection signal; the escape evidence is byte-identical.
+        async with maker() as session, session.begin():
+            run_id = await _add_run(session, run_number=2, created_at=now - timedelta(minutes=30))
+            await _add_gate_event(
+                session,
+                run_id=run_id,
+                gate_outcome="fired",
+                created_at=now - timedelta(minutes=30),
+                review_id="fired-gate-1",
+            )
+            session.add(
+                HitlClaim(
+                    organisation_id=_ORG,
+                    run_id=run_id,
+                    pipeline_id=_PIPELINE,
+                    review_id="fired-gate-1",
+                    decision="approved",
+                    decided_by=_ACCOUNT,
+                    expires_at=now,
+                )
+            )
+            await session.flush()
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(
+            lambda: maker(),
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            now=now + timedelta(hours=1),
+            notifier=second_notifier,
+        )
+        assert second is not None
+        assert first.signals[sig.SIGNAL_HUMAN_REJECTION].sample_size == 0
+        assert second.signals[sig.SIGNAL_HUMAN_REJECTION].sample_size == 1
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_new_evidence_after_demotion_demotes_again(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+
+        # A genuinely newer escape lands after the first evaluation.
+        async with maker() as session, session.begin():
+            await _seed_escape_evidence(session, now=now, run_number=2, created_at=now + timedelta(hours=1))
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=2), notifier=AsyncMock())
+        assert second is not None
+        assert second.demotion_applied is True
+        assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
+            assert len(await _demotion_events(session)) == 2
+
+    @pytest.mark.asyncio
+    async def test_clean_bypassed_run_window_attrition_does_not_rearm_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            # A clean bypassed run near the window edge that ages out within a day.
+            clean_id = await _add_run(session, run_number=1, created_at=now - timedelta(days=6, hours=12))
+            await _add_gate_event(session, run_id=clean_id, gate_outcome="skipped", created_at=now - timedelta(days=6, hours=12))
+            # Three escape runs inside the window for both evaluations.
+            for index in range(3):
+                escape_id = await _add_run(session, run_number=10 + index, created_at=now - timedelta(days=1))
+                await _add_gate_event(session, run_id=escape_id, gate_outcome="skipped", created_at=now - timedelta(days=1))
+                await _add_feedback(session, run_id=escape_id, created_at=now - timedelta(days=1) + timedelta(minutes=30))
+
+        first_notifier = AsyncMock()
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=first_notifier)
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 4
+        first_notifier.dispatch_event.assert_awaited_once()
+
+        second_notifier = AsyncMock()
+        later = now + timedelta(days=1)
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=later, notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 3
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_clean_correction_window_attrition_does_not_rearm_persistent_violation_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            incident_run = await _add_run(session, run_number=1, created_at=now - timedelta(days=1))
+            exhausted = await _add_feedback(
+                session,
+                run_id=incident_run,
+                created_at=now - timedelta(days=1),
+                handler="ai_correction",
+                status="escalated",
+            )
+            await _add_escalation(session, record_id=exhausted, verdict="budget_exhausted", created_at=now - timedelta(days=1))
+            clean_run = await _add_run(session, run_number=2, created_at=now - timedelta(days=6, hours=12))
+            await _add_feedback(
+                session,
+                run_id=clean_run,
+                created_at=now - timedelta(days=6, hours=12),
+                handler="ai_correction",
+                status="resolved",
+            )
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 2
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS]
+        assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 1
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_clean_run_window_attrition_does_not_rearm_evasion_drift_fingerprint(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _add_run(
+                session,
+                run_number=1,
+                created_at=now - timedelta(days=1),
+                guardrail_summary={"bound": 10, "errored": 3, "unexpected_skips": 0},
+            )
+            await _add_run(
+                session,
+                run_number=2,
+                created_at=now - timedelta(days=6, hours=12),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 0},
+            )
+            await _add_run(
+                session,
+                run_number=3,
+                created_at=now - timedelta(days=10),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 0},
+            )
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_EVASION_DRIFT].value == pytest.approx(0.15)
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert second.signals[sig.SIGNAL_EVASION_DRIFT].value == pytest.approx(0.3)
+        assert sig._evidence_fingerprint(second) == sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_escape_incident_window_attrition_does_not_double_demote(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            # R1 ages out within a day; R2 remains in the window.
+            old_stamp = now - timedelta(days=6, hours=12)
+            r1 = await _add_run(session, run_number=1, created_at=old_stamp)
+            await _add_gate_event(session, run_id=r1, gate_outcome="skipped", created_at=old_stamp)
+            await _add_feedback(session, run_id=r1, created_at=old_stamp + timedelta(minutes=30))
+            recent_stamp = now - timedelta(days=1)
+            r2 = await _add_run(session, run_number=2, created_at=recent_stamp)
+            await _add_gate_event(session, run_id=r2, gate_outcome="skipped", created_at=recent_stamp)
+            await _add_feedback(session, run_id=r2, created_at=recent_stamp + timedelta(minutes=30))
+
+        first_notifier = AsyncMock()
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=first_notifier)
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 2
+        assert first.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 2
+        assert first.incident_identities[sig.SIGNAL_ESCAPES] == tuple(sorted((f"{r1}:feedback", f"{r2}:feedback")))
+        first_notifier.dispatch_event.assert_awaited_once()
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert second.signals[sig.SIGNAL_ESCAPES].details["bypassed_runs"] == 1
+        assert second.signals[sig.SIGNAL_ESCAPES].details["escape_runs"] == 1
+        assert second.incident_identities[sig.SIGNAL_ESCAPES] == (f"{r2}:feedback",)
+        assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            events = await _demotion_events(session)
+            assert len(events) == 1
+            payload = events[0].payload_json
+            expected_triggering = sorted((f"{sig.SIGNAL_ESCAPES}:{r1}:feedback", f"{sig.SIGNAL_ESCAPES}:{r2}:feedback"))
+            assert payload["triggering_incident_identities"] == expected_triggering
+            assert payload["covered_incident_identities"] == expected_triggering
+            assert payload["decision_metadata"]["triggering_incident_identities"] == expected_triggering
+            assert payload["decision_metadata"]["covered_incident_identities"] == expected_triggering
+
+    @pytest.mark.asyncio
+    async def test_persistent_violation_incident_attrition_does_not_double_demote(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        stamps = (now - timedelta(days=6, hours=12), now - timedelta(days=1))
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            for index, stamp in enumerate(stamps, start=1):
+                run = await _add_run(session, run_number=index, created_at=stamp)
+                feedback = await _add_feedback(
+                    session,
+                    run_id=run,
+                    created_at=stamp,
+                    handler="ai_correction",
+                    status="escalated",
+                )
+                await _add_escalation(session, record_id=feedback, verdict="budget_exhausted", created_at=stamp)
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["budget_exhausted"] == 2
+        assert first.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 2
+        assert len(first.incident_identities[sig.SIGNAL_PERSISTENT_VIOLATIONS]) == 2
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS]
+        assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["budget_exhausted"] == 1
+        assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].details["corrections_total"] == 1
+        assert len(second.incident_identities[sig.SIGNAL_PERSISTENT_VIOLATIONS]) == 1
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_evasion_incident_attrition_does_not_double_demote(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            older = await _add_run(
+                session,
+                run_number=1,
+                created_at=now - timedelta(days=6, hours=12),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 1},
+            )
+            recent = await _add_run(
+                session,
+                run_number=2,
+                created_at=now - timedelta(days=1),
+                guardrail_summary={"bound": 10, "errored": 0, "unexpected_skips": 1},
+            )
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert first.demotion_applied is True
+        assert first.signals[sig.SIGNAL_EVASION_DRIFT].details["unexpected_skips"] == 2
+        assert first.incident_identities[sig.SIGNAL_EVASION_DRIFT] == tuple(sorted((str(older), str(recent))))
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_EVASION_DRIFT]
+        assert second.signals[sig.SIGNAL_EVASION_DRIFT].details["unexpected_skips"] == 1
+        assert second.incident_identities[sig.SIGNAL_EVASION_DRIFT] == (str(recent),)
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_multi_signal_evidence_retreat_keeps_remaining_signal_suppressed(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            # Escapes stay in-window for both evaluations.
+            escape_stamp = now - timedelta(days=1)
+            escape_run = await _add_run(session, run_number=1, created_at=escape_stamp)
+            await _add_gate_event(session, run_id=escape_run, gate_outcome="skipped", created_at=escape_stamp)
+            await _add_feedback(session, run_id=escape_run, created_at=escape_stamp + timedelta(minutes=30))
+            # Persistent evidence ages out entirely within a day.
+            old_stamp = now - timedelta(days=6, hours=12)
+            persistent_run = await _add_run(session, run_number=2, created_at=old_stamp)
+            feedback = await _add_feedback(
+                session,
+                run_id=persistent_run,
+                created_at=old_stamp,
+                handler="ai_correction",
+                status="escalated",
+            )
+            await _add_escalation(session, record_id=feedback, verdict="budget_exhausted", created_at=old_stamp)
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.decision == sig.DECISION_DEMOTION
+        assert first.demotion_applied is True
+        assert first.triggering_signals == [sig.SIGNAL_PERSISTENT_VIOLATIONS, sig.SIGNAL_ESCAPES]
+
+        second_notifier = AsyncMock()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(days=1), notifier=second_notifier)
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.triggering_signals == [sig.SIGNAL_ESCAPES]
+        assert second.signals[sig.SIGNAL_PERSISTENT_VIOLATIONS].rule_fired is False
+        assert second.demotion_applied is False
+        second_notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            events = await _demotion_events(session)
+            assert len(events) == 1
+            payload = events[0].payload_json
+            covered = payload["covered_incident_identities"]
+            assert len(covered) == 2
+            assert f"{sig.SIGNAL_ESCAPES}:{escape_run}:feedback" in covered
+            assert f"{sig.SIGNAL_PERSISTENT_VIOLATIONS}:{feedback}" in covered
+
+    @pytest.mark.asyncio
+    async def test_policy_hash_change_starts_fresh_covered_set_and_demotes_again(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+
+        # Re-apply the SAME pin with a modified policy (different hash).
+        changed_yaml = _POLICY_YAML.replace("cooldown_days: 3", "cooldown_days: 4")
+        async with maker() as session, session.begin():
+            org = (await session.execute(select(Organisation).where(Organisation.id == _ORG))).scalar_one()
+            config_set = load_config_set(changed_yaml)
+            pin = GuardrailPin(
+                org_id=_ORG,
+                applied_hash=hash_config_set(config_set),
+                applied_at="2026-01-02T00:00:00+00:00",
+                serialized_snapshot=changed_yaml,
+                status="clean",
+            )
+            org.guardrail_pins_json = pin.to_json()
+            await session.flush()
+
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=1), notifier=AsyncMock())
+        assert second is not None
+        assert second.policy_hash != first.policy_hash
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.demotion_applied is True
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
+            events = await _demotion_events(session)
+            assert len(events) == 2
+            newest = max(events, key=lambda event: event.created_at)
+            payload = newest.payload_json
+            assert payload["covered_incident_identities"] == payload["triggering_incident_identities"]
+
+    @pytest.mark.asyncio
+    async def test_covered_identities_fallback_to_triggering_when_legacy_payload_lacks_coverage(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            stamp = now - timedelta(days=1)
+            run_id = await _add_run(session, run_number=1, created_at=stamp)
+            await _add_gate_event(session, run_id=run_id, gate_outcome="skipped", created_at=stamp)
+            await _add_feedback(session, run_id=run_id, created_at=stamp + timedelta(minutes=30))
+            # A pre-coverage automatic demotion payload: fingerprint +
+            # triggering identities only, no covered_incident_identities.
+            policy = load_config_set(_POLICY_YAML).autonomy_policy
+            session.add(
+                AuditEvent(
+                    organisation_id=_ORG,
+                    event_type=sig.AUTONOMY_DEMOTED,
+                    resource_type="pipeline",
+                    resource_id=_PIPELINE,
+                    payload_json={
+                        "decision": sig.DECISION_DEMOTION,
+                        "policy_hash": hash_autonomy_policy(policy),
+                        "evidence_fingerprint": "legacy-fingerprint",
+                        "triggering_incident_identities": [f"{sig.SIGNAL_ESCAPES}:{run_id}:feedback"],
+                    },
+                    created_at=now - timedelta(minutes=10),
+                )
+            )
+            await session.flush()
+
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert report is not None
+        assert report.decision == sig.DECISION_DEMOTION
+        assert report.demotion_applied is False
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level is None
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_automatic_demotion_payload_without_coverage_or_policy_hash_rearms(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            stamp = now - timedelta(days=1)
+            run_id = await _add_run(session, run_number=1, created_at=stamp)
+            await _add_gate_event(session, run_id=run_id, gate_outcome="skipped", created_at=stamp)
+            await _add_feedback(session, run_id=run_id, created_at=stamp + timedelta(minutes=30))
+            session.add(
+                AuditEvent(
+                    organisation_id=_ORG,
+                    event_type=sig.AUTONOMY_DEMOTED,
+                    resource_type="pipeline",
+                    resource_id=_PIPELINE,
+                    payload_json={"evidence_fingerprint": "legacy-fingerprint"},
+                    created_at=now - timedelta(minutes=10),
+                )
+            )
+            await session.flush()
+
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert report is not None
+        assert report.decision == sig.DECISION_DEMOTION
+        assert report.demotion_applied is True
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            events = await _demotion_events(session)
+            assert len(events) == 2
+            newest = max(events, key=lambda event: event.created_at)
+            assert newest.payload_json["covered_incident_identities"] == newest.payload_json["triggering_incident_identities"]
+
+    @pytest.mark.asyncio
+    async def test_new_escape_category_on_same_run_changes_identity_and_demotes_again(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        run_id = uuid.uuid4()
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            session.add(
+                Run(
+                    id=run_id,
+                    organisation_id=_ORG,
+                    pipeline_id=_PIPELINE,
+                    snapshot_id=uuid.uuid4(),
+                    trigger_type="manual",
+                    run_number=1,
+                    input_hash="h" * 32,
+                    langgraph_thread_id=f"thread-{run_id}",
+                    created_at=now - timedelta(days=1),
+                )
+            )
+            await session.flush()
+            await _add_gate_event(session, run_id=run_id, gate_outcome="skipped", created_at=now - timedelta(days=1))
+            await _add_feedback(session, run_id=run_id, created_at=now - timedelta(days=1) + timedelta(minutes=30))
+
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+        assert first.incident_identities[sig.SIGNAL_ESCAPES] == (f"{run_id}:feedback",)
+
+        async with maker() as session, session.begin():
+            session.add(
+                PolicyGateDecision(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG,
+                    policy_gate_id=uuid.uuid4(),
+                    check_id=uuid.uuid4(),
+                    resolved_action="block",
+                    run_id=run_id,
+                    created_at=now + timedelta(minutes=1),
+                )
+            )
+            await session.flush()
+
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=1), notifier=AsyncMock())
+        assert second is not None
+        assert second.decision == sig.DECISION_DEMOTION
+        assert second.demotion_applied is True
+        assert second.incident_identities[sig.SIGNAL_ESCAPES] == (f"{run_id}:feedback", f"{run_id}:policy_block")
+        assert sig._evidence_fingerprint(second) != sig._evidence_fingerprint(first)
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "manual_approval"
+            assert len(await _demotion_events(session)) == 2
+
+    @pytest.mark.asyncio
+    async def test_manual_demotion_event_without_fingerprint_does_not_mask_guard(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=AsyncMock())
+        assert first is not None
+        assert first.demotion_applied is True
+        # A manual demotion event (no evidence fingerprint) lands afterwards;
+        # the automatic same-evidence guard must still find the prior automatic
+        # event and refuse to demote again.
+        async with maker() as session, session.begin():
+            session.add(
+                AuditEvent(
+                    organisation_id=_ORG,
+                    event_type=sig.AUTONOMY_DEMOTED,
+                    resource_type="pipeline",
+                    resource_id=_PIPELINE,
+                    payload_json={"previous_level": "notify_on_complete", "new_level": "manual_approval", "reason": "manual"},
+                    created_at=now + timedelta(minutes=5),
+                )
+            )
+            await session.flush()
+        second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=1), notifier=AsyncMock())
+        assert second is not None
+        assert second.demotion_applied is False
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 2
+
+    @pytest.mark.asyncio
+    async def test_promotion_stays_shadow_only_when_flag_on(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="manual_approval", ceiling="fully_autonomous")
+            run_id = uuid.uuid4()
+            session.add(
+                AuditEvent(
+                    organisation_id=_ORG,
+                    event_type=sig.AUTONOMY_LEVEL_APPLIED,
+                    resource_type="run",
+                    resource_id=run_id,
+                    payload_json={"gate_outcome": "fired", "review_id": "approved-gate"},
+                    created_at=now - timedelta(days=1),
+                )
+            )
+            session.add(
+                HitlClaim(
+                    organisation_id=_ORG,
+                    run_id=run_id,
+                    pipeline_id=_PIPELINE,
+                    review_id="approved-gate",
+                    decision="approved",
+                    decided_by=_ACCOUNT,
+                    expires_at=now,
+                )
+            )
+            await session.flush()
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.decision == sig.DECISION_PROMOTION
+        assert report.demotion_applied is False
+        notifier.dispatch_event.assert_not_awaited()
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level is None
+            assert not await _demotion_events(session)
+            shadow_events = await _shadow_events(session)
+            assert len(shadow_events) == 1
+            assert shadow_events[0].event_type == sig.AUTONOMY_PROMOTION_SHADOWED
+            assert shadow_events[0].payload_json["mode"] == sig.MODE_SHADOW
+
+    @pytest.mark.asyncio
+    async def test_notification_failure_is_logged_and_never_rolls_back_demotion(self, engine: AsyncEngine, caplog: pytest.LogCaptureFixture) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        notifier.dispatch_event.side_effect = RuntimeError("notify boom")
+        with caplog.at_level("ERROR", logger="farna.core.run_context.autonomy_signals"):
+            report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+
+        assert report is not None
+        assert report.demotion_applied is True
+        assert "autonomy_signals.notification_failed" in caplog.text
+        async with maker() as session:
+            pipeline = await _pipeline_row(session)
+            assert pipeline.earned_autonomy_level == "notify_on_complete"
+            assert len(await _demotion_events(session)) == 1
+
+    @pytest.mark.asyncio
+    async def test_notification_without_owner_team_is_org_wide(self, engine: AsyncEngine) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous", owner_team_id=None)
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+        assert report is not None
+        assert report.demotion_applied is True
+        notifier.dispatch_event.assert_awaited_once()
+        assert notifier.dispatch_event.await_args.kwargs["team_id"] is None
+        assert notifier.dispatch_event.await_args.kwargs["target_user_id"] is None
+
+    @pytest.mark.asyncio
+    async def test_notification_timeout_is_logged_and_swallowed(self, engine: AsyncEngine, caplog: pytest.LogCaptureFixture) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        notifier = AsyncMock()
+        notifier.dispatch_event.side_effect = TimeoutError
+        with caplog.at_level("WARNING", logger="farna.core.run_context.autonomy_signals"):
+            report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+        assert report is not None
+        assert report.demotion_applied is True
+        assert "autonomy_signals.notification_timeout" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_default_notifier_builder_is_used_and_init_failure_is_swallowed(self, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        built = AsyncMock()
+        monkeypatch.setattr("farna.core.alert_dispatch.build_notifier", lambda _settings: built)
+        first = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now)
+        assert first is not None
+        assert first.demotion_applied is True
+        built.dispatch_event.assert_awaited_once()
+
+        # New evidence so the next evaluation genuinely demotes again and
+        # reaches the notifier builder.
+        async with maker() as session, session.begin():
+            await _seed_escape_evidence(session, now=now, run_number=2, created_at=now + timedelta(minutes=30))
+
+        def _explode(_settings: Any) -> Any:
+            raise RuntimeError("notifier init boom")
+
+        monkeypatch.setattr("farna.core.alert_dispatch.build_notifier", _explode)
+        with caplog.at_level("ERROR", logger="farna.core.run_context.autonomy_signals"):
+            second = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now + timedelta(hours=1))
+        assert second is not None
+        assert second.demotion_applied is True
+        assert "autonomy_signals.notification_init_failed" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_notification_builder_cancellation_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
+        report = _report(decision, signals, triggering)
+
+        def _cancelled(_settings: Any) -> Any:
+            raise asyncio.CancelledError
+
+        monkeypatch.setattr("farna.core.alert_dispatch.build_notifier", _cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            await sig._notify_autonomy_demoted(report, org_id=_ORG, notifier=None)
+
+    @pytest.mark.asyncio
+    async def test_notification_dispatch_cancellation_propagates(self) -> None:
+        signals, decision, triggering = sig.evaluate_signal_rules(sig.SignalCounts(corrections_total=8, budget_exhausted=8), _policy())
+        report = _report(decision, signals, triggering)
+        notifier = AsyncMock()
+        notifier.dispatch_event.side_effect = asyncio.CancelledError
+
+        with pytest.raises(asyncio.CancelledError):
+            await sig._notify_autonomy_demoted(report, org_id=_ORG, notifier=notifier)
+
+    @pytest.mark.asyncio
+    async def test_demotion_write_returning_none_returns_none(self, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> None:
+        now = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session, autonomy_gating=True, policy_yaml=_POLICY_YAML)
+            await _seed_pipeline(session, default="fully_autonomous", ceiling="fully_autonomous")
+            await _seed_escape_evidence(session, now=now)
+        monkeypatch.setattr(
+            "farna.db.crud.pipeline.set_earned_autonomy_level",
+            AsyncMock(return_value=None),
+        )
+        notifier = AsyncMock()
+        report = await sig.run_autonomy_shadow_evaluation(lambda: maker(), org_id=_ORG, pipeline_id=_PIPELINE, now=now, notifier=notifier)
+        assert report is None
+        notifier.dispatch_event.assert_not_awaited()
 
 
 class TestSweep:
@@ -1100,6 +2182,35 @@ class TestSweep:
         assert stats["no_action"] == 1
         assert stats["skipped"] == 1
         assert stats["errors"] == 1
+
+    @pytest.mark.asyncio
+    async def test_sweep_counts_enforced_demotion_and_passes_notifier(self, engine: AsyncEngine) -> None:
+        pipeline_ids = [uuid.uuid4() for _ in range(3)]
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            await _seed_org(session)
+            for index, pipeline_id in enumerate(pipeline_ids):
+                session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=f"p{index}", account_id=_ACCOUNT))
+            await session.flush()
+
+        reports: dict[uuid.UUID, Any] = {
+            pipeline_ids[0]: SimpleNamespace(decision=sig.DECISION_DEMOTION, mode=sig.MODE_ENFORCED, demotion_applied=True),
+            pipeline_ids[1]: SimpleNamespace(decision=sig.DECISION_DEMOTION, mode=sig.MODE_ENFORCED, demotion_applied=False),
+            pipeline_ids[2]: SimpleNamespace(decision=sig.DECISION_DEMOTION, mode=sig.MODE_SHADOW, demotion_applied=False),
+        }
+        seen: list[Any] = []
+
+        async def _evaluator(_factory: Any, *, org_id: uuid.UUID, pipeline_id: uuid.UUID, now: datetime | None = None, notifier: Any = None) -> Any:
+            del org_id, now
+            seen.append(notifier)
+            return reports[pipeline_id]
+
+        notifier = object()
+        stats = await sig.sweep_autonomy_shadow_evaluations(lambda: maker(), evaluator=_evaluator, notifier=notifier)
+        assert stats["demoted"] == 1
+        assert stats["demotion_skipped"] == 1
+        assert stats["demotion_shadowed"] == 1
+        assert seen == [notifier, notifier, notifier]
 
     @pytest.mark.asyncio
     async def test_sweep_propagates_cancellation(self, engine: AsyncEngine) -> None:

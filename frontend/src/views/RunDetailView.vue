@@ -158,7 +158,7 @@
         v-if="runTimestamps"
         :timestamps="runTimestamps"
         :trigger-actor-text="run.trigger_actor || triggerTypeLabel(run.trigger_type, t)"
-        :heartbeat-text="heartbeatText"
+        :heartbeat-text="heartbeatText" :queue-priority="run.queue_priority" :run-id="run.run_id"
         :stale="isHeartbeatStale(heartbeatAge)"
       />
 

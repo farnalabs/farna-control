@@ -77,6 +77,7 @@ from farna.db.models.schema import Schema, SchemaVersion
 from farna.db.models.snippet import Snippet, SnippetVersion
 from farna.db.models.team import Team
 from farna.db.models.trigger import Trigger
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 logger = logging.getLogger(__name__)
@@ -629,6 +630,7 @@ async def export_pipeline_bundle(
                 # default "never expire"). Without this a bounded queue timeout
                 # silently reverted to "wait forever" on import.
                 "queue_timeout_seconds": getattr(pipeline, "queue_timeout_seconds", None),
+                "queue_priority": read_pipeline_queue_priority(pipeline),
                 "retry_policy": dict(pipeline.retry_policy or {}),
                 "visibility": "org",  # Always strip team scoping
                 "business_owner_email": business_owner_email,
@@ -2843,6 +2845,7 @@ async def _create_imported_pipeline(
                     # sibling — None is the meaningful "never expire" default,
                     # and an absent key on a pre-FAR-1883 bundle maps to NULL.
                     queue_timeout_seconds=pipeline_info.get("queue_timeout_seconds"),
+                    queue_priority=pipeline_info.get("queue_priority", QUEUE_PRIORITY_DEFAULT),
                     run_context_defaults=pipeline_info.get("run_context_defaults"),
                     config_json=config_json,
                     business_owner_id=business_owner_id,

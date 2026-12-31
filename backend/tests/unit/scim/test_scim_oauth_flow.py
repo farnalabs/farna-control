@@ -778,6 +778,61 @@ def test_a_throttled_oauth_write_raises_the_organisation_warning(env: _Env, monk
     assert row.status_code == 429
 
 
+def _unparseable_create(env: _Env, bearer: str) -> int:
+    headers = {"Authorization": f"Bearer {bearer}", "Content-Type": "application/scim+json"}
+    return env.client.post(_USERS, content=b"{not json", headers=headers).status_code
+
+
+def test_unparseable_json_from_a_live_client_is_recorded(env: _Env) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+
+    assert _unparseable_create(env, token) == 400
+
+    [row] = _rejected(env)
+    assert row.status_code == 400
+
+
+@pytest.mark.parametrize("action", ["revoke", "rotate"])
+def test_unparseable_json_from_a_dead_token_is_not_recorded(env: _Env, action: str) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+    url = f"{_CLIENTS}/{created['client']['id']}"
+    response = env.client.delete(url) if action == "revoke" else env.client.post(f"{url}/rotate")
+    assert response.is_success, response.text
+
+    assert _unparseable_create(env, token) == 400
+    assert not _rejected(env)
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [(SQLAlchemyError("boom"), 503), (RuntimeError("boom"), 500)],
+    ids=["database", "unexpected"],
+)
+def test_a_write_that_failed_during_the_client_check_is_recorded(env: _Env, failure: Exception, status: int) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+
+    # Fails the route's check only; the recorder's own check then succeeds.
+    with patch("farna.auth.scim_auth._client_refusal_reason", side_effect=failure):
+        assert _bad_create(env, token) == status
+
+    [row] = _rejected(env)
+    assert row.status_code == status
+
+
+def test_a_write_is_not_recorded_when_the_client_cannot_be_checked(env: _Env, caplog: pytest.LogCaptureFixture) -> None:
+    created = env.create()
+    token = env.token(created["client"]["client_id"], created["client_secret"])
+
+    with patch("farna.auth.scim_auth.get_scim_client_by_client_id", side_effect=SQLAlchemyError("boom")):
+        assert _bad_create(env, token) == 503
+
+    assert not _rejected(env)
+    assert "scim.rejected_write.client_check_failed" in caplog.text
+
+
 def test_the_token_endpoint_is_never_recorded_as_a_rejected_write(env: _Env) -> None:
     created = env.create()
 

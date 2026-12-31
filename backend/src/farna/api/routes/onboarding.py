@@ -14,6 +14,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.bundled_runner.health_probe import docker_engine_configured
@@ -37,7 +38,6 @@ _ONBOARDING_RESOURCE = "onboarding"
 router = APIRouter(prefix="/api/v1/onboarding", tags=[_ONBOARDING_RESOURCE])
 
 _TRUTH_CLASSIFIER_NAME = "Truth Classifier"
-_PIPELINE_CREATE_PERMISSION = "pipeline.create"
 _STATEMENT_KEY = "statement"
 _STRING_TYPE = "string"
 
@@ -124,7 +124,7 @@ async def runner_preflight(
     request: RunnerPreflightRequest,
     http_request: Request,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
 ) -> RunnerPreflightResponse:
     """Validate the selected runner without selecting a fallback.
 
@@ -160,7 +160,7 @@ async def runner_preflight(
 )
 async def probe_repository_endpoint(
     request: RepositoryProbeRequest,
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     settings: Settings = Depends(get_settings),
 ) -> RepositoryProbeResult:
     """Probe a repository for a named supported stack tuple.
@@ -206,7 +206,7 @@ async def dismiss_onboarding(
 @handle_db_errors("onboarding.seed_examples")
 async def seed_examples(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     _agent_perm: TenantPrincipal = require_permission("agent.create"),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> SeedExamplesResponse:
@@ -351,7 +351,7 @@ async def seed_examples(
 @handle_db_errors("onboarding.create_starter_pipeline")
 async def create_starter_pipeline(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> StarterPipelineResponse:
     async with session.begin():

@@ -425,6 +425,16 @@ class TestTriggerEntityContracts:
 
 
 class TestPipelineEntityContracts:
+    @pytest.mark.parametrize("bad_priority", [-1, 10])
+    def test_queue_priority_bounds_reject_out_of_range(self, bad_priority: int) -> None:
+        with pytest.raises(ValidationError):
+            PipelineEntity.model_validate({"name": "sample", "queue_priority": bad_priority})
+
+    def test_queue_priority_defaults_to_5_and_accepts_bounds(self) -> None:
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample"}).queue_priority == 5
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_priority": 0}).queue_priority == 0
+        assert PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "queue_priority": 9}).queue_priority == 9
+
     def test_graphless_managed_view_excludes_graph(self) -> None:
         entity = PipelineEntity.model_validate({"workspace": "Default", "name": "sample", "max_concurrent_runs": 2})
         view = entity.managed_view()
@@ -435,6 +445,7 @@ class TestPipelineEntityContracts:
             "stdout_retention_config": None,
             "hitl_review_window_seconds": None,
             "queue_timeout_seconds": None,
+            "queue_priority": 5,
             "business_owner_id": None,
             "reliability_owner_id": None,
         }

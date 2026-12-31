@@ -112,6 +112,15 @@ async def _read_count(db_engine: AsyncEngine, run_id: uuid.UUID) -> int:
         await eng.dispose()
 
 
+async def _delete_run(db_engine: AsyncEngine, run_id: uuid.UUID) -> None:
+    eng = create_async_engine(db_engine.url.render_as_string(hide_password=False), poolclass=NullPool)
+    try:
+        async with eng.connect() as conn, conn.begin():
+            await conn.execute(text("DELETE FROM runs WHERE id = :rid"), {"rid": str(run_id)})
+    finally:
+        await eng.dispose()
+
+
 async def _executor(db_engine: AsyncEngine) -> tuple[PipelineExecutor, AsyncEngine]:
     """A real executor whose only seam is the DB session factory."""
     eng = create_async_engine(db_engine.url.render_as_string(hide_password=False), poolclass=NullPool)
@@ -201,12 +210,15 @@ async def test_bump_never_charges_a_capacity_demoted_row(db_engine: AsyncEngine,
         execution_attempt_count=0,
         error_code="pipeline_capacity",
     )
-    executor, eng = await _executor(db_engine)
     try:
-        async with executor._session_factory() as session, session.begin():
-            counted = await pe.bump_execution_attempt_count(session, run_id, test_org, claim_token="tok-current")
-    finally:
-        await eng.dispose()
+        executor, eng = await _executor(db_engine)
+        try:
+            async with executor._session_factory() as session, session.begin():
+                counted = await pe.bump_execution_attempt_count(session, run_id, test_org, claim_token="tok-current")
+        finally:
+            await eng.dispose()
 
-    assert counted is False
-    assert await _read_count(db_engine, run_id) == 0
+        assert counted is False
+        assert await _read_count(db_engine, run_id) == 0
+    finally:
+        await _delete_run(db_engine, run_id)

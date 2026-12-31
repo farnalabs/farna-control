@@ -537,6 +537,7 @@ def _make_pipeline(graph_nodes_json: list[dict[str, Any]]) -> MagicMock:
     pipeline.default_autonomy_level = "manual_approval"
     pipeline.node_timeout_seconds = 300
     pipeline.max_concurrent_runs = 5
+    pipeline.queue_priority = 5
     pipeline.lock_wait_timeout_seconds = 300
     return pipeline
 
@@ -1156,6 +1157,7 @@ def _export_session_for(nodes: list[dict[str, Any]]) -> AsyncMock:
         owner_team_id=None,
         account_id=_USER_ID,
         visibility="org",
+        queue_priority=5,
     )
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = pipeline
