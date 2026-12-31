@@ -198,6 +198,7 @@ class TestFunctionsWiring:
             "key_lifecycle_automation",
             "memory_monitor_cron",
             "run_kill_switch_drill",
+            "directory_check_cleanup",
             "legacy_agent_return_sweep",
             "autonomy_shadow_sweep",
         }

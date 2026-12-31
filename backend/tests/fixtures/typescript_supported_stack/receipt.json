@@ -449,9 +449,9 @@
     {
       "field": "typescript_workspace_rules_projection",
       "provenance_class": "unavailable",
-      "reason": "The TypeScript workspace rules projection fixture is a separate v1 acceptance item tracked by RULES-04; this proof cell does not execute or claim it."
+      "reason": "The TypeScript Instance rules projection fixture is a separate v1 acceptance item tracked by RULES-04; this proof cell does not execute or claim it."
     }
   ],
   "passed": true,
-  "receipt_digest": "sha256:cce41d8375a97e6782739638ad44b05142e9223d74c60b2fbd947b890184f9c0"
+  "receipt_digest": "sha256:a6a5e70d46b674f6ad68222fafb91f6ece51a8cd9d64782e68fcf3115dbbd586"
 }

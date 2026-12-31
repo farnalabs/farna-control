@@ -732,6 +732,7 @@ async def _seed_pipeline(
             name=f"pipeline-{pipeline_id}",
             account_id=_ACCOUNT,
             owner_team_id=owner_team_id,
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()

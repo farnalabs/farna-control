@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .classifier import _find_contraction, _run_upgrade, _sql_text, classify_ops
+from .classifier import _created_tables_for_ops, _find_contraction, _raw_blocking_index, _run_upgrade, _sql_text, classify_ops
 from .model import RecordedOp
 
 _OPERATION_STOPS = frozenset(
@@ -50,73 +50,94 @@ _CREATE_CONSTRAINT_OPS = frozenset(
 # Structured operations that map to a single stop kind with no extra inspection.
 # ``drop_constraint`` and ``alter_column`` are handled explicitly in
 # ``_kind_for_operation`` because they branch on the SQL context or detail.
+_UNRESOLVED = "unresolved"
+_DROP_TABLE = "drop-table"
+_DROP_COLUMN = "drop-column"
+_DROP_INDEX = "drop-index"
+_DROP_CONSTRAINT = "drop-constraint"
+_DROP_POLICY = "drop-policy"
+_DROP_OBJECT = "drop-object"
+_RENAME = "rename"
+_COLUMN_RENAME = "column-rename"
+_COLUMN_TYPE_CHANGE = "column-type-change"
+_SET_NOT_NULL = "set-not-null"
+_TRUNCATE = "truncate"
+_REPLACE_OBJECT = "replace-object"
+_CONSTRAINT_REPLACEMENT = "constraint-replacement"
+_POLICY_REPLACEMENT = "policy-replacement"
+_BLOCKING_COLUMN = "blocking-column"
+_BLOCKING_INDEX = "blocking-index"
+_BLOCKING_CONSTRAINT = "blocking-constraint"
+_ALTER_COLUMN = "alter-column"
+_SQL_CONTRACTION = "sql-contraction"
+
 _SIMPLE_OPERATION_KINDS = {
-    "add_column": "blocking-column",
-    "create_check_constraint": "blocking-constraint",
-    "create_exclude_constraint": "blocking-constraint",
-    "create_foreign_key": "blocking-constraint",
-    "create_index": "blocking-index",
-    "create_primary_key": "blocking-constraint",
-    "create_unique_constraint": "blocking-constraint",
-    "drop_column": "drop-column",
-    "drop_index": "drop-index",
-    "drop_schema": "drop-object",
-    "drop_sequence": "drop-object",
-    "drop_table": "drop-table",
-    "rename_schema": "rename",
-    "rename_table": "rename",
+    "add_column": _BLOCKING_COLUMN,
+    "create_check_constraint": _BLOCKING_CONSTRAINT,
+    "create_exclude_constraint": _BLOCKING_CONSTRAINT,
+    "create_foreign_key": _BLOCKING_CONSTRAINT,
+    "create_index": _BLOCKING_INDEX,
+    "create_primary_key": _BLOCKING_CONSTRAINT,
+    "create_unique_constraint": _BLOCKING_CONSTRAINT,
+    "drop_column": _DROP_COLUMN,
+    "drop_index": _DROP_INDEX,
+    "drop_schema": _DROP_OBJECT,
+    "drop_sequence": _DROP_OBJECT,
+    "drop_table": _DROP_TABLE,
+    "rename_schema": _RENAME,
+    "rename_table": _RENAME,
 }
 
 _ALTER_COLUMN_DETAIL_KINDS = (
-    ("renames a column", "column-rename"),
-    ("changes a column type", "column-type-change"),
-    ("sets NOT NULL", "set-not-null"),
+    ("renames a column", _COLUMN_RENAME),
+    ("changes a column type", _COLUMN_TYPE_CHANGE),
+    ("sets NOT NULL", _SET_NOT_NULL),
 )
 
 _KIND_ORDER = (
-    "unresolved",
-    "drop-table",
-    "drop-column",
-    "drop-index",
-    "drop-constraint",
-    "drop-policy",
-    "drop-object",
-    "rename",
-    "column-rename",
-    "column-type-change",
-    "set-not-null",
-    "truncate",
-    "replace-object",
-    "constraint-replacement",
-    "policy-replacement",
-    "blocking-column",
-    "blocking-index",
-    "blocking-constraint",
-    "alter-column",
-    "sql-contraction",
+    _UNRESOLVED,
+    _DROP_TABLE,
+    _DROP_COLUMN,
+    _DROP_INDEX,
+    _DROP_CONSTRAINT,
+    _DROP_POLICY,
+    _DROP_OBJECT,
+    _RENAME,
+    _COLUMN_RENAME,
+    _COLUMN_TYPE_CHANGE,
+    _SET_NOT_NULL,
+    _TRUNCATE,
+    _REPLACE_OBJECT,
+    _CONSTRAINT_REPLACEMENT,
+    _POLICY_REPLACEMENT,
+    _BLOCKING_COLUMN,
+    _BLOCKING_INDEX,
+    _BLOCKING_CONSTRAINT,
+    _ALTER_COLUMN,
+    _SQL_CONTRACTION,
 )
 
 _KIND_SUMMARY = {
-    "unresolved": "the gate could not classify this migration",
-    "drop-table": "drops a table the previous release still references",
-    "drop-column": "drops a column the previous release references",
-    "drop-index": "drops an index the previous release may use",
-    "drop-constraint": "drops a constraint the previous release references",
-    "drop-policy": "drops a row-level security policy the previous release may use",
-    "drop-object": "drops a database object the previous release references",
-    "rename": "renames a schema, table, index or constraint the previous release references",
-    "column-rename": "renames a column the previous release references",
-    "column-type-change": "changes a column type, which may narrow or rewrite the table",
-    "set-not-null": "sets NOT NULL, which can break the previous release's inserts",
-    "truncate": "truncates a table the previous release may read",
-    "replace-object": "replaces an existing object, changing behaviour for the previous release",
-    "constraint-replacement": "drops and recreates a constraint, changing behaviour for the previous release",
-    "policy-replacement": "drops and recreates a row-level security policy, changing behaviour for the previous release",
-    "blocking-column": "adds a column in a way that rewrites or locks an existing table",
-    "blocking-index": "creates a non-concurrent index, locking writes on a populated table",
-    "blocking-constraint": "adds an immediately-valid constraint, scanning the table under a lock",
-    "alter-column": "alters an existing column in a way the previous release may not tolerate",
-    "sql-contraction": "contains a contraction the gate cannot model as a structured operation",
+    _UNRESOLVED: "the gate could not classify this migration",
+    _DROP_TABLE: "drops a table the previous release still references",
+    _DROP_COLUMN: "drops a column the previous release references",
+    _DROP_INDEX: "drops an index the previous release may use",
+    _DROP_CONSTRAINT: "drops a constraint the previous release references",
+    _DROP_POLICY: "drops a row-level security policy the previous release may use",
+    _DROP_OBJECT: "drops a database object the previous release references",
+    _RENAME: "renames a schema, table, index or constraint the previous release references",
+    _COLUMN_RENAME: "renames a column the previous release references",
+    _COLUMN_TYPE_CHANGE: "changes a column type, which may narrow or rewrite the table",
+    _SET_NOT_NULL: "sets NOT NULL, which can break the previous release's inserts",
+    _TRUNCATE: "truncates a table the previous release may read",
+    _REPLACE_OBJECT: "replaces an existing object, changing behaviour for the previous release",
+    _CONSTRAINT_REPLACEMENT: "drops and recreates a constraint, changing behaviour for the previous release",
+    _POLICY_REPLACEMENT: "drops and recreates a row-level security policy, changing behaviour for the previous release",
+    _BLOCKING_COLUMN: "adds a column in a way that rewrites or locks an existing table",
+    _BLOCKING_INDEX: "creates a non-concurrent index, locking writes on a populated table",
+    _BLOCKING_CONSTRAINT: "adds an immediately-valid constraint, scanning the table under a lock",
+    _ALTER_COLUMN: "alters an existing column in a way the previous release may not tolerate",
+    _SQL_CONTRACTION: "contains a contraction the gate cannot model as a structured operation",
 }
 
 
@@ -156,38 +177,38 @@ def _has_create_policy(sql_texts: list[str]) -> bool:
 def _kind_for_token(token: str, sql_texts: list[str], ops: list[Any]) -> str:
     upper = token.upper()
     if upper.startswith("DROP TABLE"):
-        return "drop-table"
+        return _DROP_TABLE
     if upper.startswith("DROP INDEX"):
-        return "drop-index"
+        return _DROP_INDEX
     if upper.startswith("DROP CONSTRAINT"):
-        return "constraint-replacement" if _has_add_constraint(sql_texts, ops) else "drop-constraint"
+        return _CONSTRAINT_REPLACEMENT if _has_add_constraint(sql_texts, ops) else _DROP_CONSTRAINT
     if upper.startswith("DROP POLICY"):
-        return "policy-replacement" if _has_create_policy(sql_texts) else "drop-policy"
+        return _POLICY_REPLACEMENT if _has_create_policy(sql_texts) else _DROP_POLICY
     if upper.startswith("RENAME"):
-        return "rename"
+        return _RENAME
     if upper.startswith("SET NOT NULL"):
-        return "set-not-null"
+        return _SET_NOT_NULL
     if upper.startswith("ALTER COLUMN"):
-        return "column-type-change"
+        return _COLUMN_TYPE_CHANGE
     if upper.startswith("TRUNCATE"):
-        return "truncate"
+        return _TRUNCATE
     if upper.startswith("CREATE OR REPLACE"):
-        return "replace-object"
+        return _REPLACE_OBJECT
     if upper.startswith("DROP "):
-        return "drop-object"
-    return "sql-contraction"
+        return _DROP_OBJECT
+    return _SQL_CONTRACTION
 
 
 def _kind_for_operation(violation: Any, sql_texts: list[str], ops: list[Any]) -> str:
     operation = violation.operation
     if operation == "drop_constraint":
-        return "constraint-replacement" if _has_add_constraint(sql_texts, ops) else "drop-constraint"
+        return _CONSTRAINT_REPLACEMENT if _has_add_constraint(sql_texts, ops) else _DROP_CONSTRAINT
     if operation == "alter_column":
         for prefix, kind in _ALTER_COLUMN_DETAIL_KINDS:
             if violation.detail.startswith(prefix):
                 return kind
-        return "alter-column"
-    return _SIMPLE_OPERATION_KINDS.get(operation, "unresolved")
+        return _ALTER_COLUMN
+    return _SIMPLE_OPERATION_KINDS.get(operation, _UNRESOLVED)
 
 
 def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
@@ -205,23 +226,29 @@ def _kind_for_violation(
     if violation.operation in {"op.execute", "bind.execute"}:
         sql = sql_by_line.get(violation.lineno or -1)
         if sql is None:
-            return "unresolved"
+            return _UNRESOLVED
         token = _find_contraction(sql)
-        if token is None:
-            # Annotation-only false positive: additive SQL the gate
-            # cannot model, not a non-additive change.
-            return None
-        return _kind_for_token(token, sql_texts, ops)
+        if token is not None:
+            return _kind_for_token(token, sql_texts, ops)
+        blocking, _ = _raw_blocking_index(sql, _created_tables_for_ops(ops))
+        if blocking:
+            return _BLOCKING_INDEX
+        # Annotation-only false positive: additive SQL the gate
+        # cannot model, not a non-additive change.
+        return None
     if violation.operation in _OPERATION_STOPS:
         return _kind_for_operation(violation, sql_texts, ops)
-    return "unresolved"
+    return _UNRESOLVED
 
 
 def classify_stop_from_ops(ops: list[RecordedOp], revision: str) -> StopImpact | None:
     """Map recorded operations to a stop impact, or ``None`` when additive.
 
-    An annotation-only raw ``op.execute`` (no contraction token) is the
-    false-positive class the record deliberately excludes; it is additive here.
+    An annotation-only raw ``op.execute`` with no contraction token and no
+    non-concurrent ``CREATE INDEX`` on an existing table is the false-positive
+    class the record deliberately excludes; it is additive here. A plain index
+    build accepted by the revision's entry in the gate acceptance record is
+    additive too.
     """
     violations = classify_ops(ops, revision)
     sql_texts, sql_by_line = _sql_texts(ops)
@@ -237,5 +264,5 @@ def classify_stop(path: Path) -> StopImpact | None:
     try:
         revision, ops = _run_upgrade(path)
     except Exception as exc:  # fail closed as an unresolved stop
-        return StopImpact(kind="unresolved", summary=f"the gate could not execute upgrade(): {type(exc).__name__}: {exc}", revision=path.stem)
+        return StopImpact(kind=_UNRESOLVED, summary=f"the gate could not execute upgrade(): {type(exc).__name__}: {exc}", revision=path.stem)
     return classify_stop_from_ops(ops, revision)

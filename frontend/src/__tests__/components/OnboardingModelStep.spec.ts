@@ -256,7 +256,7 @@ describe('OnboardingModelStep', () => {
     expect(postMock).not.toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', expect.anything())
   })
 
-  it('shows the list error when the backend list succeeds without a payload', async () => {
+  it('treats a backend list response with no payload as no configured backends', async () => {
     getMock.mockImplementation(async (url: string) => {
       if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
       if (url === '/api/v1/model-backends') return { data: undefined, error: undefined }
@@ -265,8 +265,8 @@ describe('OnboardingModelStep', () => {
     const wrapper = mountStep()
     await settle()
 
-    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(true)
-    expect(wrapper.emitted('update:ready')?.at(-1)).toEqual([false])
+    expect(wrapper.find('[data-testid="first-run-wizard-model-list-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-model-name"]').exists()).toBe(true)
   })
 
   it('shows a loading state while the backend list loads', async () => {

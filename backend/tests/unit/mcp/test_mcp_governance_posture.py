@@ -84,6 +84,7 @@ def _run(snapshot: PipelineSnapshot | None) -> Run:
         status="complete",
         trigger_type="manual",
         run_number=1,
+        queue_priority=5,
         execution_origin=None,
     )
 
@@ -232,6 +233,7 @@ def _base_run() -> SimpleNamespace:
         status="complete",
         trigger_type="manual",
         execution_origin=None,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         started_at=None,
         completed_at=None,

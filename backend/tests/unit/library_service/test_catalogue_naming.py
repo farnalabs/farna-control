@@ -3,7 +3,7 @@
 The shipped catalogue is the public set of built-in library entries. This
 module pins the three things the naming pass settled:
 
-* the real counts (fourteen collections among seventy-three built-in
+* the real counts (fourteen collections among seventy-six built-in
   primitives, and Simplest Workflow is a workflow, not a collection);
 * every collection states its own prerequisites in ``content_json`` so a card
   can show the cost of the entry before a user installs it;
@@ -22,7 +22,7 @@ from farna.core.library_service._seed_data import _BUILTIN_BY_ID, _BUILTIN_BY_SL
 
 _COLLECTION_TYPE = "library_collection"
 _EXPECTED_COLLECTIONS = 14
-_EXPECTED_PRIMITIVES = 73
+_EXPECTED_PRIMITIVES = 76
 
 # Buyer-visible copy lives in these four places: the row name/description and
 # the copies the collection's content carries for the card/detail/API readers.
@@ -67,6 +67,13 @@ def test_builtin_catalogue_ids_are_unique_and_indexed() -> None:
         "vue-typescript-fixer": "00000000-0000-0000-0000-0000000000ba",
     }
     for slug, expected_id in stack_ids.items():
+        assert str(_BUILTIN_BY_SLUG[("agent", slug)].id) == expected_id
+    generic_role_ids = {
+        "implementer": "00000000-0000-0000-0000-0000000000bb",
+        "reviewer": "00000000-0000-0000-0000-0000000000bc",
+        "fixer": "00000000-0000-0000-0000-0000000000bd",
+    }
+    for slug, expected_id in generic_role_ids.items():
         assert str(_BUILTIN_BY_SLUG[("agent", slug)].id) == expected_id
 
 

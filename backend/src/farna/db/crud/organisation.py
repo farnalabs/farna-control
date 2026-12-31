@@ -173,6 +173,14 @@ async def create_organisation(
     # scopes the bind to this transaction.
     await set_rls_org(session, org.id)
 
+    # ADR 077 §1 / FAR-3678: every organisation owns an org-visible Default
+    # workspace from birth. The same seed runs in the migration for existing
+    # orgs, on the default-org boot path, and in the boot sweep.
+    from farna.db.crud.workspace import new_default_workspace
+
+    session.add(new_default_workspace(org.id, created_by))
+    await session.flush()
+
     # Seed the mandatory evidence-redaction catch-all (§2.4). Runs for EVERY new
     # org, independent of created_by, so a freshly-created org always carries the
     # rule the migration seeds for pre-existing orgs. This seed is MANDATORY:

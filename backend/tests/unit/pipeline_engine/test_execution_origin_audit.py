@@ -70,6 +70,7 @@ def _run(**overrides: Any) -> MagicMock:
     run.id = _RUN_ID
     run.pipeline_id = _PIPELINE_ID
     run.status = "pending"
+    run.queue_priority = 5
     run.trigger_type = "manual"
     run.trigger_id = None
     run.account_id = None
@@ -111,6 +112,7 @@ class TestRunStartedExecutionOrigin:
     async def test_dispatched_run_payload_carries_origin(self) -> None:
         payload = await _run_started_payload(_run(execution_origin="dispatched"))
         assert payload["execution_origin"] == "dispatched"
+        assert payload["queue_priority"] == 5
         # FAR-1693: the unified class rides alongside, engine-derived.
         assert payload["provenance"] == "reported"
 

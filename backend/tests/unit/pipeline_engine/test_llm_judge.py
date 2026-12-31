@@ -47,6 +47,16 @@ class _FakeHub:
         return self._backend
 
 
+def _decision_model_backed_typed_config() -> dict[str, Any]:
+    return {
+        "answer_contract": "typed_questions",
+        "field": "content",
+        "backing": {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True},
+        "questions": [{"id": "q", "type": "noul", "weight": 1.0, "required": True}],
+        "pass_rule": {"kind": "weighted_score_at_least", "threshold": 0.5},
+    }
+
+
 def _make_check_def(
     *,
     check_type: CheckType = CheckType.MODEL_JUDGE,
@@ -371,6 +381,40 @@ def test_a_typed_config_builds_the_typed_prompt_and_parses_its_verdict() -> None
     result = judge({"content": "some output"}, check_def)
 
     assert result["outcome"] == "pass"
+
+
+def test_a_decision_model_backed_config_on_the_model_backend_path_is_model_self_reported() -> None:
+    """Stored config never decides provenance: this transport is a model backend."""
+    check_def = _make_check_def(config=_decision_model_backed_typed_config())
+    judge = llm_judge.build_model_judge_callable(_FakeHub('{"answers": {"q": true}}'), str(uuid.uuid4()))
+
+    result = judge({"content": "some output"}, check_def)
+
+    assert result["outcome"] == "pass"
+    assert result["confidence_kind"] == "model_self_reported"
+    assert result["judge"]["mechanism"] == "model_backend"
+
+
+async def test_a_decision_model_backed_config_on_the_async_path_is_model_self_reported() -> None:
+    check_def = _make_check_def(config=_decision_model_backed_typed_config())
+    judge = llm_judge.build_model_judge_callable(_FakeHub('{"answers": {"q": true}}'), str(uuid.uuid4()))
+
+    result = await judge.ajudge({"content": "some output"}, check_def)
+
+    assert result["outcome"] == "pass"
+    assert result["confidence_kind"] == "model_self_reported"
+
+
+def test_discovery_model_judge_stamps_model_self_reported_for_a_decision_model_backed_config() -> None:
+    from farna.core.check_engine.discovery_judge import build_discovery_model_judge_callable
+
+    check_def = _make_check_def(config=_decision_model_backed_typed_config())
+    judge = build_discovery_model_judge_callable(_FakeHub('{"answers": {"q": true}}'), uuid.uuid4())
+
+    result = judge({"content": "some output"}, check_def)
+
+    assert result["outcome"] == "pass"
+    assert result["confidence_kind"] == "model_self_reported"
 
 
 def test_an_unknown_backend_is_a_configuration_error() -> None:

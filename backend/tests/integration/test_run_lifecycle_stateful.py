@@ -215,7 +215,11 @@ async def _insert_pipeline(conn: Any, org_id: uuid.UUID, pipeline_id: uuid.UUID,
     await conn.execute(text("SELECT set_config('app.organisation_id', :val, true)"), {"val": str(org_id)})
     profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
     await conn.execute(
-        text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, :cap, 30, 300, '{}'::json, (:graph)::json, :profile)"),
+        text(
+            "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+            "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+            "d, :oid, :name, :uid, :cap, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))"
+        ),
         {"id": str(pipeline_id), "oid": str(org_id), "name": f"FAR-2705 {pipeline_id.hex[:8]}", "uid": str(account_id), "cap": _PIPELINE_CAPACITY, "graph": json.dumps(_GRAPH), "profile": str(profile_id)},
     )
 

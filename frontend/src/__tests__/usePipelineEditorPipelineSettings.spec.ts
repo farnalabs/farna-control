@@ -151,6 +151,22 @@ describe('usePipelineEditorPipelineSettings', () => {
       expect(saveGraphError.value).toContain('duration down')
     })
 
+    it('reports a resolved envelope error and keeps the stored duration', async () => {
+      const { settings, pipeline, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), max_duration_seconds: 60 },
+      })
+      patchMock.mockResolvedValueOnce({
+        data: undefined,
+        error: { detail: 'duration rejected' },
+        response: { status: 400 },
+      })
+      settings.maxDurationInput.value = 120
+      await settings.updateMaxDuration()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.failed_to_update_max_duration')
+      expect(saveGraphError.value).toContain('duration rejected')
+      expect(pipeline.value?.max_duration_seconds).toBe(60)
+    })
+
     it('tolerates a missing pipeline on success', async () => {
       const { settings } = setup({ pipeline: null })
       settings.maxDurationInput.value = 30
@@ -226,6 +242,22 @@ describe('usePipelineEditorPipelineSettings', () => {
       expect(saveGraphError.value).toContain('views.PipelineEditorView.failed_to_update_spend_circuit_breaker')
     })
 
+    it('reports a resolved envelope error and keeps the stored threshold', async () => {
+      const { settings, pipeline, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), circuit_breaker_threshold: 10 },
+      })
+      patchMock.mockResolvedValueOnce({
+        data: undefined,
+        error: { detail: 'breaker rejected' },
+        response: { status: 400 },
+      })
+      settings.circuitBreakerInput.value = '25'
+      await settings.updateCircuitBreakerThreshold()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.failed_to_update_spend_circuit_breaker')
+      expect(saveGraphError.value).toContain('breaker rejected')
+      expect(pipeline.value?.circuit_breaker_threshold).toBe(10)
+    })
+
     it('does nothing without the update permission', async () => {
       const { settings } = setup({ canUpdate: false })
       settings.circuitBreakerInput.value = 25
@@ -272,6 +304,26 @@ describe('usePipelineEditorPipelineSettings', () => {
       postMock.mockRejectedValueOnce(new Error('reset refused'))
       await settings.resetCircuitBreaker()
       expect(saveGraphError.value).toContain('views.PipelineEditorView.failed_to_reset_circuit_breaker')
+      expect(settings.resettingCircuitBreaker.value).toBe(false)
+    })
+
+    it('reports a resolved envelope error and keeps the tripped state', async () => {
+      const { settings, pipeline, saveGraphError } = setup({
+        pipeline: {
+          ...defaultPipeline(),
+          circuit_breaker_tripped: true,
+          circuit_breaker_tripped_at: '2026-01-01T00:00:00Z',
+        },
+      })
+      postMock.mockResolvedValueOnce({
+        data: undefined,
+        error: { detail: 'reset refused' },
+        response: { status: 500 },
+      })
+      await settings.resetCircuitBreaker()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.failed_to_reset_circuit_breaker')
+      expect(saveGraphError.value).toContain('reset refused')
+      expect(pipeline.value?.circuit_breaker_tripped).toBe(true)
       expect(settings.resettingCircuitBreaker.value).toBe(false)
     })
 
@@ -431,6 +483,23 @@ describe('usePipelineEditorPipelineSettings', () => {
       expect(settings.hitlReviewWindowInput.value).toBe(120)
     })
 
+    it('reports a resolved envelope error and restores the stored value', async () => {
+      const { settings, pipeline, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), hitl_review_window_seconds: 120 },
+      })
+      patchMock.mockResolvedValueOnce({
+        data: undefined,
+        error: { detail: 'window rejected' },
+        response: { status: 400 },
+      })
+      settings.hitlReviewWindowInput.value = '300'
+      await settings.updateHitlReviewWindow()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.hitl_review_window_update_failed')
+      expect(saveGraphError.value).toContain('window rejected')
+      expect(settings.hitlReviewWindowInput.value).toBe(120)
+      expect(pipeline.value?.hitl_review_window_seconds).toBe(120)
+    })
+
     it('does nothing without the update permission', async () => {
       const { settings } = setup({ canUpdate: false })
       settings.hitlReviewWindowInput.value = '300'
@@ -511,6 +580,23 @@ describe('usePipelineEditorPipelineSettings', () => {
       await settings.updateQueueTimeout()
       expect(saveGraphError.value).toContain('views.PipelineEditorView.queue_timeout_update_failed')
       expect(settings.queueTimeoutInput.value).toBe(30)
+    })
+
+    it('reports a resolved envelope error and restores the stored value', async () => {
+      const { settings, pipeline, saveGraphError } = setup({
+        pipeline: { ...defaultPipeline(), queue_timeout_seconds: 30 },
+      })
+      patchMock.mockResolvedValueOnce({
+        data: undefined,
+        error: { detail: 'queue rejected' },
+        response: { status: 400 },
+      })
+      settings.queueTimeoutInput.value = '45'
+      await settings.updateQueueTimeout()
+      expect(saveGraphError.value).toContain('views.PipelineEditorView.queue_timeout_update_failed')
+      expect(saveGraphError.value).toContain('queue rejected')
+      expect(settings.queueTimeoutInput.value).toBe(30)
+      expect(pipeline.value?.queue_timeout_seconds).toBe(30)
     })
 
     it('does nothing without the update permission', async () => {

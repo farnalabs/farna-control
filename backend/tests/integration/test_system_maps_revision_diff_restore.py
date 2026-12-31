@@ -30,6 +30,7 @@ from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.system_map import SystemMap, SystemMapRevision
 from farna.db.models.team import Team
+from farna.db.models.workspace import Workspace
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_user_context
 
@@ -98,6 +99,7 @@ async def _create_pipeline(session: AsyncSession, org_id: uuid.UUID, account_id:
         name=f"{label} {uuid.uuid4().hex[:8]}",
         account_id=account_id,
         max_concurrent_runs=1,
+        workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}"),
     )
     session.add(pipeline)
     await session.flush()

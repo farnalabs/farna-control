@@ -109,6 +109,7 @@ def _run(snapshot: PipelineSnapshot | None = None, **overrides: Any) -> Run:
         "langgraph_thread_id": "thread-1",
         "trigger_type": "manual",
         "run_number": 4,
+        "queue_priority": 5,
     }
     values.update(overrides)
     run = Run(**values)
@@ -363,6 +364,7 @@ async def test_get_run_status_reads_telemetry_only_when_snapshot_has_pins() -> N
         patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
         patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
         patch.object(runs_module, "_do_get_run_telemetry", new=AsyncMock(return_value={_NODE: {"exit_code": 0}})),
+        patch.object(runs_module, "_do_get_trace_refs", new=AsyncMock(return_value=None)),
     ):
         response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
 
@@ -385,6 +387,7 @@ async def test_get_run_status_skips_telemetry_when_snapshot_has_no_pins() -> Non
         patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
         patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
         patch.object(runs_module, "_do_get_run_telemetry", new=telemetry_loader),
+        patch.object(runs_module, "_do_get_trace_refs", new=AsyncMock(return_value=None)),
     ):
         response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
 
@@ -409,6 +412,7 @@ def test_mcp_run_surfaces_canonicalise_legacy_bootstrap_error_code() -> None:
         trigger_type="manual",
         execution_origin=None,
         run_number=1,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         started_at=None,
         completed_at=None,
@@ -432,6 +436,7 @@ async def test_mcp_run_resource_canonicalises_legacy_bootstrap_error_code() -> N
         status="failed",
         trigger_type="manual",
         execution_origin=None,
+        queue_priority=5,
         created_at=datetime(2026, 1, 1, tzinfo=UTC),
         error_code="digest_mismatch",
         error_detail="boom",

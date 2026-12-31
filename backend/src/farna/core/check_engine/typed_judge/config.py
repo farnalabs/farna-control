@@ -180,11 +180,34 @@ class ModelBackendBacking(_StrictModel):
 
 
 class DecisionModelBacking(_StrictModel):
-    """A decision-model backing (registry lands in S3; shape accepted here)."""
+    """A hosted decision-model backing (ADR 066 D3/D16).
+
+    A decision-model judge is hosted and sends evaluated content off the
+    deployment. Selecting this backing is an explicit opt-in: the config must
+    carry ``allow_hosted_egress: true`` at the point of selection. Missing,
+    false or non-boolean values are rejected.
+    """
 
     kind: Literal["decision_model"]
     vendor: str = Field(min_length=1)
     model_class: str | None = None
+    allow_hosted_egress: StrictBool = Field(
+        default=False,
+        description=("Opt in to sending evaluated content off the deployment to the hosted decision-model judge vendor. A decision-model judge is hosted and sends evaluated content off the deployment; set this to true to acknowledge and enable that egress."),
+    )
+
+    @field_validator("allow_hosted_egress", mode="before")
+    @classmethod
+    def _reject_non_boolean_opt_in(cls, value: Any) -> Any:
+        if not isinstance(value, bool):
+            raise ValueError("backing.allow_hosted_egress must be a JSON boolean; a decision-model judge is hosted and sends evaluated content off the deployment, and only the literal true is the explicit opt-in (backing.allow_hosted_egress: true)")
+        return value
+
+    @model_validator(mode="after")
+    def _require_explicit_hosted_egress_opt_in(self) -> DecisionModelBacking:
+        if self.allow_hosted_egress is not True:
+            raise ValueError("a decision-model judge is hosted and sends evaluated content off the deployment; set backing.allow_hosted_egress: true as the explicit opt-in")
+        return self
 
 
 Backing = Annotated[ModelBackendBacking | DecisionModelBacking, Field(discriminator="kind")]
@@ -226,7 +249,7 @@ class TypedJudgeConfig(_StrictModel):
     field: StrictStr = ""
     context_fields: list[StrictStr] = Field(default_factory=list)
     judge_whole_output: StrictBool = False
-    backing: Backing
+    backing: Backing = Field(description=("Who answers the typed questions: a model_backend or a hosted decision_model. A hosted decision-model backing sends evaluated content off the deployment and requires allow_hosted_egress: true."))
     questions: list[Question] = Field(min_length=1)
     pass_rule: PassRule
     verdict_kind: Literal["assessment"] = "assessment"

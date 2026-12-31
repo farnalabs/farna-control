@@ -293,7 +293,10 @@ def crud_post_pipeline(client, url: str, name: str, request: pytest.FixtureReque
     patcher.start()
     patches.append(patcher)
 
-    resp = client.post(actual_url, json={"name": name})
+    resp = client.post(
+        actual_url,
+        json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name},
+    )
     _store_response(request, resp)
 
 
@@ -679,7 +682,12 @@ def validation_missing_field(client, field: str, request: pytest.FixtureRequest,
     _patch_set_rls(patches, "farna.api.routes.pipelines.set_rls_org")
 
     # Send an empty JSON body — missing ``name`` (and any other required field).
-    resp = client.post("/api/v1/pipelines", json={})
+    resp = client.post(
+        "/api/v1/pipelines",
+        json={
+            "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+    )
     request.node._validation_field = field  # store for the "then" step
     _store_response(request, resp)
 
@@ -746,7 +754,7 @@ def validation_valid_minimal(client, request: pytest.FixtureRequest, patches: li
     patcher.start()
     patches.append(patcher)
 
-    resp = client.post("/api/v1/pipelines", json={"name": "single-llm-pipeline"})
+    resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "single-llm-pipeline"})
     _store_response(request, resp)
 
 
@@ -1972,7 +1980,12 @@ def clone_pipeline_endpoint_bdd(name: str, client, request, patches) -> None:
     patches.append(p2)
     request.node._clone_audit = audit
 
-    resp = client.post(f"/api/v1/pipelines/{pipeline.id}/clone", json={})
+    resp = client.post(
+        f"/api/v1/pipelines/{pipeline.id}/clone",
+        json={
+            "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        },
+    )
     _store_response(request, resp)
 
 

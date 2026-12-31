@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 
@@ -88,6 +88,11 @@ vi.mock('../config/navigation', async (importOriginal) => {
 import DashboardView from '../views/DashboardView.vue'
 import StatCard from '../components/ui/StatCard.vue'
 import DashboardSystemOverview from '../components/dashboard/DashboardSystemOverview.vue'
+
+// Many tests mount the view without an explicit unmount; tear every wrapper
+// down after each test so pending plan and dashboard requests cannot settle
+// into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 function setupDefaultMocks() {
   mockGet.mockImplementation((url: string) => {

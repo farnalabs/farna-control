@@ -286,6 +286,14 @@ async def ensure_default_organisation(session: Any) -> tuple[Any, bool]:
     org = Organisation(name=DEFAULT_ORG_NAME, slug=DEFAULT_ORG_SLUG)
     session.add(org)
     await session.flush()
+    # ADR 077 §1 / FAR-3678: a new organisation boot path seeds its Default
+    # workspace in the same transaction (the workspace policy is org-scoped, so
+    # bind RLS to the new org before inserting).
+    from farna.db.crud.workspace import new_default_workspace
+
+    await set_rls_org(session, org.id)
+    session.add(new_default_workspace(org.id))
+    await session.flush()
     _log.info("startup.default_org_created", extra={"org_id": str(org.id)})
     return org, True
 

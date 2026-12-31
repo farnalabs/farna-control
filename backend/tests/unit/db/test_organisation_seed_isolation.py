@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from farna.db.crud.organisation import create_organisation
 from farna.db.models.base import Base
 from farna.db.models.organisation import Organisation
+from farna.db.models.workspace import Workspace
 
 
 async def test_create_organisation_delegates_the_runner_seed_to_the_guarded_helper(
@@ -62,7 +63,7 @@ async def maker(tmp_path: Path) -> AsyncGenerator[async_sessionmaker[AsyncSessio
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'org-seed-isolation.db'}")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[Organisation.__table__]))
+            await conn.run_sync(lambda sync_conn: Base.metadata.create_all(sync_conn, tables=[Organisation.__table__, Workspace.__table__]))
         yield async_sessionmaker(engine, expire_on_commit=False)
     finally:
         await engine.dispose()

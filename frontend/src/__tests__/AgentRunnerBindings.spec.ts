@@ -77,11 +77,49 @@ describe('AgentRunnerBindings', () => {
     const wrapper = mountBindings('agent-1')
     await nextTick()
 
-    expect(mockGet).toHaveBeenCalledWith('/api/v1/model-backends')
+    expect(mockGet).toHaveBeenCalledWith('/api/v1/model-backends', {
+      params: { query: { page: 1, page_size: 100 } },
+      signal: undefined,
+    })
     expect(mockGet).toHaveBeenCalledWith('/api/v1/agents/{agent_id}/bindings', {
       params: { path: { agent_id: 'agent-1' } },
     })
     expect(wrapper.text()).toContain('API_KEY')
+  })
+
+  it('still loads bindings when the model-backend list read fails', async () => {
+    bindingsByAgent = { 'agent-1': [row('API_KEY', 'backend-1')] }
+    mockGet.mockImplementation((path: unknown, init?: unknown) => {
+      if (path === '/api/v1/model-backends') {
+        return Promise.resolve({ data: undefined, error: { detail: 'backends down' } })
+      }
+      if (path === '/api/v1/agents/{agent_id}/bindings') {
+        const agentId =
+          (init as { params?: { path?: { agent_id?: string } } } | undefined)?.params?.path?.agent_id ?? ''
+        return Promise.resolve({ data: { items: bindingsByAgent[agentId] ?? [] }, error: undefined })
+      }
+      return Promise.resolve({ data: undefined, error: undefined })
+    })
+    const wrapper = mountBindings('agent-1')
+    await nextTick()
+
+    expect(wrapper.text()).toContain('API_KEY')
+  })
+
+  it('surfaces a resolved error envelope from the model-backends read', async () => {
+    mockGet.mockImplementation((path: unknown) => {
+      if (path === '/api/v1/model-backends') {
+        return Promise.resolve({ data: undefined, error: { detail: 'backends refused' } })
+      }
+      if (path === '/api/v1/agents/{agent_id}/bindings') {
+        return Promise.resolve({ data: { items: [] }, error: undefined })
+      }
+      return Promise.resolve({ data: undefined, error: undefined })
+    })
+    const wrapper = mountBindings('agent-1')
+    await nextTick()
+
+    expect(wrapper.text()).toContain('backends refused')
   })
 
   it('does not load when agentId is absent', async () => {

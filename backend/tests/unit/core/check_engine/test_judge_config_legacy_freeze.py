@@ -415,7 +415,7 @@ class TestTypedShapeValidationEdges:
 
     def test_a_decision_model_backing_is_valid(self) -> None:
         config = _typed_config()
-        config["backing"] = {"kind": "decision_model", "vendor": "jev"}
+        config["backing"] = {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}
 
         validate_typed_judge_config(config)
 

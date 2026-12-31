@@ -230,6 +230,7 @@ def _make_pipeline() -> MagicMock:
     p.visibility = "org"
     p.graph_nodes_json = []
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -1392,6 +1393,7 @@ async def test_create_pipeline_from_simplest_workflow_binds_a_real_agent() -> No
                 description=options.get("description"),
                 visibility="org",
                 run_context_defaults=options.get("run_context_defaults") or {},
+                workspace_id=uuid.uuid4(),
             )
             session.add(pipeline)
             await session.flush()

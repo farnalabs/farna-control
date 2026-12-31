@@ -50,7 +50,7 @@ No criterion is passed.
 
 | Criterion | Status | What exists |
 |---|---|---|
-| AC1 Okta full cycle | blocked | Create, update, deactivate and reactivate observed. Not observed: `ServiceProviderConfig`, `DELETE`, re-push after delete, provisioning log. The update was a `PUT`, not the `PATCH` the contract names. |
+| AC1 Okta full cycle | blocked | Create, update, deactivate and reactivate observed. `PUT` update observed; no user `DELETE` observed (self-reported as Okta's behaviour). The contract was amended on 2026-12-29 to record the `PUT` update and the absence of a user `DELETE`. Not observed: `ServiceProviderConfig`, a re-push with the same `externalId`, provisioning log. |
 | AC3 Filters | blocked | Only `userName eq` observed. |
 | AC4 PATCH | blocked | Path-less `replace` observed. The two failing shapes passed on 2026-12-28. |
 | AC5 Lifecycle | blocked | Deactivate and reactivate observed. No delete. |

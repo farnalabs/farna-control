@@ -4,7 +4,7 @@ Branch point of the sandbox_agent dispatch path: when the pipeline-level
 bound profile (``PipelineSnapshot.environment_profile_id``, consumed and
 same-org validated at dispatch) declares ``provider_type == runner_docker``,
 the dispatch runs through the hub-resolved :class:`DockerRuntimeProvider`
-(the bundled ``modulo-runner:opencode`` workspace behind the filtered
+(the bundled ``modulo-runner:opencode`` sandbox behind the filtered
 socket proxy) instead of the legacy direct ``AsyncSandbox.create`` E2B
 path. Both ``sandbox_mode`` values are supported (script + llm); the E2B
 path in ``node_runner._sandbox_agent_impl`` is untouched.
@@ -36,10 +36,10 @@ E2B keeps its existing path; the adapter only LOUDLY validates legacy
 timeout values for it (:func:`validate_e2b_dispatch_timeout`, GraphValidator
 parity at <=3300, no silent clamp).
 
-Environment contract: the workspace env is assembled by the shared
+Environment contract: the sandbox env is assembled by the shared
 :func:`farna.core.pipeline_engine.node_runner._build_sandbox_envs`. Per-agent
 Model Backend runner bindings are resolved through
-:func:`_sandbox_resolve_runner_bindings` before workspace provisioning and stay
+:func:`_sandbox_resolve_runner_bindings` before sandbox provisioning and stay
 host-side on the egress broker; the container environment receives only the
 per-run broker token, never a provider credential.
 
@@ -117,10 +117,10 @@ if TYPE_CHECKING:
 
 _log = logging.getLogger(__name__)
 
-# FAR-2693: the pre-rename workspace-metadata keys. Stamped alongside the
-# current keys and read as a fallback, so a workspace created before the
+# FAR-2693: the pre-rename sandbox-metadata keys. Stamped alongside the
+# current keys and read as a fallback, so a sandbox created before the
 # dual-write release is still attributed and reclaimable; remove once no live
-# workspace can predate it (see farna.core.workspace_labels).
+# sandbox can predate it (see farna.core.workspace_labels).
 _LEGACY_RUN_ID = "modulo.run.id"
 _LEGACY_ORG_ID = "modulo.org.id"
 _LEGACY_NODE_ID = "modulo.node.id"
@@ -160,7 +160,7 @@ class SandboxCapabilityRefusedError(SandboxDispatchUnboundError):
 
     Subclasses :class:`SandboxDispatchUnboundError` so every existing
     dispatch-unbound handler catches it, and names the port, missing
-    capability and adapter. Raised before any provider is used or workspace is
+    capability and adapter. Raised before any provider is used or sandbox is
     created; ``code`` matches the capability-binding refusal code.
     """
 
@@ -211,12 +211,12 @@ class RunnerDispatchRoute:
     provider: Any = None
     hub: RuntimeProviderHub | None = None
     # FAR-1051 review: on a kubernetes route the bound profile's declared
-    # image_ref is the authoritative workspace/pod image. Carried on the route
+    # image_ref is the authoritative sandbox/pod image. Carried on the route
     # so node_runner's sandbox spec uses the same source as the bundled-runner
     # mapper (``_workspace_spec_for_dispatch``); None on every other route.
     image_ref_override: str | None = None
     # Local route selection is queued per dispatch identity and installed by
-    # the sandbox entrypoint immediately before workspace creation. It must not
+    # the sandbox entrypoint immediately before sandbox creation. It must not
     # live in one provider-global slot because the provider is shared.
     pending_workspace_selection: PendingWorkspaceSelection | None = None
 
@@ -388,7 +388,7 @@ def validate_persistence_for_provider(profile: Any) -> None:
     provider_type = (getattr(profile, "provider_type", "") or "").strip().lower()
     persistence = getattr(profile, "persistence_policy", "ephemeral")
     if provider_type == "runner_docker" and persistence != "ephemeral":
-        raise SandboxDispatchUnboundError(f"Environment profile '{getattr(profile, 'name', profile)}': the Bundled Runner (runner_docker) locks persistence_policy to 'ephemeral' (got '{persistence}'); retained/cache workspaces are not supported on this provider.")
+        raise SandboxDispatchUnboundError(f"Environment profile '{getattr(profile, 'name', profile)}': the Bundled Runner (runner_docker) locks persistence_policy to 'ephemeral' (got '{persistence}'); retained/cache sandboxes are not supported on this provider.")
 
 
 async def _assert_team_scope_backstop(
@@ -418,7 +418,7 @@ def _assert_bundled_runner_image_provisionable(profile: Any) -> None:
     raise SandboxDispatchUnboundError(
         f"Environment profile '{getattr(profile, 'name', profile)}' is bound to the Bundled "
         "Runner (runner_docker) but its image_ref still carries the release-advanced placeholder "
-        "digest (sha256:0000…0000) and cannot provision a workspace. This is a known GA follow-up: "
+        "digest (sha256:0000…0000) and cannot provision a sandbox. This is a known GA follow-up: "
         "the GHCR publish job bumps the pinned digest. See "
         "docs/security/bundled-runner-operator-guide.md. Re-bind the pipeline to a provisionable "
         "profile, or wait for the digest to land."
@@ -426,13 +426,13 @@ def _assert_bundled_runner_image_provisionable(profile: Any) -> None:
 
 
 def _assert_kubernetes_image_ref(profile: Any) -> None:
-    """Fail loud when a kubernetes profile declares no workspace pod image."""
+    """Fail loud when a kubernetes profile declares no sandbox pod image."""
     if (getattr(profile, "image_ref", None) or "").strip():
         return
     raise SandboxDispatchUnboundError(
         f"Environment profile '{getattr(profile, 'name', profile)}' is bound to the "
         "Kubernetes provider but declares no image_ref; the Kubernetes tier requires the "
-        "workspace pod image (an E2B template_id is not a container image), so set the "
+        "sandbox pod image (an E2B template_id is not a container image), so set the "
         "profile's image_ref to a runner container image before dispatching."
     )
 
@@ -740,7 +740,7 @@ def validate_e2b_dispatch_timeout(sandbox_timeout: Any, *, max_timeout_seconds: 
 
 
 def _reject_workspace_selection_for_unsupported_provider(profile: Any, provider_type: str) -> None:
-    """Refuse a workspace selection on a provider that cannot mount it.
+    """Refuse a run-directory selection on a provider that cannot mount it.
 
     Delegates to the shared rule so the dispatch route and the environment-
     profile sandbox test refuse the same configurations with the same code.
@@ -768,7 +768,7 @@ async def _emit_workspace_mount_audit(
     resource_id: uuid.UUID | None,
     payload: dict[str, Any],
 ) -> None:
-    """Record one workspace mount/refusal decision (delegates to the shared helper)."""
+    """Record one run-directory mount/refusal decision (delegates to the shared helper)."""
     from farna.core.workspace_selection import emit_workspace_mount_audit
 
     await emit_workspace_mount_audit(
@@ -789,16 +789,16 @@ async def _resolve_workspace_folder_for_dispatch(
     node_id: str,
     provider_type: str = "runner_docker",
 ) -> Any | None:
-    """Resolve the allowlisted host workspace folder from the CURRENT allowlist.
+    """Resolve the allowlisted host run directory from the CURRENT allowlist.
 
     Selection is explicit in the environment profile's ``config_json``; the
     allowlist is read and the stored path revalidated at dispatch time (right
-    before workspace creation), never during route resolution. Returns the
+    before sandbox creation), never during route resolution. Returns the
     selected folder or ``None``; a refusal emits a path-free
     ``runner_workspace_mount_refused`` audit event and raises
     :class:`WorkspaceFolderRefusedError` (fail closed). The
     ``runner_workspace_mounted`` event is emitted by the caller only after the
-    workspace was actually created.
+    sandbox was actually created.
     """
     org_uuid = _parse_uuid(org_id)
     profile_id = str(getattr(profile, "id", "") or "")
@@ -834,7 +834,7 @@ async def _reject_unsupported_workspace_selection(
     org_id_raw: Any,
     session_factory: Callable[..., Any] | None,
 ) -> None:
-    """Refuse a workspace selection on a provider that cannot mount it.
+    """Refuse a run-directory selection on a provider that cannot mount it.
 
     Runs before provider selection (route resolution), and emits the path-free
     ``runner_workspace_mount_refused`` audit event when the organisation context
@@ -870,7 +870,7 @@ def _attach_pending_workspace_selection(
     org_id_raw: Any,
     session_factory: Callable[..., Any] | None,
 ) -> RunnerDispatchRoute:
-    """Carry the raw workspace selection to a resolved local route.
+    """Carry the raw run-directory selection to a resolved local route.
 
     The local tier provisions through the legacy sandbox provisioning seam,
     which builds a bare WorkspaceSpec. Carry the RAW selection to the provider;
@@ -986,7 +986,7 @@ def _workspace_spec_for_dispatch(
     workdir (adequate $HOME sizing), dropped caps + no-new-privileges, 1.0
     CPU / 1 GiB (fixed committed value), structured labels mapped to
     container Labels (run/org/node id), the internal mediated job network by
-    default (or the dedicated workspace bridge for unmediated/broker-less
+    default (or the dedicated sandbox bridge for unmediated/broker-less
     jobs; never the compose/backend network), and the egress default
     permitted (the tier's purpose) with the per-profile ``none`` opt-in.
 
@@ -1004,7 +1004,7 @@ def _workspace_spec_for_dispatch(
 
     cfg = getattr(profile, "config_json", None) or {}
     # FAR-2693 dual-write: each attribution key is stamped under its current
-    # AND legacy name so a workspace created after this release is
+    # AND legacy name so a sandbox created after this release is
     # recognisable both by the current reader and by anything still reading
     # the pre-rename spelling during the transition.
     metadata: dict[str, str] = {}
@@ -1038,6 +1038,12 @@ def _workspace_spec_for_dispatch(
 
         raise SandboxTierRefusedError(f"Node '{node_id}' egress refused on {_tier.capitalize()} tier: {egress_resolved.refusal}")
 
+    # FAR-1690: record the TYPED egress posture on the sandbox, never a
+    # boolean. On this route the reachable tiers (docker, kubernetes) yield
+    # ``enforced_by_substrate`` for a restrictive docker policy and ``none``
+    # for the unrestricted default; the value names HOW the posture is
+    # established so a permissive tier is never read as an enforcement it
+    # does not perform. FAR-2693 dual-write: both the current and legacy key.
     stamp(metadata, EGRESS_POSTURE, _LEGACY_EGRESS_POSTURE, egress_resolved.posture.value)
 
     # Map canonical policy to WorkspaceSpec egress_policy vocabulary
@@ -1084,8 +1090,8 @@ def _workspace_spec_for_dispatch(
         workspace_network=validated_network,
         secret_values=tuple(secret_values),
         egress_broker_enabled=True,
-        # Validated allowlisted host workspace selection (empty when
-        # the run keeps the provider's default ephemeral workspace). Docker
+        # Validated allowlisted host run-directory selection (empty when
+        # the run keeps the provider's default ephemeral sandbox). Docker
         # uses the daemon-visible bind path (the explicit Compose default
         # mapping is marked daemon-mapped so the provider skips the
         # app-container existence check).
@@ -1096,7 +1102,7 @@ def _workspace_spec_for_dispatch(
 
 
 async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, content: str) -> None:
-    """Write a file into the workspace via a base64 exec (container archive
+    """Write a file into the sandbox via a base64 exec (container archive
     endpoints stay outside the socket-proxy allowlist on purpose)."""
     from farna.core.bundled_runner.policy_bundle_guard import (
         PolicyBundleImmutabilityError,
@@ -1114,7 +1120,7 @@ async def _write_file_via_exec(provider: Any, provider_ref: str, path: str, cont
     ]
     result = await provider.exec_command(provider_ref, cmd, cmd_timeout=30)
     if result.exit_code != 0:
-        raise RuntimeError(f"Bundled Runner workspace file write failed for {path} (exit {result.exit_code}): {(result.stderr or '')[:200]}")
+        raise RuntimeError(f"Bundled Runner sandbox file write failed for {path} (exit {result.exit_code}): {(result.stderr or '')[:200]}")
 
 
 async def _assert_runner_runtime_preflight(provider: Any, provider_ref: str) -> None:
@@ -1164,7 +1170,7 @@ async def _raise_on_runner_wrapper_error(
 
 
 async def _read_file_via_exec(provider: Any, provider_ref: str, path: str) -> str:
-    """Read a file from the workspace via ``cat`` ("" on absence/error)."""
+    """Read a file from the sandbox via ``cat`` ("" on absence/error)."""
     try:
         result = await provider.exec_command(
             provider_ref,
@@ -1583,7 +1589,7 @@ def _render_agent_template(
     }
     # FAR-1743 / ADR 037 rev 2 (EXPERIMENTAL): resolve the top-level `{{ model }}`
     # template variable (baked snapshot model with run override folded in). See
-    # ``_apply_model_template_var``. Fail closed before any workspace
+    # ``_apply_model_template_var``. Fail closed before any sandbox
     # provisioning when an opted-in node has no value.
     _apply_model_template_var(template_vars, node_def, state, node_id)
     try:
@@ -1662,7 +1668,7 @@ def _refuse_mediated_loop_intercept(loop_intercept: Any, route: Any, node_def: d
 
 @dataclass(frozen=True)
 class _ProvisionResult:
-    """Result of workspace provisioning for a Bundled Runner dispatch."""
+    """Result of sandbox provisioning for a Bundled Runner dispatch."""
 
     attempt_key: str
     provider_ref: str
@@ -1729,7 +1735,7 @@ async def _emit_provision_mount_audit(
     profile_id: str,
     code: str | None = None,
 ) -> None:
-    """Emit one path-free workspace mount audit when a folder was selected."""
+    """Emit one path-free run-directory mount audit when a folder was selected."""
     if selected_workspace is None or audit_org_uuid is None:
         return
     await _emit_workspace_mount_audit(
@@ -1771,7 +1777,7 @@ async def _provision_workspace(
     session_factory: Callable[..., Any] | None,
     request: _ProvisionRequest,
 ) -> _ProvisionResult:
-    """Acquire the dispatch marker, provision a workspace, and write context/input files.
+    """Acquire the dispatch marker, provision a sandbox, and write context/input files.
 
     Raises :class:`SupersededNodeError` when the dispatch marker is denied.
     Returns the attempt key and provider reference on success.
@@ -1793,7 +1799,7 @@ async def _provision_workspace(
         provider=request.route.provider_type,
     )
     if attempt_key is None:
-        raise SupersededNodeError("Bundled Runner dispatch marker denied — run superseded or not running; workspace not created")
+        raise SupersededNodeError("Bundled Runner dispatch marker denied — run superseded or not running; sandbox not created")
 
     profile = request.route.profile
     provider = request.route.provider
@@ -2055,7 +2061,7 @@ async def _resolve_sandbox_envs_with_script_setup(
     # short-TTL, run-scoped credential through the CredentialIssuer seam and
     # stamps its issuance provenance (``self_minted`` — attested, NEVER
     # ``observed``). Fail-open: an issuance failure leaves the key absent (the
-    # workspace still runs).
+    # sandbox still runs).
     issued = await _sandbox_issue_run_credential_for_sandbox(
         session_factory=session_factory,
         org_id=org_id,
@@ -2219,7 +2225,7 @@ async def _handle_schema_validation_failure(request: _OutputReadRequest, raw_out
 
 
 async def _read_and_validate_output(request: _OutputReadRequest) -> Any:
-    """Read output.json from the workspace, parse it, and validate against schema.
+    """Read output.json from the sandbox, parse it, and validate against schema.
 
     Returns the parsed output dict (or a non-dict parseable value).  Raises
     on truly-empty output, script-mode non-zero exit, or schema validation
@@ -2562,7 +2568,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
 
     Mirrors the E2B dispatch's structured-output contract (same envelope
     shape, same DB-atomic dispatch-marker machinery, same error classes)
-    while provisioning a hardened workspace through the resolved provider
+    while provisioning a hardened sandbox through the resolved provider
     and consuming the D4 streaming-exec primitive for live output +
     stall/no-output detection. Both ``sandbox_mode`` values are supported.
 
@@ -2603,7 +2609,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
     schema_validator_mode: str = getattr(config, "schema_validator_mode", "lenient")
 
     # FAR-800 follow-up: the Bundled Runner path does NOT yet support managed
-    # workspace inputs (no host-side ref resolution, no in-workspace clone
+    # workspace inputs (no host-side ref resolution, no in-sandbox clone
     # provisioning).  Fail CLOSED with a clear error when inputs are configured
     # rather than silently ignoring them.
     if workspace_inputs:
@@ -3018,7 +3024,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
     finally:
         # FAR-1315: settle this node's run-scoped one-PR guard slot (only if
         # the install ran above). Exception-safe and best-effort; runs BEFORE
-        # ``_teardown_and_clear`` destroys the workspace, so the shim's success
+        # ``_teardown_and_clear`` destroys the sandbox, so the shim's success
         # receipt can still be HARVESTED here. SPEND EVIDENCE: harvested
         # receipt -> a CORROBORATED delivered ``pr_url`` -> the captured
         # streams (sentinel) only as a fallback when the receipt is UNKNOWN.
@@ -3034,7 +3040,7 @@ async def run_bundled_runner_node(  # NOSONAR S3776 - bundled-runner dispatch co
         # this finally and ``asyncio.CancelledError`` is a BaseException the
         # ``except Exception`` below would not catch — a cancel landing here
         # used to unwind the finally BEFORE ``_teardown_and_clear`` (leaked
-        # workspace, stale dispatch marker, stranded hold). The bounded
+        # sandbox, stale dispatch marker, stranded hold). The bounded
         # harvest records the cancellation instead, teardown runs
         # UNCONDITIONALLY, and the cancellation is re-raised at the end.
         _gh_settle_cancelled = await _settle_single_pr_guard(
@@ -3126,7 +3132,7 @@ async def _maybe_start_loop_bridge(
 ) -> str | None:
     """Best-effort loop-intercept bridge (Docker packaging) — fail-open.
 
-    The bridge server binds on the SAQ host; workspaces reach it via
+    The bridge server binds on the SAQ host; sandboxes reach it via
     ``host.docker.internal`` on Docker (ADR 044 amendment: a setup failure
     disables the bridge for this node and NEVER blocks the dispatch).
     Returns the bridge-wrapped command, or None (no bridge).
@@ -3217,7 +3223,7 @@ async def _teardown_and_clear(
     _attempt_key: str | None,
     dispatch_marker_set: bool,
 ) -> None:
-    """Best-effort workspace destroy + client close + fenced marker clear."""
+    """Best-effort sandbox destroy + client close + fenced marker clear."""
     provider = route.provider
     hub = route.hub
     if provider is not None:

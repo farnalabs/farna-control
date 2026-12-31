@@ -324,6 +324,10 @@ export function usePipelineEditorNodeInspector({
       const resp = await api.GET('/api/v1/parameter-schemas/{schema_id}/sets', {
         params: { path: { schema_id: schema.id } },
       })
+      if (resp.error) {
+        console.warn('Failed to load param sets:', formatApiError(resp.error))
+        return
+      }
       if (resp.data) {
         const payload: { items?: ParameterSetRecord[] } = Array.isArray(resp.data) ? { items: resp.data } : resp.data
         paramSets.value = payload.items ?? []

@@ -34,6 +34,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token
 from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
 
@@ -76,7 +77,11 @@ async def _insert_pipeline(
     pipeline_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level) VALUES (:id, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, :default)"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, workspace_id) VALUES (:i"
+                "d, :oid, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, :default, test_default_workspace(:oid))"
+            ),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),
@@ -209,7 +214,7 @@ async def test_contended_clone_name_check_times_out_with_a_mapped_409(
             started = time.monotonic()
             resp = await integration_client.post(
                 f"/api/v1/pipelines/{source_id}/clone",
-                json={"name": target_name},
+                json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": target_name},
                 headers=_auth_headers(test_org, test_user, role="admin"),
                 timeout=client_timeout,
             )

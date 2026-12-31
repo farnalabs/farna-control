@@ -189,6 +189,15 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
         description="Versioned Agents transition flag (gates version-backed Agent create/update responses; legacy inline agents and inline/sandbox nodes keep working while off)",
         org_admin_settable=True,
     ),
+    # ADR 066 D20: typed questions (the typed judge question-set mechanism and
+    # its hosted judge backing) ships off per organisation. It is a behaviour
+    # and egress rollout flag with no commercial tier; enabling it is the
+    # organisation's opt-in to the mechanism.
+    FeatureFlag(
+        name="typed_judge",
+        description="Typed questions judging — typed question sets and hosted judge backends (rollout and hosted-egress flag; off per organisation)",
+        org_admin_settable=True,
+    ),
     # FAR-2663: schema versioning is provenance, not organisation-scale
     # capability — the audit boundary principle puts it in Community. It was
     # gated on the write path as well as the reads, so a Community author could
@@ -327,7 +336,12 @@ _KNOWN_FLAGS: list[FeatureFlag] = [
     # ── Community tier — evidence-driven autonomy gating (FAR-1175, default OFF) ──
     FeatureFlag(
         name="autonomy_gating",
-        description=("Evidence-driven autonomy gating — a pipeline's HITL gates resolve against its runtime earned autonomy level (demotion bites in-flight runs at the next gate; promotion applies only to new runs)"),
+        description=(
+            "Evidence-driven autonomy gating — a pipeline's HITL gates resolve against its runtime "
+            "earned autonomy level, a tripped evidence rule automatically lowers the earned level one "
+            "step (enforced; demotion bites in-flight runs at the next gate), and promotion applies "
+            "only to new runs (proposals remain shadow-only until S4)"
+        ),
         org_admin_settable=True,
     ),
     # ── Community tier — human-linked MCP authority for human_only HITL gates
@@ -411,6 +425,8 @@ DEFAULT_OFF_FLAGS: frozenset[str] = frozenset(
         "library_collection",
         "node_environment_profile_binding",
         "farna_agents",
+        # ADR 066 D20: typed questions ships off per organisation.
+        "typed_judge",
         "sso_unrestricted_provisioning",
         "api_key_grants",
         "autonomy_gating",
@@ -652,6 +668,7 @@ OPTIONAL_FEATURE_FLAGS: frozenset[str] = frozenset(
         "autonomy_gating",
         "library_collection",
         "system_maps",
+        "typed_judge",
     }
 )
 CORE_FEATURE_FLAGS: frozenset[str] = frozenset(
@@ -709,6 +726,7 @@ FEATURE_DISPLAY_NAMES: dict[str, str] = {
     "autonomy_gating": "Autonomy gating",
     "mcp_human_linked_hitl_authority": "MCP human-linked HITL authority",
     "farna_agents": "Farna Agents",
+    "typed_judge": "Typed questions",
 }
 
 
@@ -2219,6 +2237,38 @@ async def resolve_farna_agents(*, org_id: uuid.UUID | None, session: Any | None 
         raise
     except Exception:
         logger.exception("farna_agents flag read failed; failing closed")
+        return False
+
+
+TYPED_JUDGE_FLAG = "typed_judge"
+
+
+async def resolve_typed_judge(*, org_id: uuid.UUID | None, session: Any | None = None) -> bool:
+    """Resolve the typed questions rollout/hosted-egress flag for an organisation.
+
+    ADR 066 D20: the typed-judge mechanism ships off per organisation. The
+    hosted judge backing additionally requires the optional extra, a registry
+    row and a passing probe; legacy definitions are unaffected by this flag.
+    Fails closed to OFF on any read error.
+    """
+    try:
+        registry = get_registry()
+        flag_name = TYPED_JUDGE_FLAG
+        if session is not None and org_id is not None:
+            from sqlalchemy import select
+
+            from farna.db.models.organisation import Organisation
+
+            row = await session.execute(select(Organisation.settings_json).where(Organisation.id == org_id))
+            settings_json = row.scalar_one_or_none()
+            org_override = feature_overrides_from_settings(settings_json).get(flag_name)
+            resolution = await registry.resolve_flag_resolution_with_org_override(flag_name, org_override)
+            return bool(resolution.active)
+        return bool(await registry.resolve_flag(flag_name, org_id=org_id))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.exception("typed_judge flag read failed; failing closed")
         return False
 
 
