@@ -4559,6 +4559,10 @@ elements:
         type: element
         dynamic_testid: false
         description: Badge on a user whose status and identity are managed by SCIM
+      - testid: admin-users-scim-managed-hint
+        type: element
+        dynamic_testid: false
+        description: Visible hint above the users table explaining SCIM-managed accounts
       - testid: admin-users-system-admin-badge
         type: element
         dynamic_testid: false

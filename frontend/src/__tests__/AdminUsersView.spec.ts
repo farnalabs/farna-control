@@ -1065,8 +1065,9 @@ describe('AdminUsersView — SCIM-managed users', () => {
       { ...USERS_RESPONSE.items[0], id: 'u-scim', email: 'scim@example.com', display_name: 'Scim Active', is_active: true, scim_managed: true },
       { ...USERS_RESPONSE.items[1], id: 'u-scim-off', email: 'scim-off@example.com', display_name: 'Scim Inactive', is_active: false, scim_managed: true },
       { ...USERS_RESPONSE.items[1], id: 'u-plain', email: 'plain@example.com', display_name: 'Plain User', is_active: true, scim_managed: false },
+      { ...USERS_RESPONSE.items[0], id: 'u-anywhere', email: 'anywhere@example.com', display_name: 'Managed Elsewhere', is_active: true, scim_managed: false, scim_managed_anywhere: true },
     ],
-    total: 3,
+    total: 4,
     page: 1,
     page_size: 50,
   }
@@ -1096,6 +1097,12 @@ describe('AdminUsersView — SCIM-managed users', () => {
     expect(rows[0].find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeDefined()
     expect(rows[1].find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
     expect(rows[1].find('[data-testid="table-action-reactivate"]').attributes('disabled')).toBeDefined()
+
+    // The visible hint paragraph shows exactly once above the table.
+    const hints = wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')
+    expect(hints).toHaveLength(1)
+    expect(hints[0].text()).toContain('Some users are managed by SCIM')
+    expect(hints[0].attributes('role')).toBeUndefined()
   })
 
   it('disables the reset-password action for a SCIM-managed user', async () => {
@@ -1126,5 +1133,36 @@ describe('AdminUsersView — SCIM-managed users', () => {
     const plain = wrapper.findAll('table tbody tr')[2]
     expect(plain.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(false)
     expect(plain.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('shows the badge and disables reset-password for a user SCIM-managed only in another org', async () => {
+    mockUsersResponse(SCIM_USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const anywhereRow = wrapper.findAll('table tbody tr')[3]
+    expect(anywhereRow.find('[data-testid="admin-users-scim-managed-badge"]').exists()).toBe(true)
+
+    const resetAction = anywhereRow.find('[data-testid="table-action-reset-password"]')
+    expect(resetAction.attributes('disabled')).toBeDefined()
+    await resetAction.trigger('click')
+    await flushPromises()
+    expect(mockPost).not.toHaveBeenCalledWith('/api/v1/admin/users/u-anywhere/reset-password')
+
+    // Deactivate stays governed by current-org rules only, so it remains enabled.
+    expect(anywhereRow.find('[data-testid="table-action-deactivate"]').attributes('disabled')).toBeUndefined()
+
+    // The visible hint renders once for the anywhere-only managed user.
+    expect(wrapper.findAll('[data-testid="admin-users-scim-managed-hint"]')).toHaveLength(1)
+  })
+
+  it('renders no SCIM-managed hint when the list has no managed users', async () => {
+    mockUsersResponse(USERS_RESPONSE)
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="admin-users-scim-managed-hint"]').exists()).toBe(false)
   })
 })
