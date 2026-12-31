@@ -264,6 +264,67 @@ describe('SourceForgeTargetPicker', () => {
     ])
   })
 
+  it('loads pull requests when the goal switches to review with a repository already selected', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+
+    expect(getMock).toHaveBeenCalledWith(
+      '/api/v1/connectors/{connector_id}/code-source/pull-requests',
+      { params: { path: { connector_id: CONNECTOR_ID }, query: { repository: 'repo', limit: 100, owner: 'octo' } } },
+    )
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(true)
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+  })
+
+  it('clears pull request state when the goal stops using pull requests and reloads when it returns', async () => {
+    standardApi()
+    const wrapper = mountPicker({ goal: 'review_pr' })
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-repository').vm.$emit('update:modelValue', '0')
+    await settle()
+    selectComponent(wrapper, 'first-run-wizard-source-pull-request').vm.$emit('update:modelValue', '7')
+    await settle()
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: '7' },
+    ])
+
+    await wrapper.setProps({ goal: 'find_bug' })
+    await settle()
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([
+      { owner: 'octo', repository: 'repo', ref: 'main', pullRequestNumber: null },
+    ])
+
+    const callsBefore = getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+    expect(getMock.mock.calls.filter(call => String(call[0]).endsWith('/pull-requests')).length).toBe(callsBefore + 1)
+    expect(wrapper.emitted('update:value')?.at(-1)).toEqual([null])
+  })
+
+  it('does not request pull requests when the goal switches to review before a repository is selected', async () => {
+    standardApi()
+    const wrapper = mountPicker()
+    await settle()
+
+    await wrapper.setProps({ goal: 'review_pr' })
+    await settle()
+
+    expect(getMock.mock.calls.some(call => String(call[0]).endsWith('/pull-requests'))).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-pull-request"]').exists()).toBe(false)
+  })
+
   it('lists open pull requests for Review a PR and uses the PR target branch as ref', async () => {
     standardApi()
     const wrapper = mountPicker({ goal: 'review_pr' })

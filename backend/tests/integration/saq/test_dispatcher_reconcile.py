@@ -71,10 +71,10 @@ async def _seed_saq_run(
             await conn.execute(text("ALTER TABLE hitl_claims ADD COLUMN IF NOT EXISTS decision_payload jsonb"))
             await conn.execute(
                 text(
-                    "INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, "
-                    "run_context_defaults, visibility, max_concurrent_runs, retry_policy, deleted_at) "
-                    "VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5, "
-                    "CAST(:policy AS jsonb), CASE WHEN :deleted THEN now() ELSE NULL END)"
+                    "INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibili"
+                    "ty, max_concurrent_runs, retry_policy, deleted_at, workspace_id) VALUES (:id, :oid, :uid, :pname, '[]'::json, "
+                    "'{}'::json, 'org', 5, CAST(:policy AS jsonb), CASE WHEN :deleted THEN now() ELSE NULL END, test_default_worksp"
+                    "ace(:oid))"
                 ),
                 {
                     "id": str(pipeline_id),

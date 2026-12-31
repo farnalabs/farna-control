@@ -66,7 +66,11 @@ async def _create_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :org_id, :name, :account_id, 'org', 1, 30, '{}'::json, '[]'::json)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeo"
+                    "ut_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :org_id, :name, :account_id, 'o"
+                    "rg', 1, 30, '{}'::json, '[]'::json, test_default_workspace(:org_id))"
+                ),
             ),
             {
                 "id": str(pid),

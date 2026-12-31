@@ -141,7 +141,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 async def _seed(session: AsyncSession, *, environment_profile_id: uuid.UUID | None = _ENV_PROFILE) -> None:
     session.add(Organisation(id=_ORG, name="snapshot org", slug="snapshot-org"))
     session.add(Account(id=_ACCOUNT, email="snapshot@example.com", display_name="snapshot"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="snapshot-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="snapshot-pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     session.add(
         EnvironmentProfile(
             id=_ENV_PROFILE,

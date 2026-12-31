@@ -40,6 +40,7 @@ from farna.db.models.notification import Dismissal, Notification
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.scim_rejected_write import ScimRejectedWrite
+from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.settings import get_settings
@@ -62,6 +63,7 @@ _TABLES = [
     Notification.__table__,
     Dismissal.__table__,
     ScimRejectedWrite.__table__,
+    SystemConfig.__table__,
 ]
 
 

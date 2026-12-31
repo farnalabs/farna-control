@@ -34,6 +34,29 @@ vi.mock('../composables/useProductAnalytics', () => ({
 
 vi.mock('../lib/api/client', () => {
   const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number; include_archived?: boolean } } }) => {
+    if (url === '/api/v1/workspaces') {
+      return Promise.resolve({
+        data: {
+          items: [
+            {
+              id: 'ws-default',
+              organisation_id: 'org1',
+              name: 'Default',
+              description: 'Default workspace',
+              owner_team_id: null,
+              visibility: 'org',
+              created_by: null,
+              created_at: '2025-01-01T00:00:00Z',
+              updated_at: '2025-01-01T00:00:00Z',
+            },
+          ],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        },
+        error: undefined,
+      })
+    }
     if (url === '/api/v1/pipeline-folders') {
       return Promise.resolve({ data: mockResponses['/api/v1/pipeline-folders'] ?? [], error: undefined })
     }
@@ -389,7 +412,7 @@ describe('PipelineListView create action (FAR-3223)', () => {
     await nextTick()
 
     expect(postMock).toHaveBeenCalledWith('/api/v1/pipelines', expect.objectContaining({
-      body: expect.objectContaining({ name: 'Untitled pipeline' }),
+      body: expect.objectContaining({ name: 'Untitled pipeline', workspace_id: 'ws-default' }),
     }))
     expect(editorNavigations()).toHaveLength(1)
     expect(pushMock).toHaveBeenCalledWith('/pipelines/created-1/editor')

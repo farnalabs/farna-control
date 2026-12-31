@@ -80,6 +80,7 @@ from farna.db.models.system_map import SystemMap
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
+from farna.db.models.workspace import Workspace
 
 _MSG_NOT_TEAM_MEMBER = "Not a member of the team that owns this resource"
 
@@ -373,6 +374,9 @@ resolve_mcp_server_team_scope = team_scope_resolver(McpServer, path_param="serve
 # registry completeness and enforced by DB RLS alone — the same DB-RLS-only
 # posture as the core tables (FAR-1514) and the FAR-1692 registries.
 resolve_system_map_team_scope = team_scope_resolver(SystemMap, path_param="map_id")
+# FAR-3678: Workspace grouping container (ADR 077 §1). Resolver registered for
+# registry completeness and wired on the workspace get/update/delete routes.
+resolve_workspace_team_scope = team_scope_resolver(Workspace, path_param="workspace_id")
 
 
 async def resolve_trigger_run_team_scope(
@@ -481,6 +485,7 @@ TEAM_SCOPED_RESOLVERS: dict[str, TeamScopeProvider] = {
     "external_agents": resolve_external_agent_team_scope,
     "mcp_servers": resolve_mcp_server_team_scope,
     "system_maps": resolve_system_map_team_scope,
+    "workspaces": resolve_workspace_team_scope,
 }
 
 _CREATE_DENIAL_DETAIL = "Cannot assign a resource to a team you are not a member of"

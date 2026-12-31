@@ -475,6 +475,10 @@ _UNGUARDED_SITES: set[tuple[str, str]] = {
     # refactored the claim status flip to the fenced ``transition_run`` helper,
     # which carries NO outputs/telemetry kwargs — the site no longer calls
     # ``update_run_status`` at all, so there is nothing to guard there.
+    # The first-run wizard marks its freshly created run as running with only
+    # the status column (no outputs_json/node_telemetry_json kwargs), so it
+    # cannot raise DualWriteError and needs no guard.
+    ("core/first_run/reference_stack_wizard.py", "_create_wizard_run"),
 }
 
 

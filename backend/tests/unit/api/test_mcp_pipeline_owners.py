@@ -192,8 +192,10 @@ class TestCreatePipelineOwnerParams(_AuthContext):
         pipeline.business_owner_id = _OWNER_ID
         pipeline.reliability_owner_id = None
         pipeline.created_at = None
+        pipeline.workspace_id = _OWNER_ID
+        workspace_id = str(uuid.uuid4())
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
-            result = await ms.create_pipeline(name="p", business_owner_id=str(_OWNER_ID), reliability_owner_id=None)
+            result = await ms.create_pipeline(name="p", business_owner_id=str(_OWNER_ID), reliability_owner_id=None, workspace_id=workspace_id)
         assert result["business_owner_id"] == str(_OWNER_ID)
         assert result["reliability_owner_id"] is None
         assert create.await_args.kwargs["business_owner_id"] == _OWNER_ID
@@ -201,7 +203,7 @@ class TestCreatePipelineOwnerParams(_AuthContext):
     async def test_eligibility_422_maps_to_validation_failed(self) -> None:
         exc = FastAPIHTTPException(status_code=422, detail="reliability_owner_id: account x is deactivated")
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(side_effect=exc)):
-            result = await ms.create_pipeline(name="p", reliability_owner_id=str(_OWNER_ID))
+            result = await ms.create_pipeline(name="p", reliability_owner_id=str(_OWNER_ID), workspace_id=str(uuid.uuid4()))
         assert result["error"] == "validation_failed"
         assert "deactivated" in result["detail"]
 
@@ -215,12 +217,12 @@ class TestCreatePipelineOwnerParams(_AuthContext):
             "farna.db.crud.pipeline.create_pipeline",
             new=AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception())),
         ):
-            result = await ms.create_pipeline(name="p")
+            result = await ms.create_pipeline(name="p", workspace_id=str(uuid.uuid4()))
         assert result["error"] == "migration_required"
 
     async def test_unexpected_error_maps_to_internal_error(self) -> None:
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(side_effect=RuntimeError("boom"))):
-            result = await ms.create_pipeline(name="p")
+            result = await ms.create_pipeline(name="p", workspace_id=str(uuid.uuid4()))
         assert result["error"] == "server_error"
 
 

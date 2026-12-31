@@ -447,10 +447,9 @@ async def test_count_owned_resources_reflects_resource_ownership(db_engine: Asyn
 
         await session.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, visibility, owner_team_id) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :team_id)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, visibility, owner_team_id, workspace_id) VALUES "
+                "(:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :team_id, test_default_workspace(:oid))"
             ),
             {
                 "id": str(uuid.uuid4()),
@@ -462,10 +461,9 @@ async def test_count_owned_resources_reflects_resource_ownership(db_engine: Asyn
         )
         await session.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, visibility, owner_team_id) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :team_id)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, visibility, owner_team_id, workspace_id) VALUES "
+                "(:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, 'team', :team_id, test_default_workspace(:oid))"
             ),
             {
                 "id": str(uuid.uuid4()),

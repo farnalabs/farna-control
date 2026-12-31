@@ -164,6 +164,7 @@ async def _seed_pipeline(session: AsyncSession, *, owner_team_id: uuid.UUID | No
             account_id=_ORG,
             visibility="team" if owner_team_id is not None else "org",
             owner_team_id=owner_team_id,
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()
