@@ -380,7 +380,7 @@ describe('AdminAssistantView branches — primer-regenerate control removed', ()
 describe('AdminAssistantView branches — loadProviders error', () => {
   it('clears providerStatus and customProviderStatus on API error', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -400,7 +400,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
         return Promise.resolve({ data: null, error: { detail: 'providers error' } } as any)
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
     // When model-backends errors, providerStatus is cleared, so the
