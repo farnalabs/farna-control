@@ -920,6 +920,39 @@ def test_escape_string_helpers_cover_boundary_cases() -> None:
     assert gate._read_quoted_content("E'abc\\", 0) is None
 
 
+def test_skip_double_quoted_identifier_handles_doubled_quotes_and_unterminated() -> None:
+    assert gate._skip_double_quoted_identifier('"a""b" rest', 0) == 6
+    assert gate._skip_double_quoted_identifier('"abc', 0) == 4
+    assert gate._skip_double_quoted_identifier('"', 0) == 1
+
+
+def test_do_body_literal_end_returns_next_index_for_bare_dollar() -> None:
+    assert gate._do_body_literal_end("$x", 0) == 1
+
+
+def test_blank_sql_literals_handles_unterminated_literal_and_doubled_identifier() -> None:
+    assert gate._blank_sql_literals("x <> 'unterminated") == "x <>  "
+    assert gate._blank_sql_literals('CHECK (a <> "q""x")') == "CHECK (a <>  )"
+
+
+def test_consume_do_body_execute_returns_none_when_literal_is_missing() -> None:
+    assert gate._consume_do_body_execute("EXECUTE", 7) is None
+    assert gate._consume_do_body_execute("EXECUTE   ", 7) is None
+
+
+def test_is_nested_do_statement_requires_a_body_literal() -> None:
+    assert gate._is_nested_do_statement("DO", 2) is False
+    assert gate._is_nested_do_statement("DO LANGUAGE plpgsql", 2) is False
+    assert gate._is_nested_do_statement("DO $$BEGIN NULL; END$$", 2) is True
+    assert gate._is_nested_do_statement("DO LANGUAGE plpgsql $i$BEGIN NULL; END$i$", 2) is True
+
+
+def test_scan_do_body_code_returns_none_for_unterminated_literal() -> None:
+    assert gate._scan_do_body_code("BEGIN SELECT 'unterminated") is None
+    assert gate._scan_do_body_code('BEGIN RAISE NOTICE "a""b"; END') == ("BEGIN RAISE NOTICE  _q_ ; END", False)
+    assert gate._scan_do_body_code("BEGIN SELECT $x; END") == ("BEGIN SELECT  x; END", False)
+
+
 def test_extract_do_body_handles_forms_and_failures() -> None:
     assert gate._extract_do_body("SELECT 1") is None
     assert gate._extract_do_body("DO") is None
@@ -1408,6 +1441,22 @@ def test_recreated_index_names_handles_kwargs_and_non_string_names() -> None:
 def test_dropped_index_name_returns_none_for_other_and_nameless_ops() -> None:
     assert gate._dropped_index_name(_op("create_index", "ix")) is None
     assert gate._dropped_index_name(_op("drop_index")) is None
+
+
+def test_statement_replaces_recreated_index_handles_empty_and_unmatched_statements() -> None:
+    recreated = {"ix_a"}
+    assert gate._statement_replaces_recreated_index("", recreated) is True
+    assert gate._statement_replaces_recreated_index("-- only a comment", recreated) is True
+    assert gate._statement_replaces_recreated_index("DROP INDEX ix_other", recreated) is False
+    assert gate._statement_replaces_recreated_index("CREATE INDEX (a) ON t", recreated) is False
+    assert gate._statement_replaces_recreated_index("DROP INDEX ix_a", recreated) is True
+    assert gate._statement_replaces_recreated_index("CREATE INDEX ix_a ON t (a)", recreated) is True
+    assert gate._statement_replaces_recreated_index("CREATE INDEX ix_other ON t (a)", recreated) is False
+    assert gate._statement_replaces_recreated_index("ALTER TABLE t ADD COLUMN x int", recreated) is False
+
+
+def test_execute_only_replaces_indexes_rejects_comment_only_contraction() -> None:
+    assert gate._execute_only_replaces_indexes("-- DROP INDEX ix_a", {"ix_a"}) is False
 
 
 def test_execute_only_replaces_indexes_rejects_non_replacement_shapes() -> None:
