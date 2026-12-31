@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "a01f773c9ddc476ce3e32f19200752771f954eb2",
+  "batch_head_sha": "d4fe061eba4ecdf451bffb0edb4abb4d218ce930",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -654,9 +654,18 @@
       "group_total": 4,
       "partial": false,
       "sha": "a01f773c9ddc476ce3e32f19200752771f954eb2"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 3,
+      "group_key": "file:src/__tests__/AdminAssistantView-branches.spec.ts",
+      "group_total": 4,
+      "partial": false,
+      "sha": "d4fe061eba4ecdf451bffb0edb4abb4d218ce930"
     }
   ],
-  "repair_commit": "a01f773c9ddc476ce3e32f19200752771f954eb2",
+  "repair_commit": "d4fe061eba4ecdf451bffb0edb4abb4d218ce930",
   "repair_progress": {
     "groups": [
       {
@@ -700,12 +709,13 @@
     ],
     "groups_done": [
       "file:backend/tests/unit/api/test_assistant_routes.py",
-      "file:backend/tests/unit/test_pipeline_execution.py"
+      "file:backend/tests/unit/test_pipeline_execution.py",
+      "file:src/__tests__/AdminAssistantView-branches.spec.ts"
     ],
     "run_id": 52900663973
   },
   "run_id": 52900663973,
-  "updated_at": "2026-12-31T05:00:44Z",
+  "updated_at": "2026-12-31T05:01:43Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
