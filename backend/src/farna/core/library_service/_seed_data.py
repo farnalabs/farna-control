@@ -3189,7 +3189,7 @@ def _starter_issue_to_pr_pipeline() -> dict[str, Any]:
                 "source_node_id": "review-change",
                 "target_node_id": "fix-review-findings",
                 "edge_type": "conditional",
-                "condition_expression": "artifacts[?output.output_json.decision == 'REQUEST_CHANGES'] || output.decision == 'REQUEST_CHANGES'",
+                "condition_expression": "artifacts[-1].output.output_json.decision == 'REQUEST_CHANGES'",
             },
             {"source_node_id": "review-change", "target_node_id": "approve-change", "edge_type": "normal"},
             {"source_node_id": "fix-review-findings", "target_node_id": "review-change", "edge_type": "normal"},

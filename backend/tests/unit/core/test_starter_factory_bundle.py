@@ -107,6 +107,33 @@ def _sandbox_review_state(decision: str, *, legacy_format: bool) -> dict[str, An
     return state
 
 
+def _sandbox_loop_review_state(*, legacy_format: bool) -> dict[str, Any]:
+    """State after a request-changes loop where the latest review approves."""
+    from farna.core.pipeline_engine.node_sandbox_commands import _build_sandbox_node_envelope, _SandboxNodeOutput
+
+    def _envelope(node_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        output = _SandboxNodeOutput(
+            status="completed",
+            summary="node complete",
+            exit_code=0,
+            wall_clock_time_ms=1,
+            cost_estimate_usd=0.0,
+            output_json=payload,
+        )
+        return _build_sandbox_node_envelope(node_id=node_id, output=output, legacy_format=legacy_format)
+
+    prior_request = _envelope("review-change", {"decision": "REQUEST_CHANGES", "summary": "changes", "findings": []})
+    fix = _envelope("fix-review-findings", {"summary": "fixed"})
+    latest_approve = _envelope("review-change", {"decision": "APPROVE", "summary": "ok", "findings": []})
+    state: dict[str, Any] = {
+        "artifacts": [*prior_request["artifacts"], *fix["artifacts"], *latest_approve["artifacts"]],
+        "output": latest_approve["output"],
+    }
+    if not legacy_format:
+        state["telemetry"] = latest_approve["telemetry"]
+    return state
+
+
 def _primitive(key: tuple[str, str]) -> LibraryPrimitive:
     return _BUILTIN_BY_SLUG[key]
 
@@ -378,6 +405,8 @@ class TestStarterFactoryCatalogue:
             assert "decision" not in request_state["artifacts"][0]
             assert jmespath.search(expression, request_state)
             assert not jmespath.search(expression, approve_state)
+            looped = _sandbox_loop_review_state(legacy_format=legacy)
+            assert not jmespath.search(expression, looped)
 
     def test_single_node_recipes_bind_their_generic_role(self) -> None:
         review = _recipe(_STARTER_PR_REVIEW_SLUG).content_json or {}
