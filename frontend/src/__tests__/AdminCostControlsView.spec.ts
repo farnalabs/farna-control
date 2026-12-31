@@ -455,6 +455,21 @@ describe('AdminCostControlsView', () => {
     expect(currency).toContain('EUR')
   })
 
+  it('reverts the currency and surfaces an error when the PUT resolves an error envelope', async () => {
+    const wrapper = await mountView()
+    const vm = wrapper.vm as unknown as {
+      onCurrencyChange: (value: unknown) => Promise<void>
+      settings: { currency: string }
+    }
+    mockPut.mockResolvedValueOnce({ data: undefined, error: { detail: 'currency rejected' }, response: { status: 400 } })
+
+    await vm.onCurrencyChange('EUR')
+
+    expect(vm.settings.currency).toBe('USD')
+    expect(wrapper.text()).toContain('Failed to save currency')
+    wrapper.unmount()
+  })
+
   it('blocks unchecking the last alert threshold and surfaces an error', async () => {
     const wrapper = await mountView()
     const vm = wrapper.vm as any

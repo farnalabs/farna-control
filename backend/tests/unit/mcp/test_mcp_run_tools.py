@@ -50,6 +50,11 @@ def _stub_blob_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub_posture)
 
+    async def _stub_trace_refs(session: Any, *, run_id: Any, organisation_id: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(mcp_runs, "_load_trace_ref_contracts", _stub_trace_refs)
+
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
     cm = AsyncMock()

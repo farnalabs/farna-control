@@ -369,15 +369,16 @@ class StreamingMixin(_ExecutorHost):
         output: Any,
         raw_update: Any,
     ) -> tuple[Any, _TerminalOutcome | None]:
-        # FAR-305: standalone post-node check path — run any node-scoped checks
-        # for this node against its inner output dict. This is independent of
-        # HITL gates: a plain node (no gate) now gets its node-scoped checks
-        # evaluated too. If a ``block`` check fails, ``CheckBlockedError``
-        # propagates and the existing ``except CheckBlockedError`` below
-        # transitions the run to ``check_failed`` with ``error_code="check.blocked"``.
-        # If this node ALSO feeds a HITL gate with check-before-interrupt,
-        # the checks run twice (once here post-node, once in the gate) —
-        # acceptable for now, the gate's check is a separate node.
+        # FAR-305/FAR-3701: standalone post-node check path — run a completed
+        # node's remaining node-scoped checks against its contract output.
+        # ADR 078: an automatic block check is evaluated ONCE inside the graph,
+        # in the node's compiled check barrier (which fronts every forwarding
+        # route, HITL gates included), so the post-node path excludes
+        # barrier-owned block checks (ctx.block_check_owned_nodes is filtered
+        # in _intercept_node_output_and_run_checks). Warn/observation checks
+        # still run here as before, and a remaining post-node block check
+        # (e.g. an unowned synthetic case) still raises CheckBlockedError ->
+        # check_failed.
         #
         # FAR-209 Track B: guardrail-typed defs bound to a node are SPLIT out
         # here — they are interception-owned, not check-owned. Output-point
@@ -881,6 +882,7 @@ class StreamingMixin(_ExecutorHost):
         node_token_budgets: dict[str, int] | None = None,
         check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
         node_type_map: dict[str, str] | None = None,
+        block_check_owned_nodes: frozenset[str] = frozenset(),
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream graph execution, mapping events to broker publishes.
 
@@ -917,6 +919,7 @@ class StreamingMixin(_ExecutorHost):
             check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,
             checkpoint_post_node=_checkpoint_post_node,
+            block_check_owned_nodes=block_check_owned_nodes,
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}
         # FAR-198: seed the OTel context with the run's deterministic trace id

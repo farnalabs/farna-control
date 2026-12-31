@@ -909,7 +909,7 @@ import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
 import { shortId } from '../utils/format'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import DataCard from '../components/ui/DataCard.vue'
@@ -927,6 +927,7 @@ import CheckList from '../components/check/CheckList.vue'
 import DecisionModelBackingFields from '../components/check/DecisionModelBackingFields.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import {
   MAX_CHOICE_OPTIONS,
   MAX_SCORE_LEVELS,
@@ -1365,15 +1366,7 @@ function migrateLegacyConfig(): void {
 async function loadModelBackends(): Promise<void> {
   modelBackendsError.value = null
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (error) {
-      modelBackends.value = []
-      modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
-      return
-    }
-    modelBackends.value = (data?.items ?? []) as ModelBackendItem[]
+    modelBackends.value = (await fetchAllModelBackends()) as ModelBackendItem[]
   } catch {
     modelBackends.value = []
     modelBackendsError.value = t('views.CheckEditorView.judging.failedToLoadBackends')
@@ -1425,9 +1418,9 @@ async function loadNodes() {
   nodesLoading.value = true
   nodesError.value = null
   try {
-    const { data } = await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
+    const data = throwOnError(await api.GET('/api/v1/pipelines/{pipeline_id}/graph', {
       params: { path: { pipeline_id: selectedPipelineId.value } },
-    })
+    }))
     nodes.value = data?.nodes ?? []
   } catch (e) {
     nodes.value = []
@@ -1446,9 +1439,9 @@ async function loadChecks() {
   checksLoading.value = true
   checksError.value = null
   try {
-    const { data } = await api.GET('/api/v1/checks', {
+    const data = throwOnError(await api.GET('/api/v1/checks', {
       params: { query: { pipeline_id: selectedPipelineId.value } },
-    })
+    }))
     checks.value = data?.items ?? []
     // Fetch gate actions for badge display (§6.1 / criterion 16)
     await loadGateBadges()
@@ -1786,9 +1779,9 @@ function confirmDelete(id: string) {
 async function deleteCheck(id: string) {
   deleting.value = true
   try {
-    await api.DELETE('/api/v1/checks/{check_id}', {
+    throwOnError(await api.DELETE('/api/v1/checks/{check_id}', {
       params: { path: { check_id: id } },
-    })
+    }))
     checks.value = checks.value.filter(e => e.id !== id)
     deletingCheckId.value = null
   } catch (e: unknown) {

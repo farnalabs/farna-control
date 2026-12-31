@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { nextTick as vueNextTick } from 'vue'
 import type { components } from '../lib/api/schema'
@@ -284,15 +284,32 @@ function mountViewAllSlots(
   return mount(SettingsMcpView, { global: { stubs: { ...stubs, Dialog: dialogAllSlotsStub } } })
 }
 
+// Every test mounts the view, which starts config reads and may leave timers
+// or clipboard writes pending; tear wrappers down and reset shared mocks after
+// each test so pending work cannot leak into a later spec in the same worker.
+enableAutoUnmount(afterEach)
+
 describe('SettingsMcpView', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
     vi.clearAllMocks()
     vi.useRealTimers()
-    decodeJwtPayloadMock.mockReturnValue({ org_role: 'admin' })
+    getMock.mockReset()
+    postMock.mockReset()
+    postMock.mockResolvedValue({
+      data: { id: 'key-new', key_value: 'mod_mk_new_secret_1234', name: 'New Key', role: 'operator' },
+      error: undefined,
+    })
+    putMock.mockReset()
+    putMock.mockResolvedValue({ data: null, error: undefined })
+    deleteMock.mockReset()
     deleteMock.mockResolvedValue({ data: { deleted: true }, error: undefined })
+    decodeJwtPayloadMock.mockReset()
+    decodeJwtPayloadMock.mockReturnValue({ org_role: 'admin' })
+    clipboardWriteTextMock.mockReset()
+    clipboardWriteTextMock.mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', {
-      value: { writeText: clipboardWriteTextMock.mockResolvedValue(undefined) },
+      value: { writeText: clipboardWriteTextMock },
       writable: true,
       configurable: true,
     })

@@ -625,6 +625,7 @@ async function loadLastRunDates() {
     // previously-sent sort parameters were silently ignored. They are dropped
     // because FAR-2957 now rejects an undeclared query parameter with a 422.
     const response = await api.GET('/api/v1/runs', { params: { query: { page_size: 100 } } })
+    if (response.error) return console.warn('Failed to load last run dates', formatApiError(response.error))
     if (response.data) {
       const items = (response.data as { items: RunListItem[] }).items
       const map: Record<string, string> = {}
@@ -653,6 +654,7 @@ async function loadTriggers() {
     // Trigger column resolves for pipelines with a trigger inside that window;
     // older pipelines honestly show "—" (absence of data, not absence of triggers).
     const response = await api.GET('/api/v1/triggers', { params: { query: { page_size: 100 } } })
+    if (response.error) return console.warn('Failed to load triggers', formatApiError(response.error))
     if (response.data) {
       const items = (response.data as { items: TriggerItem[] }).items
       const map: Record<string, string> = {}
@@ -707,6 +709,7 @@ async function loadTotalCount() {
       query.include_archived = true
     }
     const response = await api.GET('/api/v1/pipelines', { params: { query } })
+    if (response.error) return console.warn('Failed to load the total pipeline count', formatApiError(response.error))
     if (response.data) {
       totalPipelineCount.value = (response.data as { total?: number }).total ?? 0
     }
@@ -1072,10 +1075,10 @@ async function handleRename() {
   renaming.value = true
   renameError.value = null
   try {
-    await api.PATCH('/api/v1/pipelines/{pipeline_id}', {
+    throwOnError(await api.PATCH('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: renameTarget.value.id } },
       body: { name: renameName.value.trim() },
-    })
+    }))
     closeRename()
     await loadPipelines()
   } catch (e: unknown) {
@@ -1174,9 +1177,9 @@ async function handleDelete() {
   if (!deleteTarget.value) return
   deleteError.value = null
   try {
-    await api.DELETE('/api/v1/pipelines/{pipeline_id}', {
+    throwOnError(await api.DELETE('/api/v1/pipelines/{pipeline_id}', {
       params: { path: { pipeline_id: deleteTarget.value.id } },
-    })
+    }))
     closeDelete()
     deleteTarget.value = null
     router.push('/pipelines')

@@ -173,6 +173,31 @@ describe('AdminCostBreakdownView', () => {
     })
   })
 
+  it('surfaces a resolved envelope error when dismissing an anomaly', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = usePlanStore()
+    store.$patch({ features: { admin_cost_breakdown: true } })
+    ;(api.POST as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'anomaly rejected' },
+      response: { status: 500 },
+    })
+
+    const wrapper = mount(AdminCostBreakdownView, {
+      global: { plugins: [pinia] },
+    })
+    await flushPromises()
+    await flushPromises()
+
+    await wrapper.find('[data-testid="cost-anomaly-dismiss-anomaly-1"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.text()).toContain('Failed to dismiss anomaly')
+    expect(wrapper.text()).toContain('anomaly rejected')
+    wrapper.unmount()
+  })
+
   it('renders summary cards from org_total/org_run_count when items is empty', async () => {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/admin/costs') {

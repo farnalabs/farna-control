@@ -61,6 +61,18 @@ const routeGet = vi.hoisted(() => (url: string): Promise<{ data?: unknown; error
       error: undefined,
     })
   }
+  if (url.includes('/api/v1/plan')) {
+    return Promise.resolve({
+      data: {
+        license: { tier: 'team', expires_at: null, org_id: 'org-1' },
+        dev_mode: false,
+        flags: [],
+        entitlements: [],
+      },
+      error: undefined,
+      response: { ok: true, status: 200 },
+    })
+  }
   if (url.includes('/api/v1/agents')) {
     return Promise.resolve({
       data: { items: [{ id: 'agent-1', name: 'Agent One', connector_type_refs: [{ connector_type: 'slack' }] }] },

@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 const getMock = vi.hoisted(() => vi.fn())
@@ -10,6 +10,11 @@ vi.mock('@/lib/api/client', () => ({
 
 import SourceForgeTargetPicker from '../../components/onboarding/SourceForgeTargetPicker.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
+
+// Every test mounts the picker and may start repository, branch or pull-request
+// reads; tear wrappers down after each test so pending requests cannot settle
+// into a later spec in the same worker.
+enableAutoUnmount(afterEach)
 
 const CONNECTOR_ID = 'conn-1'
 

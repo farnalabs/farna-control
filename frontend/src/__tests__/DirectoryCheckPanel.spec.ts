@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
+import { mount, flushPromises, enableAutoUnmount, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
 const { mockGet, mockPut, mockPost, mockDelete } = vi.hoisted(() => ({
@@ -16,6 +16,11 @@ vi.mock('../lib/api/client', () => ({
 import DirectoryCheckPanel from '../components/DirectoryCheckPanel.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 import FormDialog from '../components/shared/FormDialog.vue'
+
+// Every test mounts the panel, and polling tests schedule timers; tear wrappers
+// down after each test so pending requests and timers cannot bleed into a later
+// spec in the same worker.
+enableAutoUnmount(afterEach)
 
 const BASE_URL = '/api/v1/admin/directory-check'
 const CONNECTION_URL = `${BASE_URL}/connection`

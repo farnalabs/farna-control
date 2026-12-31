@@ -43,7 +43,7 @@ def test_revision_is_the_single_linear_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     assert migration.revision == "0414_pipeline_run_queue_priority"
     assert migration.down_revision == "0413_workspaces"
-    assert assert_single_linear_head(script_directory()) == "0416_run_budget_reservations_terminal_prune_index"
+    assert assert_single_linear_head(script_directory()) == "0417_run_trace_refs"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 
