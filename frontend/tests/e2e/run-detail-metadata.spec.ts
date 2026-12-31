@@ -9,7 +9,7 @@ import { test, expect, loginAsAdmin } from './setup/fixtures'
  *    clears it) shows the heartbeat's absolute local time — never "—", never
  *    the "(stale)" marker, which is a live-run signal only — while a terminal
  *    run genuinely missing a heartbeat still shows "—";
- *  - the five metadata fields render as an aligned label/value definition
+ *  - the six metadata fields render as an aligned label/value definition
  *    list: on desktop every label shares one left edge and every value
  *    shares another, and on a phone viewport the block never overflows.
  *
@@ -130,7 +130,7 @@ test.describe('Run detail metadata + heartbeat (FAR-1839)', { tag: '@regression'
     await expect(heartbeat).toContainText(/Last heartbeat\s+—/, { timeout: 30_000 })
   })
 
-  test('renders all five metadata fields with their labels', { tag: '@regression' }, async ({ page, env }) => {
+  test('renders all six metadata fields with their labels', { tag: '@regression' }, async ({ page, env }) => {
     await loginAsAdmin(page, env)
     await openRunDetail(page, terminalRun({ heartbeat_at: HEARTBEAT_AT }))
 
@@ -142,9 +142,12 @@ test.describe('Run detail metadata + heartbeat (FAR-1839)', { tag: '@regression'
     const actor = page.getByTestId('run-detail-trigger-actor')
     await expect(actor).toContainText('Triggered by', { timeout: 30_000 })
     await expect(actor).toContainText('admin@example.com', { timeout: 30_000 })
+    await expect(list).toContainText('Queue priority', { timeout: 30_000 })
+    const priority = page.getByTestId('run-detail-queue-priority')
+    await expect(priority).toContainText('Normal', { timeout: 30_000 })
     await expect(list).toContainText('Last heartbeat', { timeout: 30_000 })
-    await expect(list.locator('dt')).toHaveCount(5, { timeout: 30_000 })
-    await expect(list.locator('dd')).toHaveCount(5, { timeout: 30_000 })
+    await expect(list.locator('dt')).toHaveCount(6, { timeout: 30_000 })
+    await expect(list.locator('dd')).toHaveCount(6, { timeout: 30_000 })
   })
 
   test('metadata labels and values align in two columns on desktop', { tag: '@regression' }, async ({ page, env }) => {
@@ -171,8 +174,8 @@ test.describe('Run detail metadata + heartbeat (FAR-1839)', { tag: '@regression'
     await openRunDetail(page, terminalRun({ heartbeat_at: HEARTBEAT_AT }))
 
     const list = metadataList(page)
-    // All five rows still readable (no collapsed/hidden labels)...
-    await expect(list.locator('dt')).toHaveCount(5, { timeout: 30_000 })
+    // All six rows still readable (no collapsed/hidden labels)...
+    await expect(list.locator('dt')).toHaveCount(6, { timeout: 30_000 })
     await expect(list).toContainText('Last heartbeat', { timeout: 30_000 })
     // ...and the block itself never scrolls horizontally.
     const box = await list.evaluate((el) => ({ scrollWidth: el.scrollWidth, clientWidth: el.clientWidth }))
