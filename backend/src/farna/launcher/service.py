@@ -525,6 +525,25 @@ def _systemctl(runner: CommandRunner, args: list[str]) -> subprocess.CompletedPr
     return runner(["systemctl", "--user", *args])
 
 
+def _resolve_install_executable(executable: Path | None) -> Path:
+    """Resolve the installed launcher and require an absolute path."""
+    resolved = executable if executable is not None else resolve_executable()
+    if not resolved.is_absolute():
+        raise ServiceError(f"the resolved modulo executable must be absolute for ExecStart: {resolved}")
+    return resolved
+
+
+def _install_windows(
+    runner: CommandRunner,
+    unit_path: Path | None,
+    executable: Path,
+    data_dir: Path | None,
+) -> ServiceInstallResult:
+    """Resolve the Windows task XML path and install the per-user task."""
+    target = unit_path if unit_path is not None else default_windows_task_xml_path()
+    return _install_windows_task(runner, target, executable, data_dir=data_dir)
+
+
 def install(
     *,
     runner: CommandRunner | None = None,
@@ -537,13 +556,10 @@ def install(
     runner = runner if runner is not None else _default_runner
     assert_supported_platform()
     assert_not_elevated()
-    resolved_executable = executable if executable is not None else resolve_executable()
-    if not resolved_executable.is_absolute():
-        raise ServiceError(f"the resolved modulo executable must be absolute for ExecStart: {resolved_executable}")
+    resolved_executable = _resolve_install_executable(executable)
 
     if is_windows():
-        target = unit_path if unit_path is not None else default_windows_task_xml_path()
-        return _install_windows_task(runner, target, resolved_executable, data_dir=data_dir)
+        return _install_windows(runner, unit_path, resolved_executable, data_dir)
 
     if sys.platform == "darwin":
         target = unit_path if unit_path is not None else default_launchd_plist_path()

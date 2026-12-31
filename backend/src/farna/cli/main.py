@@ -53,6 +53,9 @@ def _init_once_scrub_os_environment() -> None:
 _init_once_scrub_os_environment()
 
 
+_PACKAGE_NAME = "farna-control"
+
+
 def _normalise_argv0() -> None:
     """Present the program as ``farna-control`` when running through ``python3 -c``.
 
@@ -62,7 +65,7 @@ def _normalise_argv0() -> None:
     every help/usage line without touching the launcher or its shim (FAR-3042).
     """
     if sys.argv and sys.argv[0] == "-c":
-        sys.argv[0] = "farna-control"
+        sys.argv[0] = _PACKAGE_NAME
 
 
 def _init_once_normalise_argv0() -> None:
@@ -76,7 +79,6 @@ from farna.cli.backup import cli as _legacy_backup_cli  # noqa: E402 — must fo
 from farna.core.secret_patterns import WHOLESALE_REDACT_FIELDS, is_sensitive_field_name  # noqa: E402
 
 _DEFAULT_COMMAND = "backup"
-_PACKAGE_NAME = "farna-control"
 
 # Canonical sensitive-field vocabulary (single source of truth: FAR-2305), defined
 # in ``farna.credential_redaction`` and re-exported by ``farna.core.secret_patterns``.
@@ -1176,4 +1178,4 @@ _init_once_register_upgrade_preflight()
 
 
 if __name__ == "__main__":
-    cli(prog_name="farna-control")
+    cli(prog_name=_PACKAGE_NAME)
