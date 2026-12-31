@@ -116,6 +116,15 @@ class TestClearRlsOrg:
         session.execute.assert_not_called()
         assert "org_id" not in session.info
 
+    async def test_generic_is_a_noop_when_the_tenant_key_is_absent(self) -> None:
+        session = _make_session(dialect="sqlite")
+        session.info = {}
+
+        await clear_rls_org(session)
+
+        session.execute.assert_not_called()
+        assert not session.info
+
 
 class TestSetRlsOrgOnConnection:
     """The dispatch/sweep writers hold a raw ``AsyncConnection``, not a session.
