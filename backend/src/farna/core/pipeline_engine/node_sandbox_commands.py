@@ -1200,6 +1200,13 @@ async def _resolve_agent_trace_payload(
     )
 
 
+def _bound_endpoint_profile() -> dict[str, Any] | None:
+    """Return the run's frozen endpoint-profile selection, or ``None`` when none is bound."""
+    from farna.binding_snapshot import frozen_endpoint_profile, slot_snapshot
+
+    return frozen_endpoint_profile(slot_snapshot("model_endpoint"))
+
+
 def _build_sandbox_envs(
     *,
     run_id: str,
@@ -1262,6 +1269,7 @@ def _build_sandbox_envs(
         ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
         provider_credentials=host_provider_credentials or None,
         node_id=node_id,
+        endpoint_profile=_bound_endpoint_profile(),
     )
     sandbox_envs.update(broker_env)
     if mediated_egress is not None:

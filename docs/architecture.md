@@ -1670,14 +1670,16 @@ missing. The proof covers a reference-derived alternate contract-reference
 fixture and does not claim an independently implemented alternate adapter. The
 live parity evidence is recorded in `docs/ci-cell-matrix.md` by
 `backend/src/farna/ci_cell_matrix/live_parity.py` and executed and checked by
-`scripts/generate_ci_cell_matrix.py` and the architecture suite: one real second
-binding per load-bearing seam is named in `farna.reference_bindings`, recorded
-as an additional named binding in `backend/src/farna/version_manifest/manifest.yaml`,
-and assembled by the composition root. The runtime seam uses the local-process
-agent-runtime adapter (`farna.adapters.agent_runtime`), which creates sessions
-and executes each task in a real local subprocess; the gateway seam uses the
-HTTP model-endpoint adapter (`farna.adapters.model_endpoint`), which issues real
-HTTP requests to an in-process loopback OpenAI-compatible model-endpoint target.
+`scripts/generate_ci_cell_matrix.py` and the architecture suite: the real second
+bindings are named in `farna.reference_bindings`, recorded as additional named
+bindings in `backend/src/farna/version_manifest/manifest.yaml`, and assembled by
+the composition root. The runtime seam uses the local-process agent-runtime
+adapter (`farna.adapters.agent_runtime`), which creates sessions and executes
+each task in a real local subprocess; the gateway seam records one live parity
+result for each of its two endpoint-profile bindings - `direct-provider-endpoint`
+and `external-gateway-endpoint` - both implemented by the HTTP model-endpoint
+adapter (`farna.adapters.model_endpoint`), which issues real HTTP requests to an
+in-process loopback OpenAI-compatible model-endpoint target.
 Each binding passes the conformance kit, executes a canonical workload defined by
 the contract-reference canonical workload specification
 (`farna.core.conformance_kit.workloads`), and its observed output is compared

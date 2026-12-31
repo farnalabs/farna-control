@@ -31,6 +31,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from farna.core.egress_metrics import record_broker_token_denied
 from farna.core.provider_endpoints import PROVIDER_BASE_URLS
+from farna.endpoint_profiles import EndpointProfileConfigurationError, endpoint_profile_from_config
 from farna.fernet_key import canonicalise_fernet_key
 
 _log = logging.getLogger(__name__)
@@ -281,10 +282,21 @@ def _sealed_policy_from_payload(raw: Any) -> SealedEgressPolicy | None:
         return None
 
 
+def _sealed_endpoint_profile_from_payload(raw: Any) -> dict[str, Any] | None:
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return endpoint_profile_from_config(raw)
+    except EndpointProfileConfigurationError:
+        return None
+
+
 def _valid_optional_claims(payload: Mapping[str, Any]) -> bool:
     if not isinstance(payload.get("nid"), (str, type(None))):
         return False
-    return "egr" not in payload or _sealed_policy_from_payload(payload["egr"]) is not None
+    if "egr" in payload and _sealed_policy_from_payload(payload["egr"]) is None:
+        return False
+    return "epr" not in payload or _sealed_endpoint_profile_from_payload(payload["epr"]) is not None
 
 
 def _valid_token_claims(payload: Mapping[str, Any], *, token_id: Any, presented_run: str | None, presented_audience: str | None, issued_raw: Any, expires_raw: Any) -> bool:
@@ -447,6 +459,7 @@ class EgressTokenClaims:
     host_credentials: Mapping[str, str] = field(default_factory=dict, repr=False, compare=False)
     node_id: str | None = None
     egress_policy: SealedEgressPolicy | None = None
+    endpoint_profile: Mapping[str, Any] = field(default_factory=dict, repr=False)
 
 
 class EgressTokenBroker:
@@ -551,6 +564,7 @@ class EgressTokenBroker:
         host_credentials: Mapping[str, str] | None = None,
         node_id: str | None = None,
         egress_policy: SealedEgressPolicy | None = None,
+        endpoint_profile: Mapping[str, Any] | None = None,
     ) -> IssuedEgressToken:
         run_value = _required_text(run_id, "run_id")
         audience_value = _required_text(audience, "audience")
@@ -578,6 +592,8 @@ class EgressTokenBroker:
             payload["nid"] = node_id
         if egress_policy is not None:
             payload["egr"] = {"m": egress_policy.mode, "a": list(egress_policy.allowlist)}
+        if endpoint_profile is not None:
+            payload["epr"] = endpoint_profile_from_config(endpoint_profile)
         encrypted = self._keys_for(audience_value)[0].encrypt(json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8"))
         token = _TOKEN_PREFIX + encrypted.decode("ascii")
         return IssuedEgressToken(
@@ -688,6 +704,7 @@ class EgressTokenBroker:
             host_credentials=sealed_credentials,
             node_id=payload.get("nid"),
             egress_policy=_sealed_policy_from_payload(payload.get("egr")),
+            endpoint_profile=_sealed_endpoint_profile_from_payload(payload.get("epr")) or {},
         )
 
     def _deny(
@@ -837,6 +854,7 @@ def build_container_egress_env(
     broker: EgressTokenBroker | None = None,
     now: datetime | None = None,
     node_id: str | None = None,
+    endpoint_profile: Mapping[str, Any] | None = None,
 ) -> dict[str, str]:
     """Mint a per-run broker token and return the env vars the container receives."""
     resolved_broker = broker if broker is not None else default_egress_broker()
@@ -849,6 +867,7 @@ def build_container_egress_env(
         now=now,
         host_credentials=provider_credentials,
         node_id=node_id,
+        endpoint_profile=endpoint_profile,
     )
     if provider_credentials:
         expected = {str(key): str(value) for key, value in provider_credentials.items()}

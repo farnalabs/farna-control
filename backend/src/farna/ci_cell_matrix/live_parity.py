@@ -24,6 +24,7 @@ from farna.composition_root.agent_runtime import (
 from farna.composition_root.model_endpoint import (
     MODEL_ENDPOINT_MAX_PROMPT_CHARS,
     ModelEndpointError,
+    build_endpoint_profile_adapter,
     build_model_endpoint_adapter,
 )
 from farna.core.capability_manifest import (
@@ -63,6 +64,13 @@ from farna.core.conformance_kit.workloads import (
     workload_input,
 )
 from farna.core.controller import decide_binding
+from farna.endpoint_profiles import (
+    DIRECT_PROVIDER_ENDPOINT_BINDING,
+    DIRECT_PROVIDER_PROFILE,
+    GATEWAY_ENDPOINT_BINDING,
+    GATEWAY_PROFILE,
+    profile_for_binding,
+)
 from farna.ports import (
     REFUSAL_MISSING_REQUIRED_CAPABILITY,
     CapabilityProbeResult,
@@ -70,15 +78,14 @@ from farna.ports import (
 from farna.ports import CapabilityManifest as PortCapabilityManifest
 from farna.reference_bindings import (
     LOCAL_AGENT_RUNTIME_BINDING,
-    LOOPBACK_GATEWAY_BINDING,
     low_risk_binding_identifiers,
     named_binding_adapter_digest,
     named_binding_payload,
 )
 
-SECOND_BINDING_IDENTITIES: Final[dict[str, str]] = {
-    RUNTIME_SEAM: LOCAL_AGENT_RUNTIME_BINDING,
-    GATEWAY_SEAM: LOOPBACK_GATEWAY_BINDING,
+SECOND_BINDING_IDENTITIES: Final[dict[str, tuple[str, ...]]] = {
+    RUNTIME_SEAM: (LOCAL_AGENT_RUNTIME_BINDING,),
+    GATEWAY_SEAM: (DIRECT_PROVIDER_ENDPOINT_BINDING, GATEWAY_ENDPOINT_BINDING),
 }
 CAPTURED_WIRE_BINDINGS: Final[dict[str, tuple[str, ...]]] = low_risk_binding_identifiers()
 LOW_RISK_CAPTURED_WIRE_PORTS: Final[tuple[str, ...]] = tuple(CAPTURED_WIRE_BINDINGS)
@@ -285,9 +292,34 @@ def _gateway_workload_output(adapter: Any) -> dict[str, Any]:
     return gateway_workload_output(adapter)
 
 
-def _gateway_parity_workload(target: LocalModelEndpointTarget) -> dict[str, Any]:
-    first = _gateway_workload_output(build_model_endpoint_adapter(target.base_url))
-    second = _gateway_workload_output(build_model_endpoint_adapter(target.base_url))
+def _endpoint_profile_config(profile: str, base_url: str, *, timeout_seconds: float | None = None) -> dict[str, Any]:
+    if profile == DIRECT_PROVIDER_PROFILE:
+        config: dict[str, Any] = {"profile": DIRECT_PROVIDER_PROFILE, "provider": "openai", "base_url": base_url}
+    else:
+        config = {"profile": GATEWAY_PROFILE, "base_url": base_url}
+    if timeout_seconds is not None:
+        config["timeout_seconds"] = timeout_seconds
+    return config
+
+
+def _profile_adapter_for_binding(binding: str, base_url: str, *, timeout_seconds: float | None = None) -> Any:
+    return build_endpoint_profile_adapter(profile_for_binding(binding), _endpoint_profile_config(profile_for_binding(binding), base_url, timeout_seconds=timeout_seconds))
+
+
+def _adapter_for_optional_profile(profile: str | None, base_url: str, *, timeout_seconds: float) -> Any:
+    if isinstance(profile, str):
+        return build_endpoint_profile_adapter(profile, _endpoint_profile_config(profile, base_url, timeout_seconds=timeout_seconds))
+    return build_model_endpoint_adapter(base_url, timeout_seconds=timeout_seconds)
+
+
+def _gateway_parity_workload(target: LocalModelEndpointTarget, *, binding: str | None = None) -> dict[str, Any]:
+    def _run() -> dict[str, Any]:
+        if binding is None:
+            return _gateway_workload_output(build_model_endpoint_adapter(target.base_url))
+        return _gateway_workload_output(_profile_adapter_for_binding(binding, target.base_url))
+
+    first = _run()
+    second = _run()
     if first != second:
         raise LiveParityError("gateway live execution of the parity workload was not deterministic")
     return second
@@ -390,16 +422,17 @@ def _runtime_adapter_under_test(adapter: Any, manifest: CapabilityManifest) -> A
 def _gateway_adapter_under_test(adapter: Any, manifest: CapabilityManifest, target: LocalModelEndpointTarget) -> AdapterUnderTest:
     observed = adapter.exercise_capabilities()
     first_fixture = adapter.replay_wire_fixture()
+    profile = getattr(adapter, "endpoint_profile", None)
     slow_target = LocalModelEndpointTarget(response_delay_ms=_SLOW_TARGET_DELAY_MS)
     try:
-        slow_adapter = build_model_endpoint_adapter(slow_target.base_url, timeout_seconds=_SLOW_TARGET_TIMEOUT_SECONDS)
+        slow_adapter = _adapter_for_optional_profile(profile, slow_target.base_url, timeout_seconds=_SLOW_TARGET_TIMEOUT_SECONDS)
         timeout_fault = _named_fault(lambda: slow_adapter.complete("slow prompt"), (ModelEndpointError,))
     finally:
         slow_target.close()
     closed_target = LocalModelEndpointTarget()
     closed_url = closed_target.base_url
     closed_target.close()
-    unavailable_adapter = build_model_endpoint_adapter(closed_url, timeout_seconds=1.0)
+    unavailable_adapter = _adapter_for_optional_profile(profile, closed_url, timeout_seconds=1.0)
 
     def _calls() -> int:
         return int(target.usage_snapshot()["calls"])
@@ -529,14 +562,14 @@ def _execute_runtime_seam() -> LiveParityResult:
     )
 
 
-def _execute_gateway_seam() -> LiveParityResult:
+def _execute_gateway_seam(binding: str = GATEWAY_ENDPOINT_BINDING) -> LiveParityResult:
     with LocalModelEndpointTarget() as target:
-        adapter = build_model_endpoint_adapter(target.base_url)
+        adapter = _profile_adapter_for_binding(binding, target.base_url)
         manifest, kit_digest = _validated_second_kit(
             adapter,
             lambda resolved_adapter, manifest: _gateway_adapter_under_test(resolved_adapter, manifest, target),
         )
-        live_output = _gateway_parity_workload(target)
+        live_output = _gateway_parity_workload(target, binding=binding)
         return _build_live_result(
             seam=GATEWAY_SEAM,
             port=LIVE_PARITY_SEAMS[GATEWAY_SEAM],
@@ -552,7 +585,14 @@ def execute_live_parity(definition: MatrixDefinition) -> tuple[LiveParityResult,
     problems = live_parity_definition_problems(definition.live_parity)
     if problems:
         raise LiveParityError(problems[0])
-    return tuple(_execute_runtime_seam() if entry.seam == RUNTIME_SEAM else _execute_gateway_seam() for entry in definition.live_parity)
+    results: list[LiveParityResult] = []
+    for entry in definition.live_parity:
+        if entry.seam == RUNTIME_SEAM:
+            results.append(_execute_runtime_seam())
+        else:
+            binding = entry.binding or GATEWAY_ENDPOINT_BINDING
+            results.append(_execute_gateway_seam(binding))
+    return tuple(results)
 
 
 def _captured_wire_results_digest(
@@ -627,19 +667,21 @@ def _live_result_declaration_problems(
     result: LiveParityResult,
     prefix: str,
     expected_port: str,
-    expected_identity: str,
-    expected_second_digest: str,
+    expected_identities: tuple[str, ...],
 ) -> list[str]:
     problems: list[str] = []
     if result.port != expected_port:
         problems.append(f"{prefix} must use port {expected_port!r}, got {result.port!r}")
-    if result.second_identifier != expected_identity:
-        problems.append(f"{prefix} must record the real second binding {expected_identity!r}, got {result.second_identifier!r}")
-    if result.second_digest != expected_second_digest:
-        problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
-    expected_kit_digest = _expected_second_binding_kit_digest(expected_port, expected_identity, expected_second_digest)
-    if result.conformance_kit_result_digest != expected_kit_digest:
-        problems.append(f"{prefix} must record the passing conformance kit result digest for the second binding")
+    if result.second_identifier not in expected_identities:
+        expected_label = expected_identities[0] if len(expected_identities) == 1 else ", ".join(expected_identities)
+        problems.append(f"{prefix} must record the real second binding {expected_label!r}, got {result.second_identifier!r}")
+    else:
+        expected_second_digest = named_binding_adapter_digest(Port(expected_port), result.second_identifier)
+        if result.second_digest != expected_second_digest:
+            problems.append(f"{prefix} must record the second binding digest {expected_second_digest!r}")
+        expected_kit_digest = _expected_second_binding_kit_digest(expected_port, result.second_identifier, expected_second_digest)
+        if result.conformance_kit_result_digest != expected_kit_digest:
+            problems.append(f"{prefix} must record the passing conformance kit result digest for the second binding")
     reference_manifest = contract_reference_manifest(Port(expected_port))
     if result.reference_identifier != reference_manifest.adapter.identifier:
         problems.append(f"{prefix} must record the contract-reference identifier {reference_manifest.adapter.identifier!r}")
@@ -702,21 +744,28 @@ def _live_result_problems(result: LiveParityResult) -> list[str]:
         problems.append(f"{prefix} names unknown seam")
     else:
         expected_port = LIVE_PARITY_SEAMS[result.seam]
-        expected_identity = SECOND_BINDING_IDENTITIES[result.seam]
-        expected_second_digest = named_binding_adapter_digest(Port(expected_port), expected_identity)
+        expected_identities = SECOND_BINDING_IDENTITIES[result.seam]
         problems.extend(
             _live_result_declaration_problems(
                 result,
                 prefix,
                 expected_port,
-                expected_identity,
-                expected_second_digest,
+                expected_identities,
             )
         )
     problems.extend(_live_result_digest_problems(result, prefix))
     problems.extend(_live_result_target_problems(result, prefix))
     problems.extend(_live_result_execution_problems(result, prefix))
     return problems
+
+
+def _declared_live_binding(entry: Any) -> str | None:
+    if entry.binding is not None:
+        return str(entry.binding)
+    identities = SECOND_BINDING_IDENTITIES.get(entry.seam)
+    if identities is not None and len(identities) == 1:
+        return identities[0]
+    return None
 
 
 def live_parity_problems(
@@ -726,15 +775,21 @@ def live_parity_problems(
     """Return problems in recorded live parity results against the matrix definition."""
     problems = live_parity_definition_problems(definition.live_parity)
     declared = {(entry.seam, entry.port) for entry in definition.live_parity}
-    seen: set[str] = set()
+    seen: set[tuple[str, str]] = set()
     for result in results:
         problems.extend(_live_result_problems(result))
-        if result.seam in seen:
-            problems.append(f"live parity results declare seam {result.seam!r} more than once")
-        seen.add(result.seam)
+        key = (result.seam, result.second_identifier)
+        if key in seen:
+            problems.append(f"live parity results declare seam {result.seam!r} binding {result.second_identifier!r} more than once")
+        seen.add(key)
         if (result.seam, result.port) not in declared and result.port in LIVE_PARITY_SEAMS.values():
             problems.append(f"live parity result for seam {result.seam!r} and port {result.port!r} is not declared in the matrix definition")
-    problems.extend(f"live parity results are missing the execution for seam {entry.seam!r}" for entry in definition.live_parity if entry.seam not in seen)
+    for entry in definition.live_parity:
+        expected_binding = _declared_live_binding(entry)
+        if expected_binding is None:
+            continue
+        if (entry.seam, expected_binding) not in seen:
+            problems.append(f"live parity results are missing the execution for seam {entry.seam!r} binding {expected_binding!r}")
     return problems
 
 

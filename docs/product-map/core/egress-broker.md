@@ -3,6 +3,10 @@ id: feat-core-egress-broker
 prd: 7.7
 adr: []
 code:
+  - backend/src/farna/endpoint_profiles.py
+  - backend/src/farna/adapters/model_endpoint/__init__.py
+  - backend/src/farna/composition_root/model_endpoint.py
+  - backend/src/farna/binding_snapshot/build.py
   - backend/src/farna/core/egress_broker.py
   - backend/src/farna/core/egress_mediation.py
   - backend/src/farna/core/egress_mediator.py
@@ -23,6 +27,9 @@ unit-tests:
   - backend/tests/unit/core/test_egress_mediator.py
   - backend/tests/unit/core/test_model_call_capture.py
   - backend/tests/unit/core/test_egress_metrics.py
+  - backend/tests/unit/core/test_endpoint_profiles.py
+  - backend/tests/unit/core/test_endpoint_profile_single_seam_swap.py
+  - backend/tests/unit/test_ci_cell_matrix_live_parity.py
   - backend/tests/unit/core/pipeline_engine/test_runner_binding_env_injection.py
   - backend/tests/integration/test_egress_broker_base_cell.py
   - backend/tests/integration/test_egress_broker_mediation.py
@@ -93,6 +100,16 @@ and token counts, never prompt or response content.
       propagates the typed `egress.broker_token_denied` denial before any
       script or LLM command runs
       <!-- behaviour: egress-broker-05 | tests: backend/tests/unit/core/test_egress_broker.py::test_assert_run_broker_token_mintable_denies_revoked_key_before_mint, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_owner_state_and_grant_deny_broker_token_minting, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_sandbox_command, backend/tests/unit/pipeline_engine/test_sandbox_agent_script_mode.py::test_revoked_key_denies_broker_token_mint_before_llm_sandbox_command -->
+- [x] The model-endpoint port exposes the direct-provider and external-gateway
+      endpoint profiles as real named bindings behind one closed configuration
+      schema validated at bind time and again at run-binding mint time; the
+      validated profile is pinned in the run binding snapshot and sealed into
+      the per-run broker token, the broker routes the mediated call to the
+      bound profile URL and records the profile name in the observed model call
+      capture, and both profiles pass the conformance kit, real loopback live
+      parity and a single-seam swap proof that changes only the model-endpoint
+      slot
+      <!-- behaviour: egress-broker-06 | tests: backend/tests/unit/core/test_endpoint_profiles.py::test_endpoint_profile_adapters_bind_and_round_trip_the_model_endpoint_contract, backend/tests/unit/core/test_endpoint_profile_single_seam_swap.py::test_endpoint_profile_swap_changes_only_the_model_endpoint_slot, backend/tests/unit/test_ci_cell_matrix_live_parity.py::test_gateway_live_result_records_the_actual_conformance_kit_digest, backend/tests/unit/api/test_egress_broker_proxy.py::test_sealed_endpoint_profile_routes_upstream_and_records_its_name -->
 - [x] Broker-enabled Docker job egress is mediated by default (Docker tier
       only; E2B enforces selected egress in-sandbox, Kubernetes/local refuse it):
       proxy traffic carries a per-run general-egress token whose sealed policy

@@ -29,6 +29,11 @@ from farna.binding_snapshot.schema import (
     SnapshotProvenanceClass,
     validate_complete_slot_set,
 )
+from farna.endpoint_profiles import (
+    EndpointProfileConfigurationError,
+    binding_for_profile,
+    validate_endpoint_profile_configuration,
+)
 from farna.execution_environment_capabilities import (
     DEFAULT_EXECUTION_ENVIRONMENT_PROVIDER,
     EXECUTION_ENVIRONMENT_REQUIRED_CAPABILITIES,
@@ -51,7 +56,7 @@ from farna.port_contracts import Port, port_contract, reference_manifest_payload
 from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.source_host import SOURCE_HOST_REQUIRED_CAPABILITIES
 from farna.ports.tracker import TRACKER_REQUIRED_CAPABILITIES
-from farna.reference_bindings import REFERENCE_LICENCE, ReferenceBindingError
+from farna.reference_bindings import REFERENCE_LICENCE, ReferenceBindingError, named_binding_payload
 from farna.util.uuid import coerce_uuid as _optional_uuid
 
 MODEL_REQUESTED_CLASSES_PROVENANCE_METHOD = "run_snapshot.node_model_requested_class_resolution"
@@ -707,6 +712,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     policy_bundle_pin: PolicyBundlePin | None = None,
     compiled_rules_digest: str | None = None,
     agent_versions: Mapping[uuid.UUID, Any] | None = None,
+    endpoint_profile: Any | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
@@ -725,6 +731,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         model_backend_lookup=model_backend_lookup or {},
         extra_model_backend_ids=extra_model_backend_ids,
     )
+    pinned_endpoint_profile = _resolve_pinned_endpoint_profile(endpoint_profile)
     frozen_agents = [dict(entry) for entry in conformance_agents]
     frozen_connectors = [dict(entry) for entry in conformance_connectors]
     frozen_binding_backends = [dict(entry) for entry in runner_binding_backends]
@@ -772,6 +779,26 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                     )
                 )
                 continue
+        if slot == Port.MODEL_ENDPOINT.value and pinned_endpoint_profile is not None:
+            profile_binding = binding_for_profile(str(pinned_endpoint_profile["profile"]))
+            manifest = slot_manifest_from_payload(named_binding_payload(Port.MODEL_ENDPOINT, profile_binding))
+            deltas = _capability_deltas(
+                Port.MODEL_ENDPOINT,
+                adapter_identifier=manifest.adapter_identifier,
+                adapter_version=manifest.adapter_version,
+                resolved_capabilities=manifest.supported_capabilities,
+                required_capabilities=MODEL_ENDPOINT_REQUIRED_CAPABILITIES,
+                reference="binding_snapshot.model_endpoint",
+            )
+            snapshots.append(
+                _snapshot_for_manifest(
+                    manifest,
+                    model_fields=model_fields,
+                    binding_config={"model_backends": frozen_backends, "endpoint_profile": pinned_endpoint_profile},
+                    capability_deltas=deltas,
+                )
+            )
+            continue
         if slot == Port.MODEL_ENDPOINT.value and frozen_backends:
             providers = sorted({str(entry.get("provider")).strip().lower() for entry in frozen_backends if isinstance(entry.get("provider"), str) and str(entry.get("provider")).strip()})
             identifier = f"model_endpoint/{_joined(providers)}"
@@ -795,7 +822,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
                 _snapshot_for_manifest(
                     manifest,
                     model_fields=model_fields,
-                    binding_config={"model_backends": frozen_backends},
+                    binding_config={"model_backends": frozen_backends, "endpoint_profile": None},
                     capability_deltas=deltas,
                 )
             )
@@ -831,7 +858,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         if slot == Port.AGENT_RUNTIME.value:
             binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         if slot == Port.MODEL_ENDPOINT.value:
-            binding_config = {"model_backends": frozen_backends, "environment_profile": None}
+            binding_config = {"model_backends": frozen_backends, "environment_profile": None, "endpoint_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
             binding_config = execution_binding_config
         elif slot == Port.RULES_PROJECTION.value:
@@ -847,6 +874,32 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     result = tuple(snapshots)
     validate_complete_slot_set(result)
     return result
+
+
+def _resolve_pinned_endpoint_profile(endpoint_profile: Any | None) -> dict[str, Any] | None:
+    """Validate and normalise an explicit endpoint-profile selection at mint time."""
+    if endpoint_profile is None:
+        return None
+    if hasattr(endpoint_profile, "profile_config"):
+        raw: Any = endpoint_profile.profile_config
+    else:
+        raw = endpoint_profile
+    if not isinstance(raw, Mapping):
+        raise EndpointProfileConfigurationError("endpoint_profile.invalid_configuration", "endpoint profile configuration must be a mapping")
+    profile = raw.get("profile")
+    if not isinstance(profile, str):
+        raise EndpointProfileConfigurationError("endpoint_profile.unknown_profile", "endpoint profile configuration must declare a profile")
+    return validate_endpoint_profile_configuration(profile, raw)
+
+
+def frozen_endpoint_profile(snapshot: SlotBindingSnapshot | None) -> dict[str, Any] | None:
+    """Reconstruct the frozen endpoint-profile configuration from the model slot snapshot."""
+    if snapshot is None or snapshot.slot != Port.MODEL_ENDPOINT.value:
+        return None
+    raw = snapshot.binding_config.get("endpoint_profile")
+    if not isinstance(raw, Mapping):
+        return None
+    return dict(raw)
 
 
 def frozen_environment_profile(snapshot: SlotBindingSnapshot | None) -> FrozenEnvironmentProfile | None:
@@ -953,6 +1006,7 @@ __all__ = [
     "build_slot_snapshots",
     "freeze_egress_mediation",
     "frozen_conformance_agent_entries",
+    "frozen_endpoint_profile",
     "frozen_environment_profile",
     "frozen_model_backends",
     "frozen_runner_binding_backends",

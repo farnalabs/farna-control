@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 from farna.api.main import app
@@ -138,6 +139,84 @@ def test_minted_token_is_redeemed_and_host_credential_injected(monkeypatch: pyte
     assert _PROVIDER_SECRET not in response.text
     assert fake_client.closed is True
     assert pinned.await_args.kwargs["timeout"] == egress_route._UPSTREAM_TIMEOUT_SECONDS
+
+
+@pytest.mark.parametrize(
+    ("endpoint_profile", "expected_url"),
+    [
+        (
+            {"profile": "gateway", "base_url": "https://gateway.example.test/"},
+            "https://gateway.example.test/v1/chat/completions",
+        ),
+        (
+            {"profile": "direct_provider", "provider": "groq", "base_url": "https://direct.example.test/v1/"},
+            "https://direct.example.test/v1/chat/completions",
+        ),
+    ],
+)
+def test_sealed_endpoint_profile_routes_upstream_and_records_its_name(
+    monkeypatch: pytest.MonkeyPatch,
+    endpoint_profile: dict[str, str],
+    expected_url: str,
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        endpoint_profile=endpoint_profile,
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    response = TestClient(app).post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == expected_url
+    assert fake_client.requests[0]["headers"]["Authorization"] == f"Bearer {_PROVIDER_SECRET}"
+
+
+async def test_route_records_the_sealed_endpoint_profile_name(
+    monkeypatch: pytest.MonkeyPatch,
+    model_call_captures: list[tuple[str | None, str, dict[str, Any]]],
+) -> None:
+    broker = _clone_broker()
+    _use_broker(monkeypatch, broker)
+    issued = broker.mint_token(
+        run_id=_RUN_ID,
+        audience=EGRESS_AUDIENCE_MODEL,
+        org_id=_ORG_ID,
+        host_credentials={"OPENCODE_API_KEY": _PROVIDER_SECRET},
+        node_id="node-4",
+        endpoint_profile={"profile": "gateway", "base_url": "https://gateway.example.test"},
+        now=_NOW,
+    )
+    fake_client = _FakeClient()
+    monkeypatch.setattr(egress_route, "pinned_async_client", AsyncMock(return_value=fake_client))
+
+    async with _asgi_client() as client:
+        response = await client.post(_BROKER_URL, headers={"Authorization": f"Bearer {issued.token}"})
+
+    assert response.status_code == 200
+    assert fake_client.requests[0]["url"] == "https://gateway.example.test/v1/chat/completions"
+    await model_call_capture.drain_model_call_captures()
+    assert len(model_call_captures) == 1
+    payload = model_call_captures[0][2]
+    assert payload["endpoint_profile"] == "gateway"
+    assert validate_capture_payload("model_call_metadata", payload) == payload
+
+
+def test_upstream_url_for_rejects_an_invalid_sealed_endpoint_profile() -> None:
+    with pytest.raises(HTTPException, match=r"endpoint_profile\.invalid_endpoint") as exc_info:
+        egress_route._upstream_url_for(
+            "OPENCODE_API_KEY",
+            "v1/chat/completions",
+            endpoint_profile={"profile": "gateway", "base_url": "http://example.com"},
+        )
+    assert exc_info.value.status_code == 503
 
 
 def test_query_string_is_forwarded_to_upstream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,6 +657,7 @@ async def test_route_records_observed_model_call_metadata_for_json_response(
     assert payload["total_tokens"] == 13
     assert payload["status"] == "succeeded"
     assert payload["node_id"] == "node-4"
+    assert payload["endpoint_profile"] == "direct_provider"
     assert payload["run_id"] == _RUN_ID
     assert _PROVIDER_SECRET not in str(payload)
     assert token not in str(payload)

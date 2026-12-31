@@ -45,6 +45,7 @@ from farna.core.egress_broker import (
 )
 from farna.core.model_call_capture import ModelCallRecorder
 from farna.core.ssrf import pinned_async_client
+from farna.endpoint_profiles import DIRECT_PROVIDER_PROFILE, EndpointProfileConfigurationError, resolve_upstream_base_url
 
 if TYPE_CHECKING:
     from starlette.types import Receive, Scope, Send
@@ -109,8 +110,19 @@ def _validated_upstream_path(upstream_path: str) -> str:
     return path
 
 
-def _upstream_url_for(credential_name: str, upstream_path: str, query: str = "") -> str:
-    base = PROVIDER_UPSTREAM_URLS[credential_name].rstrip("/")
+def _upstream_url_for(
+    credential_name: str,
+    upstream_path: str,
+    query: str = "",
+    *,
+    endpoint_profile: Mapping[str, Any] | None = None,
+) -> str:
+    if not endpoint_profile and credential_name not in PROVIDER_UPSTREAM_URLS:
+        raise KeyError(credential_name)
+    try:
+        base = resolve_upstream_base_url(credential_name, endpoint_profile, PROVIDER_UPSTREAM_URLS).rstrip("/")
+    except EndpointProfileConfigurationError as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=f"{exc.error_code}: {exc}") from exc
     path = _validated_upstream_path(upstream_path)
     if base.endswith("/v1"):
         if path == "v1":
@@ -199,10 +211,16 @@ async def proxy_model_egress(
             detail="egress.broker_unavailable: requested provider credential is not bound to this token",
         )
     credential_name = credential_env
-    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query)
+    upstream_url = _upstream_url_for(credential_name, upstream_path, query=request.url.query, endpoint_profile=claims.endpoint_profile or None)
     headers = _inject_provider_credential(request.headers, credential_name, credential_value)
     body = await request.body()
-    recorder = ModelCallRecorder(run_id=claims.run_id, org_id=claims.org_id, node_id=claims.node_id)
+    endpoint_profile_name = str(claims.endpoint_profile.get("profile") or DIRECT_PROVIDER_PROFILE) if claims.endpoint_profile else DIRECT_PROVIDER_PROFILE
+    recorder = ModelCallRecorder(
+        run_id=claims.run_id,
+        org_id=claims.org_id,
+        node_id=claims.node_id,
+        endpoint_profile=endpoint_profile_name,
+    )
     try:
         client, upstream_response = await _send_upstream_request(
             method=request.method,

@@ -18,7 +18,6 @@ from farna.ci_cell_matrix import (
     ALTERNATE_LEVEL,
     CELL_CLASSES,
     LEVELS,
-    LIVE_PARITY_SEAMS,
     REFERENCE_LEVEL,
     REQUIRED_NEGATIVE_CONTROL_KINDS,
     CellMatrix,
@@ -114,8 +113,12 @@ def test_packaged_definition_loads_closed_ports_seams_and_controls() -> None:
     assert definition.schema_version == 1
     covered = {port for path in definition.run_paths for port in path.ports}
     assert covered == {port.value for port in Port}
-    live = {entry.port: entry.seam for entry in definition.live_parity}
-    assert live == {port: seam for seam, port in LIVE_PARITY_SEAMS.items()}
+    live = {(entry.port, entry.seam, entry.binding) for entry in definition.live_parity}
+    assert live == {
+        ("agent_runtime", "runtime", None),
+        ("model_endpoint", "gateway", "direct-provider-endpoint"),
+        ("model_endpoint", "gateway", "external-gateway-endpoint"),
+    }
     kinds = tuple(entry.kind for entry in definition.negative_controls)
     assert sorted(kinds) == sorted(REQUIRED_NEGATIVE_CONTROL_KINDS)
 
@@ -336,9 +339,10 @@ def test_build_matrix_generates_base_swaps_pairwise_live_parity_and_negative_con
     pairwise_cells = matrix.of_class("pairwise")
     assert pairwise_cells
     assert all(cell.assignment for cell in pairwise_cells)
-    assert {(cell.ports, cell.seam) for cell in matrix.of_class("live_parity")} == {
-        (("agent_runtime",), "runtime"),
-        (("model_endpoint",), "gateway"),
+    assert {(cell.ports, cell.seam, cell.binding) for cell in matrix.of_class("live_parity")} == {
+        (("agent_runtime",), "runtime", None),
+        (("model_endpoint",), "gateway", "direct-provider-endpoint"),
+        (("model_endpoint",), "gateway", "external-gateway-endpoint"),
     }
     assert {cell.kind for cell in matrix.of_class("negative_control")} == set(REQUIRED_NEGATIVE_CONTROL_KINDS)
     ids = [cell.id for cell in matrix.cells]
@@ -526,7 +530,11 @@ def test_meta_check_rejects_bad_live_parity_cells() -> None:
     missing_runtime = meta_check_problems(_matrix_with(_cells_without(matrix, "live-parity-runtime")), definition, manifest)
     assert any("live parity cell for the runtime seam" in problem for problem in missing_runtime)
 
-    missing_gateway = meta_check_problems(_matrix_with(_cells_without(matrix, "live-parity-gateway")), definition, manifest)
+    missing_gateway = meta_check_problems(
+        _matrix_with(_cells_without(matrix, "live-parity-gateway-direct-provider-endpoint")),
+        definition,
+        manifest,
+    )
     assert any("live parity cell for the gateway seam" in problem for problem in missing_gateway)
 
     runtime_cell = matrix.of_class("live_parity")[0]
