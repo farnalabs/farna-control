@@ -1,7 +1,7 @@
 {
-  "attempt": 0,
+  "attempt": 1,
   "base_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "batch_head_sha": "6be8e1f99fb050100a2745b42eea907a71c03919",
+  "batch_head_sha": "f1d96861e468adff6b8ad8e36c27ace9ff07604e",
   "batch_id": "1798745130-1676c885",
   "branch": "batch/1798745130-1676c885",
   "checkpointed_at": "2026-12-31T19:25:49Z",
@@ -17,7 +17,7 @@
   ],
   "continuation_run_id": "008a33a9-6768-4a96-8920-f5d9c96d6838",
   "created_at": "2026-12-31T19:25:31Z",
-  "dispatched_at": null,
+  "dispatched_at": "2026-12-31T20:12:47Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -244,13 +244,7 @@
       ],
       "number": 5027,
       "title": "test(FAR-3175) [partial]: type AdminCostBreakdownView.spec.ts"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-next8",
       "head_sha": "2c5b4adcb32f378f9b35d75c34d6647a6a14f38a",
@@ -277,8 +271,14 @@
       "title": "fix(FAR-3755): close migration gate raw-SQL gaps"
     }
   ],
-  "phase": "conflict_pending",
-  "run_id": null,
-  "updated_at": "2026-12-31T20:11:04Z",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "phase": "awaiting_validation",
+  "previous_run_ids": [],
+  "run_id": 53031334227,
+  "updated_at": "2026-12-31T20:13:17Z",
+  "validation_pr_number": 5040,
   "version": 1
 }
