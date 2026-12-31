@@ -21,15 +21,21 @@ from farna.launcher.service import (
     LAUNCHD_LABEL,
     LAUNCHD_PLIST_FILENAME,
     LEGACY_UNIT_FILENAME,
+    SCHTASKS_EXE,
+    WINDOWS_TASK_NAME,
+    WINDOWS_TASK_XML_FILENAME,
     ServiceError,
-    assert_linux,
     assert_not_elevated,
+    assert_supported_platform,
     assert_systemd_available,
     default_launchd_plist_path,
     default_unit_path,
+    default_windows_task_xml_path,
     install,
+    is_process_elevated,
     render_launchd_plist,
     render_unit,
+    render_windows_task_xml,
     resolve_executable,
     resolve_username,
     status,
@@ -161,13 +167,13 @@ def test_render_launchd_plist_pure_string_and_keys(tmp_path: Path) -> None:
 def test_macos_is_refused_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
     """macOS was formerly refused loudly, but is now accepted under FAR-678."""
     monkeypatch.setattr(sys, "platform", "darwin")
-    assert_linux()
+    assert_supported_platform()
 
 
-def test_windows_is_refused_loudly(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_windows_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    """FAR-2347: Windows user-scope Task Scheduler service is now supported."""
     monkeypatch.setattr(sys, "platform", "win32")
-    with pytest.raises(ServiceError, match="Task Scheduler"):
-        assert_linux()
+    assert_supported_platform()
 
 
 def test_non_systemd_host_refuses_with_the_remedy_first(tmp_path: Path) -> None:
@@ -657,11 +663,11 @@ def test_darwin_default_unit_path(darwin_only: None) -> None:
     assert default_launchd_plist_path() == Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST_FILENAME
 
 
-def test_assert_linux_refuses_other_platforms(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_assert_supported_platform_refuses_other_platforms(monkeypatch: pytest.MonkeyPatch) -> None:
     """A platform that is neither Linux, macOS nor Windows is refused loudly."""
     monkeypatch.setattr(sys, "platform", "freebsd14")
     with pytest.raises(ServiceError, match="not implemented on freebsd14"):
-        assert_linux()
+        assert_supported_platform()
 
 
 def test_install_enable_failure_is_warned(linux_only: None, tmp_path: Path) -> None:
@@ -877,3 +883,396 @@ def test_install_warns_when_the_legacy_unit_cannot_be_removed(linux_only: None, 
     )
 
     assert any("could not remove" in warning and LEGACY_UNIT_FILENAME in warning for warning in result.warnings)
+
+
+# ---------------------------------------------------------------------------
+# FAR-2347: Windows user-scope Task Scheduler service
+# ---------------------------------------------------------------------------
+
+_WINDOWS_TASK_NS = {"t": "http://schemas.microsoft.com/windows/2004/02/mit/task"}
+_WINDOWS_QUERY_PREFIX = ("powershell.exe", "-NoProfile", "-NonInteractive", "-Command")
+
+
+@pytest.fixture
+def windows_only(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """Runner-seam tests exercise Windows Task Scheduler logic on any OS."""
+    import farna.launcher.service as service_module
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    local_app_data = tmp_path / "LocalAppData"
+    local_app_data.mkdir()
+    monkeypatch.setenv("LOCALAPPDATA", str(local_app_data))
+    monkeypatch.setattr(service_module, "resolve_username", lambda: "tester")
+    monkeypatch.setattr(service_module, "is_process_elevated", lambda: False)
+
+
+def _windows_launcher(tmp_path: Path) -> Path:
+    launcher = tmp_path / "bin" / "farna-control.exe"
+    launcher.parent.mkdir(parents=True, exist_ok=True)
+    launcher.write_text("stub", encoding="utf-8")
+    return launcher
+
+
+def test_render_windows_task_xml_contract_and_purity(tmp_path: Path) -> None:
+    from defusedxml import ElementTree
+
+    executable = tmp_path / "bin" / "farna-control.exe"
+    xml = render_windows_task_xml(executable)
+    assert xml == render_windows_task_xml(executable)
+    assert xml.startswith('<?xml version="1.0" encoding="UTF-8"?>')
+    root = ElementTree.fromstring(xml.encode("utf-8"))
+    assert root.tag == "{http://schemas.microsoft.com/windows/2004/02/mit/task}Task"
+    assert root.find(".//t:LogonTrigger", _WINDOWS_TASK_NS) is not None
+    principal = root.find(".//t:Principals/t:Principal", _WINDOWS_TASK_NS)
+    assert principal is not None
+    assert principal.findtext("t:LogonType", namespaces=_WINDOWS_TASK_NS) == "InteractiveToken"
+    assert principal.findtext("t:RunLevel", namespaces=_WINDOWS_TASK_NS) == "LeastPrivilege"
+    settings = root.find(".//t:Settings", _WINDOWS_TASK_NS)
+    assert settings is not None
+    assert settings.findtext("t:MultipleInstancesPolicy", namespaces=_WINDOWS_TASK_NS) == "IgnoreNew"
+    assert settings.findtext("t:ExecutionTimeLimit", namespaces=_WINDOWS_TASK_NS) == "PT0S"
+    assert root.find(".//t:Settings/t:RestartOnFailure", _WINDOWS_TASK_NS) is None
+    assert "RestartOnFailure" not in xml
+    assert root.findtext(".//t:Actions/t:Exec/t:Command", namespaces=_WINDOWS_TASK_NS) == str(executable)
+    assert root.findtext(".//t:Actions/t:Exec/t:Arguments", namespaces=_WINDOWS_TASK_NS) == "start"
+
+
+def test_render_windows_task_xml_escapes_special_paths_and_quotes_spaced_data_dir(tmp_path: Path) -> None:
+    from defusedxml import ElementTree
+
+    executable = tmp_path / "dir with spaces" / "farna<&>control.exe"
+    data_dir = tmp_path / "data dir & more"
+    xml = render_windows_task_xml(executable, data_dir=data_dir, user_id="user<&>")
+    assert "&amp;" in xml
+    assert "&lt;" in xml
+    assert "&gt;" in xml
+    root = ElementTree.fromstring(xml.encode("utf-8"))
+    assert root.findtext(".//t:Actions/t:Exec/t:Command", namespaces=_WINDOWS_TASK_NS) == str(executable)
+    assert root.findtext(".//t:Actions/t:Exec/t:Arguments", namespaces=_WINDOWS_TASK_NS) == f'start --data-dir "{data_dir}"'
+    user_ids = [node.text for node in root.findall(".//t:UserId", _WINDOWS_TASK_NS)]
+    assert user_ids == ["user<&>", "user<&>"]
+
+
+def test_render_windows_task_xml_unquoted_data_dir_without_spaces(tmp_path: Path) -> None:
+    from defusedxml import ElementTree
+
+    data_dir = tmp_path / "data"
+    xml = render_windows_task_xml(tmp_path / "bin" / "farna-control.exe", data_dir=data_dir)
+    root = ElementTree.fromstring(xml.encode("utf-8"))
+    assert root.findtext(".//t:Actions/t:Exec/t:Arguments", namespaces=_WINDOWS_TASK_NS) == f"start --data-dir {data_dir}"
+
+
+def test_default_windows_task_xml_path_uses_localappdata(windows_only: None) -> None:
+    expected = Path(os.environ["LOCALAPPDATA"]) / "Farna Control" / "service" / WINDOWS_TASK_XML_FILENAME
+    assert default_windows_task_xml_path() == expected
+    assert default_unit_path() == expected
+
+
+def test_default_windows_task_xml_path_requires_localappdata(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delenv("LOCALAPPDATA", raising=False)
+    with pytest.raises(ServiceError, match="LOCALAPPDATA"):
+        default_windows_task_xml_path()
+
+
+def test_windows_install_writes_xml_registers_and_starts(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    data_dir = tmp_path / "data"
+    runner = FakeRunner()
+
+    result = install(runner=runner, unit_path=target, executable=executable, data_dir=data_dir)
+
+    assert result.unit_path == target
+    assert result.executable == executable
+    assert result.enabled is True
+    assert result.started is True
+    assert result.linger_enabled is False
+    assert not result.warnings
+    content = target.read_text(encoding="utf-8")
+    assert "<UserId>tester</UserId>" in content
+    assert f"<Command>{executable}</Command>" in content
+    assert f"<Arguments>start --data-dir {data_dir}</Arguments>" in content
+    assert [list(call) for call in runner.calls] == [
+        [SCHTASKS_EXE, "/Create", "/TN", WINDOWS_TASK_NAME, "/XML", str(target), "/F"],
+        [SCHTASKS_EXE, "/Run", "/TN", WINDOWS_TASK_NAME],
+    ]
+
+
+def test_windows_install_defaults_to_localappdata_task_xml(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    runner = FakeRunner()
+
+    result = install(runner=runner, executable=executable)
+
+    expected = Path(os.environ["LOCALAPPDATA"]) / "Farna Control" / "service" / WINDOWS_TASK_XML_FILENAME
+    assert result.unit_path == expected
+    assert expected.is_file()
+    assert "<Arguments>start</Arguments>" in expected.read_text(encoding="utf-8")
+    assert [SCHTASKS_EXE, "/Create", "/TN", WINDOWS_TASK_NAME, "/XML", str(expected), "/F"] in [list(call) for call in runner.calls]
+
+
+def test_windows_reinstall_replaces_existing_task_definition(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    target.parent.mkdir(parents=True)
+    target.write_text("old task definition", encoding="utf-8")
+    runner = FakeRunner()
+
+    result = install(runner=runner, unit_path=target, executable=executable)
+
+    assert result.enabled is True
+    assert result.started is True
+    assert not result.warnings
+    content = target.read_text(encoding="utf-8")
+    assert "old task definition" not in content
+    assert f"<Command>{executable}</Command>" in content
+    create_calls = [call for call in runner.calls if "/Create" in call]
+    assert len(create_calls) == 1
+    assert create_calls[0][-1] == "/F"
+
+
+def test_windows_install_create_failure_warns_and_does_not_run(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    runner = FakeRunner({(SCHTASKS_EXE, "/Create"): (1, "Access denied")})
+
+    result = install(runner=runner, unit_path=target, executable=executable)
+
+    assert result.enabled is False
+    assert result.started is False
+    assert len(runner.calls) == 1
+    assert any("schtasks /Create" in warning for warning in result.warnings)
+    assert any("Access denied" in warning for warning in result.warnings)
+
+
+def test_windows_install_run_failure_warns(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    runner = FakeRunner({(SCHTASKS_EXE, "/Run"): (1, "already running")})
+
+    result = install(runner=runner, unit_path=target, executable=executable)
+
+    assert result.enabled is True
+    assert result.started is False
+    assert any("schtasks /Run" in warning for warning in result.warnings)
+    assert any("already running" in warning for warning in result.warnings)
+
+
+def test_windows_install_runner_oserror_is_warned(windows_only: None, tmp_path: Path) -> None:
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+
+    def raising_runner(_argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise OSError("schtasks.exe not found")
+
+    result = install(runner=raising_runner, unit_path=target, executable=executable)
+
+    assert result.enabled is False
+    assert result.started is False
+    assert any("schtasks.exe not found" in warning for warning in result.warnings)
+
+
+def test_windows_install_refuses_elevated_process(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.service as service_module
+
+    monkeypatch.setattr(service_module, "is_process_elevated", lambda: True)
+    executable = _windows_launcher(tmp_path)
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    runner = FakeRunner()
+
+    with pytest.raises(ServiceError, match="elevated"):
+        install(runner=runner, unit_path=target, executable=executable)
+
+    assert not runner.calls
+    assert not target.exists()
+
+
+def test_is_process_elevated_is_false_off_windows(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
+    assert is_process_elevated() is False
+
+
+def test_windows_elevation_uses_shell32_is_user_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.launcher.service as service_module
+
+    class _FakeShell32:
+        def __init__(self, answer: int) -> None:
+            self._answer = answer
+
+        def IsUserAnAdmin(self) -> int:  # noqa: N802 - mirrors the Win32 API name
+            return self._answer
+
+    class _FakeWindll:
+        def __init__(self, answer: int) -> None:
+            self.shell32 = _FakeShell32(answer)
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(service_module.ctypes, "windll", _FakeWindll(1), raising=False)
+    assert is_process_elevated() is True
+    monkeypatch.setattr(service_module.ctypes, "windll", _FakeWindll(0), raising=False)
+    assert is_process_elevated() is False
+
+
+def test_windows_elevation_fails_closed_without_windll(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.launcher.service as service_module
+
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.delattr(service_module.ctypes, "windll", raising=False)
+    assert is_process_elevated() is True
+
+
+def test_windows_uninstall_ends_deletes_and_removes_xml(windows_only: None, tmp_path: Path) -> None:
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    target.parent.mkdir(parents=True)
+    target.write_text("<Task/>", encoding="utf-8")
+    runner = FakeRunner()
+
+    result = uninstall(runner=runner, unit_path=target)
+
+    assert result.stopped is True
+    assert result.disabled is True
+    assert result.unit_removed is True
+    assert result.linger_disabled is True
+    assert not result.warnings
+    assert not target.exists()
+    assert [list(call) for call in runner.calls] == [
+        [SCHTASKS_EXE, "/End", "/TN", WINDOWS_TASK_NAME],
+        [SCHTASKS_EXE, "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"],
+    ]
+
+
+def test_windows_uninstall_tolerates_missing_task_and_file(windows_only: None, tmp_path: Path) -> None:
+    target = tmp_path / "gone" / WINDOWS_TASK_XML_FILENAME
+    runner = FakeRunner(
+        {
+            (SCHTASKS_EXE, "/End"): (1, "task is not running"),
+            (SCHTASKS_EXE, "/Delete"): (1, "cannot find the task"),
+        }
+    )
+
+    result = uninstall(runner=runner, unit_path=target)
+
+    assert result.stopped is False
+    assert result.disabled is False
+    assert result.unit_removed is True
+    assert any("schtasks /End" in warning for warning in result.warnings)
+    assert any("schtasks /Delete" in warning for warning in result.warnings)
+    assert any("cannot find the task" in warning for warning in result.warnings)
+
+
+def test_windows_uninstall_warns_when_xml_cannot_be_removed(windows_only: None, tmp_path: Path) -> None:
+    target = tmp_path / "tasks" / WINDOWS_TASK_XML_FILENAME
+    target.parent.mkdir(parents=True)
+    target.write_text("<Task/>", encoding="utf-8")
+    real_unlink = Path.unlink
+
+    def fake_unlink(self: Path, *args: object, **kwargs: object) -> None:
+        if self == target:
+            raise OSError("locked by another process")
+        real_unlink(self, *args, **kwargs)
+
+    monkeypatch = pytest.MonkeyPatch()
+    try:
+        monkeypatch.setattr(Path, "unlink", fake_unlink)
+        result = uninstall(runner=FakeRunner(), unit_path=target)
+    finally:
+        monkeypatch.undo()
+
+    assert result.stopped is True
+    assert result.disabled is True
+    assert result.unit_removed is False
+    assert any("could not remove" in warning for warning in result.warnings)
+
+
+def test_windows_uninstall_runner_oserror_is_warned(windows_only: None, tmp_path: Path) -> None:
+    target = tmp_path / "gone" / WINDOWS_TASK_XML_FILENAME
+
+    def raising_runner(_argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise OSError("schtasks.exe not found")
+
+    result = uninstall(runner=raising_runner, unit_path=target)
+
+    assert result.stopped is False
+    assert result.disabled is False
+    assert result.unit_removed is True
+    assert any("schtasks.exe not found" in warning for warning in result.warnings)
+
+
+def test_windows_status_running(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda data_dir: {"data_dir": str(data_dir), "initialized": True})
+    runner = FakeRunner({_WINDOWS_QUERY_PREFIX: (0, "Running\n")})
+
+    payload = status(runner=runner, data_dir=tmp_path / "data")
+
+    expected_path = Path(os.environ["LOCALAPPDATA"]) / "Farna Control" / "service" / WINDOWS_TASK_XML_FILENAME
+    assert payload["unit"] == WINDOWS_TASK_NAME
+    assert payload["unit_path"] == str(expected_path)
+    assert payload["enabled"] == "enabled"
+    assert payload["active"] == "active"
+    assert payload["linger"] == "not_applicable (Windows Task Scheduler runs at logon)"
+    assert payload["launcher"] == {"data_dir": str(tmp_path / "data"), "initialized": True}
+    assert runner.calls[0] == [
+        "powershell.exe",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        f"(Get-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}' -ErrorAction Stop).State.ToString()",
+    ]
+
+
+def test_windows_status_maps_enum_states(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda data_dir: {"initialized": False})
+    cases = (
+        ("Ready\n", "enabled", "inactive"),
+        ("Disabled\n", "disabled", "inactive"),
+        ("Queued\n", "enabled", "active"),
+        ("Bogus\n", "enabled", "unknown"),
+    )
+    for raw_state, expected_enabled, expected_active in cases:
+        runner = FakeRunner({_WINDOWS_QUERY_PREFIX: (0, raw_state)})
+        payload = status(runner=runner, data_dir=tmp_path / "data")
+        assert payload["enabled"] == expected_enabled
+        assert payload["active"] == expected_active
+
+
+def test_windows_status_missing_task(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda data_dir: {"initialized": False})
+    runner = FakeRunner({_WINDOWS_QUERY_PREFIX: (1, "")})
+
+    payload = status(runner=runner, data_dir=tmp_path / "data")
+
+    assert payload["enabled"] == "disabled"
+    assert payload["active"] == "inactive"
+
+
+def test_windows_status_empty_query_output_is_unknown(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda data_dir: {"initialized": False})
+    runner = FakeRunner({_WINDOWS_QUERY_PREFIX: (0, "")})
+
+    payload = status(runner=runner, data_dir=tmp_path / "data")
+
+    assert payload["enabled"] == "disabled"
+    assert payload["active"] == "unknown"
+
+
+def test_windows_status_query_oserror_is_inactive(windows_only: None, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.supervisor as supervisor_module
+
+    monkeypatch.setattr(supervisor_module, "collect_status", lambda data_dir: {"initialized": False})
+
+    def raising_runner(_argv: list[str]) -> subprocess.CompletedProcess[str]:
+        raise OSError("powershell not found")
+
+    payload = status(runner=raising_runner, data_dir=tmp_path / "data")
+
+    assert payload["enabled"] == "disabled"
+    assert payload["active"] == "inactive"

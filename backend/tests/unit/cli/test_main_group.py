@@ -715,6 +715,22 @@ def test_service_group_help_lists_subcommands() -> None:
     assert result.exit_code == 0
     for subcommand in ("install", "uninstall", "status"):
         assert subcommand in result.output
+    assert "Task Scheduler" in result.output
+    assert "Windows" in result.output
+    assert "no machine service" in result.output
+
+
+def test_service_command_help_names_windows_task_scheduler_user_scope() -> None:
+    for subcommand in ("install", "uninstall", "status"):
+        result = CliRunner().invoke(cli_main.cli, ["service", subcommand, "--help"])
+        assert result.exit_code == 0
+    install_help = CliRunner().invoke(cli_main.cli, ["service", "install", "--help"])
+    assert "Task Scheduler" in install_help.output
+    assert "Windows" in install_help.output
+    uninstall_help = CliRunner().invoke(cli_main.cli, ["service", "uninstall", "--help"])
+    assert "Task Scheduler" in uninstall_help.output
+    status_help = CliRunner().invoke(cli_main.cli, ["service", "status", "--help"])
+    assert "task" in status_help.output
 
 
 def test_service_install_refusal_is_rendered_as_click_exception(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -910,18 +910,19 @@ def _follow_log(path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Service management (FAR-674 — systemd user unit, Linux only)
+# Service management (FAR-674 systemd user unit / launchd LaunchAgent;
+# FAR-2347 per-user Windows Task Scheduler task)
 # ---------------------------------------------------------------------------
 
 
 @cli.group("service")
 def service() -> None:
-    """Manage the OS service (a systemd USER unit; Linux + systemd only)."""
+    """Manage the per-user OS service: systemd USER unit (Linux), launchd LaunchAgent (macOS) or Task Scheduler task (Windows; no machine service)."""
     _scrub_for_launcher_command()
 
 
 def _service_install_callback() -> None:
-    """Install, enable + start the farna-control.service user unit (and linger)."""
+    """Install, enable + start the per-user service (systemd user unit + linger; launchd LaunchAgent; Windows Task Scheduler task)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -937,7 +938,7 @@ def _service_install_callback() -> None:
 
 
 def _service_uninstall_callback() -> None:
-    """Stop, disable and remove the farna-control.service user unit (best-effort)."""
+    """Stop, disable and remove the per-user service (systemd user unit, launchd LaunchAgent or Windows Task Scheduler task; best-effort)."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 
@@ -965,7 +966,7 @@ service_uninstall = service.command("uninstall")(_service_uninstall_callback)
     help="Data dir override for the launcher-health section.",
 )
 def service_status(data_dir: Path | None) -> None:
-    """Show unit state, linger state and launcher health."""
+    """Show service state (unit/task), linger state and launcher health."""
     _scrub_for_launcher_command()
     from farna.launcher import service as service_module
 

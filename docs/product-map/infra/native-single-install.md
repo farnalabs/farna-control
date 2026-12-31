@@ -94,6 +94,29 @@ platform matrix live in `docs/system-requirements.md` and
 no manifest route and no in-product UI, so it is tracked here rather than in the
 manifest `features:` registry.
 
+## Windows service mode (user scope)
+
+On Windows, `farna-control service install` registers a per-user Task Scheduler
+task named `Farna Control Launcher` from a Task Scheduler XML definition under
+`%LOCALAPPDATA%\Farna Control\service\farna-control-launcher.xml`. The task runs
+the installed launcher with `start` at the installing user's logon under an
+`InteractiveToken` and `LeastPrivilege` principal. Its definition sets
+`ExecutionTimeLimit` to `PT0S` (no default 72-hour kill), uses
+`MultipleInstancesPolicy` `IgnoreNew`, and deliberately has no scheduler
+`RestartOnFailure`: the in-app supervisor owns child restart and the launcher's
+crash cap, so a terminal-degraded exit 75 leaves the task process stopped until
+the operator runs `farna-control start --clear-degraded` or starts the task
+again. Install refuses an elevated process (the per-user ACL-poisoning guard).
+
+`farna-control service status` queries the task's non-localised state through
+PowerShell `Get-ScheduledTask` and reports `enabled`, `active` (`active` while
+running, `inactive` while ready/disabled, `unknown` when the state cannot be
+read), linger as `not_applicable (Windows Task Scheduler runs at logon)`, and
+the launcher health block. `farna-control service uninstall` ends the task,
+deletes it with `schtasks /Delete /F`, and removes the XML file, reporting any
+failure as a warning. This is a user-scope task only: a machine-scope Windows
+SCM service is not implemented.
+
 ## Installer entry point
 
 A stable `/install.sh` entry point is published by the reverse proxies that
@@ -595,9 +618,13 @@ install, while the `.deb` postinst prints the equivalent
   depends on Apple signing/notarization rather than the cross-platform manifest
   trust chain.
 - The Windows path is Beta scope and opt-in only (`include_windows`, default
-  false). No signed Windows installer is published yet, the installer registers
-  no Windows service, and real-host validation is still outstanding, so a native
-  Windows install is not a supported production target.
+  false). No signed Windows installer is published yet. `farna-control service
+  install|status|uninstall` supports a per-user Windows Task Scheduler task
+  (FAR-2347), but the remaining Windows service work is outstanding:
+  machine-scope SCM service mode, installer integration (RegisterService; the
+  installer still registers no service), and elevated real-host acceptance of
+  the Task Scheduler task registration. A native Windows install is not a
+  supported production target.
 - The native single-install supports Linux amd64, macOS arm64 and macOS
   x86_64. Linux arm64 is planned for the native bundle (the arm64 pins already
   exist in `scripts/bundle-versions.env` and the build matrix is structured to
@@ -618,6 +645,14 @@ install, while the `.deb` postinst prints the equivalent
 
 ## QA History
 
+- 2026-12-30: FAR-2347 added the first Windows service slice: per-user Task
+  Scheduler lifecycle in `farna-control service install|status|uninstall`,
+  rendering a deterministic Task Scheduler XML (`InteractiveToken` /
+  `LeastPrivilege`, `PT0S`, `IgnoreNew`, no `RestartOnFailure`), refusing an
+  elevated install, and unit-tested through the command-runner seam. No real
+  Task Scheduler task was registered on the dev host. Machine-scope SCM service,
+  installer integration (RegisterService) and elevated real-host acceptance
+  remain outstanding.
 - 2026-12-06: FAR-3029 closed the Linux post-install quality gaps and recorded
   them here: `service install` now resolves the tarball/.deb launcher (with a
   PATH fall-through for a stale install root), `start` announces the UI URL in
