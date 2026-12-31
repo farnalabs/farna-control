@@ -1075,13 +1075,17 @@ describe('OnboardingSourceStep', () => {
       connectors: fail(500, 'list down'),
       health: ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' }),
     })
-    deleteMock.mockResolvedValue(fail(500, 'delete down'))
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
     const wrapper = mountStep()
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
 
     await connectNew(wrapper)
 
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(getMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}/health', {
+      params: { path: { connector_id: 'conn-new' } },
+    })
     expect(deleteMock).toHaveBeenCalledTimes(1)
     expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
       params: { path: { connector_id: 'conn-new' } },
@@ -1099,6 +1103,7 @@ describe('OnboardingSourceStep', () => {
     await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(false)
   })
 
   it('shows the connected notice while the initial connector list failed', async () => {
