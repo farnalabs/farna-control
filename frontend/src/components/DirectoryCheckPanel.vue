@@ -96,8 +96,8 @@
                 :help="$t('components.DirectoryCheckPanel.domain_help')"
               >
                 <Input
-                  id="directory-check-domain"
                   v-model="form.domain"
+                  :aria-label="$t('components.DirectoryCheckPanel.domain')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-domain"
@@ -112,8 +112,8 @@
                 :help="$t('components.DirectoryCheckPanel.tenant_id_help')"
               >
                 <Input
-                  id="directory-check-tenant-id"
                   v-model="form.tenant_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.tenant_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-tenant-id"
@@ -124,8 +124,8 @@
 
             <Field id="directory-check-client-id" :label="$t('components.DirectoryCheckPanel.client_id')">
               <Input
-                id="directory-check-client-id"
                 v-model="form.client_id"
+                :aria-label="$t('components.DirectoryCheckPanel.client_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-client-id"
@@ -140,8 +140,8 @@
                 :help="$t('components.DirectoryCheckPanel.key_id_help')"
               >
                 <Input
-                  id="directory-check-key-id"
                   v-model="form.key_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.key_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-key-id"
@@ -173,8 +173,8 @@
               :help="credentialHelp"
             >
               <Input
-                id="directory-check-credential"
                 v-model="form.credential"
+                :aria-label="credentialLabel"
                 type="password"
                 autocomplete="off"
                 :placeholder="configuredConnection ? $t('components.DirectoryCheckPanel.credential_keep_placeholder') : ''"
@@ -283,8 +283,8 @@
               :help="$t('components.DirectoryCheckPanel.team_id_help')"
             >
               <Input
-                id="directory-check-link-team-id"
                 v-model="selectedTeamId"
+                :aria-label="$t('components.DirectoryCheckPanel.team_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-link-team-id"
@@ -294,8 +294,8 @@
           </div>
           <Field id="directory-check-link-group-id" :label="$t('components.DirectoryCheckPanel.group_id')">
             <Input
-              id="directory-check-link-group-id"
               v-model="selectedGroupId"
+              :aria-label="$t('components.DirectoryCheckPanel.group_id')"
               type="text"
               autocomplete="off"
               data-testid="directory-check-link-group-id"
