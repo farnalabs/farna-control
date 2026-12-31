@@ -1894,6 +1894,39 @@ def _read_credential_addition_approval() -> ReadCredentialApproval:
     return env_approval
 
 
+def _read_credential_addition_outcome(
+    key: tuple[str, str],
+    current: ReadCredentialAllowlist,
+    approval: ReadCredentialApproval,
+) -> tuple[str | None, str | None]:
+    """One added route's ``(finding, evidence)`` under the approval context.
+
+    ``(None, None)`` is the sanctioned SCIM shared-secret addition.
+    """
+    method, path = key
+    kind = current.entries[key]
+    if kind == "shared_secret" and path.startswith(_SCIM_ROUTE_PREFIX):
+        return None, None
+    if kind != "jwt_only":
+        return (f"ADDED {kind} {method} {path}: route not in the base allowlist, and a new shared_secret route outside {_SCIM_ROUTE_PREFIX} cannot be approved even with the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}; widen the route instead"), None
+    if not approval.approved:
+        return (
+            f"ADDED jwt_only {method} {path}: route not in the base allowlist (a new non-mk_ read is a loosening). "
+            f"Widen the route to accept an mk_ key, or for a genuinely new human-only admin read add a 5-field "
+            f"entry with a reason and named owner and obtain the human-applied PR label "
+            f"{READ_CREDENTIAL_APPROVAL_LABEL}"
+        ), None
+    if approval.entries is not None and key not in approval.entries:
+        return (f"ADDED jwt_only {method} {path}: the merge-train approval input for PR #{approval.owning_pr} does not name this route; a labelled PR cannot authorize another PR's addition - list '{method} {path}' against its owning PR"), None
+    reason = current.reasons.get(key, "")
+    owner = current.owners.get(key, "")
+    if not reason:
+        return f"ADDED jwt_only {method} {path}: approved addition is missing a reason; a justified addition needs a reason and a named owner", None
+    if not owner:
+        return f"ADDED jwt_only {method} {path}: approved addition is missing the named owner (5th tab-separated field); add the owner to the entry", None
+    return None, f"ALLOWED ADDED jwt_only {method} {path} via {approval.evidence}; owner {owner}"
+
+
 def _read_credential_loosenings_with_approval(
     base: ReadCredentialAllowlist,
     current: ReadCredentialAllowlist,
@@ -1917,33 +1950,11 @@ def _read_credential_loosenings_with_approval(
     findings: list[str] = []
     evidence: list[str] = []
     for key in sorted(current.entries.keys() - base.entries.keys()):
-        kind = current.entries[key]
-        if kind == "shared_secret" and key[1].startswith(_SCIM_ROUTE_PREFIX):
-            continue
-        method, path = key
-        if kind != "jwt_only":
-            findings.append(f"ADDED {kind} {method} {path}: route not in the base allowlist, and a new shared_secret route outside {_SCIM_ROUTE_PREFIX} cannot be approved even with the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}; widen the route instead")
-            continue
-        if not approval.approved:
-            findings.append(
-                f"ADDED jwt_only {method} {path}: route not in the base allowlist (a new non-mk_ read is a loosening). "
-                f"Widen the route to accept an mk_ key, or for a genuinely new human-only admin read add a 5-field "
-                f"entry with a reason and named owner and obtain the human-applied PR label "
-                f"{READ_CREDENTIAL_APPROVAL_LABEL}"
-            )
-            continue
-        if approval.entries is not None and key not in approval.entries:
-            findings.append(f"ADDED jwt_only {method} {path}: the merge-train approval input for PR #{approval.owning_pr} does not name this route; a labelled PR cannot authorize another PR's addition - list '{method} {path}' against its owning PR")
-            continue
-        reason = current.reasons.get(key, "")
-        owner = current.owners.get(key, "")
-        if not reason:
-            findings.append(f"ADDED jwt_only {method} {path}: approved addition is missing a reason; a justified addition needs a reason and a named owner")
-            continue
-        if not owner:
-            findings.append(f"ADDED jwt_only {method} {path}: approved addition is missing the named owner (5th tab-separated field); add the owner to the entry")
-            continue
-        evidence.append(f"ALLOWED ADDED jwt_only {method} {path} via {approval.evidence}; owner {owner}")
+        finding, allowed = _read_credential_addition_outcome(key, current, approval)
+        if finding is not None:
+            findings.append(finding)
+        if allowed is not None:
+            evidence.append(allowed)
     findings.extend(
         f"CHANGED {key[0]} {key[1]}: kind {base.entries[key]} -> {current.entries[key]} (a credential-surface change needs a human decision; the PR approval label {READ_CREDENTIAL_APPROVAL_LABEL} does not authorize a kind change)"
         for key in sorted(base.entries.keys() & current.entries.keys())
