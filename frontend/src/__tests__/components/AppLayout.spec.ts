@@ -372,7 +372,7 @@ describe('AppLayout', () => {
     }
 
     function dbCapacityCalls(): unknown[][] {
-      return vi.mocked(api.GET).mock.calls.filter((c) => c[0] === DB_CAPACITY_PATH)
+      return vi.mocked(api.GET).mock.calls.filter((c: unknown[]) => c[0] === DB_CAPACITY_PATH)
     }
 
     it('polls db-capacity for an org admin (role claim)', async () => {
