@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
   "batch_head_sha": "5412402b832a4c575c5a6ecc202cb1beb803662f",
   "batch_id": "1798733608-65f5a7d7",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-31T16:13:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "1489dba3-ace2-492e-8388-dbed21cfd270",
   "created_at": "2026-12-31T16:13:28Z",
   "deterministic_repair": {
     "at": "2026-12-31T17:43:00Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T16:29:52Z",
+  "dispatched_at": "2026-12-31T18:17:35Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -180,47 +179,6 @@
       "title": "build(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T16:50:18Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164103340699,
-      "name": "Validation: backend unit (shard 6/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164103340781,
-      "name": "Validation: backend unit (shard 4/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164112989992,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164103340699,
-        "name": "Validation: backend unit (shard 6/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164103340781,
-        "name": "Validation: backend unit (shard 4/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164112989992,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52999857883
-  },
   "included": [
     {
       "head_ref": "deliver/far-3761-source-picker-watcher",
@@ -313,8 +271,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52999857883
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -508,327 +468,8 @@
     }
   ],
   "repair_commit": "5412402b832a4c575c5a6ecc202cb1beb803662f",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)",
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "bucket:overflow",
-        "kind": "overflow",
-        "paths": [
-          "tests/unit/api/middleware/test_correlation_id.py",
-          "tests/unit/api/middleware/test_request_timeout.py",
-          "tests/unit/api/models/test_problem.py",
-          "tests/unit/api/routes/test_admin_sso.py",
-          "tests/unit/api/routes/test_graph_read_tolerance.py",
-          "tests/unit/api/routes/test_runs_snapshot_lock_503.py",
-          "tests/unit/api/test_admin.py",
-          "tests/unit/api/test_admin_email.py",
-          "tests/unit/api/test_admin_license.py",
-          "tests/unit/api/test_admin_org_mcp_authority.py",
-          "tests/unit/api/test_admin_rotation_fernet_key.py",
-          "tests/unit/api/test_admin_settings.py",
-          "tests/unit/api/test_admin_system_admin_targets.py",
-          "tests/unit/api/test_admin_update_check.py",
-          "tests/unit/api/test_agent_catalogue_team_gate.py",
-          "tests/unit/api/test_agents_endpoint.py",
-          "tests/unit/api/test_analytics_export_contract.py",
-          "tests/unit/api/test_apply_api_key_auth.py",
-          "tests/unit/api/test_audit_coverage.py",
-          "tests/unit/api/test_auth_override_isolation.py",
-          "tests/unit/api/test_break_glass_guardrails.py",
-          "tests/unit/api/test_break_glass_mint_deny.py",
-          "tests/unit/api/test_check_regression_alert.py",
-          "tests/unit/api/test_check_team_scope.py",
-          "tests/unit/api/test_checks_endpoint.py",
-          "tests/unit/api/test_checks_routes_coverage.py",
-          "tests/unit/api/test_composite_templates_api.py",
-          "tests/unit/api/test_connectors_endpoint.py",
-          "tests/unit/api/test_costs.py",
-          "tests/unit/api/test_coverage_batch5_api_routes.py",
-          "tests/unit/api/test_credential_field_classification.py",
-          "tests/unit/api/test_credential_mask_roundtrip_properties.py",
-          "tests/unit/api/test_dashboard.py",
-          "tests/unit/api/test_db_error_handling.py",
-          "tests/unit/api/test_deprecation_headers.py",
-          "tests/unit/api/test_determination_comparison.py",
-          "tests/unit/api/test_determination_review.py",
-          "tests/unit/api/test_dom_sensitive_data_bdd.py",
-          "tests/unit/api/test_environment_profile_workspace_selection.py",
-          "tests/unit/api/test_error_forwarder_config.py",
-          "tests/unit/api/test_evidence_retention_routes_coverage.py",
-          "tests/unit/api/test_exception_handlers.py",
-          "tests/unit/api/test_far1610_cancel_run_lock_bound.py",
-          "tests/unit/api/test_far1825_lock_timeout_sweep.py",
-          "tests/unit/api/test_far1967_hitl_parked_safety.py",
-          "tests/unit/api/test_far2781_principal_team_scope.py",
-          "tests/unit/api/test_farna_agents_permissions.py",
-          "tests/unit/api/test_feedback_endpoint.py",
-          "tests/unit/api/test_guardrail_config_elevated_read.py",
-          "tests/unit/api/test_guardrail_override_rate_limit.py",
-          "tests/unit/api/test_hitl_client_type.py",
-          "tests/unit/api/test_hitl_notifier_init.py",
-          "tests/unit/api/test_host_origin.py",
-          "tests/unit/api/test_idor_pipeline_archive_restore_unarchive.py",
-          "tests/unit/api/test_in_app_notifications_routes.py",
-          "tests/unit/api/test_input_validation.py",
-          "tests/unit/api/test_library_abuse_reports.py",
-          "tests/unit/api/test_library_endpoint.py",
-          "tests/unit/api/test_library_routes.py",
-          "tests/unit/api/test_library_templates_read_any_credential.py",
-          "tests/unit/api/test_main.py",
-          "tests/unit/api/test_map_reads_credential_contract.py",
-          "tests/unit/api/test_mcp_graph_update_lock_timeout.py",
-          "tests/unit/api/test_mcp_oauth_bdd.py",
-          "tests/unit/api/test_mcp_server_coverage_gaps.py",
-          "tests/unit/api/test_mcp_set_resource_owner_team.py",
-          "tests/unit/api/test_mcp_update_pipeline.py",
-          "tests/unit/api/test_me_assistant_skills.py",
-          "tests/unit/api/test_me_settings.py",
-          "tests/unit/api/test_mock_session.py",
-          "tests/unit/api/test_model_backend_health_check_redaction.py",
-          "tests/unit/api/test_model_backends_pipeline_refs.py",
-          "tests/unit/api/test_node_output.py",
-          "tests/unit/api/test_oauth_metadata.py",
-          "tests/unit/api/test_onboarding.py",
-          "tests/unit/api/test_onboarding_reference.py",
-          "tests/unit/api/test_org_context_wiring.py",
-          "tests/unit/api/test_output_diff_properties.py",
-          "tests/unit/api/test_parameter_value_render_roundtrip.py",
-          "tests/unit/api/test_pipeline_circuit_breaker_threshold.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/middleware/test_demo_rate_limit_middleware.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/middleware/test_demo_rate_limit_middleware.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/middleware/test_security_headers.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/middleware/test_security_headers.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/routes/test_admin_capacity.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/routes/test_admin_capacity.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/routes/test_admin_system_config.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/routes/test_admin_system_config.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/routes/test_health_error_org_context.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/routes/test_health_error_org_context.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/routes/test_schema_alignment_readiness.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/routes/test_schema_alignment_readiness.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_billing.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_billing.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_hitl_review_window.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_hitl_review_window.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_monitor_config.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_monitor_config.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_orgs_coverage_gaps.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_orgs_coverage_gaps.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_run_data_retention.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_run_data_retention.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_spend_limits_gating.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_spend_limits_gating.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_admin_system_config.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_admin_system_config.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_agent_activity_endpoint.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_agent_activity_endpoint.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_agent_prompts.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_agent_prompts.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_agents_routes_coverage.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_agents_routes_coverage.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_analytics_triage_fallback_route.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_analytics_triage_fallback_route.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_assistant_role_gate.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_assistant_role_gate.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_audit_evidence_pack_route.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_audit_evidence_pack_route.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 6/6)"
-        ],
-        "key": "file:tests/unit/api/test_auth_rate_limiter.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/unit/api/test_auth_rate_limiter.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "bucket:overflow",
-      "file:tests/unit/api/middleware/test_demo_rate_limit_middleware.py",
-      "file:tests/unit/api/middleware/test_security_headers.py",
-      "file:tests/unit/api/routes/test_admin_capacity.py",
-      "file:tests/unit/api/routes/test_admin_system_config.py",
-      "file:tests/unit/api/routes/test_health_error_org_context.py",
-      "file:tests/unit/api/routes/test_schema_alignment_readiness.py",
-      "file:tests/unit/api/test_admin_billing.py",
-      "file:tests/unit/api/test_admin_hitl_review_window.py",
-      "file:tests/unit/api/test_admin_monitor_config.py",
-      "file:tests/unit/api/test_admin_orgs_coverage_gaps.py",
-      "file:tests/unit/api/test_admin_run_data_retention.py",
-      "file:tests/unit/api/test_admin_spend_limits_gating.py",
-      "file:tests/unit/api/test_admin_system_config.py",
-      "file:tests/unit/api/test_agent_activity_endpoint.py",
-      "file:tests/unit/api/test_agent_prompts.py",
-      "file:tests/unit/api/test_agents_routes_coverage.py",
-      "file:tests/unit/api/test_analytics_triage_fallback_route.py",
-      "file:tests/unit/api/test_assistant_role_gate.py",
-      "file:tests/unit/api/test_audit_evidence_pack_route.py",
-      "file:tests/unit/api/test_auth_rate_limiter.py"
-    ],
-    "run_id": 52999857883
-  },
-  "run_id": 52999857883,
-  "updated_at": "2026-12-31T18:17:31Z",
-  "validation_conclusion": "failure",
+  "run_id": 53015538696,
+  "updated_at": "2026-12-31T18:18:06Z",
   "validation_pr_number": 5031,
   "version": 1
 }
