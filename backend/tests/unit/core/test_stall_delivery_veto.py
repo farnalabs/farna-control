@@ -81,6 +81,7 @@ async def _seed_run(engine: AsyncEngine, *, delivery_done: bool) -> tuple[uuid.U
                     organisation_id=org_id,
                     name="Veto Pipeline",
                     account_id=account_id,
+                    workspace_id=uuid.uuid4(),
                 )
             )
             session.add(

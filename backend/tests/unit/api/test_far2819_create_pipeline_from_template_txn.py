@@ -102,6 +102,7 @@ async def _real_insert_pipeline(
         description=options.get("description"),
         visibility="org",
         run_context_defaults=options.get("run_context_defaults") or {},
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

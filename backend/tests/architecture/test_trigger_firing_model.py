@@ -573,12 +573,14 @@ def test_the_capacity_sweeps_keep_a_queued_run_out_of_the_failure_paths() -> Non
     """P5's mechanical guard: the stale sweeps exclude capacity markers from failure."""
     source = (Path(__file__).resolve().parents[2] / "src" / "farna" / "core" / "pipeline_execution.py").read_text(encoding="utf-8")
     normalised = " ".join(source.split())
+    queue_source = (Path(__file__).resolve().parents[2] / "src" / "farna" / "core" / "cron_helpers.py").read_text(encoding="utf-8")
+    queue_normalised = " ".join(queue_source.split())
 
     # The never-dispatched (-> failed) sweep must not select a capacity-queued run.
     assert "error_code NOT IN ('org_capacity_limited', 'pipeline_capacity')" in normalised
     # The queue-expiry sweep is scoped to capacity markers and ends the run rejected.
-    assert "runs.error_code IN ('org_capacity_limited', 'pipeline_capacity')" in normalised
-    assert "SET status = 'rejected', error_code = 'queue.expired'" in normalised
+    assert "runs.error_code IN ('org_capacity_limited', 'pipeline_capacity')" in queue_normalised
+    assert "SET status = 'rejected', error_code = 'queue.expired'" in queue_normalised
 
 
 # ---------------------------------------------------------------------------

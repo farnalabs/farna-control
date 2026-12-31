@@ -25,16 +25,23 @@ revoking a client invalidates its tokens on their next request. Only an active
 system administrator who is an admin of the SCIM organisation can create or
 rotate a client, and it stops working if the person who minted its secret is
 deactivated, removed from the organisation or loses either role, until another
-such administrator rotates it. Whoever can set the server's environment controls the static
-token. There is no
-user JWT and no per-tenant identity. The static token is boot-only: it is read from the process environment at
-start, an admin runtime-config override is rejected, and rotation is an
-environment change plus a restart. A configured token must be at least 32
-characters and pass an entropy check (it cannot be a repeated character, a
-short repeated block or a long sequential run); an enabled surface with a weak
-token fails at startup. The comparison runs in constant time on UTF-8 bytes, so
-a non-ASCII credential returns a clean `401`. The surface is disabled by
-default and its router is not mounted until
+such administrator rotates it. Whoever can set the server's environment or the
+runtime-config override controls the static token. There is no user JWT and no
+per-tenant identity. The static token is hot-reloadable and durable: it is
+seeded from the process environment and an admin runtime-config override
+(validated against the same strength bar, encrypted at rest and persisted in the
+deployment-wide `system_config` store) rotates it without a restart across every
+process within a bounded in-process refresh window (at most 5 seconds,
+single-flight, one store read per window per process, only for a bearer-bearing
+SCIM API request), with the old token refused and the rotation surviving a
+restart; clearing the override deletes the persisted value and reverts to the
+boot-time environment token. The persisted override is re-encrypted by Fernet
+key rotation and decrypts with `FERNET_KEY_OLD` during the rotation window. A
+configured token must be at least 32 characters and pass an entropy check (it
+cannot be a repeated character, a short repeated block or a long sequential
+run); an enabled surface with a weak token fails at startup. The comparison runs
+in constant time on UTF-8 bytes, so a non-ASCII credential returns a clean
+`401`. The surface is disabled by default and its router is not mounted until
 `FARNA_CONTROL_SCIM_ENABLED=true`.
 
 Evidence: `backend/src/farna/auth/scim_auth.py`;
@@ -63,8 +70,8 @@ client secret reaches the same one organisation and can be revoked without a
 restart. Enabling SCIM on
 a shared or multi-tenant install is unsupported and unsafe. Mitigations for the
 single-organisation scope are: the explicit target organisation with no
-fallback, boot-only rotation, the dedicated rate limit and failed-auth lockout,
-and fail-closed success-path auditing.
+fallback, a boot-seeded hot-reloadable durable token, the dedicated rate limit
+and failed-auth lockout, and fail-closed success-path auditing.
 
 Evidence: `docs/scim/shared-deployment-prerequisites.md`;
 `backend/src/farna/auth/scim_auth.py`; `backend/src/farna/settings.py`;
@@ -178,13 +185,25 @@ Evidence: `backend/src/farna/core/audit_coverage.py`
 
 **Q: How is the SCIM token handled and protected?**
 
-A: The token is held in the process environment, is never logged, and is
-compared in constant time. The rate limiter keys its bucket by a SHA-256 digest
-of the presented token, never the raw credential, and stores no raw token in a
-cache key or log line. The token is boot-only: a runtime-config override is
-rejected, and rotation is an environment change plus a restart, so a stale
-in-memory override cannot resurrect a leaked value. Audit events carry the HTTP
-method, path, outcome and provenance markers, not the token or a raw request
+A: The token is seeded from the process environment and never logged, and is
+compared in constant time. A runtime-config rotation is validated against the
+same strength bar without echoing it, encrypted with the instance Fernet key and
+persisted in the deployment-wide `system_config` store; every API process
+refreshes it through a bounded in-process cache (at most one store read per
+5-second window, single-flight, only for a bearer-bearing SCIM API request), so
+the rotation is adopted within at most 5 seconds across processes and survives a
+restart. Missing-bearer 401s, locked-out or throttled traffic and the bare
+`/scim` / `/scim/` paths never open a store transaction per request; if the
+store cannot be read the request fails closed with `503` only after the SCIM
+failed-auth lockout and request ceiling have been enforced. A Fernet key
+rotation re-encrypts the persisted override and reads fall back to
+`FERNET_KEY_OLD` during the rotation window. Clearing the override deletes the
+persisted value and reverts to the boot-time environment token. The rate limiter
+keys a static bearer token's bucket by a SHA-256 digest of the presented
+credential, never the raw value (an OAuth access token is keyed by client id and
+secret generation instead), and stores no raw token in a cache key or log line.
+Audit events carry the HTTP method, path, outcome, request id and provenance
+markers, not the token or a raw request
 body. The conformance harness redacts `Authorization`, `Cookie` and related
 headers to `[REDACTED]` and refuses to write a fixture containing the live
 token.
@@ -202,10 +221,13 @@ rotation); `docs/scim/acceptance-contract.md` (AC11 and AC14);
 A: The SCIM surface has its own limiter, separate from the API and auth
 limiters:
 
-- Request ceiling: 60 requests per 60 seconds by default, keyed by a digest of
-  the presented bearer token (or by source IP when no bearer credential is
-  presented). Exceeding it returns `429` with `Retry-After` and the SCIM error
-  envelope (`scimType: tooMany`).
+- Request ceiling: 60 requests per 60 seconds by default. A static bearer token
+  is keyed by a digest of the credential; an OAuth access token is keyed by its
+  client id and secret generation, so another token for the same secret shares
+  the bucket, a rotation starts a new generation's bucket, and older generations
+  share one `:stale` bucket. A request with no bearer credential is keyed by
+  source IP. Exceeding the ceiling returns `429` with `Retry-After` and the SCIM
+  error envelope (`scimType: tooMany`).
 - Failed-auth lockout: 10 failed authentications per 60 seconds per identity
   (presented token and source IP tracked separately), with escalating backoff
   from 60 seconds, doubling per strike and capped at one hour. The strike count

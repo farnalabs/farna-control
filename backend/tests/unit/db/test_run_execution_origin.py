@@ -378,6 +378,7 @@ class TestCreateRunExecutionOrigin:
                 account_id=_ORG,
                 visibility="org",
                 graph_nodes_json=[{"id": "live", "node_type": "dispatch"}],
+                workspace_id=uuid.uuid4(),
             )
         )
         await _seed_snapshot(session, _SNAPSHOT, _AGENT_GRAPH)

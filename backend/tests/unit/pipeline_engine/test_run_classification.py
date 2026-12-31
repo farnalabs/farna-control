@@ -1852,6 +1852,7 @@ class TestSweepBenignFactRestamp:
                         # The pipeline EXPECTS this task_failure shape — the
                         # run must reconcile benign once the sweep sees it.
                         benign_signatures=[{"error_code": "task_failure"}],
+                        workspace_id=uuid.uuid4(),
                     )
                 )
                 await s.flush()
@@ -1954,6 +1955,7 @@ class TestSweepBenignFactRestamp:
                         organisation_id=_ORG,
                         name="Unconfigured",
                         account_id=uuid.uuid4(),
+                        workspace_id=uuid.uuid4(),
                     )
                 )
                 await s.flush()
@@ -2449,6 +2451,7 @@ class TestBenignConfigWiring:
                 name="Merge Queue",
                 account_id=uuid.uuid4(),
                 benign_signatures=signatures,
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.flush()

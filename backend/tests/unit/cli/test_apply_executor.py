@@ -755,6 +755,7 @@ def _mock_new_kind_lists(empty_state: bool) -> None:
                 "name": "sample",
                 "description": "Sample pipeline",
                 "max_concurrent_runs": 3,
+                "queue_priority": 5,
                 "created_at": "2026-01-01T00:00:00Z",
                 "updated_at": "2026-01-01T00:00:00Z",
             }

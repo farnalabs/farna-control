@@ -173,12 +173,10 @@ async def _seed_pipeline(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, "
-                "visibility, owner_team_id, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 10, 30, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', :vis, :tid, :profile)"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, owner_team_i"
+                "d, environment_profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, (:graph)::js"
+                "on, 'manual_approval', :vis, :tid, :profile, test_default_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

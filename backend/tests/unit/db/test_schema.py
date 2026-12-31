@@ -201,6 +201,9 @@ def test_initial_schema_contains_required_tables() -> None:
         "runner_probe_cache",
         "runs",
         "scheduled_reports",
+        "directory_connections",
+        "directory_group_links",
+        "directory_check_runs",
         "scim_oauth_clients",
         "scim_rejected_writes",
         "agent_bundle_grants",
@@ -238,11 +241,13 @@ def test_initial_schema_contains_required_tables() -> None:
         "trigger_event_findings",
         "trigger_events",
         "triggers",
+        "typed_judge_backends",
         "variant_batch_state",
         "variant_groups",
         "webhook_dedup_hashes",
         "webhook_payloads",
         "web_vital_events",
+        "workspaces",
     }
 
     assert required == set(Base.metadata.tables)

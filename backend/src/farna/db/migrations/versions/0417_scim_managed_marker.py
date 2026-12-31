@@ -19,7 +19,8 @@ A membership is marked when any of these holds:
 * the audit log holds a successful SCIM user write for it in that organisation.
 
 A team is marked when it carries a SCIM ``externalId`` or the audit log holds a
-successful SCIM group write for it. Refused or failed writes never mark a row.
+successful SCIM group create or update event for it (delete events are not
+backfilled). Refused or failed writes never mark a row.
 A record SCIM wrote that left none of this evidence stays unmarked until the
 identity provider next writes it.
 
@@ -29,8 +30,8 @@ Two nullable booleans with a constant ``false`` default (expand-only, so the
 previous release can still insert; ``NULL`` reads as unmarked): metadata-only
 on Postgres. Tenancy and grants are unchanged.
 
-Revision ID: 0413_scim_managed_marker
-Revises: 0412_scim_oauth_clients
+Revision ID: 0417_scim_managed_marker
+Revises: 0416_run_budget_reservations_terminal_prune_index
 """
 
 from __future__ import annotations
@@ -40,8 +41,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0413_scim_managed_marker"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0417_scim_managed_marker"
+down_revision: str | None = "0416_run_budget_reservations_terminal_prune_index"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

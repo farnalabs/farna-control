@@ -108,6 +108,7 @@ The `PipelineExecutor` (`backend/src/farna/core/pipeline_engine/executor.py`) or
 - Per-org sandbox: `sandbox_concurrency_limit` for `sandbox_agent` nodes
 - Per-org run: `run_concurrency_limit` counted over active run statuses
 - A capacity-deferred run stays `pending` with `pipeline_capacity` or `org_capacity_limited` marker and is re-dispatched when a slot frees
+- Queued capacity rows are admitted in `(queue_priority, created_at, id)` order (0..9, lower runs sooner; default 5) and priority never bypasses the per-pipeline or org cap
 - Reconciliation sweeps (cron) terminalize stale `running` runs and clear leaked slots
 
 **Retry Policy (FAR-402 P5)**
@@ -201,7 +202,7 @@ Features:
 
 Interrupt payloads carry the same identity: the gate node interrupts with its `review_id`, a manual node with `review_id: <node_id>`, a conformance block with the block's guardrail gate id. The executor keys the pending `hitl_claims` row on that `review_id` verbatim. The dispatcher reconcile resumes an `awaiting_human`/`claimed` run ONLY per this scoping matrix: claimed-undecided, skip (under the `uq_hitl_claims_run_gate` `UNIQUE (run_id, review_id)` constraint a claimed-undecided row and a committed decision for the same gate cannot coexist; crash recovery for claimed runs routes through the no-undecided-rows branch once the decision commits); unclaimed undecided row, conservative skip; no undecided rows, crash-recovery resume when the decision's stamp routes it to a consumer that accepts it. `hitl_review_*`/guardrail identities accept only the verdict actions; MANUAL-node identities also accept a committed `manual_output` with its `output` (legacy pre-stamping rows are stranded by design, at most the 2026-09-02 incident cohort; ops remedy is a manual DB stamp or ticket, no backfill migration). Recover-node refuses HITL gate targets (422), gate decisions must go through approve/reject; user node ids squatting the reserved `hitl_review_` prefix are rejected at graph-validation time.
 
-**Gate coalescing (FAR-604 D4):** when a run reaches a HITL gate and an OPEN gate (undecided + unclaimed, same gate id) already covers the same work item on ANOTHER run of the pipeline, matched via the webhook coalesce key stamped on `runs.input_payload`, the gate is NOT raised twice. If the entity SHA (`runs.input_hash`) is unchanged, the duplicate run is terminalized `failed`/`executor_superseded` and the existing gate decides for the work item (the model does not support multiple runs per gate, `uq_hitl_claims_run_gate`, so reuse means skipping the duplicate gate). If the SHA changed, the old gate is auto-closed with a system-committed `rejected` decision (loudly audited as `hitl.gate_superseded`) and the old run, if parked, un-parks so the committed-decision resume machinery routes it through the gate's reject route when one is configured. With no reject route (and no explicit `on_reject: proceed`) the old run now ENDS `rejected` with `error_code=hitl.superseded` (FAR-1487, labelled "Superseded by a newer version" and never counted as a human reject), while the new run raises fresh. Claimed gates are never superseded (a human holding the claim is mid-review; the claim TTL + a later raise close the loop).
+**Gate coalescing (FAR-604 D4):** when a run reaches a HITL gate and an OPEN gate (undecided, same gate id) already covers the same work item on ANOTHER run of the pipeline, matched via the webhook coalesce key stamped on `runs.input_payload`, the gate is NOT raised twice. The gate revision (FAR-3694: the SHA-256 composite of `runs.input_hash` and a canonical governance-content fingerprint of the run's frozen snapshot — graph, agent/prompt/model/schema/connector pins, guardrails, policy gates, environment profile, config and autonomy levels; snapshot row id and version excluded, so two snapshot rows with identical governance content compare equal) is stamped at gate raise and compared by coalescing. If the revision is unchanged, the duplicate run is terminalized `failed`/`executor_superseded` and the existing gate decides for the work item (the model does not support multiple runs per gate, `uq_hitl_claims_run_gate`, so reuse means skipping the duplicate gate). If the revision changed, the old gate is auto-closed with a system-committed `rejected` decision (loudly audited as `hitl.gate_superseded`; a claimed gate is released from its claimant in the same write) and the old run, if parked, un-parks so the committed-decision resume machinery routes it through the gate's reject route when one is configured. With no reject route (and no explicit `on_reject: proceed`) the old run now ENDS `rejected` with `error_code=hitl.superseded` (FAR-1487, labelled "Superseded by a newer version" and never counted as a human reject), while the new run raises fresh.
 
 ### Connector Hub (`farna/connectors/`)
 
@@ -532,7 +533,21 @@ worker pool stays bounded by parked runs). A capacity-deferred run stays
 `pipeline_capacity` / `org_capacity_limited`) and is re-dispatched when a slot
 frees; `pipeline.max_concurrent_runs` must be >= 1 (create/update reject 0 and
 negatives; 0 would silently wedge admission forever; pausing admission is the
-org triggers pause). Several independent mechanisms keep those gates healthy:
+org triggers pause). Capacity-queued runs are ordered by a static priority:
+`pipelines.queue_priority` and the run's snapshotted `runs.queue_priority`
+(integer 0..9, default 5, lower runs sooner; migration
+`0414_pipeline_run_queue_priority`). `create_run` copies the pipeline's value
+and a child run inherits its parent run's snapshotted value; later pipeline
+edits never change queued runs. The reconciler's budgeted candidate page and
+Redis keyset cursor order by `(queue_priority, created_at, id)` ascending, and
+`dispatch_run` parks a new run on the capacity queue (`pipeline_capacity`) when
+a better-key capacity-marked pending run exists whose pipeline is not at its
+own cap (`resume_run` is exempt). Priority never bypasses the per-pipeline or
+org caps. The shared `expire_timed_out_queue_runs` helper runs inside the
+reconciler's per-org transaction before candidate selection (and in
+`stale_run_recovery_sweep` before stranded re-dispatch), so no tick can
+dispatch a capacity-queued run past its `queue_timeout_seconds`. Several
+independent mechanisms keep those gates healthy:
 
 - **Slot reconciliation sweep:** a system cron (every 5 min) terminalizes
   `running` runs whose heartbeat is stale past `SLOT_RECONCILE_STALE_SECONDS`
@@ -1869,6 +1884,61 @@ mint, and `GET /api/v1/runs/{run_id}/workspace-rules` resolves that digest from
 the immutable snapshot rows only. The copy/architecture check
 (`backend/tests/architecture/test_workspace_rules_copy.py`) fails when a
 prevention claim is attached to projected rules or hook outputs.
+
+### First-run wizard (Beta reference stack)
+
+The first-run wizard (`frontend/src/components/onboarding/ReferenceStackWizard.vue`,
+mounted inside `FirstRunWizardActionScreen.vue`) walks a new organisation
+through five buyer-facing setup steps — Connections, Model routing, Workspace
+rules, Execution environment and Components — and then starts one governed
+ticket-to-PR run over the Beta reference stack tuple `python-uv-pytest`.
+
+`GET /api/v1/onboarding/reference-stack` builds the five steps from the
+organisation's real connected state (`backend/src/farna/core/first_run/reference_stack_wizard.py`):
+each step carries an honest state (`ready`, `needs_setup` or `unavailable`), a
+remedy when setup is needed, and per-field provenance whose observed, derived,
+reported and unavailable classes stay distinct. The execution-environment step
+and `ready_to_run` use the same preferred organisation-visible profile the
+governed run uses (falling through to a ready profile when a preferred one is
+unusable), a `local_docker` profile is reported not ready with a remedy because
+it is not dispatch-capable, and model routing counts only organisation-visible
+active model backends. The manifest marks `python-uv-pytest` `not_yet_supported`, so the
+preflight reports that status and the packaging shape (`Linux amd64, Docker
+Engine, Compose v2, one host, one runner`) rather than claiming support.
+
+`POST /api/v1/onboarding/reference-stack/run` validates and trims its ticket
+reference, repository and base branch at the request boundary (HTTP 422 on
+blank or unusable input, before any row is written), canonicalises the ticket
+reference before the advisory lock, delivery lookup and run creation (so
+`far-3388` and `FAR 3388` resolve to one canonical `FAR-3388` delivery), creates
+the wizard pipeline and its snapshot, starts one governed ticket-to-PR run
+through the existing tracker and source-host connections, and returns a receipt
+carrying the run's snapshot identity, its recorded policy decisions and
+per-field provenance. A missing connection or environment profile, a
+team-private connection or environment profile (the wizard pipeline is
+organisation-owned, so the shared team-visibility predicates refuse a
+team-private resource), an inactive or team-private model backend, a not-ready
+runner environment (including a `local_docker` profile, which is not
+dispatch-capable) or a wizard pipeline name collision, archived row or paused
+row is refused with HTTP 409 carrying a typed error code and remedy. The
+preflight's connection step names a team-private or capability-missing
+connection rather than masking it as unconfigured, and the stack tuple the
+receipt reports is frozen into the run record at mint. The preflight's
+`ready_to_run` gates on the same connection, model-routing and
+execution-environment step states, and concurrent duplicate submissions
+serialise on a Postgres advisory lock keyed on the canonical ticket reference
+and repository so a repeat or racing submission returns the single existing run
+and receipt without starting another run; pipeline and snapshot allocation
+serialise on a per-organisation lock so different-ticket requests share one
+pipeline with distinct snapshot versions. After the governed loop the wizard
+run is terminalized (`complete` on success, `failed` with the error code on
+failure) so the run record agrees with the receipt, and a pending delivery left
+by an earlier failed attempt is resumed and reconciled on retry. The copy check
+(`backend/tests/architecture/test_first_run_wizard_copy.py`) scans the
+buyer-facing locale, component, composable, manifest, generated schema
+descriptions and backend strings including docstrings, normalises
+underscore/hyphen separators when matching excluded buyer terms, and fails
+when any carries one.
 
 ### Boundary exceptions
 

@@ -54,6 +54,17 @@ def test_contract_names_the_protocol_surface_it_freezes() -> None:
         assert term in text, f"contract no longer names {term}"
 
 
+def test_contract_records_postgresql_17_11_as_the_verified_target() -> None:
+    """FAR-3661: the contract's verified target install is PostgreSQL 17.11."""
+    text = _contract_text()
+    assert "PostgreSQL 17.11" in text
+    environment = text.split("## Environment", 1)[1].split("##", 1)[0]
+    assert "PostgreSQL 17.11" in environment
+    ac13 = text.split("## AC13:", 1)[1].split("## AC14:", 1)[0]
+    assert "`PostgreSQL 17.11`" in ac13
+    assert "PostgreSQL 16" not in ac13
+
+
 def test_harness_is_a_standalone_cli_not_a_test_module() -> None:
     for filename in REQUIRED_HARNESS_FILES:
         assert (HARNESS / filename).is_file(), f"missing harness file {filename}"

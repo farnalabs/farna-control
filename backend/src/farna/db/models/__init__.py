@@ -50,6 +50,7 @@ from farna.db.models.continuous_improvement import (
 from farna.db.models.cost_component import CostComponent, CostComponentKind
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.detection_only_output import DetectionOnlyOutputRecord
+from farna.db.models.directory_check import DirectoryCheckRun, DirectoryConnection, DirectoryGroupLink
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.error_event import ErrorEvent
 from farna.db.models.error_forwarder_config import ErrorForwarderConfig
@@ -142,10 +143,12 @@ from farna.db.models.token_family import TokenFamily
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.trigger_event_finding import TriggerEventFinding
+from farna.db.models.typed_judge_backend import TypedJudgeBackend
 from farna.db.models.variant_batch_state import VariantBatchState
 from farna.db.models.variant_group import VariantGroup
 from farna.db.models.web_vital_event import WebVitalEvent
 from farna.db.models.webhook import WebhookDedupHash, WebhookPayload
+from farna.db.models.workspace import Workspace
 
 __all__ = [
     "SCHEMA_RELEASE_ROW_ID",
@@ -184,6 +187,9 @@ __all__ = [
     "DailyBudgetReservation",
     "DeletedDefault",
     "DetectionOnlyOutputRecord",
+    "DirectoryCheckRun",
+    "DirectoryConnection",
+    "DirectoryGroupLink",
     "Dismissal",
     "EnvironmentProfile",
     "ErrorEvent",
@@ -290,11 +296,13 @@ __all__ = [
     "Trigger",
     "TriggerEvent",
     "TriggerEventFinding",
+    "TypedJudgeBackend",
     "VariantBatchState",
     "VariantGroup",
     "WebVitalEvent",
     "WebhookDedupHash",
     "WebhookPayload",
+    "Workspace",
     "can_transition",
     "canonical_hash",
     "compute_definition_checksum",

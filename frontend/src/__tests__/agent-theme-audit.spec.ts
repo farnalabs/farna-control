@@ -41,7 +41,20 @@ vi.mock('../composables/useApi', () => ({
 
 vi.mock('../lib/api/client', () => ({
   api: {
-    GET: vi.fn().mockResolvedValue({ data: { items: [], total: 0 }, error: null }),
+    GET: vi.fn().mockImplementation((url: string) => {
+      if (url === '/api/v1/runs/{run_id}') {
+        return Promise.resolve({
+          data: {
+            run_id: 'test-run-id',
+            pipeline_id: 'test-pipeline',
+            status: 'complete',
+            queue_priority: 5,
+          },
+          error: null,
+        })
+      }
+      return Promise.resolve({ data: { items: [], total: 0 }, error: null })
+    }),
     POST: vi.fn().mockResolvedValue({ data: {}, error: null }),
     PUT: vi.fn().mockResolvedValue({ data: {}, error: null }),
     DELETE: vi.fn().mockResolvedValue({ response: { status: 204, ok: true }, error: null }),
