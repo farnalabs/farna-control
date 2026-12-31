@@ -304,9 +304,7 @@ def _resolve_windows_executable(argv0: str | None) -> Path:
     for name in WINDOWS_CONSOLE_SCRIPT_NAMES:
         found = shutil.which(name)
         if found:
-            candidate = _windows_executable_or_none(found)
-            if candidate is not None:
-                return candidate
+            return Path(found).resolve()
     raise ServiceError(
         f"could not resolve the installed `farna-control` Windows launcher: sys.argv[0] is not an .exe file, no {INSTALL_ROOT_ENV} bin\\modulo.exe launcher resolved and neither `farna-control.exe` nor `modulo.exe` is on PATH - install the farna-control native Windows bundle and retry"
     )

@@ -252,6 +252,7 @@ def test_resolve_executable_falls_back_to_path(monkeypatch: pytest.MonkeyPatch, 
 
 
 def test_resolve_executable_without_any_candidate_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(sys, "platform", "linux")
     empty_bin = tmp_path / "empty"
     empty_bin.mkdir()
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
@@ -357,6 +358,24 @@ def test_resolve_executable_windows_ignores_script_argv0_and_uses_bundle_launche
     argv0 = str(script) if invocation == "script" else "-m"
 
     assert resolve_executable(argv0) == launcher.resolve()
+
+
+def test_resolve_executable_windows_skips_empty_argv0_and_uses_bundle_launcher(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(sys, "argv", [""])
+    root = tmp_path / "install-root"
+    launcher = root / "bin" / "modulo.exe"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_text("stub", encoding="utf-8")
+    empty_bin = tmp_path / "empty"
+    empty_bin.mkdir()
+    monkeypatch.setenv("PATH", str(empty_bin))
+    monkeypatch.setenv("FARNA_CONTROL_INSTALL_ROOT", str(root))
+
+    assert resolve_executable() == launcher.resolve()
 
 
 def test_resolve_executable_windows_path_fallback_accepts_only_exe(
