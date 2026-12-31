@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "5412402b832a4c575c5a6ecc202cb1beb803662f",
+  "batch_head_sha": "072fa54a050755497e72af8140fc87d759b3ca3d",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -10,14 +10,14 @@
   "continuation_run_id": "7751401c-9097-4ae0-8a91-77b5c8b6b1fe",
   "created_at": "2026-12-31T16:13:28Z",
   "deterministic_repair": {
-    "at": "2026-12-31T17:43:00Z",
-    "attempt": 1,
+    "at": "2026-12-31T18:44:46Z",
+    "attempt": 2,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
-    "run_id": 52999857883,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: backend non-unit suites')",
+    "run_id": 53015538696,
     "status": "fallback",
     "transforms": []
   },
@@ -507,11 +507,62 @@
       "group_total": 21,
       "partial": false,
       "sha": "5412402b832a4c575c5a6ecc202cb1beb803662f"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:backend/tests/unit/api/routes/test_admin_system_config.py",
+      "group_total": 3,
+      "partial": false,
+      "sha": "072fa54a050755497e72af8140fc87d759b3ca3d"
     }
   ],
-  "repair_commit": "5412402b832a4c575c5a6ecc202cb1beb803662f",
+  "repair_commit": "072fa54a050755497e72af8140fc87d759b3ca3d",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "file:backend/tests/unit/api/routes/test_admin_system_config.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/unit/api/routes/test_admin_system_config.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend lint"
+        ],
+        "key": "file:tests/architecture/test_brand_consistency.py",
+        "kind": "test_file",
+        "paths": [
+          "tests/architecture/test_brand_consistency.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": [
+          "backend/tests/architecture/test_brand_consistency.py",
+          "backend/tests/architecture/test_test_suite_quality.py",
+          "backend/tests/unit/api/routes/test_admin_system_config.py",
+          "tests/architecture/test_brand_consistency.py",
+          "tests/architecture/test_test_suite_quality.py"
+        ]
+      }
+    ],
+    "groups_done": [
+      "file:backend/tests/unit/api/routes/test_admin_system_config.py"
+    ],
+    "run_id": 53015538696
+  },
   "run_id": 53015538696,
-  "updated_at": "2026-12-31T18:44:06Z",
+  "updated_at": "2026-12-31T18:49:03Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
