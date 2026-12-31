@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "b3df734667873047607f12e22c8c7f24872bb933",
+  "batch_head_sha": "1f93678a84ec169fd7ec3d12bf1ba28ee938bd83",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -144,6 +144,12 @@
       "number": 5015,
       "reason": "batch size limit reached",
       "title": "fix(FAR-3762): surface model-backend initialisation failures in model-judge check details"
+    },
+    {
+      "head_sha": "72f81dd48eb4d6ed29f3231bbc4ea91e8f3926a6",
+      "number": 5006,
+      "reason": "PR head changed before compose (PR checks are not green)",
+      "title": "chore(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
   "included": [
@@ -208,13 +214,7 @@
       ],
       "number": 4999,
       "title": "feat(FAR-3763): persist run trace references and expose them on run API and MCP"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3765-trace-block",
       "head_sha": "71fb6dadc5636bcfbdb2d6b522d3822652e517b8",
@@ -237,21 +237,25 @@
       ],
       "number": 5001,
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
-    },
-    {
-      "head_ref": "dependabot/npm_and_yarn/frontend/glob-15.0.20",
-      "head_sha": "72f81dd48eb4d6ed29f3231bbc4ea91e8f3926a6",
-      "labels": [
-        "area: frontend",
-        "dependencies",
-        "javascript"
-      ],
-      "number": 5006,
-      "title": "chore(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0413_run_trace_refs.py",
+        "backend/src/farna/db/migrations/versions/0416_run_budget_reservations_terminal_prune_index.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0413_run_trace_refs (backend/src/farna/db/migrations/versions/0413_run_trace_refs.py), 0416_run_budget_reservations_terminal_prune_index (backend/src/farna/db/migrations/versions/0416_run_budget_reservations_terminal_prune_index.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-31T09:41:34Z",
+  "updated_at": "2026-12-31T09:42:42Z",
   "version": 1
 }
