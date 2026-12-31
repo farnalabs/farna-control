@@ -1,7 +1,7 @@
 {
   "attempt": 4,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "84d36c50d0531853b0864e2fbd75cb2bddfa1be0",
+  "batch_head_sha": "a606c8a331d96e9604150445f075836ddebc6731",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -18,14 +18,14 @@
   "continuation_run_id": "bae22bff-8f86-4268-9847-d6a9e97f93cf",
   "created_at": "2026-12-31T09:25:33Z",
   "deterministic_repair": {
-    "at": "2026-12-31T15:05:51Z",
-    "attempt": 3,
+    "at": "2026-12-31T15:39:43Z",
+    "attempt": 4,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
     "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend checks and build')",
-    "run_id": 52983129018,
+    "run_id": 52988394711,
     "status": "fallback",
     "transforms": []
   },
@@ -698,11 +698,38 @@
       "group_total": 2,
       "partial": false,
       "sha": "84d36c50d0531853b0864e2fbd75cb2bddfa1be0"
+    },
+    {
+      "attempt": 4,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:src/__tests__/RunsListView.spec.ts",
+      "group_total": 1,
+      "partial": false,
+      "sha": "a606c8a331d96e9604150445f075836ddebc6731"
     }
   ],
-  "repair_commit": "84d36c50d0531853b0864e2fbd75cb2bddfa1be0",
+  "repair_commit": "a606c8a331d96e9604150445f075836ddebc6731",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "file:src/__tests__/RunsListView.spec.ts",
+        "kind": "test_file",
+        "paths": [
+          "src/__tests__/RunsListView.spec.ts"
+        ]
+      }
+    ],
+    "groups_done": [
+      "file:src/__tests__/RunsListView.spec.ts"
+    ],
+    "run_id": 52988394711
+  },
   "run_id": 52988394711,
-  "updated_at": "2026-12-31T15:39:03Z",
+  "updated_at": "2026-12-31T15:43:22Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
