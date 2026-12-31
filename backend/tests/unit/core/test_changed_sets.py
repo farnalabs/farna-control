@@ -215,6 +215,12 @@ def test_config_from_mapping_defaults() -> None:
     assert config.agent_config_is_violation is False
 
 
+@pytest.mark.parametrize("key", ["forbiden", "denys"])
+def test_config_rejects_unknown_key(key: str) -> None:
+    with pytest.raises(DiffPolicyConfigError, match="unknown key"):
+        DiffPolicyConfig.from_mapping({key: ["infra/**"]})
+
+
 def test_config_rejects_bare_string_glob() -> None:
     with pytest.raises(DiffPolicyConfigError, match="list of glob strings"):
         DiffPolicyConfig.from_mapping({"deny": "**/*.secret"})

@@ -367,6 +367,11 @@ def test_expand_check_annotation_above_call_is_read(tmp_path: Path) -> None:
     assert gate._annotation_for(str(path), 2, {}) == "expand-check"
 
 
+def test_normalize_identifier_unquotes_escaped_identifiers() -> None:
+    assert gate._normalize_identifier(' "My""Constraint" ') == 'my"constraint'
+    assert gate._normalize_identifier("MixedCase") == "mixedcase"
+
+
 def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -> None:
     path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check\n")
     annotated = {"filename": str(path), "lineno": 1}
@@ -375,6 +380,23 @@ def test_expand_check_helper_rejects_non_matching_replacements(tmp_path: Path) -
     assert not gate._is_expand_check_replacement(_op("rename_table", "t", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", "t", type_="unique", **annotated), [create_valid, validate], {})
     assert not gate._is_expand_check_replacement(_op("drop_constraint", "ck_t", type_="check", **annotated), [create_valid, validate], {})
+
+
+def test_expand_check_helper_rejects_drop_without_constraint_identity(tmp_path: Path) -> None:
+    path = _write(tmp_path, "annotated.py", "# migration-gate: expand-check previous=\"x IN ('a')\"\n")
+    annotated = {"filename": str(path), "lineno": 1}
+    create_valid = _op("create_check_constraint", "ck_t", "t", "x IN ('a')", postgresql_not_valid=True)
+    validate = _op("execute", "ALTER TABLE t VALIDATE CONSTRAINT ck_t")
+    assert not gate._is_expand_check_replacement(
+        _op("drop_constraint", None, "t", type_="check", **annotated),
+        [create_valid, validate],
+        {},
+    )
+    assert not gate._is_expand_check_replacement(
+        _op("drop_constraint", "ck_t", type_="check", **annotated),
+        [create_valid, validate],
+        {},
+    )
     assert not gate._is_expand_check_replacement(
         _op("drop_constraint", "ck_t", "t", type_="check", **annotated),
         [_op("create_check_constraint", "ck_other", "t", "x IN ('a')", postgresql_not_valid=True), validate],

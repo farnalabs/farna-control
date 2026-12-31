@@ -13,6 +13,7 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
@@ -221,6 +222,39 @@ async def test_fetch_observed_changed_set_returns_observed_set_with_commit_sha()
     assert connector.queries[0].resource == "commit_files"
     assert connector.queries[0].filters == {"repo": "acme/repo", "ref": SHA}
     assert hub.requested_operations == ["read"]
+
+
+async def test_fetch_observed_changed_set_includes_rename_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(
+        ConnectorResult(records=[{"path": "src/new.py", "status": "renamed", "previous_path": "infra/old.py"}]),
+    )
+    hub = _FakeHub({cid: connector})
+
+    observed = await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub)
+
+    assert observed is not None
+    assert observed.files == ("src/new.py", "infra/old.py")
+    assert observed.normalized_files() == ("infra/old.py", "src/new.py")
+
+
+async def test_fetch_observed_changed_set_rejects_non_string_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "src/new.py", "previous_path": 7}]))
+    hub = _FakeHub({cid: connector})
+
+    assert await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub) is None
+
+
+async def test_fetch_observed_changed_set_does_not_duplicate_same_previous_path() -> None:
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "src/a.py", "previous_path": "src/a.py"}]))
+    hub = _FakeHub({cid: connector})
+
+    observed = await fetch_observed_changed_set(repo="acme/repo", commit_sha=SHA, hub=hub)
+
+    assert observed is not None
+    assert observed.files == ("src/a.py",)
 
 
 async def test_fetch_observed_changed_set_uses_pinned_compare_when_base_sha_present() -> None:
@@ -755,6 +789,19 @@ def test_verified_webhook_observation_payload_rejects_untrusted_origin(overrides
     assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) is None
 
 
+def test_verified_webhook_observation_payload_allows_non_mapping_trigger_config() -> None:
+    run_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    row = _Row(
+        _github_payload(),
+        OWNER,
+        trigger_id=trigger_id,
+        trigger_event_run_id=run_id,
+        trigger_config_json=None,
+    )
+    assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) == _github_payload()
+
+
 def test_verified_webhook_observation_payload_requires_mapping_payload() -> None:
     run_id = uuid.uuid4()
     trigger_id = uuid.uuid4()
@@ -900,6 +947,47 @@ async def test_default_resolver_real_db_manual_run_keeps_owner_and_reported_fall
     assert "diff_policy.run_context_read_failed" not in messages
 
 
+async def test_load_webhook_anchor_row_returns_accepted_platform_payload_from_real_db(
+    seeded_webhook_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID, dict[str, Any]],
+) -> None:
+    factory, run_id, org_id, accepted_payload = seeded_webhook_run_db
+    async with factory() as session:
+        row = await diff_policy_wiring._load_webhook_anchor_row(session, run_id=run_id, org_id=org_id)
+
+    assert row is not None
+    assert diff_policy_wiring._verified_webhook_observation_payload(row, run_id=run_id) == accepted_payload
+
+
+async def test_default_resolver_real_db_webhook_uses_platform_payload_and_ignores_rejected_events(
+    seeded_webhook_run_db: tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID, dict[str, Any]],
+) -> None:
+    factory, run_id, org_id, accepted_payload = seeded_webhook_run_db
+    cid = uuid.uuid4()
+    connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
+    set_connector_hub(_FakeHub({cid: connector}))
+    try:
+        context = await resolve_run_diff_policy_changed_set(
+            output={"changed_files": ["src/a.py"]},
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=factory,
+        )
+    finally:
+        set_connector_hub(None)
+
+    assert context is not None
+    assert context.owner_team_id == OWNER
+    assert context.skip_evidence is False
+    assert context.resolved.evaluated_provenance == "observed"
+    assert context.resolved.evaluated.files == ("infra/db.py",)
+    assert connector.queries[0].resource == "compare_files"
+    assert connector.queries[0].filters == {
+        "repo": accepted_payload["repository"]["full_name"],
+        "base": BASE_SHA,
+        "head": SHA,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Check-loop wiring: evaluation + Evidence persistence
 # ---------------------------------------------------------------------------
@@ -992,6 +1080,135 @@ async def seeded_manual_run_db() -> AsyncIterator[tuple[async_sessionmaker[Async
         await session.flush()
     try:
         yield maker, run_id, org_id
+    finally:
+        await engine.dispose()
+
+
+@pytest.fixture
+async def seeded_webhook_run_db() -> AsyncIterator[tuple[async_sessionmaker[AsyncSession], uuid.UUID, uuid.UUID, dict[str, Any]]]:
+    from farna.db.models.base import Base
+    from farna.db.models.run import Run
+    from farna.db.models.trigger import Trigger
+    from farna.db.models.trigger_event import TriggerEvent
+    from farna.db.models.webhook import WebhookPayload
+
+    engine = create_async_engine("sqlite+aiosqlite://", echo=False)
+    async with engine.begin() as connection:
+        await connection.run_sync(lambda sync_connection: Base.metadata.create_all(sync_connection, tables=_sqlite_diff_policy_tables()))
+        await connection.exec_driver_sql("PRAGMA foreign_keys = OFF")
+    maker = async_sessionmaker(engine, expire_on_commit=False)
+    run_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    trigger_id = uuid.uuid4()
+    accepted_payload: dict[str, Any] = {
+        "repository": {"full_name": "acme/webhook-repo"},
+        "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": SHA}},
+    }
+    rejected_payload: dict[str, Any] = {
+        "repository": {"full_name": "acme/rejected-repo"},
+        "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": "f" * 40}},
+    }
+    non_webhook_payload: dict[str, Any] = {
+        "repository": {"full_name": "acme/non-webhook-repo"},
+        "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": "9" * 40}},
+    }
+    async with maker() as session, session.begin():
+        session.add(
+            Trigger(
+                id=trigger_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                owner_team_id=OWNER,
+                name="webhook-trigger",
+                stored_trigger_type="webhook",
+                config_json={},
+                account_id=uuid.uuid4(),
+            )
+        )
+        session.add(
+            Run(
+                id=run_id,
+                organisation_id=org_id,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=uuid.uuid4(),
+                trigger_id=trigger_id,
+                stored_trigger_type="webhook",
+                status="running",
+                run_number=1,
+                owner_team_id=OWNER,
+                input_hash="a" * 64,
+                langgraph_thread_id=f"thread-{run_id}",
+                input_payload={
+                    "repository": {"full_name": "acme/mapped-input-repo"},
+                    "pull_request": {"base": {"sha": BASE_SHA}, "head": {"sha": "0" * 40}},
+                },
+            )
+        )
+        accepted_event_id = uuid.uuid4()
+        rejected_event_id = uuid.uuid4()
+        non_webhook_event_id = uuid.uuid4()
+        session.add_all(
+            [
+                TriggerEvent(
+                    id=accepted_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    stored_trigger_type="webhook",
+                    raw_payload_hash="b" * 64,
+                    received_at=datetime(2026, 1, 1, 12, 0, tzinfo=UTC),
+                    validation_result="accepted",
+                    run_id=run_id,
+                ),
+                TriggerEvent(
+                    id=rejected_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    stored_trigger_type="webhook",
+                    raw_payload_hash="c" * 64,
+                    received_at=datetime(2026, 1, 1, 13, 0, tzinfo=UTC),
+                    validation_result="schema_validation_failed",
+                    run_id=run_id,
+                ),
+                TriggerEvent(
+                    id=non_webhook_event_id,
+                    organisation_id=org_id,
+                    trigger_id=trigger_id,
+                    stored_trigger_type="manual",
+                    raw_payload_hash="d" * 64,
+                    received_at=datetime(2026, 1, 1, 14, 0, tzinfo=UTC),
+                    validation_result="accepted",
+                    run_id=run_id,
+                ),
+            ]
+        )
+        session.add_all(
+            [
+                WebhookPayload(
+                    organisation_id=org_id,
+                    trigger_event_id=accepted_event_id,
+                    raw_body=b"{}",
+                    raw_payload=accepted_payload,
+                    expires_at=datetime(2026, 2, 1, tzinfo=UTC),
+                ),
+                WebhookPayload(
+                    organisation_id=org_id,
+                    trigger_event_id=rejected_event_id,
+                    raw_body=b"{}",
+                    raw_payload=rejected_payload,
+                    expires_at=datetime(2026, 2, 1, tzinfo=UTC),
+                ),
+                WebhookPayload(
+                    organisation_id=org_id,
+                    trigger_event_id=non_webhook_event_id,
+                    raw_body=b"{}",
+                    raw_payload=non_webhook_payload,
+                    expires_at=datetime(2026, 2, 1, tzinfo=UTC),
+                ),
+            ]
+        )
+        await session.flush()
+    try:
+        yield maker, run_id, org_id, accepted_payload
     finally:
         await engine.dispose()
 
