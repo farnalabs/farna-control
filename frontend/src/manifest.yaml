@@ -7921,6 +7921,21 @@ elements:
       - testid: run-detail-view-trace
         type: link
         dynamic_testid: false
+      - testid: run-detail-trace-ref
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-row
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-open
+        type: link
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-copy-tag
+        type: button
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-copy-status
+        type: element
+        dynamic_testid: false
       - testid: run-detail-copy-output
         type: button
         dynamic_testid: false
@@ -8175,6 +8190,15 @@ elements:
         dynamic_testid: false
       - testid: run-detail-node-trace-id
         type: button
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref-copy-tag
+        type: button
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref-copy-status
+        type: element
         dynamic_testid: false
       - testid: run-detail-toggle-io
         type: button

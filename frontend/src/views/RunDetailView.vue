@@ -318,6 +318,14 @@
       <RunEvidencePackExport />
       <!-- Analyze with the Assistant: root-cause analysis handoff for failed runs (FAR-1235) -->
       <AnalyzeRunButton v-if="analyzeRunInfo && isAnalyzableFailure(analyzeRunInfo.status)" :run="analyzeRunInfo" />
+      <!-- Agent trace references: pointers to the trace the agent
+           harness wrote to the customer's Langfuse. Farna links out; it never
+           reads or stores the trace. Renders nothing when the run has none. -->
+      <RunTraceRefsBlock
+        :trace-refs="run.trace_refs ?? null"
+        :run-status="run.status"
+        class="my-4"
+      />
       <!-- Trace ID -->
       <div v-if="run.trace_id" class="flex items-center gap-2">
         <span class="text-xs text-muted-foreground">{{ $t('views.RunDetailView.otel_trace_id') }}</span>
@@ -667,6 +675,11 @@
                   @keydown.space.prevent="copyText(node.traceId!)"
                 >{{ shortId(node.traceId) }}…</button>
                 <span v-else class="text-muted-foreground">—</span>
+                <RunTraceRefsBlock
+                  :trace-refs="run.trace_refs ?? null"
+                  :run-status="run.status"
+                  :node-id="node.name"
+                />
               </td>
               <td class="table-cell">
                 <Button
@@ -1082,6 +1095,7 @@ import AnalyzeRunButton from '../components/runs/AnalyzeRunButton.vue'
 import RunEvidencePackExport from '../components/runs/RunEvidencePackExport.vue'
 import RunPipelineVersionLink from '../components/runs/RunPipelineVersionLink.vue'
 import RunTraceLink from '../components/runs/RunTraceLink.vue'
+import RunTraceRefsBlock from '../components/runs/RunTraceRefsBlock.vue'
 import RunAttemptHistory from '../components/runs/RunAttemptHistory.vue'
 import RunCapabilityDeltas from '../components/runs/RunCapabilityDeltas.vue'
 import RunDetectionOnlyOutputs from '../components/runs/RunDetectionOnlyOutputs.vue'
