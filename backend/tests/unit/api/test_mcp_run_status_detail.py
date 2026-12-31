@@ -27,6 +27,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import (
     _MCP_INPUT_PAYLOAD_MAX_DEPTH,
@@ -435,3 +436,11 @@ class TestMcpTraceRefLoader:
             loaded = await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
 
         assert loaded is None
+
+    async def test_load_trace_ref_contracts_propagates_programming_error(self) -> None:
+        error = ProgrammingError("select 1", {}, Exception("bad query"))
+        with (
+            patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=error)),
+            pytest.raises(ProgrammingError),
+        ):
+            await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)

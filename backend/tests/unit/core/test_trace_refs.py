@@ -10,6 +10,8 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError, ProgrammingError
+from sqlalchemy.exc import TimeoutError as SA_TimeoutError
 
 import farna.core.trace_refs as trace_refs_module
 from farna.core.agent_event_evidence import parse_session_id
@@ -28,7 +30,7 @@ from farna.core.trace_refs import (
     trace_ref_contract,
     trace_ref_provenance,
 )
-from farna.db.crud.run_node_outputs import RunBlobs
+from farna.db.crud.run_node_outputs import OutputsRlsMismatch, RunBlobs
 from farna.db.models.run_trace_ref import (
     TRACE_STATUS_ABSENT,
     TRACE_STATUS_CONFIGURED,
@@ -712,8 +714,15 @@ class TestRecordTraceRefBranches:
         from sqlalchemy.exc import IntegrityError
 
         class _ConflictSession(_FakeSession):
+            def __init__(self) -> None:
+                super().__init__(existing=None)
+                self.calls = 0
+
             async def execute(self, statement: Any) -> _FakeResult:
-                raise IntegrityError("insert", {}, Exception("duplicate key"))
+                self.calls += 1
+                if self.calls == 1:
+                    raise IntegrityError("insert", {}, Exception("duplicate key"))
+                return _FakeResult(None)
 
         session = _ConflictSession()
 
@@ -726,6 +735,7 @@ class TestRecordTraceRefBranches:
         )
 
         assert written is False
+        assert session.calls == 2
 
     async def test_conflict_retry_error_returns_false(self) -> None:
         from sqlalchemy.exc import IntegrityError
@@ -880,40 +890,6 @@ class TestRecordTraceRefBranches:
             provenance={},
             confirmed_at=None,
         )
-
-    async def test_load_rejects_awaitable_scalars_result(self) -> None:
-        async def _coro() -> list[RunTraceRef]:
-            return []
-
-        class _Result:
-            def scalars(self) -> Any:
-                return _coro()
-
-        class _Session:
-            async def execute(self, statement: Any) -> _Result:
-                return _Result()
-
-        with pytest.raises(TypeError, match="scalars\\(\\) returned an awaitable"):
-            await load_trace_refs(_Session(), run_id=_RUN_ID, organisation_id=_ORG_ID)  # type: ignore[arg-type]
-
-    async def test_load_rejects_awaitable_all_result(self) -> None:
-        async def _coro() -> list[RunTraceRef]:
-            return []
-
-        class _Scalars:
-            def all(self) -> Any:
-                return _coro()
-
-        class _Result:
-            def scalars(self) -> _Scalars:
-                return _Scalars()
-
-        class _Session:
-            async def execute(self, statement: Any) -> _Result:
-                return _Result()
-
-        with pytest.raises(TypeError, match="returned an awaitable"):
-            await load_trace_refs(_Session(), run_id=_RUN_ID, organisation_id=_ORG_ID)  # type: ignore[arg-type]
 
 
 class TestRouteTraceRefsDegradation:
@@ -1245,18 +1221,45 @@ class TestRouteTraceRefHelpers:
         assert result[0].node_id == "node-a"
         assert result[0].status == "session_seen"
 
-    async def test_do_get_trace_refs_degrades_to_none_on_error(self) -> None:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(OperationalError("select 1", {}, Exception("db down")), id="operational-error"),
+            pytest.param(SA_TimeoutError("pool timeout"), id="pool-timeout"),
+        ],
+    )
+    async def test_do_get_trace_refs_degrades_to_none_on_transient_db_error(self, error: Exception) -> None:
         from farna.api.routes import runs as runs_module
 
         principal = SimpleNamespace(organisation_id=_ORG_ID)
         with (
             patch.object(runs_module, "set_rls_org", AsyncMock()),
             patch.object(runs_module, "set_rls_credential_scope_for_principal", AsyncMock()),
-            patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=RuntimeError("boom"))),
+            patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=error)),
         ):
             result = await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
 
         assert result is None
+
+    @pytest.mark.parametrize(
+        "error",
+        [
+            pytest.param(OutputsRlsMismatch("tenant mismatch"), id="rls-mismatch"),
+            pytest.param(ProgrammingError("select 1", {}, Exception("bad query")), id="programming-error"),
+            pytest.param(RuntimeError("boom"), id="unexpected-error"),
+        ],
+    )
+    async def test_do_get_trace_refs_propagates_non_transient_faults(self, error: Exception) -> None:
+        from farna.api.routes import runs as runs_module
+
+        principal = SimpleNamespace(organisation_id=_ORG_ID)
+        with (
+            patch.object(runs_module, "set_rls_org", AsyncMock()),
+            patch.object(runs_module, "set_rls_credential_scope_for_principal", AsyncMock()),
+            patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=error)),
+            pytest.raises(type(error)),
+        ):
+            await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
 
     def test_run_response_defaults_trace_refs_to_none_and_list_item_omits_it(self) -> None:
         from farna.api.routes import runs as runs_module

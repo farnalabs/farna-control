@@ -19,7 +19,6 @@ This module is the single source of truth for:
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import os
 import uuid
@@ -445,15 +444,7 @@ async def load_trace_refs(
         )
         .order_by(RunTraceRef.node_id.asc(), RunTraceRef.attempt.asc(), RunTraceRef.provider.asc()),
     )
-    scalars_result: Any = result.scalars()
-    if inspect.iscoroutine(scalars_result):
-        scalars_result.close()
-        raise TypeError("session.execute(...).scalars() returned an awaitable, not a result")
-    rows: Any = scalars_result.all()
-    if inspect.iscoroutine(rows):
-        rows.close()
-        raise TypeError("result.scalars().all() returned an awaitable, not a result")
-    return list(rows)
+    return list(result.scalars().all())
 
 
 def trace_ref_contract(row: RunTraceRef) -> dict[str, Any]:
