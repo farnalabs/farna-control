@@ -29,10 +29,12 @@ from farna.core.library_service._seed_data import (
 )
 from farna.core.library_service.install import (
     CollectionInstallError,
+    _agent_parent_identity,
     _build_bundle_from_pins,
     _build_install_bundle,
     _expand_template_agent_reference_pins,
     _find_reusable_org_agent,
+    _order_agent_pins_by_extends,
     _prepare_install_bundle,
     _resolve_agent_chain_primitives,
     _template_agent_refs_in_pin,
@@ -794,6 +796,56 @@ class TestTemplateAgentReferenceHelpers:
         assert len(bundle["pipeline"]["graph_nodes_json"]) == 1
         assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == str(implementer.id)
 
+    def test_bundle_orders_referenced_pinned_agent_before_template(self) -> None:
+        implementer = _agent_pin("implementer")
+        template = _template_with_refs("uses-agent", [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        bundle = _build_bundle_from_pins([template, implementer])
+        assert len(bundle["agents"]) == 1
+        assert len(bundle["pipeline"]["graph_nodes_json"]) == 1
+        assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == str(implementer.id)
+
+    def test_agent_parent_identity_handles_missing_and_blank_parents(self) -> None:
+        assert _agent_parent_identity(_agent_pin("child")) is None
+        blank = _agent_pin("blank")
+        blank.content_json["extends"] = {"agent": "", "version": 1}
+        assert _agent_parent_identity(blank) is None
+        parented = _agent_pin("parented", agent_version=2)
+        parented.content_json["extends"] = {"agent": "base", "version": 3}
+        assert _agent_parent_identity(parented) == ("base", 3)
+
+    def test_order_agent_pins_by_extends_keeps_cycle_members(self) -> None:
+        first = _agent_pin("first")
+        second = _agent_pin("second")
+        first.content_json["extends"] = {"agent": "second", "version": 1}
+        second.content_json["extends"] = {"agent": "first", "version": 1}
+        assert [pin.slug for pin in _order_agent_pins_by_extends([first, second])] == ["first", "second"]
+
+    def test_bundle_orders_parent_before_pinned_child_before_template(self) -> None:
+        template = _recipe(_STARTER_PR_REVIEW_SLUG)
+        reviewer = _primitive(("agent", "reviewer"))
+        bundle = _build_bundle_from_pins([template, reviewer])
+        assert [agent["slug"] for agent in bundle["agents"]] == ["reviewer-base", "reviewer"]
+        template_nodes = [node for node in bundle["pipeline"]["graph_nodes_json"] if node.get("node_type") == "sandbox_agent"]
+        assert [node["agent_id"] for node in template_nodes] == [bundle["agents"][1]["id"]]
+
+    def test_bundle_emits_resolved_chain_pins_before_template(self) -> None:
+        from farna.core.library_service.install import _TemplateAgentResolution
+
+        base = _agent_pin("implementer-base")
+        implementer = _agent_pin("implementer")
+        template = _template_with_refs("uses-agent", [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        resolutions = {
+            ("implementer", 1): _TemplateAgentResolution(
+                slug="implementer",
+                version_no=1,
+                chain_pins=(base, implementer),
+            )
+        }
+        bundle = _build_bundle_from_pins([template], template_agent_resolutions=resolutions)
+        assert [agent["slug"] for agent in bundle["agents"]] == ["implementer-base", "implementer"]
+        template_nodes = [node for node in bundle["pipeline"]["graph_nodes_json"] if node.get("node_type") == "sandbox_agent"]
+        assert [node["agent_id"] for node in template_nodes] == [str(implementer.id)]
+
     def test_bundle_fallback_reuses_pinned_chain_and_dedupes_repeated_refs(self) -> None:
         base = _primitive(("agent", "implementer-base"))
         template_a = _template_with_refs("uses-a", [{"id": "n1", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
@@ -943,6 +995,24 @@ class TestTemplateAgentReferenceHelpers:
             await _resolve_agent_chain_primitives(session, ORG_ID, "bad-slug", 1)
         with pytest.raises(CollectionInstallError, match="invalid version"):
             await _resolve_agent_chain_primitives(session, ORG_ID, "bad-version", 1)
+
+    async def test_expand_orders_pinned_agent_before_referencing_template(self, session: AsyncSession) -> None:
+        implementer = _primitive(("agent", "implementer"))
+        template = _template_with_refs("uses-agent", [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        expanded, resolutions = await _expand_template_agent_reference_pins(session, ORG_ID, [template, implementer])
+        assert [primitive.slug for primitive in expanded] == ["implementer-base", "implementer", "uses-agent"]
+        assert set(resolutions) == {("implementer", 1)}
+        bundle = _build_bundle_from_pins(expanded, template_agent_resolutions=resolutions)
+        assert [agent["slug"] for agent in bundle["agents"]] == ["implementer-base", "implementer"]
+        template_nodes = [node for node in bundle["pipeline"]["graph_nodes_json"] if node.get("node_type") == "sandbox_agent"]
+        assert [node["agent_id"] for node in template_nodes] == [bundle["agents"][1]["id"]]
+
+    async def test_expand_orders_ancestor_before_child_pinned_before_template(self, session: AsyncSession) -> None:
+        implementer = _primitive(("agent", "implementer"))
+        template = _template_with_refs("uses-agent", [{"id": "n", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        expanded, resolutions = await _expand_template_agent_reference_pins(session, ORG_ID, [implementer, template])
+        assert [primitive.slug for primitive in expanded] == ["implementer-base", "implementer", "uses-agent"]
+        assert set(resolutions) == {("implementer", 1)}
 
     async def test_expand_dedupes_shared_refs_and_skips_already_pinned_chain(self, session: AsyncSession) -> None:
         implementer_base = _primitive(("agent", "implementer-base"))

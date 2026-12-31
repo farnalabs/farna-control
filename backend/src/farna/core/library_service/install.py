@@ -1597,20 +1597,25 @@ async def _expand_template_agent_reference_pins(
             chain = await _resolve_agent_chain_primitives(session, org_id, slug, version_no)
             resolutions[(slug, version_no)] = _TemplateAgentResolution(slug=slug, version_no=version_no, chain_pins=tuple(chain))
 
-    original_keys = {(p.primitive_type, p.slug, p.version) for p in resolved_pins}
-    inserted_keys = set(original_keys)
-    expanded: list[LibraryPrimitive] = []
-    for pin, refs in zip(resolved_pins, refs_per_pin, strict=True):
+    chain_pins: list[LibraryPrimitive] = []
+    chain_keys: set[tuple[str, str, str]] = set()
+    for refs in refs_per_pin:
         for ref in refs:
             resolution = resolutions[ref]
             if resolution.existing_agent_id is not None:
                 continue
             for chain_pin in resolution.chain_pins:
                 key = (chain_pin.primitive_type, chain_pin.slug, chain_pin.version)
-                if key in inserted_keys:
+                if key in chain_keys:
                     continue
-                expanded.append(chain_pin)
-                inserted_keys.add(key)
+                chain_pins.append(chain_pin)
+                chain_keys.add(key)
+    leading = _order_agent_pins_by_extends(chain_pins)
+    expanded = list(leading)
+    for pin in resolved_pins:
+        key = (pin.primitive_type, pin.slug, pin.version)
+        if key in chain_keys:
+            continue
         expanded.append(pin)
     return expanded, resolutions
 
@@ -1651,6 +1656,38 @@ def _agent_pin_identity(pin: LibraryPrimitive) -> tuple[str, object]:
     return str(content.get("slug") or pin.slug), content.get("agent_version", 1)
 
 
+def _agent_parent_identity(pin: LibraryPrimitive) -> tuple[str, object] | None:
+    """Return the ``(slug, version)`` identity a pin's ``extends`` names, if any."""
+    content = pin.content_json or {}
+    raw_extends = content.get("extends") if isinstance(content, Mapping) else None
+    if not isinstance(raw_extends, Mapping):
+        return None
+    parent_slug = str(raw_extends.get("agent") or "").strip()
+    if not parent_slug:
+        return None
+    return parent_slug, raw_extends.get("version", 1)
+
+
+def _order_agent_pins_by_extends(pins: list[LibraryPrimitive]) -> list[LibraryPrimitive]:
+    """Order agent pins so each parent precedes its children."""
+    identities = {_agent_pin_identity(pin) for pin in pins}
+    ordered: list[LibraryPrimitive] = []
+    placed: set[tuple[str, object]] = set()
+    remaining = list(pins)
+    while remaining:
+        for index, pin in enumerate(remaining):
+            parent = _agent_parent_identity(pin)
+            if parent is None or parent not in identities or parent in placed:
+                ordered.append(pin)
+                placed.add(_agent_pin_identity(pin))
+                del remaining[index]
+                break
+        else:
+            ordered.extend(remaining)
+            break
+    return ordered
+
+
 def _template_fallback_chain(
     ref: tuple[str, int],
     template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
@@ -1676,7 +1713,8 @@ def _template_fallback_agent_pins(
             if ref in seen_refs:
                 continue
             seen_refs.add(ref)
-            if ref in agent_keys:
+            pinned = next((candidate for candidate in resolved_pins if candidate.primitive_type == "agent" and _agent_pin_identity(candidate) == ref), None)
+            if pinned is not None and _agent_parent_identity(pinned) is None:
                 continue
             for chain_pin in _template_fallback_chain(ref, template_agent_resolutions):
                 key = _agent_pin_identity(chain_pin)
@@ -1691,18 +1729,24 @@ def _ordered_pins_with_fallback(
     resolved_pins: list[LibraryPrimitive],
     fallback_agent_pins: list[LibraryPrimitive],
 ) -> list[LibraryPrimitive]:
-    if not fallback_agent_pins:
-        return list(resolved_pins)
-    ordered: list[LibraryPrimitive] = []
-    inserted = False
-    for pin in resolved_pins:
-        if pin.primitive_type == "pipeline_template" and not inserted:
-            ordered.extend(fallback_agent_pins)
-            inserted = True
-        ordered.append(pin)
-    if not inserted:
-        ordered.extend(fallback_agent_pins)
-    return ordered
+    """Order pins so every template's referenced agent pins precede it."""
+    if not any(pin.primitive_type == "pipeline_template" for pin in resolved_pins):
+        return [*resolved_pins, *fallback_agent_pins]
+    agent_pins_by_identity = {_agent_pin_identity(pin): pin for pin in resolved_pins if pin.primitive_type == "agent"}
+    parent_by_identity = {_agent_pin_identity(pin): _agent_parent_identity(pin) for pin in [*resolved_pins, *fallback_agent_pins] if pin.primitive_type == "agent"}
+    needed_refs: set[tuple[str, object]] = set(_referenced_template_agent_keys(resolved_pins))
+    pending = list(needed_refs)
+    while pending:
+        parent = parent_by_identity.get(pending.pop())
+        if parent is not None and parent not in needed_refs:
+            needed_refs.add(parent)
+            pending.append(parent)
+    hoisted = [pin for identity, pin in agent_pins_by_identity.items() if identity in needed_refs]
+    hoisted_ids = {id(pin) for pin in hoisted}
+    leading_agents = _order_agent_pins_by_extends([*hoisted, *fallback_agent_pins])
+    rest = [pin for pin in resolved_pins if id(pin) not in hoisted_ids]
+    template_index = next(index for index, pin in enumerate(rest) if pin.primitive_type == "pipeline_template")
+    return [*rest[:template_index], *leading_agents, *rest[template_index:]]
 
 
 def _referenced_template_agent_keys(resolved_pins: list[LibraryPrimitive]) -> set[tuple[str, int]]:
