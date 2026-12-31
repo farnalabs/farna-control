@@ -127,6 +127,7 @@ def settings_env(*, db_url: str, redis_url: str) -> dict[str, str]:
         # production cadence.
         "SAQ_REENQUEUE_WINDOW": "5",
         "FARNA_CONTROL_LOG_LEVEL": "INFO",
+        "FARNA_CONTROL_EGRESS_MEDIATION": "unmediated",
     }
 
 
@@ -304,6 +305,28 @@ async def seed_capacity_topology(engine: Any, *, cap: int, run_count: int, works
                     "tid": f"{org_id}:{run_id}",
                     "run_number": index + 1,
                 },
+            )
+
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from farna.binding_snapshot import RunSnapshotReference, mint_run_binding_snapshot_in_session
+    from farna.core.policy_decision.control_plane import record_run_dispatch_policy_decision
+    from farna.db.rls import set_rls_org
+
+    session_factory = async_sessionmaker(engine, expire_on_commit=False)
+    async with session_factory() as session, session.begin():
+        await set_rls_org(session, org_id)
+        for run_id in run_ids:
+            await record_run_dispatch_policy_decision(session, organisation_id=org_id, run_id=run_id)
+            await mint_run_binding_snapshot_in_session(
+                session,
+                run_id=run_id,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                graph_json=graph,
+                model_backend_pins_json=[],
+                environment_profile_id=profile_id,
+                snapshot_reference=RunSnapshotReference(snapshot_id=snapshot_id, snapshot_version=1),
             )
 
     return SeededCapacityTopology(
