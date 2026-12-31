@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "f3b937bd43e1434276c1b5c729dcd286d7393f36",
+  "batch_head_sha": "d630236995a48986c053abde65565dfb3cc1293c",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -644,9 +644,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "f3b937bd43e1434276c1b5c729dcd286d7393f36"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 16,
+      "group_key": "file:src/__tests__/SettingsMcpView.spec.ts",
+      "group_total": 21,
+      "partial": false,
+      "sha": "d630236995a48986c053abde65565dfb3cc1293c"
     }
   ],
-  "repair_commit": "f3b937bd43e1434276c1b5c729dcd286d7393f36",
+  "repair_commit": "d630236995a48986c053abde65565dfb3cc1293c",
   "repair_progress": {
     "groups": [
       {
@@ -941,12 +950,13 @@
       "file:src/__tests__/PipelineEditorViewCoverage.spec.ts",
       "file:src/__tests__/PipelineListView.spec.ts",
       "file:src/__tests__/RunDetailView.spec.ts",
-      "file:src/__tests__/SettingsHitlReviewView.spec.ts"
+      "file:src/__tests__/SettingsHitlReviewView.spec.ts",
+      "file:src/__tests__/SettingsMcpView.spec.ts"
     ],
     "run_id": 52965619508
   },
   "run_id": 52965619508,
-  "updated_at": "2026-12-31T14:04:18Z",
+  "updated_at": "2026-12-31T14:11:09Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
