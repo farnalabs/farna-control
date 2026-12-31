@@ -1083,6 +1083,9 @@ describe('OnboardingSourceStep', () => {
 
     await connectNew(wrapper)
 
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-new' } },
+    })
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
     const connectionError = wrapper.find('[data-testid="first-run-wizard-source-connection-error"]')
     expect(connectionError.exists()).toBe(true)
