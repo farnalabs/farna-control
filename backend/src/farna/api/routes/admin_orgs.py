@@ -41,7 +41,6 @@ from farna.core.principals import is_service_account
 from farna.core.scim_managed import (
     SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL,
     SCIM_MANAGED_USER_DETAIL,
-    account_is_scim_exempt,
     account_is_scim_managed_anywhere,
     is_scim_marked_user,
     scim_marks_shown,
@@ -881,7 +880,6 @@ async def _deactivate_and_remove_org_member(
     settings: Settings,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
-    account: Any,
     prelocked_team_ids: set[uuid.UUID],
 ) -> None:
     await deactivate_org_membership(
@@ -892,15 +890,12 @@ async def _deactivate_and_remove_org_member(
         revocation_reason=REVOCATION_REASON_OPERATOR,
     )
     team_memberships = await list_team_memberships_for_account(session, account_id)
-    exempt = account_is_scim_exempt(account)
     for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
         if team_membership.team_id not in prelocked_team_ids:
             continue
         team = await session.get(Team, team_membership.team_id)
         if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
-            if exempt:
-                continue
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+            continue
         await remove_team_member(session, team_membership.id)
     await session.flush()
 
@@ -933,7 +928,6 @@ async def _delete_org_member_in_transaction(
         settings,
         org_id,
         account_id,
-        account,
         prelocked_team_ids,
     )
 

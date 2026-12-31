@@ -393,6 +393,16 @@ def test_accounts_scim_managed_anywhere_returns_empty_when_scim_disabled(databas
     assert not database.run(_check)
 
 
+def test_accounts_scim_managed_anywhere_returns_empty_for_empty_input() -> None:
+    session = MagicMock()
+    session.execute = AsyncMock()
+
+    result = asyncio.run(accounts_scim_managed_anywhere(session, _settings(), set()))
+
+    assert not result
+    session.execute.assert_not_called()
+
+
 def test_rls_org_scope_clears_through_the_rls_helper_when_no_prior_scope() -> None:
     session = SimpleNamespace(info={})
     set_org = AsyncMock()
@@ -1409,6 +1419,21 @@ def test_current_org_team_precheck_still_locks_teams_for_exempt_account(
         asyncio.run(admin_routes._refuse_scim_managed_team_membership(session, settings, ORG_ID, account))
 
     check.assert_awaited_once_with(session, settings, org_id=ORG_ID, account=account)
+
+
+def test_current_org_team_lock_helper_refuses_scim_locked_ids() -> None:
+    account = MagicMock()
+    locks = AsyncMock(return_value=({_TEAM_ID}, {_TEAM_ID}))
+
+    with (
+        patch.object(admin_routes, "scim_team_locks_for_account", new=locks),
+        pytest.raises(HTTPException) as refused,
+    ):
+        asyncio.run(admin_routes._lock_current_org_scim_teams(MagicMock(), _settings(), ORG_ID, account))
+
+    assert refused.value.status_code == 409
+    assert refused.value.detail == SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL
+    locks.assert_awaited_once()
 
 
 def test_admin_update_deactivation_locks_team_rows_before_last_admin_guard(database: _Database, config: dict[str, Any]) -> None:
