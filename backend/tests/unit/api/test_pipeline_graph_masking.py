@@ -1245,7 +1245,7 @@ async def test_v1_import_warns_that_exported_credentials_were_stripped(
     monkeypatch.setattr(wix, "get_existing_agent_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "get_existing_pipeline_names", AsyncMock(return_value=set()))
 
-    session = AsyncMock()
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
 
@@ -1291,8 +1291,7 @@ def _import_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(wix, "get_existing_agent_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "get_existing_pipeline_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "create_agent", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())))
-    session = AsyncMock()
-    configure_rls_preamble(session)
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
     return session

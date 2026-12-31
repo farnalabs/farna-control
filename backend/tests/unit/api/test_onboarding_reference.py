@@ -1484,7 +1484,8 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert "pipelines.deleted_at IS NULL" in query_text
 
     created = SimpleNamespace(id=uuid.uuid4())
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(return_value=created)
     with patch.object(reference_stack, "create_pipeline", create):
         found = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
@@ -1492,6 +1493,19 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert create.await_args.kwargs["org_id"] == _ORG_ID
     assert create.await_args.kwargs["name"] == reference_stack.WIZARD_PIPELINE_NAME
     assert create.await_args.kwargs["account_id"] == _USER_ID
+    assert create.await_args.kwargs["workspace_id"] == workspace.id
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_wizard_pipeline_creates_with_resolved_default_workspace() -> None:
+    """FAR-3746: the wizard passes a real workspace_id into the real create_pipeline."""
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace), _scalar_result(workspace))
+    with patch("farna.core.guardrails.materialise.seed_org_guardrail_rows_for_pipeline", new=AsyncMock()):
+        pipeline = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
+    assert pipeline.workspace_id == workspace.id
+    assert pipeline.name == reference_stack.WIZARD_PIPELINE_NAME
+    assert session.added == [pipeline]
 
 
 @pytest.mark.asyncio
@@ -1516,7 +1530,8 @@ async def test_get_or_create_wizard_pipeline_refuses_unusable_same_name_rows(
 
 @pytest.mark.asyncio
 async def test_get_or_create_wizard_pipeline_translates_name_collision_integrity_error() -> None:
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(side_effect=reference_stack.IntegrityError("insert", {}, Exception("duplicate key")))
     with patch.object(reference_stack, "create_pipeline", create), pytest.raises(ReferenceStackRunRefusedError) as excinfo:
         await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)

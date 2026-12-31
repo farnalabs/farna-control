@@ -44,6 +44,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: git-content
+      workspace: Default
       description: Git-sourced prompt pipeline
       max_concurrent_runs: 3
       graph:
@@ -99,9 +100,13 @@ def _current_entities(*, stored_prompt: str) -> dict:
         "agents": {},
         "ambiguous_pipeline_names": {},
         "ambiguous_agent_names": {},
+        "workspace_ids_by_name": {"default": "00000000-0000-0000-0000-0000000000a0"},
+        "workspace_ids_by_id": {"00000000-0000-0000-0000-0000000000a0": "00000000-0000-0000-0000-0000000000a0"},
+        "workspaces_error": None,
         KIND_PIPELINE: {
             "git-content": {
                 "id": str(uuid.uuid4()),
+                "workspace_id": "00000000-0000-0000-0000-0000000000a0",
                 "description": "Git-sourced prompt pipeline",
                 "max_concurrent_runs": 3,
                 "queue_priority": 5,
@@ -345,6 +350,7 @@ def test_write_payload_carries_pinned_sha(monkeypatch: pytest.MonkeyPatch) -> No
     respx.get("https://api.test/api/v1/schemas", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
     respx.get("https://api.test/api/v1/model-backends", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
     respx.get("https://api.test/api/v1/pipelines", params={"page": "1", "page_size": "100"}).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    respx.get("https://api.test/api/v1/workspaces", params={"page": "1", "page_size": "100"}).respond(json={"items": [{"id": "00000000-0000-0000-0000-0000000000a0", "name": "Default"}], "total": 1, "page": 1, "page_size": 100})
     created_id = str(uuid.uuid4())
     respx.post("https://api.test/api/v1/pipelines").respond(json={"id": created_id, "name": "git-content"})
     patch_route = respx.patch(f"https://api.test/api/v1/pipelines/{created_id}").respond(json={"id": created_id, "name": "git-content"})

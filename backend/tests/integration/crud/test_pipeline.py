@@ -6,8 +6,9 @@ RLS is set to test_org; all inserts are rolled back after each test.
 import uuid
 
 import pytest
+import pytest_asyncio
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
 from farna.db.crud.pipeline import (
     GraphWriteActor,
@@ -22,8 +23,15 @@ from farna.db.crud.pipeline import (
     update_pipeline,
 )
 from farna.db.rls import set_rls_org, set_rls_user_context
+from tests.integration._workspace import default_workspace_id
 
 pytestmark = pytest.mark.integration
+
+
+@pytest_asyncio.fixture
+async def workspace_id(db_engine: AsyncEngine, test_org: uuid.UUID) -> uuid.UUID:
+    """Explicit Default workspace for direct CRUD pipeline creation in tests."""
+    return await default_workspace_id(db_engine, test_org)
 
 
 async def _seed_nodes(
@@ -60,10 +68,16 @@ async def _seed_nodes(
     await session.flush()
 
 
-async def test_create_pipeline(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+async def test_create_pipeline(
+    rls_session: AsyncSession,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> None:
     p = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="My Pipeline",
         account_id=test_user,
     )
@@ -76,8 +90,9 @@ async def test_get_pipeline_returns_existing(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
-    p = await create_pipeline(rls_session, org_id=test_org, name="Fetch Me", account_id=test_user)
+    p = await create_pipeline(rls_session, org_id=test_org, workspace_id=workspace_id, name="Fetch Me", account_id=test_user)
     fetched = await get_pipeline(rls_session, p.id)
     assert fetched is not None
     assert fetched.id == p.id
@@ -89,9 +104,14 @@ async def test_get_pipeline_returns_none_for_unknown(
     assert await get_pipeline(rls_session, uuid.uuid4()) is None
 
 
-async def test_list_pipelines_pagination(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+async def test_list_pipelines_pagination(
+    rls_session: AsyncSession,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> None:
     for i in range(3):
-        await create_pipeline(rls_session, org_id=test_org, name=f"Pipeline {i}", account_id=test_user)
+        await create_pipeline(rls_session, org_id=test_org, workspace_id=workspace_id, name=f"Pipeline {i}", account_id=test_user)
 
     page1 = await list_pipelines(rls_session, page=1, page_size=2)
     assert page1.total >= 3
@@ -99,8 +119,13 @@ async def test_list_pipelines_pagination(rls_session: AsyncSession, test_org: uu
     assert page1.page == 1
 
 
-async def test_update_pipeline(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
-    p = await create_pipeline(rls_session, org_id=test_org, name="Old Name", account_id=test_user)
+async def test_update_pipeline(
+    rls_session: AsyncSession,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> None:
+    p = await create_pipeline(rls_session, org_id=test_org, workspace_id=workspace_id, name="Old Name", account_id=test_user)
     updated = await update_pipeline(rls_session, p.id, {"name": "New Name"})
     assert updated is not None
     assert updated.name == "New Name"
@@ -116,10 +141,12 @@ async def test_replace_pipeline_graph_persists_nodes_and_first_class_edges(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     pipeline = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Graph persistence",
         account_id=test_user,
     )
@@ -172,10 +199,12 @@ async def test_replace_pipeline_graph_multi_edge_round_trip(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     pipeline = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Multi-edge graph save",
         account_id=test_user,
     )
@@ -242,10 +271,12 @@ async def test_clone_pipeline_returns_new_id_and_name_prefix(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     source = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Original Pipeline",
         account_id=test_user,
     )
@@ -311,10 +342,12 @@ async def test_clone_pipeline_independent_from_original(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     source = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Independent Test",
         account_id=test_user,
     )
@@ -382,10 +415,12 @@ async def test_replace_pipeline_graph_removes_stale_edges(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     pipeline = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Graph edge replacement",
         account_id=test_user,
     )
@@ -422,7 +457,12 @@ async def test_replace_pipeline_graph_removes_stale_edges(
     assert not loaded[1]
 
 
-async def test_soft_delete_pipeline_stamps_deleted_by(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+async def test_soft_delete_pipeline_stamps_deleted_by(
+    rls_session: AsyncSession,
+    test_org: uuid.UUID,
+    test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
+) -> None:
     """soft_delete_pipeline must write the deleting account onto ``deleted_by``.
 
     Regression guard for the improve-database audit: ``Pipeline.deleted_by`` is
@@ -432,6 +472,7 @@ async def test_soft_delete_pipeline_stamps_deleted_by(rls_session: AsyncSession,
     p = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name="Soft-delete audit target",
         account_id=test_user,
     )
@@ -488,6 +529,7 @@ async def test_owner_move_restamps_the_pipeline_children(
     rls_session: AsyncSession,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
+    workspace_id: uuid.UUID,
 ) -> None:
     """ADR 070 Phase 1A: a pipeline move re-stamps its triggers and edges.
 
@@ -512,6 +554,7 @@ async def test_owner_move_restamps_the_pipeline_children(
     pipeline = await create_pipeline(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace_id,
         name=f"move-{uuid.uuid4().hex[:8]}",
         account_id=test_user,
         visibility="team",

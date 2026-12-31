@@ -45,6 +45,7 @@ from farna.db.background import background_session
 from farna.db.crud.pipeline import create_pipeline
 from farna.db.crud.run import create_run, update_run_status
 from farna.db.crud.runner_probe import list_runner_probe_cache
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.lifecycle_refs import canonicalise_ref
 from farna.db.models.connector_instance import ConnectorInstance
@@ -1206,6 +1207,10 @@ async def _get_or_create_wizard_pipeline(
                 remedy="Re-enable the pipeline on the Pipelines page, then run the wizard again.",
             )
         return existing
+    # ADR 077 §10: pipeline create requires an explicit workspace. The wizard
+    # is org-scoped, so resolve the org's Default workspace explicitly instead
+    # of relying on a hidden CRUD fallback.
+    workspace = await ensure_default_workspace(session, org_id=organisation_id, created_by=account_id)
     try:
         return await create_pipeline(
             session,
@@ -1213,6 +1218,7 @@ async def _get_or_create_wizard_pipeline(
             name=WIZARD_PIPELINE_NAME,
             account_id=account_id,
             visibility="org",
+            workspace_id=workspace.id,
             description="Pipeline that records the first-run wizard's governed ticket-to-PR run.",
         )
     except IntegrityError as exc:
