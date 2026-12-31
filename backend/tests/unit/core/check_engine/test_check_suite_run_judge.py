@@ -14,6 +14,7 @@ Covers, without Docker (in-memory SQLite async engine + a stub judge backend):
   silent pass); and a suite with no judge definition builds no hub.
 """
 
+import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
@@ -1017,6 +1018,45 @@ async def test_a_suite_judge_real_hub_init_failure_surfaces_the_cause_without_cr
     assert str(row.id) in detail
     assert "Stub Model (Demo)" in detail
     assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+    assert canary not in detail
+    assert canary not in caplog.text
+
+
+async def test_a_suite_judge_pydantic_validation_init_failure_never_leaks_the_credential(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    canary = "sk-CANARY-LEAK"
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="openai",
+        model_id="gpt-4o",
+        name="Leaky Backend",
+        credentials_ciphertext=b"",
+        default_params={},
+        fallback_backend_ids=(),
+    )
+    secrets = AsyncMock()
+    secrets.get_secret = AsyncMock(return_value=json.dumps({"api_key": [canary]}))
+    settings = SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+    hub = ModelBackendHub()
+    caplog.set_level(logging.WARNING, logger="farna.core.model_backend_hub")
+    caplog.set_level(logging.ERROR, logger="farna.core.pipeline_engine.llm_judge")
+    with patch("farna.settings.get_settings", return_value=settings):
+        await hub.initialise([row], secrets_backend=secrets)
+    judge = build_suite_run_model_judge_callable(hub)
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(row.id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(row.id) in detail
+    assert "Leaky Backend" in detail
+    assert "hub initialisation failed" in detail
+    assert "invalid model backend configuration or credentials" in detail
     assert "not an active model backend" not in detail
     assert canary not in detail
     assert canary not in caplog.text

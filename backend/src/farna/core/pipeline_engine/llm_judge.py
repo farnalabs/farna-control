@@ -68,6 +68,8 @@ from farna.core.check_engine.typed_judge_backends import (
     decision_model_backing,
 )
 from farna.core.pipeline_engine.check_persist_order import CheckDefDTO
+from farna.credential_redaction import mask_secret_values_in_text
+from farna.util import sanitise_log_value
 
 if TYPE_CHECKING:
     from farna.core.model_backend_hub import BackendInitialisationError
@@ -271,7 +273,10 @@ def _build_judge_prompt(config: dict[str, Any], content: Any) -> str:
 
 
 def backend_initialisation_detail(exc: BackendInitialisationError) -> str:
-    return f"model_judge check cannot run: {exc}; fix the backend's credentials or configuration"
+    name = f" ({exc.backend_name!r})" if exc.backend_name else ""
+    problem = "its credentials could not be resolved or decrypted" if exc.credentials_failed else "hub initialisation failed"
+    reason = sanitise_log_value(mask_secret_values_in_text(exc.reason))
+    return f"model_judge check's model backend {exc.backend_id}{name} could not be initialised: {problem} ({reason}); fix the backend's credentials or configuration"
 
 
 def _backend_initialisation_error(
@@ -465,6 +470,10 @@ async def _ajudge_typed(
             _timeout_detail(),
             judge=_typed_identity(backend_id),
         ) from exc
+    except JudgeExecutionError:
+        raise
+    except Exception as exc:
+        raise _backend_failure(backend_id, _typed_identity(backend_id), exc) from exc
     handle = _backend_handle(backend, backend_id)
     per_question, per_definition = judge_timeout_seconds(config)
     try:
