@@ -142,7 +142,7 @@ async def execute_check(
         _log.warning("directory_check.failed", extra={"run_id": str(run_id), "error_code": exc.code})
         await record_failure(factory, run_id, org_id, exc.code)
     except Exception as exc:
-        _log.error("directory_check.internal_error", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
+        _log.exception("directory_check.internal_error", extra={"run_id": str(run_id), "error_type": type(exc).__name__})
         await record_failure(factory, run_id, org_id, "internal_error")
     return "failed"
 

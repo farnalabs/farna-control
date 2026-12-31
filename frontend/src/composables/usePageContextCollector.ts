@@ -21,8 +21,21 @@ const TRUNCATION_MARKER = '…[truncated]'
 
 const CAMEL_BOUNDARY_PATTERN = /([a-z0-9])([A-Z])/g
 const NON_ALNUM_PATTERN = /[^a-zA-Z0-9]+/g
-const SENSITIVE_FIELD_PATTERN = /(?:^| )(?:pass|passwd|password|passphrase|passcode|pwd|pin)(?: |$)|secret|token|api key|apikey|access key|signing key|encryption key|credential|authorization|cookie|session|otp|one time|mfa|private key|bearer|card number|cvv|cvc|ssn|iban|oauth|jwt/
-const SECRET_VALUE_PATTERN = /(?:bearer\s|basic\s|sk-(?:live_|test_)?|sk_(?:live|test)_|AKIA[0-9A-Z]{8,}|xox[bp]-|gh[opsu]_|github_pat_|glpat-|AIza|eyJ[A-Za-z0-9_-]{8,})/i
+const SENSITIVE_FIELD_PATTERNS = [
+  /(?:^| )(?:pass|passwd|password|passphrase|passcode|pwd|pin)(?: |$)/,
+  /secret|token|api key|apikey|access key|signing key/,
+  /encryption key|credential|authorization|cookie|session/,
+  /otp|one time|mfa|private key|bearer|card number/,
+  /cvv|cvc|ssn|iban|oauth|jwt/,
+]
+const SECRET_VALUE_PATTERNS = [
+  /(?:bearer\s|basic\s)/i,
+  /(?:sk-(?:live_|test_)?|sk_(?:live|test)_)/i,
+  /AKIA[0-9a-z]{8,}/i,
+  /xox[bp]-/i,
+  /gh[opsu]_|github_pat_|glpat-/i,
+  /AIza|eyJ[a-z0-9_-]{8,}/i,
+]
 const MASKED_VALUE_PATTERN = /\u2022{2,}|\u25cf|\*{2,}/
 const SECRET_QUERY_PATTERN = /(?:^|[?&;\s])(?:password|passwd|pwd|secret|token|api[_-]?key|access[_-]?key)\s*=/i
 const CONTROL_CHARS_PATTERN = /[\u0000-\u001F\u007F\u2028\u2029]/g
@@ -92,11 +105,12 @@ function boundText(raw: string, max: number, options: BoundTextOptions = {}): Bo
 }
 
 export function isSensitiveFieldName(name: string): boolean {
-  return SENSITIVE_FIELD_PATTERN.test(normalizeFieldName(name))
+  const normalized = normalizeFieldName(name)
+  return SENSITIVE_FIELD_PATTERNS.some(pattern => pattern.test(normalized))
 }
 
 export function isSensitiveValue(value: string): boolean {
-  return MASKED_VALUE_PATTERN.test(value) || SECRET_VALUE_PATTERN.test(value) || SECRET_QUERY_PATTERN.test(value)
+  return MASKED_VALUE_PATTERN.test(value) || SECRET_VALUE_PATTERNS.some(pattern => pattern.test(value)) || SECRET_QUERY_PATTERN.test(value)
 }
 
 export function isSensitivePageContextEntry(field: string, value: string): boolean {
@@ -149,6 +163,31 @@ function boundEntities(entities: string[]): { entities: string[]; truncated: boo
   return { entities: bounded, truncated }
 }
 
+interface PreparedEntry {
+  entity: BoundText
+  field: BoundText
+  value: BoundText
+  truncated: boolean
+  valid: boolean
+}
+
+function prepareEntry(
+  rawEntity: string,
+  rawField: string,
+  rawValue: string,
+  requireEntity: boolean,
+): PreparedEntry | null {
+  if (isSensitiveEntity(rawEntity) || isSensitivePageContextEntry(rawField, rawValue)) {
+    return null
+  }
+  const entity = boundText(rawEntity, MAX_ENTITY_LENGTH)
+  const field = boundText(rawField, MAX_FIELD_LENGTH)
+  const value = boundText(rawValue, MAX_VALUE_LENGTH, { trim: false })
+  const truncated = entity.truncated || field.truncated || value.truncated
+  const valid = Boolean(field.value) && (!requireEntity || Boolean(entity.value))
+  return { entity, field, value, truncated, valid }
+}
+
 export function boundValueEntries(
   entries: Array<{ entity?: string; field: string; value: string }>,
   provenance: PageContextValue['provenance'],
@@ -157,21 +196,14 @@ export function boundValueEntries(
   const kept: PageContextValue[] = []
   let truncated = false
   for (const entry of entries) {
-    const rawEntity = entry.entity ?? ''
-    if (isSensitiveEntity(rawEntity) || isSensitivePageContextEntry(entry.field, entry.value)) {
-      continue
-    }
-    const entity = boundText(rawEntity, MAX_ENTITY_LENGTH)
-    const field = boundText(entry.field, MAX_FIELD_LENGTH)
-    const value = boundText(entry.value, MAX_VALUE_LENGTH, { trim: false })
-    if (entity.truncated) truncated = true
-    if (field.truncated) truncated = true
-    if (value.truncated) truncated = true
-    if (!field.value) {
+    const prepared = prepareEntry(entry.entity ?? '', entry.field, entry.value, false)
+    if (!prepared) continue
+    if (prepared.truncated) truncated = true
+    if (!prepared.valid) {
       truncated = true
       continue
     }
-    const key = entryKey(entity.value, field.value)
+    const key = entryKey(prepared.entity.value, prepared.field.value)
     if (seen.has(key)) {
       truncated = true
       continue
@@ -181,7 +213,12 @@ export function boundValueEntries(
       continue
     }
     seen.add(key)
-    kept.push({ entity: entity.value, field: field.value, value: value.value, provenance })
+    kept.push({
+      entity: prepared.entity.value,
+      field: prepared.field.value,
+      value: prepared.value.value,
+      provenance,
+    })
   }
   return { entries: kept, truncated }
 }
@@ -191,24 +228,14 @@ export function boundDirtyEntries(entries: PageContextDirtyEntry[]): { entries: 
   const kept: PageContextDirtyEntry[] = []
   let truncated = false
   for (const entry of entries) {
-    if (isSensitiveEntity(entry.entity) || isSensitivePageContextEntry(entry.field, entry.value)) {
-      continue
-    }
-    const entity = boundText(entry.entity, MAX_ENTITY_LENGTH)
-    const field = boundText(entry.field, MAX_FIELD_LENGTH)
-    const value = boundText(entry.value, MAX_VALUE_LENGTH, { trim: false })
-    if (entity.truncated) truncated = true
-    if (field.truncated) truncated = true
-    if (value.truncated) truncated = true
-    if (!entity.value) {
+    const prepared = prepareEntry(entry.entity, entry.field, entry.value, true)
+    if (!prepared) continue
+    if (prepared.truncated) truncated = true
+    if (!prepared.valid) {
       truncated = true
       continue
     }
-    if (!field.value) {
-      truncated = true
-      continue
-    }
-    const key = entryKey(entity.value, field.value)
+    const key = entryKey(prepared.entity.value, prepared.field.value)
     if (seen.has(key)) {
       truncated = true
       continue
@@ -218,7 +245,7 @@ export function boundDirtyEntries(entries: PageContextDirtyEntry[]): { entries: 
       continue
     }
     seen.add(key)
-    kept.push({ entity: entity.value, field: field.value, value: value.value })
+    kept.push({ entity: prepared.entity.value, field: prepared.field.value, value: prepared.value.value })
   }
   return { entries: kept, truncated }
 }
@@ -252,8 +279,9 @@ function fitSerializedSize(payload: PageContext): PageContext {
       continue
     }
     const paramKeys = Object.keys(next.params)
-    if (paramKeys.length > 0) {
-      delete next.params[paramKeys[paramKeys.length - 1]]
+    const lastParamKey = paramKeys.at(-1)
+    if (lastParamKey !== undefined) {
+      delete next.params[lastParamKey]
       markTruncated()
       continue
     }
@@ -370,7 +398,7 @@ function isSensitiveAutocomplete(autocomplete: string): boolean {
 }
 
 function deriveFieldName(element: Element, root: ParentNode, index: number): string {
-  const explicit = element.getAttribute('data-assistant-field')
+  const explicit = (element as HTMLElement).dataset.assistantField
   if (explicit?.trim()) return explicit.trim()
   const label = labelTextFor(element, root) || element.getAttribute('aria-label') || element.getAttribute('placeholder')
   const normalized = (label ?? '').trim().replace(/\s+/g, '_').toLowerCase()
@@ -378,6 +406,26 @@ function deriveFieldName(element: Element, root: ParentNode, index: number): str
   const name = element.getAttribute('name') || element.getAttribute('id')
   if (name?.trim()) return name.trim()
   return `field_${index}`
+}
+
+function readControlValue(element: Element): string | null {
+  const tag = element.tagName.toLowerCase()
+  if (tag === 'input') {
+    const input = element as HTMLInputElement
+    if (!SAFE_INPUT_TYPES.has(input.type) || input.disabled || input.readOnly) return null
+    return input.value
+  }
+  if (tag === 'textarea') {
+    const textarea = element as HTMLTextAreaElement
+    if (textarea.disabled || textarea.readOnly) return null
+    return textarea.value
+  }
+  if (tag === 'select') {
+    const select = element as HTMLSelectElement
+    if (select.disabled) return null
+    return select.value
+  }
+  return null
 }
 
 function readDraftElement(
@@ -388,37 +436,21 @@ function readDraftElement(
   requireExplicitField = false,
 ): DomCollectedDraft | null {
   if (isExcludedElement(element) || !isActuallyVisible(element)) return null
-  if (requireExplicitField && !element.getAttribute('data-assistant-field')?.trim()) return null
-  const tag = element.tagName.toLowerCase()
-  let rawValue = ''
-  if (tag === 'input') {
-    const input = element as HTMLInputElement
-    if (!SAFE_INPUT_TYPES.has(input.type)) return null
-    if (input.disabled || input.readOnly) return null
-    rawValue = input.value
-  } else if (tag === 'textarea') {
-    const textarea = element as HTMLTextAreaElement
-    if (textarea.disabled || textarea.readOnly) return null
-    rawValue = textarea.value
-  } else if (tag === 'select') {
-    const select = element as HTMLSelectElement
-    if (select.disabled) return null
-    rawValue = select.value
-  } else {
-    return null
-  }
+  const dataset = (element as HTMLElement).dataset
+  if (requireExplicitField && !dataset.assistantField?.trim()) return null
+  const rawValue = readControlValue(element)
+  if (rawValue === null) return null
   const field = deriveFieldName(element, root, index)
   const autocomplete = element.getAttribute('autocomplete') ?? ''
   if (isSensitiveAutocomplete(autocomplete)) return null
   if (isSensitivePageContextEntry(fieldDescriptor(element, root, field), rawValue)) return null
-  const rawEntity = element.getAttribute('data-assistant-entity')
-  const entity = rawEntity?.trim() || defaultEntity
+  const entity = dataset.assistantEntity?.trim() || defaultEntity
   if (isSensitiveEntity(entity)) return null
   return {
     entity,
     field,
     value: rawValue,
-    dirty: element.getAttribute('data-assistant-dirty') === 'true',
+    dirty: dataset.assistantDirty === 'true',
   }
 }
 
@@ -431,14 +463,15 @@ export function collectOptInDomState(root: ParentNode | null | undefined, defaul
   const visible: DomVisibleEntry[] = []
   for (const element of Array.from(scope.querySelectorAll('[data-assistant-context="visible"]'))) {
     if (isExcludedElement(element) || !isActuallyVisible(element)) continue
-    const rawField = element.getAttribute('data-assistant-field')
+    const dataset = (element as HTMLElement).dataset
+    const rawField = dataset.assistantField
     if (!rawField?.trim()) continue
     const rawText = element.textContent
     if (!rawText) continue
     const rawValue = rawText.replace(/\s+/g, ' ').trim()
     if (!rawValue) continue
     const field = rawField.trim()
-    const entity = element.getAttribute('data-assistant-entity')?.trim() || defaultEntity
+    const entity = dataset.assistantEntity?.trim() || defaultEntity
     if (isSensitiveEntity(entity) || isSensitivePageContextEntry(field, rawValue)) continue
     visible.push({ entity, field, value: rawValue })
   }
@@ -581,7 +614,7 @@ export const useAssistantPageContextStore = defineStore('assistant-page-context'
   }
 
   function syncScope(base: PageContext, currentSessionId?: string): void {
-    const entities = [...base.entities].sort()
+    const entities = [...base.entities].sort((a, b) => a.localeCompare(b))
     if (scopeRoute.value === null) {
       scopeRoute.value = base.route
       scopeEntities.value = entities

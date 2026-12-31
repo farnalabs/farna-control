@@ -167,6 +167,16 @@ class _CreatePipelineParsed(NamedTuple):
     workspace_id: uuid.UUID | None
 
 
+def _queue_priority_error(queue_priority: int) -> dict[str, Any] | None:
+    if isinstance(queue_priority, bool) or not isinstance(queue_priority, int) or not (0 <= queue_priority <= 9):
+        return {
+            "error": "validation_failed",
+            "field": "queue_priority",
+            "detail": f"queue_priority must be an integer between 0 and 9, got {queue_priority!r}",
+        }
+    return None
+
+
 def _validate_create_pipeline_args(
     *,
     folder_id: str | None,
@@ -218,12 +228,9 @@ def _validate_create_pipeline_args(
             "field": "queue_timeout_seconds",
             "detail": (f"queue_timeout_seconds must be between 1 and 604800 seconds, got {queue_timeout_seconds}"),
         }
-    if isinstance(queue_priority, bool) or not isinstance(queue_priority, int) or not (0 <= queue_priority <= 9):
-        return {
-            "error": "validation_failed",
-            "field": "queue_priority",
-            "detail": f"queue_priority must be an integer between 0 and 9, got {queue_priority!r}",
-        }
+    queue_priority_error = _queue_priority_error(queue_priority)
+    if queue_priority_error is not None:
+        return queue_priority_error
     threshold_error = _circuit_breaker_threshold_error(circuit_breaker_threshold)
     if threshold_error is not None:
         return threshold_error

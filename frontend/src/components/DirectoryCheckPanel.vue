@@ -96,6 +96,7 @@
                 :help="$t('components.DirectoryCheckPanel.domain_help')"
               >
                 <Input
+                  id="directory-check-domain"
                   v-model="form.domain"
                   type="text"
                   autocomplete="off"
@@ -111,6 +112,7 @@
                 :help="$t('components.DirectoryCheckPanel.tenant_id_help')"
               >
                 <Input
+                  id="directory-check-tenant-id"
                   v-model="form.tenant_id"
                   type="text"
                   autocomplete="off"
@@ -122,6 +124,7 @@
 
             <Field id="directory-check-client-id" :label="$t('components.DirectoryCheckPanel.client_id')">
               <Input
+                id="directory-check-client-id"
                 v-model="form.client_id"
                 type="text"
                 autocomplete="off"
@@ -137,6 +140,7 @@
                 :help="$t('components.DirectoryCheckPanel.key_id_help')"
               >
                 <Input
+                  id="directory-check-key-id"
                   v-model="form.key_id"
                   type="text"
                   autocomplete="off"
@@ -169,6 +173,7 @@
               :help="credentialHelp"
             >
               <Input
+                id="directory-check-credential"
                 v-model="form.credential"
                 type="password"
                 autocomplete="off"
@@ -278,6 +283,7 @@
               :help="$t('components.DirectoryCheckPanel.team_id_help')"
             >
               <Input
+                id="directory-check-link-team-id"
                 v-model="selectedTeamId"
                 type="text"
                 autocomplete="off"
@@ -288,6 +294,7 @@
           </div>
           <Field id="directory-check-link-group-id" :label="$t('components.DirectoryCheckPanel.group_id')">
             <Input
+              id="directory-check-link-group-id"
               v-model="selectedGroupId"
               type="text"
               autocomplete="off"

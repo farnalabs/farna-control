@@ -124,6 +124,39 @@ function rejectStreamResponse(store: AssistantStoreInstance, response: Response)
   store.removeLastUserMessage()
 }
 
+async function resolveStreamPageContext(
+  store: AssistantStoreInstance,
+  sessionId: string,
+): Promise<{ collector: ReturnType<typeof useAssistantPageContextStore>; pageContext: PageContext | null }> {
+  const collector = useAssistantPageContextStore()
+  if (!store.uiReadEnabled) {
+    const capabilities = useAssistantCapabilities({ autoLoad: false })
+    await capabilities.ensureLoaded()
+    store.setUiReadEnabled(capabilities.canReadUi.value)
+  }
+  if (!store.uiReadEnabled || !store.pageContext.route) {
+    return { collector, pageContext: null }
+  }
+  try {
+    return { collector, pageContext: collector.collect(store.pageContext, undefined, { sessionId }) }
+  } catch (collectionError: unknown) {
+    console.warn('[AssistantStream] page-context collection failed; sending without page context', collectionError)
+    return { collector, pageContext: null }
+  }
+}
+
+function markPageContextSent(
+  collector: ReturnType<typeof useAssistantPageContextStore>,
+  pageContext: PageContext | null,
+): void {
+  if (!pageContext) return
+  try {
+    collector.markSent(pageContext)
+  } catch (markError: unknown) {
+    console.warn('[AssistantStream] page-context baseline update failed', markError)
+  }
+}
+
 export function useAssistantStream() {
   const store = useAssistantStore()
   const connected = ref(false)
@@ -176,24 +209,10 @@ export function useAssistantStream() {
     }
 
     const headers = getAuthHeaders()
-    const collector = useAssistantPageContextStore()
-    let pageContext: PageContext | null = null
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
     try {
-      if (!store.uiReadEnabled) {
-        const capabilities = useAssistantCapabilities({ autoLoad: false })
-        await capabilities.ensureLoaded()
-        store.setUiReadEnabled(capabilities.canReadUi.value)
-      }
-      if (store.uiReadEnabled && store.pageContext.route) {
-        try {
-          pageContext = collector.collect(store.pageContext, undefined, { sessionId })
-        } catch (collectionError: unknown) {
-          console.warn('[AssistantStream] page-context collection failed; sending without page context', collectionError)
-          pageContext = null
-        }
-      }
+      const { collector, pageContext } = await resolveStreamPageContext(store, sessionId)
       const response = await fetch(`/api/v1/assistant/sessions/${sessionId}/stream`, {
         method: 'POST',
         headers: {
@@ -211,13 +230,7 @@ export function useAssistantStream() {
         rejectStreamResponse(store, response)
         return
       }
-      if (pageContext) {
-        try {
-          collector.markSent(pageContext)
-        } catch (markError: unknown) {
-          console.warn('[AssistantStream] page-context baseline update failed', markError)
-        }
-      }
+      markPageContextSent(collector, pageContext)
 
       reader = response.body.getReader()
       await consumeAssistantStream({ store }, reader)
