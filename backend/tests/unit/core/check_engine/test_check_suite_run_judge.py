@@ -14,9 +14,12 @@ Covers, without Docker (in-memory SQLite async engine + a stub judge backend):
   silent pass); and a suite with no judge definition builds no hub.
 """
 
+import logging
 import uuid
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage, BaseMessage
@@ -944,3 +947,76 @@ def test_a_raw_backend_not_found_from_a_judge_is_a_configuration_error(
 
     assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
     assert "not an active model backend" in exc_info.value.detail
+
+
+def test_a_raw_backend_initialisation_failure_from_a_judge_names_the_cause(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+
+    class _LeakingJudge:
+        def __call__(self, output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
+            raise BackendInitialisationError(
+                backend_id=backend_id,
+                backend_name="Stub Model (Demo)",
+                reason="BackendDecryptError: Failed to decrypt credentials",
+                credentials_failed=True,
+            )
+
+    monkeypatch.setattr(
+        "farna.core.pipeline_engine.llm_judge.build_model_judge_callable",
+        lambda hub, key: _LeakingJudge(),
+    )
+    judge = build_suite_run_model_judge_callable(ModelBackendHub())
+    caplog.set_level(logging.ERROR, logger="farna.core.check_engine.suite_run_judge")
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(backend_id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(backend_id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+    assert any(record.getMessage() == "suite_run_judge.backend_initialisation_failed" for record in caplog.records)
+
+
+async def test_a_suite_judge_real_hub_init_failure_surfaces_the_cause_without_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    canary = "sk-CANARY-VALUE-3762"
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="custom",
+        model_id="stub",
+        name="Stub Model (Demo)",
+        credentials_ciphertext=Fernet(Fernet.generate_key()).encrypt(canary.encode()),
+        default_params={},
+        fallback_backend_ids=(),
+    )
+    secrets = AsyncMock()
+    secrets.get_secret = AsyncMock(side_effect=KeyError("missing"))
+    settings = SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+    hub = ModelBackendHub()
+    with patch("farna.settings.get_settings", return_value=settings):
+        await hub.initialise([row], secrets_backend=secrets)
+    judge = build_suite_run_model_judge_callable(hub)
+    caplog.set_level(logging.ERROR, logger="farna.core.pipeline_engine.llm_judge")
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"output": "x"}, _judge_def(uuid.uuid4(), str(row.id)))
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(row.id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+    assert canary not in detail
+    assert canary not in caplog.text

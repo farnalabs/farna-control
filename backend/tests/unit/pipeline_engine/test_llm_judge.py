@@ -15,9 +15,11 @@ pins the branches they do not reach:
 
 from __future__ import annotations
 
+import logging
 import uuid
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from langchain_core.messages import AIMessage
@@ -430,6 +432,91 @@ def test_an_unknown_backend_is_a_configuration_error() -> None:
     assert "not an active" in exc_info.value.detail
 
 
+def test_a_credentials_initialisation_failure_names_the_cause_not_a_missing_backend() -> None:
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name="Stub Model (Demo)",
+        reason="BackendDecryptError: Failed to decrypt credentials",
+        credentials_failed=True,
+    )
+    judge = llm_judge.build_model_judge_callable(_RaisingHub(exc), str(backend_id))
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"content": "some output"}, _make_check_def())
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(backend_id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert "not an active model backend" not in detail
+
+
+def test_a_non_credentials_initialisation_failure_names_hub_initialisation() -> None:
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    backend_id = uuid.uuid4()
+    exc = BackendInitialisationError(
+        backend_id=backend_id,
+        backend_name=None,
+        reason="ValueError: unknown provider",
+        credentials_failed=False,
+    )
+    judge = llm_judge.build_model_judge_callable(_RaisingHub(exc), str(backend_id))
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"content": "some output"}, _make_check_def())
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(backend_id) in detail
+    assert "hub initialisation failed" in detail
+    assert "unknown provider" in detail
+    assert "not an active model backend" not in detail
+
+
+async def test_a_real_hub_init_failure_detail_and_log_carry_no_credential_value(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from cryptography.fernet import Fernet
+
+    from farna.core.model_backend_hub import ModelBackendHub
+
+    canary = "sk-CANARY-VALUE-3762"
+    row = SimpleNamespace(
+        id=uuid.uuid4(),
+        provider="custom",
+        model_id="stub",
+        name="Stub Model (Demo)",
+        credentials_ciphertext=Fernet(Fernet.generate_key()).encrypt(canary.encode()),
+        default_params={},
+        fallback_backend_ids=(),
+    )
+    secrets = AsyncMock()
+    secrets.get_secret = AsyncMock(side_effect=KeyError("missing"))
+    settings = SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+    hub = ModelBackendHub()
+    with patch("farna.settings.get_settings", return_value=settings):
+        await hub.initialise([row], secrets_backend=secrets)
+    judge = llm_judge.build_model_judge_callable(hub, str(row.id))
+    caplog.set_level(logging.ERROR, logger="farna.core.pipeline_engine.llm_judge")
+
+    with pytest.raises(JudgeExecutionError) as exc_info:
+        judge({"content": "some output"}, _make_check_def())
+
+    detail = exc_info.value.detail
+    assert exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert str(row.id) in detail
+    assert "Stub Model (Demo)" in detail
+    assert "credentials could not be resolved or decrypted" in detail
+    assert canary not in detail
+    assert canary not in caplog.text
+    assert any(record.getMessage() == "model_judge.backend_initialisation_failed" for record in caplog.records)
+
+
 def test_an_unclassified_backend_failure_is_a_judge_unavailable_error() -> None:
     judge = llm_judge.build_model_judge_callable(_RaisingHub(RuntimeError("boom")), str(uuid.uuid4()))
 
@@ -448,10 +535,22 @@ def test_a_keyboard_interrupt_is_never_swallowed() -> None:
 
 
 def test_classify_provider_exception_names_a_missing_backend_configuration() -> None:
-    class BackendNotFoundError(Exception):
-        pass
+    from farna.core.model_backend_hub import BackendNotFoundError
 
-    assert llm_judge._classify_provider_exception(BackendNotFoundError()) is JudgeErrorCode.JUDGE_CONFIGURATION
+    assert llm_judge._classify_provider_exception(BackendNotFoundError(uuid.uuid4())) is JudgeErrorCode.JUDGE_CONFIGURATION
+
+
+def test_classify_provider_exception_names_a_backend_initialisation_failure_as_configuration() -> None:
+    from farna.core.model_backend_hub import BackendInitialisationError
+
+    exc = BackendInitialisationError(
+        backend_id=uuid.uuid4(),
+        backend_name="Stub",
+        reason="boom",
+        credentials_failed=True,
+    )
+
+    assert llm_judge._classify_provider_exception(exc) is JudgeErrorCode.JUDGE_CONFIGURATION
 
 
 @pytest.mark.parametrize(
