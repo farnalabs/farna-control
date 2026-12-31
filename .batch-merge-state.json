@@ -1,7 +1,7 @@
 {
   "attempt": 3,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "3d9d269da04a8ccf5af2e91cdf0465e38431cb60",
+  "batch_head_sha": "dcea4c09fcdced109c64dda1800f74e2cc758fd5",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -25,7 +25,7 @@
   "continuation_run_id": "ab25fa61-878a-454f-8a65-b159d9d7edce",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
-    "at": "2026-12-31T04:47:44Z",
+    "at": "2026-12-31T04:53:59Z",
     "attempt": 3,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -636,29 +636,66 @@
       "group_total": 13,
       "partial": false,
       "sha": "3d9d269da04a8ccf5af2e91cdf0465e38431cb60"
+    },
+    {
+      "attempt": 3,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:backend/tests/unit/api/test_assistant_routes.py",
+      "group_total": 4,
+      "partial": false,
+      "sha": "dcea4c09fcdced109c64dda1800f74e2cc758fd5"
     }
   ],
-  "repair_commit": "3d9d269da04a8ccf5af2e91cdf0465e38431cb60",
-  "repair_retries": {
-    "52900663973::file:backend/tests/unit/api/test_assistant_routes.py": {
-      "agent_returncode": -9,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "",
-        "agent_stdout": ""
+  "repair_commit": "dcea4c09fcdced109c64dda1800f74e2cc758fd5",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "file:backend/tests/unit/api/test_assistant_routes.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/unit/api/test_assistant_routes.py"
+        ]
       },
-      "forbidden_paths": [],
-      "group_key": "file:backend/tests/unit/api/test_assistant_routes.py",
-      "last_failure_at": "2026-12-31T04:52:03Z",
-      "last_reason": "repair_failed_agent_exit",
-      "run_id": 52900663973,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
+      {
+        "jobs": [
+          "Validation: backend unit (shard 3/6)"
+        ],
+        "key": "file:backend/tests/unit/test_pipeline_execution.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/unit/test_pipeline_execution.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "file:src/__tests__/AdminAssistantView-branches.spec.ts",
+        "kind": "test_file",
+        "paths": [
+          "src/__tests__/AdminAssistantView-branches.spec.ts"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 5/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 5/6)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "file:backend/tests/unit/api/test_assistant_routes.py"
+    ],
+    "run_id": 52900663973
   },
   "run_id": 52900663973,
-  "updated_at": "2026-12-31T04:52:05Z",
+  "updated_at": "2026-12-31T04:59:42Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
