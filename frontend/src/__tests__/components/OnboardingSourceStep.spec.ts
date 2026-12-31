@@ -1103,12 +1103,14 @@ describe('OnboardingSourceStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-retry"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
   })
 
   it('shows the connected notice while the initial connector list failed', async () => {
