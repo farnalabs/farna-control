@@ -283,6 +283,66 @@ class TestSpendLimitsGatingFeatureEnabled:
         assert resp.status_code == 404
         assert team.daily_spend_limit == Decimal("50.00")
 
+    def test_set_org_spend_limit_returns_404_when_org_missing(self, licensed_client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.costs.get_organisation", return_value=None),
+            patch("farna.api.routes.costs.set_rls_org"),
+        ):
+            resp = licensed_client.put(
+                "/api/v1/admin/costs/limits/org",
+                json={"daily_spend_limit": 250.0},
+            )
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Organisation not found"
+
+    def test_set_team_spend_limit_returns_404_when_team_missing(self, licensed_client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.costs.get_team", return_value=None),
+            patch("farna.api.routes.costs.set_rls_org"),
+        ):
+            resp = licensed_client.put(
+                f"/api/v1/admin/costs/limits/teams/{_TEAM_ID}",
+                json={"daily_spend_limit": 75.0},
+            )
+
+        assert resp.status_code == 404
+        assert resp.json()["detail"] == "Team not found"
+
+    def test_set_org_spend_limit_clears_existing_limit_with_null(self, licensed_client: TestClient) -> None:
+        org = MagicMock()
+        org.id = _ORG_ID
+        org.daily_spend_limit = Decimal("100.00")
+
+        with (
+            patch("farna.api.routes.costs.get_organisation", return_value=org),
+            patch("farna.api.routes.costs.set_rls_org"),
+        ):
+            resp = licensed_client.put("/api/v1/admin/costs/limits/org", json={"daily_spend_limit": None})
+
+        assert resp.status_code == 200
+        assert resp.json()["daily_spend_limit"] is None
+        assert org.daily_spend_limit is None
+
+    def test_set_team_spend_limit_clears_existing_limit_with_null(self, licensed_client: TestClient) -> None:
+        team = MagicMock()
+        team.id = _TEAM_ID
+        team.organisation_id = _ORG_ID
+        team.daily_spend_limit = Decimal("50.00")
+
+        with (
+            patch("farna.api.routes.costs.get_team", return_value=team),
+            patch("farna.api.routes.costs.set_rls_org"),
+        ):
+            resp = licensed_client.put(
+                f"/api/v1/admin/costs/limits/teams/{_TEAM_ID}",
+                json={"daily_spend_limit": None},
+            )
+
+        assert resp.status_code == 200
+        assert resp.json()["daily_spend_limit"] is None
+        assert team.daily_spend_limit is None
+
 
 # ── Non-gated endpoints should be unaffected ──────────────────────────────────
 

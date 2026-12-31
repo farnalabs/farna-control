@@ -396,7 +396,7 @@ class TestLegacyConfigValidationEdges:
 
     def test_a_decision_model_backing_is_accepted(self) -> None:
         config = _base_config()
-        config["backing"] = {"kind": "decision_model", "vendor": "Jev", "model_class": "system-1"}
+        config["backing"] = {"kind": "decision_model", "vendor": "Jev", "model_class": "system-1", "allow_hosted_egress": True}
 
         assert validate_typed_judge_config(config) is None
 

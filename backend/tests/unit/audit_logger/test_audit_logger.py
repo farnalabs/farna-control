@@ -1536,6 +1536,7 @@ class TestAppendAuditEventIsolated:
             resource_type="api_key",
             resource_id=resource_id,
             payload_json={"name": "k"},
+            request_id=None,
         )
 
     async def test_cancelled_error_propagates(self, monkeypatch):

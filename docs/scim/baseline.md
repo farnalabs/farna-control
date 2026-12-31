@@ -18,9 +18,7 @@ Each folder's `evidence-manifest.md` says what was and was not observed:
    application.
 3. Neither recording includes discovery requests, database reads, audit reads,
    token tests, provisioning log exports or a replay report.
-4. Some contract steps do not match what the IdPs did: Okta never sends `DELETE`
-   (AC1 step 6) and updates with `PUT` (AC1 step 3); Entra requested no
-   discovery document (AC2).
+4. Entra requested no discovery document (AC2).
 
 The automated suites, including the CI replay of these recordings, are not a
 substitute for any criterion in the acceptance contract.

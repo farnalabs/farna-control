@@ -2,8 +2,10 @@
 
 Management surface for a user-scoped service running ``farna-control start`` in
 the FOREGROUND as the installing user. Linux uses a **systemd USER unit**;
-macOS uses a **launchd LaunchAgent**. Windows service management remains a
-TODO(P3) seam and refuses loudly here. This module describes the service
+macOS uses a **launchd LaunchAgent**; Windows uses a **per-user Task Scheduler
+task** registered through ``schtasks.exe``. Machine-scope Windows
+SCM services, installer task registration (RegisterService) and elevated
+real-host acceptance remain outstanding. This module describes the service
 support seam; it does not claim that a signed or notarized macOS artifact is
 published.
 
@@ -12,7 +14,7 @@ SERVICE-MODE CONTRACT (co-design with the OS manager, locked by tests):
 * **The in-app supervisor runs IDENTICALLY in service mode.** The
   supervisor owns CHILD restart — backoff, the sliding-window crash cap,
   and ordered teardown — exactly as in the foreground; the OS manager owns
-  ONLY the launcher's own restart. The unit is written so the two layers
+  ONLY the launcher's own start/restart. The unit is written so the two layers
   never fight (see below).
 * **Terminal degraded leaves the service STOPPED.** When the in-app crash
   cap trips, the launcher exits with :data:`policy.DEGRADED_EXIT_CODE`
@@ -26,12 +28,30 @@ SERVICE-MODE CONTRACT (co-design with the OS manager, locked by tests):
   :data:`policy.CRASH_CAP` — systemd tolerates exactly as many launcher
   crashes inside the launcher's own window as the launcher itself
   tolerates, so neither layer oustrips the other.
+* **Windows: NO scheduler restart.** The Task Scheduler XML starts the launcher
+  once at the installing user's logon (``LogonTrigger``) and deliberately has
+  NO ``RestartOnFailure``: the in-app supervisor owns child restart and the
+  launcher's own crash cap, and a terminal-degraded exit 75 must leave the
+  task process stopped until the operator runs
+  ``farna-control start --clear-degraded`` or starts the task again
+  (``schtasks /Run`` or the Task Scheduler UI). The XML sets
+  ``MultipleInstancesPolicy=IgnoreNew`` and ``ExecutionTimeLimit=PT0S`` (no
+  default 72-hour kill). Its principal is ``InteractiveToken`` +
+  ``LeastPrivilege`` and it is registered per-user, never as a machine-wide or
+  elevated Windows service. The XML names the installing principal as
+  ``%USERDOMAIN%\\%USERNAME%``; a missing identity fails install loudly.
+* **Windows is per-user only.** ``install`` refuses an elevated process (the
+  same ACL-poisoning guard as POSIX root): a task owned by an administrator
+  token would run the launcher and bundled Postgres with the wrong ownership.
+  The task definition lives under ``%LOCALAPPDATA%\\Farna Control\\service``;
+  a missing ``LOCALAPPDATA`` fails loudly.
 
 Remaining facts this module encodes:
 
 * Data dir: the user-scoped default (``~/.local/share/farna-control/data`` via
   the entry's ``default_data_dir``; an existing ``~/.local/share/modulo/data``
-  is kept for a pre-rename install, FAR-3046) — machine-wide dirs are a future
+  is kept for a pre-rename install, FAR-3046; Windows uses
+  ``%LOCALAPPDATA%\\Farna Control\\data``) — machine-wide dirs are a future
   extension per ADR 031, so the unit runs plain ``farna-control start`` with no
   override.
 * Executable assumption (documented seam): the INSTALLED launcher, resolved
@@ -39,7 +59,12 @@ Remaining facts this module encodes:
   is executing) or, for the native Linux tarball/.deb whose bundle launcher runs
   ``python3 -c`` (so ``sys.argv[0]`` is ``-c``), from
   ``$FARNA_CONTROL_INSTALL_ROOT/current/launcher`` — falling back to the
-  ``farna-control`` shim, then the legacy ``modulo`` script on PATH.
+  ``farna-control`` shim, then the legacy ``modulo`` script on PATH. On Windows
+  the resolved executable must be an installed ``.exe``: ``sys.argv[0]`` when
+  it is an ``.exe``, otherwise the bundle launcher under
+  ``%FARNA_CONTROL_INSTALL_ROOT%\\bin``, then ``farna-control.exe`` and the
+  legacy console script on PATH. A Python script or ``-m`` argument is never
+  accepted as the task command.
   Frozen/zipapp deployments would need a different resolution; not supported
   here.
 * Linger: ``loginctl enable-linger`` typically requires privileges — this
@@ -48,12 +73,20 @@ Remaining facts this module encodes:
   failing the install (``service status`` surfaces the linger state).
 * Elevated first boot is REFUSED (ACL-poisoning guard): a user unit
   installed as root would run the bundled Postgres as root and brick the
-  data dir's ownership on every later unprivileged boot.
+  data dir's ownership on every later unprivileged boot. Windows refuses an
+  elevated shell for the same reason.
+* Windows status limitation: ``service status`` reads the task state through
+  PowerShell's ``Get-ScheduledTask`` (a non-localised enum state). A clean
+  not-found answer is reported as disabled/inactive; a failed, empty or
+  unrecognised query is reported as unknown/unknown with a ``state_error``
+  detail rather than guessing that the task is absent. It does not claim a
+  live scheduled-task integration beyond the XML this module registers.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import os
 import plistlib
 import shutil
@@ -64,11 +97,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from xml.sax.saxutils import escape as xml_escape
 
 from farna.db.alignment import EXIT_DATABASE_AHEAD, EXIT_SCHEMA_PIN_REFUSED
 from farna.launcher import policy
 from farna.launcher.env_contract import INSTALL_ROOT_ENV, read_env
-from farna.launcher.platform import is_windows
+from farna.launcher.platform import LauncherPlatformError, default_data_dir, is_windows
 
 # The published console-script name for a wheel/venv install (also historically
 # the unit's ExecStart program). The native Linux tarball and .deb install a
@@ -94,6 +128,14 @@ LAUNCHCTL_INSTALL_ATTEMPTS = 3
 LAUNCHCTL_RETRY_DELAY_SECONDS = 1.0
 # PID-1 systemd marker; on hosts without it, `systemctl --user` is probed.
 SYSTEMD_MARKER_PATH = Path("/run/systemd/system")
+WINDOWS_TASK_NAME = "Farna Control Launcher"
+WINDOWS_TASK_XML_FILENAME = "farna-control-launcher.xml"
+WINDOWS_SERVICE_SUBDIR = "service"
+WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH = Path("bin") / f"{CONSOLE_SCRIPT_NAME}.exe"
+WINDOWS_CONSOLE_SCRIPT_NAMES = (f"{CONSOLE_SCRIPT_NAME_CURRENT}.exe", f"{CONSOLE_SCRIPT_NAME}.exe")
+WINDOWS_TASK_NOT_FOUND_SENTINEL = "__FARNA_TASK_NOT_FOUND__"
+SCHTASKS_EXE = "schtasks.exe"
+WINDOWS_POWERSHELL_EXE = "powershell.exe"
 
 CommandRunner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
@@ -106,19 +148,27 @@ __all__ = [
     "LEGACY_LAUNCHD_PLIST_FILENAME",
     "LEGACY_UNIT_FILENAME",
     "UNIT_FILENAME",
+    "WINDOWS_TASK_NAME",
+    "WINDOWS_TASK_NOT_FOUND_SENTINEL",
+    "WINDOWS_TASK_XML_FILENAME",
     "ServiceError",
     "ServiceInstallResult",
     "ServiceUninstallResult",
-    "assert_linux",
     "assert_not_elevated",
+    "assert_supported_platform",
     "assert_systemd_available",
     "default_launchd_plist_path",
     "default_unit_path",
+    "default_windows_task_xml_path",
     "install",
+    "is_process_elevated",
+    "is_windows",
     "render_launchd_plist",
     "render_unit",
+    "render_windows_task_xml",
     "resolve_executable",
     "resolve_username",
+    "resolve_windows_user_id",
     "status",
     "uninstall",
 ]
@@ -130,13 +180,17 @@ class ServiceError(RuntimeError):
 
 @dataclass
 class ServiceInstallResult:
-    """Outcome of ``farna-control service install``."""
+    """Outcome of ``farna-control service install``.
+
+    ``linger_enabled`` is ``None`` when enable-linger is not applicable to the
+    platform (Windows Task Scheduler).
+    """
 
     unit_path: Path
     executable: Path
     enabled: bool
     started: bool
-    linger_enabled: bool
+    linger_enabled: bool | None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -170,12 +224,36 @@ def _default_runner(argv: list[str]) -> subprocess.CompletedProcess[str]:
         )
 
 
-def assert_linux() -> None:
-    """Refuse unsupported service platforms loudly (Windows = TODO(P3))."""
-    if is_windows():
-        raise ServiceError("Windows service lifecycle requires Task Scheduler validation with the native installer (FAR-2229); use `farna-control start` directly until that validation is complete")
-    if sys.platform not in ("linux", "darwin"):
-        raise ServiceError(f"The service install is not implemented on {sys.platform} yet; use `farna-control start` directly meanwhile.")
+def assert_supported_platform() -> None:
+    """Refuse platforms the service surface does not implement (Linux, macOS, Windows)."""
+    if is_windows() or sys.platform in ("linux", "darwin"):
+        return
+    raise ServiceError(f"The service install is not implemented on {sys.platform} yet; use `farna-control start` directly meanwhile.")
+
+
+def _windows_is_admin() -> bool:
+    """Query ``shell32.IsUserAnAdmin`` for the current Windows token.
+
+    Fails CLOSED (returns True) when the Windows API cannot be reached, so the
+    elevation guard refuses rather than risking an ACL-poisoning install.
+    """
+    try:
+        windll: Any = getattr(ctypes, "windll", None)
+        if windll is None:
+            return True
+        return bool(windll.shell32.IsUserAnAdmin())
+    except Exception:
+        return True
+
+
+def is_process_elevated() -> bool:
+    """Whether the current Windows process runs with an elevated admin token.
+
+    Off Windows this is always False (the POSIX guard checks ``uid == 0``).
+    """
+    if not is_windows():
+        return False
+    return _windows_is_admin()
 
 
 def assert_not_elevated() -> None:
@@ -183,6 +261,10 @@ def assert_not_elevated() -> None:
     uid = os.getuid() if hasattr(os, "getuid") else None
     if uid == 0:
         raise ServiceError("refusing to install the service as root/sudo: a root-owned user unit runs the launcher and bundled Postgres as root and bricks the data dir's ownership for every later unprivileged boot — install as the unprivileged user that owns the data dir")
+    if is_process_elevated():
+        raise ServiceError(
+            "refusing to install the Windows Task Scheduler service from an elevated process: the per-user task must run as the unprivileged installing user, or the launcher and bundled Postgres run elevated and brick the data dir's ownership — open a normal (non-admin) shell and retry"
+        )
 
 
 def assert_systemd_available(runner: CommandRunner, *, marker_path: Path = SYSTEMD_MARKER_PATH) -> None:
@@ -198,11 +280,49 @@ def assert_systemd_available(runner: CommandRunner, *, marker_path: Path = SYSTE
         raise ServiceError(no_systemd)
 
 
+def _windows_executable_or_none(raw_path: str) -> Path | None:
+    """Resolve *raw_path* when it is an existing ``.exe`` file."""
+    candidate = Path(raw_path).expanduser()
+    with contextlib.suppress(OSError):
+        candidate = candidate.resolve()
+    if candidate.is_file() and candidate.suffix.lower() == ".exe":
+        return candidate
+    return None
+
+
+def _resolve_windows_executable(argv0: str | None) -> Path:
+    """Resolve the installed Windows launcher, which must be a real ``.exe``."""
+    raw_candidate = argv0 if argv0 is not None else sys.argv[0]
+    if raw_candidate:
+        candidate = _windows_executable_or_none(raw_candidate)
+        if candidate is not None:
+            return candidate
+
+    install_root = read_env(os.environ, INSTALL_ROOT_ENV)
+    if install_root:
+        bundle_launcher = Path(install_root).expanduser() / WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH
+        candidate = _windows_executable_or_none(str(bundle_launcher))
+        if candidate is not None:
+            return candidate
+
+    for name in WINDOWS_CONSOLE_SCRIPT_NAMES:
+        found = shutil.which(name)
+        if found:
+            return Path(found).resolve()
+    raise ServiceError(
+        f"could not resolve the installed `farna-control` Windows launcher: "
+        f"sys.argv[0] is not an .exe file, no {INSTALL_ROOT_ENV} "
+        f"{WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH} launcher resolved and neither "
+        f"`{WINDOWS_CONSOLE_SCRIPT_NAMES[0]}` nor `{WINDOWS_CONSOLE_SCRIPT_NAMES[1]}` "
+        "is on PATH - install the farna-control native Windows bundle and retry"
+    )
+
+
 def resolve_executable(argv0: str | None = None) -> Path:
     """Resolve the INSTALLED launcher executable.
 
     The unit must run the installed binary, not a temp/dev path. There are two
-    shapes to handle (FAR-3029):
+    POSIX shapes to handle (FAR-3029):
 
     * a wheel/venv install, where ``sys.argv[0]`` is the executing console
       script, so that path is the authoritative answer;
@@ -212,10 +332,19 @@ def resolve_executable(argv0: str | None = None) -> Path:
       ``FARNA_CONTROL_INSTALL_ROOT``; ``<root>/current/launcher`` is then the
       real executable.
 
+    On Windows only a real ``.exe`` is accepted: ``sys.argv[0]`` when it is an
+    executable file, otherwise the bundle launcher under
+    ``<FARNA_CONTROL_INSTALL_ROOT>\\bin``, then ``farna-control.exe`` or the
+    legacy console script on PATH. A Python script or ``-m`` invocation is never
+    used as the task command.
+
     When neither the argv0 candidate nor the install-root launcher resolves,
     fall back to PATH: the current ``farna-control`` shim first, then the legacy
     ``modulo`` console script.
     """
+    if is_windows():
+        return _resolve_windows_executable(argv0)
+
     candidate = Path(argv0 if argv0 is not None else sys.argv[0] or CONSOLE_SCRIPT_NAME)
     resolved = candidate.expanduser().resolve()
     if resolved.is_file() and os.access(resolved, os.X_OK):
@@ -233,16 +362,24 @@ def resolve_executable(argv0: str | None = None) -> Path:
         found = shutil.which(name)
         if found:
             return Path(found).resolve()
-    raise ServiceError(f"could not resolve the installed `farna-control` executable (sys.argv[0] is not an executable file, no {INSTALL_ROOT_ENV} launcher resolved and no `farna-control` is on PATH) — install the farna-control Linux tarball or .deb (or the wheel) and retry")
+    raise ServiceError(f"could not resolve the installed `farna-control` executable (sys.argv[0] is not an executable file, no {INSTALL_ROOT_ENV} launcher resolved and no `farna-control` is on PATH) — install the farna-control native bundle or wheel and retry")
+
+
+def resolve_windows_user_id() -> str:
+    """Return the Task Scheduler principal identity as ``DOMAIN\\user``.
+
+    Reads ``USERDOMAIN`` and ``USERNAME`` and fails loudly when either is
+    missing or blank, rather than emitting an ambiguous bare username.
+    """
+    domain = os.environ.get("USERDOMAIN", "").strip()
+    username = os.environ.get("USERNAME", "").strip()
+    if not domain or not username:
+        raise ServiceError("could not determine the Windows Task Scheduler identity: USERDOMAIN and USERNAME must both be set and non-empty")
+    return f"{domain}\\{username}"
 
 
 def resolve_username() -> str:
-    """The installing (and service-running) user.
-
-    ``getpass.getuser`` is the cross-platform resolver (POSIX uid → name,
-    Windows env vars). This keeps the service module importable everywhere for
-    the test seams even though Windows service management remains unsupported.
-    """
+    """The installing user for POSIX service management and linger."""
     import getpass
 
     return str(getpass.getuser())
@@ -253,8 +390,24 @@ def default_launchd_plist_path() -> Path:
     return Path.home() / "Library" / "LaunchAgents" / LAUNCHD_PLIST_FILENAME
 
 
+def default_windows_task_xml_path() -> Path:
+    """The per-user Task Scheduler XML definition path on Windows.
+
+    Lives beside the per-user data dir under ``%LOCALAPPDATA%\\Farna Control``;
+    a missing ``LOCALAPPDATA`` fails loudly with :class:`ServiceError` instead
+    of guessing a machine-wide or user-profile location.
+    """
+    try:
+        data_dir = default_data_dir()
+    except LauncherPlatformError as exc:
+        raise ServiceError(str(exc)) from exc
+    return data_dir.parent / WINDOWS_SERVICE_SUBDIR / WINDOWS_TASK_XML_FILENAME
+
+
 def default_unit_path() -> Path:
-    """The systemd user-unit or launchd LaunchAgent location for the installing user."""
+    """The systemd user-unit, launchd LaunchAgent or Windows task-XML location."""
+    if is_windows():
+        return default_windows_task_xml_path()
     if sys.platform == "darwin":
         return default_launchd_plist_path()
     return Path.home() / ".config" / "systemd" / "user" / UNIT_FILENAME
@@ -317,6 +470,81 @@ def render_launchd_plist(executable: Path, *, data_dir: Path | None = None) -> s
     return plistlib.dumps(payload, fmt=plistlib.FMT_XML, sort_keys=False).decode("utf-8")
 
 
+def _windows_quote_argument(value: str) -> str:
+    """Quote one Windows command-line argument using MS C runtime rules."""
+    return subprocess.list2cmdline([value])
+
+
+def render_windows_task_xml(
+    executable: Path,
+    *,
+    data_dir: Path | None = None,
+    user_id: str | None = None,
+) -> str:
+    """Render the per-user Windows Task Scheduler definition.
+
+    Pure and deterministic (locked by tests). Starts the installed launcher at
+    the user's logon under an ``InteractiveToken`` / ``LeastPrivilege``
+    principal, with ``MultipleInstancesPolicy=IgnoreNew``, no execution time
+    limit (``PT0S``) and NO scheduler ``RestartOnFailure``: the in-app
+    supervisor owns child restart and the launcher's crash cap, and the
+    terminal-degraded exit 75 must stay stopped until the operator resumes
+    with ``farna-control start --clear-degraded`` or starts the task again.
+    """
+    arguments = "start"
+    if data_dir is not None:
+        arguments = f"start --data-dir {_windows_quote_argument(str(data_dir))}"
+    user_id_line = f"      <UserId>{xml_escape(user_id, {'"': '&quot;'})}</UserId>" if user_id else None
+    lines = [
+        '<?xml version="1.0" encoding="UTF-8"?>',
+        '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">',
+        "  <RegistrationInfo>",
+        "    <Description>Farna Control single-install launcher (per-user Task Scheduler service)</Description>",
+        "  </RegistrationInfo>",
+        "  <Triggers>",
+        "    <LogonTrigger>",
+        "      <Enabled>true</Enabled>",
+        user_id_line,
+        "    </LogonTrigger>",
+        "  </Triggers>",
+        "  <Principals>",
+        '    <Principal id="Author">',
+        user_id_line,
+        "      <LogonType>InteractiveToken</LogonType>",
+        "      <RunLevel>LeastPrivilege</RunLevel>",
+        "    </Principal>",
+        "  </Principals>",
+        "  <Settings>",
+        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>",
+        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>",
+        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>",
+        "    <AllowHardTerminate>true</AllowHardTerminate>",
+        "    <StartWhenAvailable>false</StartWhenAvailable>",
+        "    <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>",
+        "    <IdleSettings>",
+        "      <StopOnIdleEnd>false</StopOnIdleEnd>",
+        "      <RestartOnIdle>false</RestartOnIdle>",
+        "    </IdleSettings>",
+        "    <AllowStartOnDemand>true</AllowStartOnDemand>",
+        "    <Enabled>true</Enabled>",
+        "    <Hidden>false</Hidden>",
+        "    <RunOnlyIfIdle>false</RunOnlyIfIdle>",
+        "    <WakeToRun>false</WakeToRun>",
+        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>",
+        "    <Priority>7</Priority>",
+        "  </Settings>",
+        '  <Actions Context="Author">',
+        "    <Exec>",
+        f"      <Command>{xml_escape(str(executable))}</Command>",
+        f"      <Arguments>{xml_escape(arguments)}</Arguments>",
+        "    </Exec>",
+        "  </Actions>",
+        "</Task>",
+        "",
+    ]
+    return "\n".join(line for line in lines if line is not None)
+
+
 def render_unit(executable: Path) -> str:
     """Render the user unit (pure — locked byte-for-byte by tests).
 
@@ -369,6 +597,25 @@ def _systemctl(runner: CommandRunner, args: list[str]) -> subprocess.CompletedPr
     return runner(["systemctl", "--user", *args])
 
 
+def _resolve_install_executable(executable: Path | None) -> Path:
+    """Resolve the installed launcher and require an absolute path."""
+    resolved = executable if executable is not None else resolve_executable()
+    if not resolved.is_absolute():
+        raise ServiceError(f"the resolved modulo executable must be absolute for ExecStart: {resolved}")
+    return resolved
+
+
+def _install_windows(
+    runner: CommandRunner,
+    unit_path: Path | None,
+    executable: Path,
+    data_dir: Path | None,
+) -> ServiceInstallResult:
+    """Resolve the Windows task XML path and install the per-user task."""
+    target = unit_path if unit_path is not None else default_windows_task_xml_path()
+    return _install_windows_task(runner, target, executable, data_dir=data_dir)
+
+
 def install(
     *,
     runner: CommandRunner | None = None,
@@ -377,13 +624,14 @@ def install(
     data_dir: Path | None = None,
     linger_argv_builder: Callable[[str], list[str]] | None = None,
 ) -> ServiceInstallResult:
-    """Install, enable + start the user service (systemd or launchd); enable linger (best-effort)."""
+    """Install, enable + start the user service (systemd, launchd or Task Scheduler); enable linger (best-effort)."""
     runner = runner if runner is not None else _default_runner
-    assert_linux()
+    assert_supported_platform()
     assert_not_elevated()
-    resolved_executable = executable if executable is not None else resolve_executable()
-    if not resolved_executable.is_absolute():
-        raise ServiceError(f"the resolved modulo executable must be absolute for ExecStart: {resolved_executable}")
+    resolved_executable = _resolve_install_executable(executable)
+
+    if is_windows():
+        return _install_windows(runner, unit_path, resolved_executable, data_dir)
 
     if sys.platform == "darwin":
         target = unit_path if unit_path is not None else default_launchd_plist_path()
@@ -461,6 +709,148 @@ def _install_launchd(
     )
 
 
+def _run_windows_command(runner: CommandRunner, argv: list[str]) -> subprocess.CompletedProcess[str]:
+    """Run one Windows management command; a missing binary becomes a failed result."""
+    try:
+        return runner(argv)
+    except OSError as exc:
+        return subprocess.CompletedProcess(argv, 1, "", str(exc))
+
+
+def _install_windows_task(
+    runner: CommandRunner,
+    target: Path,
+    executable: Path,
+    data_dir: Path | None = None,
+) -> ServiceInstallResult:
+    """Write the per-user Task Scheduler XML, register/replace it, then start it now.
+
+    A failed ``/Create`` removes the rendered XML as best-effort cleanup. If
+    registration succeeds but ``/Run`` fails, the task stays registered and
+    installed: the result reports ``started=False`` and carries the failure as
+    a warning.
+    """
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(
+        render_windows_task_xml(executable, data_dir=data_dir, user_id=resolve_windows_user_id()),
+        encoding="utf-8",
+    )
+    warnings: list[str] = []
+    create_result = _run_windows_command(
+        runner,
+        [SCHTASKS_EXE, "/Create", "/TN", WINDOWS_TASK_NAME, "/XML", str(target), "/F"],
+    )
+    enabled = create_result.returncode == 0
+    if not enabled:
+        detail = (create_result.stderr or create_result.stdout or "").strip()
+        warnings.append(f"`schtasks /Create` failed: {detail or create_result.returncode}")
+        _remove_target(target, warnings)
+    started = False
+    if enabled:
+        run_result = _run_windows_command(runner, [SCHTASKS_EXE, "/Run", "/TN", WINDOWS_TASK_NAME])
+        started = run_result.returncode == 0
+        if not started:
+            detail = (run_result.stderr or run_result.stdout or "").strip()
+            warnings.append(f"`schtasks /Run` failed: {detail or run_result.returncode}")
+    return ServiceInstallResult(
+        unit_path=target,
+        executable=executable,
+        enabled=enabled,
+        started=started,
+        linger_enabled=None,
+        warnings=warnings,
+    )
+
+
+def _uninstall_windows_task(runner: CommandRunner, target: Path) -> ServiceUninstallResult:
+    """End + delete the per-user task, then remove its XML file (best-effort, warned)."""
+    warnings: list[str] = []
+    end_result = _run_windows_command(runner, [SCHTASKS_EXE, "/End", "/TN", WINDOWS_TASK_NAME])
+    stopped = end_result.returncode == 0
+    if not stopped:
+        detail = (end_result.stderr or end_result.stdout or "").strip()
+        warnings.append(f"`schtasks /End` failed (task may not be running or installed): {detail or end_result.returncode}")
+    delete_result = _run_windows_command(runner, [SCHTASKS_EXE, "/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
+    disabled = delete_result.returncode == 0
+    if not disabled:
+        detail = (delete_result.stderr or delete_result.stdout or "").strip()
+        warnings.append(f"`schtasks /Delete` failed (task may not be installed): {detail or delete_result.returncode}")
+    removed = _remove_target(target, warnings)
+    return ServiceUninstallResult(
+        unit_removed=removed,
+        stopped=stopped,
+        disabled=disabled,
+        linger_disabled=True,
+        warnings=warnings,
+    )
+
+
+def _windows_task_query_argv() -> list[str]:
+    """The bounded PowerShell query for the task's non-localised enum State."""
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "try { "
+        f"$task = Get-ScheduledTask -TaskName '{WINDOWS_TASK_NAME}' -ErrorAction SilentlyContinue; "
+        "} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 2 }; "
+        f"if ($null -eq $task) {{ Write-Output '{WINDOWS_TASK_NOT_FOUND_SENTINEL}'; exit 0 }}; "
+        "Write-Output $task.State.ToString()"
+    )
+    return [WINDOWS_POWERSHELL_EXE, "-NoProfile", "-NonInteractive", "-Command", script]
+
+
+def _windows_query_error_detail(query_result: subprocess.CompletedProcess[str]) -> str:
+    """Return the observable detail for a failed Task Scheduler query."""
+    detail = (query_result.stderr or query_result.stdout or "").strip()
+    if detail:
+        return detail
+    return f"exit code {query_result.returncode}"
+
+
+def _windows_task_state(query_result: subprocess.CompletedProcess[str]) -> tuple[str, str, str | None]:
+    """Map one query result to ``(enabled, active, state_error)``."""
+    raw_state = (query_result.stdout or "").strip()
+    first_line = raw_state.splitlines()[0].strip() if raw_state else ""
+    state_name = first_line.lower()
+    if query_result.returncode != 0:
+        detail = _windows_query_error_detail(query_result)
+        return "unknown", "unknown", f"Task Scheduler query failed: {detail}"
+    if state_name == WINDOWS_TASK_NOT_FOUND_SENTINEL.lower():
+        return "disabled", "inactive", None
+    if not state_name:
+        return "unknown", "unknown", "Task Scheduler query returned no state"
+    if state_name in {"running", "queued"}:
+        return "enabled", "active", None
+    if state_name == "ready":
+        return "enabled", "inactive", None
+    if state_name == "disabled":
+        return "disabled", "inactive", None
+    return "unknown", "unknown", f"unrecognised Task Scheduler state: {first_line}"
+
+
+def _windows_status(runner: CommandRunner, target: Path, resolved_data_dir: Path | None) -> dict[str, Any]:
+    """Task Scheduler state + launcher health (read-only).
+
+    ``Get-ScheduledTask`` returns the language-independent enum name (Running,
+    Ready, Queued, Disabled), so the status is not tied to a localised
+    ``schtasks`` table. A clean missing-task answer maps to disabled/inactive;
+    a failed, empty or unrecognised query maps to unknown/unknown and carries a
+    ``state_error`` detail instead of claiming the task is absent.
+    """
+    query_result = _run_windows_command(runner, _windows_task_query_argv())
+    enabled, active, state_error = _windows_task_state(query_result)
+    payload: dict[str, Any] = {
+        "unit": WINDOWS_TASK_NAME,
+        "unit_path": str(target),
+        "enabled": enabled,
+        "active": active,
+        "linger": "not_applicable (Windows Task Scheduler runs at logon)",
+        "launcher": _launcher_status(resolved_data_dir),
+    }
+    if state_error is not None:
+        payload["state_error"] = state_error
+    return payload
+
+
 def _enable_linger(runner: CommandRunner, warnings: list[str], *, linger_argv_builder: Callable[[str], list[str]] | None) -> bool:
     """``loginctl enable-linger`` via pkexec; prints the sudo fallback on failure."""
     username = resolve_username()
@@ -492,9 +882,12 @@ def uninstall(
     unit_path: Path | None = None,
     linger_argv_builder: Callable[[str], list[str]] | None = None,
 ) -> ServiceUninstallResult:
-    """Stop, disable, remove the unit/LaunchAgent, disable linger (best-effort, warned)."""
+    """Stop, disable, remove the unit/LaunchAgent/Task Scheduler task, disable linger (best-effort, warned)."""
     runner = runner if runner is not None else _default_runner
-    assert_linux()
+    assert_supported_platform()
+    if is_windows():
+        target = unit_path if unit_path is not None else default_windows_task_xml_path()
+        return _uninstall_windows_task(runner, target)
     target = unit_path if unit_path is not None else default_unit_path()
 
     if sys.platform == "darwin":
@@ -604,16 +997,18 @@ def status(
 ) -> dict[str, Any]:
     """Unit state + linger state + launcher health (read-only)."""
     runner = runner if runner is not None else _default_runner
-    assert_linux()
+    assert_supported_platform()
     from farna.launcher.entry import default_data_dir
 
-    target = default_unit_path()
     resolved_data_dir: Path | None
     try:
         resolved_data_dir = data_dir if data_dir is not None else default_data_dir()
     except RuntimeError:
         resolved_data_dir = None
 
+    if is_windows():
+        return _windows_status(runner, default_windows_task_xml_path(), resolved_data_dir)
+    target = default_unit_path()
     if sys.platform == "darwin":
         return _launchd_status(runner, target, resolved_data_dir)
     return _systemd_status(runner, target, resolved_data_dir)

@@ -221,7 +221,7 @@ describe('DiscoveryConfigPanel', () => {
   function mockOptions(overrides: { backends?: unknown[]; checks?: unknown[]; status?: number } = {}) {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/model-backends') {
-        if (overrides.status) return Promise.resolve({ data: undefined, error: { detail: 'nope' }, response: { status: overrides.status } })
+        if (overrides.status) return Promise.resolve({ data: undefined, error: { detail: 'nope', status: overrides.status }, response: { status: overrides.status } })
         return Promise.resolve({ data: { items: overrides.backends ?? [] } })
       }
       if (path === '/api/v1/checks') return Promise.resolve({ data: { items: overrides.checks ?? [] } })
@@ -311,6 +311,28 @@ describe('DiscoveryConfigPanel', () => {
     await wrapper.get('[data-testid="system-map-discovery-submit"]').trigger('click')
     expect(wrapper.emitted('submit')![0][0]).toEqual(expect.objectContaining({ modelBackendId: 'backend-1', checkDefinitionId: 'check-1' }))
     expect(mockGet).not.toHaveBeenCalledWith('/api/v1/admin/feature-flags')
+  })
+
+  it('offers a model backend that only appears on a later page', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `in-dev-${index}`,
+      display_name: `In dev ${index}`,
+      provider: 'openai',
+      visibility: 'org',
+      tier: 'in_dev',
+    }))
+    mockGet.mockImplementation((path: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (path === '/api/v1/model-backends') {
+        const page = options?.params?.query?.page
+        return Promise.resolve({ data: { items: page === 2 ? [backend] : firstPage, total: 101 } })
+      }
+      if (path === '/api/v1/checks') return Promise.resolve({ data: { items: [evaluation] } })
+      return Promise.resolve({ data: {} })
+    })
+
+    const wrapper = mountConfig()
+    await wrapper.get('[data-testid="system-map-discovery-mode-ai"]').setValue(true)
+    await vi.waitFor(() => expect(hasOption(wrapper, 'system-map-discovery-backend', 'backend-1')).toBe(true))
   })
 
   it('tells an org admin with no model backend to configure one and links there', async () => {

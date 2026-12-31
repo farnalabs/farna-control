@@ -14,6 +14,7 @@ from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission, require_permission_any_credential
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
+from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.bundled_runner.health_probe import docker_engine_configured
@@ -27,6 +28,7 @@ from farna.core.repository_probe import RepositoryProbeResult, probe_repository_
 from farna.db.crud.agent import create_agent
 from farna.db.crud.pipeline import GraphWriteActor, create_pipeline, replace_pipeline_graph
 from farna.db.crud.schema import create_schema, create_schema_version
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.onboarding_dismissal import OnboardingDismissal
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -36,7 +38,6 @@ _ONBOARDING_RESOURCE = "onboarding"
 router = APIRouter(prefix="/api/v1/onboarding", tags=[_ONBOARDING_RESOURCE])
 
 _TRUTH_CLASSIFIER_NAME = "Truth Classifier"
-_PIPELINE_CREATE_PERMISSION = "pipeline.create"
 _STATEMENT_KEY = "statement"
 _STRING_TYPE = "string"
 
@@ -123,7 +124,7 @@ async def runner_preflight(
     request: RunnerPreflightRequest,
     http_request: Request,
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
 ) -> RunnerPreflightResponse:
     """Validate the selected runner without selecting a fallback.
 
@@ -159,7 +160,7 @@ async def runner_preflight(
 )
 async def probe_repository_endpoint(
     request: RepositoryProbeRequest,
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     settings: Settings = Depends(get_settings),
 ) -> RepositoryProbeResult:
     """Probe a repository for a named supported stack tuple.
@@ -205,7 +206,7 @@ async def dismiss_onboarding(
 @handle_db_errors("onboarding.seed_examples")
 async def seed_examples(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     _agent_perm: TenantPrincipal = require_permission("agent.create"),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> SeedExamplesResponse:
@@ -289,12 +290,19 @@ async def seed_examples(
         )
         agent_id = agent.id
 
+        workspace = await ensure_default_workspace(
+            session,
+            org_id=principal.organisation_id,
+            created_by=principal.account_id,
+        )
         pipeline = await create_pipeline(
             session,
             org_id=principal.organisation_id,
             name="Truth Classifier Pipeline",
             account_id=principal.account_id,
             description="Classifies statements using the Truth Classifier agent.",
+            workspace_id=workspace.id,
+            org_role=principal.org_role,
         )
 
         node_id = uuid.uuid4()
@@ -343,7 +351,7 @@ async def seed_examples(
 @handle_db_errors("onboarding.create_starter_pipeline")
 async def create_starter_pipeline(
     session: AsyncSession = Depends(get_db_session),
-    principal: TenantPrincipal = require_permission(_PIPELINE_CREATE_PERMISSION),
+    principal: TenantPrincipal = require_permission(PIPELINE_CREATE_PERMISSION),
     _schema_perm: TenantPrincipal = require_permission("schema.create"),
 ) -> StarterPipelineResponse:
     async with session.begin():
@@ -358,12 +366,19 @@ async def create_starter_pipeline(
             description="Auto-generated schema for the SDLC starter pipeline.",
         )
 
+        workspace = await ensure_default_workspace(
+            session,
+            org_id=principal.organisation_id,
+            created_by=principal.account_id,
+        )
         pipeline = await create_pipeline(
             session,
             org_id=principal.organisation_id,
             name="SDLC Starter Pipeline",
             account_id=principal.account_id,
             description=("A starter pipeline mapping your SDLC workflow. Customise each stage to match your team's process."),
+            workspace_id=workspace.id,
+            org_role=principal.org_role,
         )
 
         schema_id = schema.id

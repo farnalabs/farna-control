@@ -13,6 +13,7 @@ lock protects (the lock is held across the count and the commit).
 from __future__ import annotations
 
 import asyncio
+import logging
 import uuid
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -22,16 +23,23 @@ from unittest.mock import AsyncMock, MagicMock
 import httpx
 import pytest
 from fastapi import FastAPI
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.requests import Request as StarletteRequest
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.dependencies import get_db_session
+from farna.api.exception_handlers import http_exception_handler
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.api.routes import setup as setup_routes
 from farna.api.routes.setup import is_loopback_host
 from farna.api.routes.setup import router as setup_router
 from farna.core.audit_coverage import audit_session
+from farna.core.rate_limiter import AuthRateLimiter
 from farna.db.models import Base
 from farna.db.models.account import KIND_HUMAN, KIND_SERVICE, Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
@@ -39,7 +47,9 @@ from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
 from farna.db.models.team import Team
+from farna.db.models.workspace import Workspace
 from farna.settings import Settings, get_settings
+from tests.unit.rate_limiter.helpers import make_redis_client
 
 _VALID_PASSWORD = "C0rr3ct-Horse-Battery"
 _TABLES = [
@@ -47,6 +57,7 @@ _TABLES = [
     Account.__table__,
     OrgMembership.__table__,
     Team.__table__,
+    Workspace.__table__,
     EnvironmentProfile.__table__,
     AuditEvent.__table__,
     AuditChainHead.__table__,
@@ -70,6 +81,15 @@ class FakeLimiter:
 
     async def record_success(self, _ip: str) -> None:
         self.successes += 1
+
+
+class UnreachableRedisLimiter(FakeLimiter):
+    def __init__(self, error: Exception | None = None) -> None:
+        super().__init__()
+        self._error = error or RedisConnectionError("Error 111 connecting to redis:6379. Connection refused.")
+
+    async def check_login(self, _ip: str) -> tuple[bool, int]:
+        raise self._error
 
 
 def _settings(*, first_run_setup: bool = True) -> Settings:
@@ -1184,6 +1204,67 @@ class TestCreateFirstAdmin:
             resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
         assert resp.status_code == 429
         assert resp.headers["Retry-After"] == "42"
+
+    @pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+    async def test_rate_limit_redis_unavailable_returns_503_without_creating_account(
+        self,
+        error_type: type[Exception],
+        maker: async_sessionmaker[AsyncSession],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        limiter = UnreachableRedisLimiter(error_type("Redis transport failure"))
+        create_spy = AsyncMock()
+        validate_spy = MagicMock()
+        monkeypatch.setattr(setup_routes, "_create_first_admin", create_spy)
+        monkeypatch.setattr(setup_routes, "_validate_admin_request", validate_spy)
+        app = make_app(limiter)
+        app.add_exception_handler(StarletteHTTPException, http_exception_handler)
+        with caplog.at_level(logging.INFO, logger="farna.api.routes.setup"):
+            async with _client(app) as client:
+                resp = await client.post("/api/v1/setup/admin", json=_admin_payload())
+
+        assert resp.status_code == 503
+        assert resp.json()["type"] == ProblemDetail.from_type(ProblemType.SERVICE_UNAVAILABLE, detail="probe").type
+        assert resp.headers[RETRY_AFTER_HEADER] == "15"
+        create_spy.assert_not_awaited()
+        validate_spy.assert_not_called()
+        assert limiter.failures == 0
+        assert limiter.successes == 0
+        async with maker() as session:
+            humans = (await session.execute(select(Account).where(Account.kind == KIND_HUMAN))).scalars().all()
+        assert not humans
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+        assert unavailable[0].operation == "check_login"
+        assert unavailable[0].ip == "127.0.0.1"
+        assert unavailable[0].levelno == logging.ERROR
+        assert unavailable[0].exc_info is not None
+
+    @pytest.mark.parametrize("error_type", [RedisConnectionError, RedisTimeoutError, OSError])
+    async def test_bookkeeping_redis_outage_still_returns_validation_400(
+        self,
+        error_type: type[Exception],
+        make_app: Callable[[FakeLimiter | None], FastAPI],
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        redis_client = make_redis_client(auth=True)
+        redis_client.zadd = AsyncMock(side_effect=error_type("Redis transport failure"))
+        limiter = AuthRateLimiter(redis_client=redis_client, max_attempts=10, window_s=60)
+        with caplog.at_level(logging.INFO, logger="farna.core.rate_limiter"):
+            async with _client(make_app(limiter)) as client:
+                resp = await client.post("/api/v1/setup/admin", json=_admin_payload(password="short"))
+
+        assert resp.status_code == 400
+        unavailable = [record for record in caplog.records if record.getMessage() == "auth_ratelimit.unavailable"]
+        assert len(unavailable) == 1
+        assert unavailable[0].dependency == "redis"
+        assert unavailable[0].operation == "record_failure"
+        assert unavailable[0].ip == "127.0.0.1"
+        assert unavailable[0].levelno == logging.WARNING
+        assert unavailable[0].exc_info is not None
 
     async def test_concurrent_creations_yield_one_success_and_one_conflict(
         self,

@@ -372,8 +372,10 @@ class HitlMixin(_ExecutorHost):
         FAR-688: the interrupt payload's matched ``condition_result`` (the
         gate node's JMESPath evaluation) is threaded into the briefing capture
         so the bundle records the matched value as PRIMARY evidence. The
-        FAR-604 coalescing hash is over ``Run.input_hash`` — never this
-        payload — so the extra member cannot change reuse/supersede outcomes.
+        coalescing revision is the composite of ``Run.input_hash`` and the
+        governance-content fingerprint of the run's frozen snapshot — never
+        this payload — so the extra member cannot change reuse/supersede
+        outcomes.
 
         FAR-939 chunk 12 (M4): ``frozen_gated_check_modes`` is the source
         node's evaluation-mode snapshot as of THIS fire — stamped onto

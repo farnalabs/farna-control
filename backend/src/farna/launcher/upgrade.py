@@ -3477,6 +3477,9 @@ def perform_upgrade(
        headroom).
     3. The ENFORCED pre-upgrade pg_dump (--skip-backup is the loud flag; a
        verified snapshot is still required, else the flow refuses).
+    3b. Clear the post-restore schema pin (only an explicit forward upgrade
+        may) before the destructive phase; any later abort or failed boot
+        leaves the pin cleared, and a restore re-pins.
     4. The service-aware stop (the FAR-674 systemd user unit when
        installed, else the foreground lock holder); then a live-process
        exe/cwd refusal naming every PID under the incumbent version dir.

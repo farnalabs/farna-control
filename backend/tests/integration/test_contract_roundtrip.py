@@ -73,12 +73,14 @@ import sqlalchemy
 from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -200,6 +202,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/onboarding/first-run",
         "method": "get",
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
+    },
+    {
+        "path": "/api/v1/onboarding/reference-stack",
+        "method": "get",
+        "operation_id": "get_reference_stack_preflight_api_v1_onboarding_reference_stack_get",
     },
     {
         # FAR-3284 made dismissal a per-account record. The write sample's
@@ -602,6 +609,43 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "ongoing_trigger",
         "request_json": {"scan_interval_seconds": 120},
     },
+    {
+        "path": "/api/v1/pipelines",
+        "method": "get",
+        "operation_id": "list_pipelines_endpoint_api_v1_pipelines_get",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/clone",
+        "method": "post",
+        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
+        "seed": "clone_pipeline",
+        "request_json": {"name": "Contract Roundtrip Clone"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "get",
+        "operation_id": "list_workspaces_endpoint_api_v1_workspaces_get",
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "post",
+        "operation_id": "create_workspace_endpoint_api_v1_workspaces_post",
+        "request_json": {"name": "Contract Roundtrip Workspace"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "get",
+        "operation_id": "get_workspace_endpoint_api_v1_workspaces__workspace_id__get",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "patch",
+        "operation_id": "update_workspace_endpoint_api_v1_workspaces__workspace_id__patch",
+        "request_json": {"description": "Updated by the contract round-trip"},
+        "expected_status": 200,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -646,6 +690,23 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
     },
     {
+        # FAR-3661 made ``get_runtime_config`` hydrate durable overrides from
+        # the database. The route is system-admin only and the live harness
+        # does not seed a system-admin principal, so pin the response shape
+        # deterministically (item list + drift flag).
+        "path": "/api/v1/admin/runtime-config",
+        "method": "get",
+        "operation_id": "get_runtime_config_api_v1_admin_runtime_config_get",
+    },
+    {
+        # FAR-3661 made ``set_runtime_config_overrides`` persist durable
+        # overrides before applying them in memory. System-admin only, pinned
+        # deterministically alongside the read route.
+        "path": "/api/v1/admin/runtime-config",
+        "method": "put",
+        "operation_id": "set_runtime_config_overrides_api_v1_admin_runtime_config_put",
+    },
+    {
         "path": "/api/v1/admin/telemetry",
         "method": "put",
         "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
@@ -664,6 +725,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
+    {
+        "path": "/api/v1/onboarding/reference-stack/run",
+        "method": "post",
+        "operation_id": "run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post",
     },
     {
         # FAR-3497 added ``pipeline_count`` to the model backend read responses.
@@ -1911,12 +1977,6 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "create_schema_version_endpoint_api_v1_schemas__schema_id__versions_post",
     },
     {
-        "path": "/api/v1/pipelines/{pipeline_id}/clone",
-        "method": "post",
-        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
-        "status": "201",
-    },
-    {
         # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
         # failed SCIM request, so the wire shapes are pinned deterministically.
         "path": "/api/v1/admin/scim/rejected-writes",
@@ -1932,6 +1992,40 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge",
         "method": "post",
         "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
+    },
+    {
+        # The directory-check routes answer only after the credential, links and
+        # a queued run exist in a fresh write org; the live ``write_org`` harness
+        # cannot seed them, so the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/directory-check/connection",
+        "method": "get",
+        "operation_id": "get_directory_connection_api_v1_admin_directory_check_connection_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/connection",
+        "method": "put",
+        "operation_id": "save_directory_connection_api_v1_admin_directory_check_connection_put",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/group-links",
+        "method": "get",
+        "operation_id": "list_directory_group_links_api_v1_admin_directory_check_group_links_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/group-links",
+        "method": "put",
+        "operation_id": "save_directory_group_links_api_v1_admin_directory_check_group_links_put",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/runs/latest",
+        "method": "get",
+        "operation_id": "get_latest_directory_check_api_v1_admin_directory_check_runs_latest_get",
+    },
+    {
+        "path": "/api/v1/admin/directory-check/runs",
+        "method": "post",
+        "operation_id": "start_directory_check_api_v1_admin_directory_check_runs_post",
+        "status": "202",
     },
     {
         "path": "/api/v1/connectors",
@@ -2006,6 +2100,42 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "patch",
         "operation_id": "change_member_role_endpoint_api_v1_teams__team_id__members__membership_id__patch",
     },
+    # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
+    # are gated on the org-scoped typed_judge flag (default off) and need
+    # seeded registry rows, so their wire shapes are pinned deterministically
+    # against the JudgeBackend* response models. The DELETE lifecycle is the
+    # live shaped case (SHAPED_SAMPLED_ROUTES) because a 204 carries no body.
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "get",
+        "operation_id": "list_judge_backends_endpoint_api_v1_judge_backends_get",
+    },
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "post",
+        "operation_id": "create_judge_backend_endpoint_api_v1_judge_backends_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_judge_backend_endpoint_api_v1_judge_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "patch",
+        "operation_id": "update_judge_backend_endpoint_api_v1_judge_backends__backend_id__patch",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/probe",
+        "method": "post",
+        "operation_id": "probe_judge_backend_endpoint_api_v1_judge_backends__backend_id__probe_post",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/activate",
+        "method": "post",
+        "operation_id": "activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post",
+    },
 )
 
 
@@ -2074,6 +2204,27 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "advisories": [],
 }
 
+_DIRECTORY_FINDING_SAMPLE: dict[str, Any] = {
+    "type": "group_member_not_in_team",
+    "team_id": "00000000-0000-0000-0000-0000000000a3",
+    "team_name": "Platform",
+    "account_id": "00000000-0000-0000-0000-0000000000a2",
+    "email": "member@example.com",
+    "display_name": "Platform Member",
+    "directory_user_id": "00u1directoryuser",
+}
+
+_DIRECTORY_RUN_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000c1",
+    "status": "succeeded",
+    "error_code": None,
+    "started_at": "2026-01-02T03:04:05Z",
+    "finished_at": "2026-01-02T03:04:06Z",
+    "counts": {"group_member_not_in_team": 1},
+    "findings": [_DIRECTORY_FINDING_SAMPLE],
+    "truncated": False,
+}
+
 _CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
     "id": "00000000-0000-0000-0000-0000000000d1",
     "organisation_id": "00000000-0000-0000-0000-000000000001",
@@ -2123,10 +2274,149 @@ _SCIM_CLIENT_SAMPLE: dict[str, Any] = {
 
 _SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
 
+_JUDGE_BACKEND_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000f1",
+    "name": "contract-judge-backend",
+    "kind": "model_backend",
+    "vendor": None,
+    "model_class": None,
+    "model_backend_id": "00000000-0000-0000-0000-0000000000a1",
+    "credential_secret_key": None,
+    "base_url": None,
+    "cost_per_call_usd": None,
+    "status": "inactive",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "get /api/v1/pipelines": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000030",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Pipeline",
+                "description": None,
+                "visibility": "private",
+                "max_concurrent_runs": 1,
+                "queue_priority": 5,
+                "lock_wait_timeout_seconds": 30,
+                "node_timeout_seconds": 600,
+                "run_context_defaults": {},
+                "stale_run_timeout_minutes": 30,
+                "retry_policy": {},
+                "circuit_breaker_tripped": False,
+                "run_enabled": True,
+                "snapshot_count": 0,
+                "node_count": 0,
+                "connector_rebind_required": False,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/pipelines/{pipeline_id}/clone": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Clone",
+        "description": None,
+        "visibility": "org",
+        "max_concurrent_runs": 1,
+        "queue_priority": 5,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Workspace",
+                "description": "Created by the contract round-trip",
+                "owner_team_id": None,
+                "visibility": "org",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Created by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "patch /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Updated by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
     "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
     "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
+    # Directory-check responses carry every required key and never the
+    # write-only credential. The connection and group-link paths each host a
+    # read and a write that share one response model.
+    "/api/v1/admin/directory-check/connection": {
+        "configured": True,
+        "provider": "entra",
+        "domain": None,
+        "tenant_id": "00000000-0000-0000-0000-000000000001",
+        "client_id": "app-client-id",
+        "key_id": None,
+        "match_attribute": "mail_nickname",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/admin/directory-check/group-links": {
+        "items": [{"team_id": "00000000-0000-0000-0000-0000000000a3", "group_id": "00g1"}],
+    },
+    "/api/v1/admin/directory-check/runs/latest": {"run": _DIRECTORY_RUN_SAMPLE},
+    "/api/v1/admin/directory-check/runs": _DIRECTORY_RUN_SAMPLE,
     "/api/v1/admin/scim/clients": {
         "scim_enabled": True,
         "is_target_organisation": True,
@@ -2208,6 +2498,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "description": None,
         "visibility": "private",
         "max_concurrent_runs": 1,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 30,
         "node_timeout_seconds": 600,
         "run_context_defaults": {},
@@ -2255,6 +2546,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "description": None,
         "visibility": "private",
         "max_concurrent_runs": 1,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 30,
         "node_timeout_seconds": 600,
         "run_context_defaults": {},
@@ -2276,6 +2568,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "description": None,
         "visibility": "private",
         "max_concurrent_runs": 1,
+        "queue_priority": 5,
         "lock_wait_timeout_seconds": 30,
         "node_timeout_seconds": 600,
         "run_context_defaults": {},
@@ -2377,6 +2670,234 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
+    "/api/v1/onboarding/reference-stack": {
+        "stack_tuple": "python-uv-pytest",
+        "stack_status": "not_yet_supported",
+        "packaging_shape": "Linux amd64, Docker Engine, Compose v2, one host, one runner",
+        "ready_to_run": False,
+        "steps": [
+            {
+                "key": "connections",
+                "label": "Connections",
+                "state": "needs_setup",
+                "summary": "No ticket tracker or source host is connected yet.",
+                "remedy": "Open Connections and add a ticket tracker and a source host connection, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "connections.tracker_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active ticket tracker connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.source_host_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active source host connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.connections_state",
+                    },
+                ],
+            },
+            {
+                "key": "model_routing",
+                "label": "Model routing",
+                "state": "needs_setup",
+                "summary": "No model backend is configured yet.",
+                "remedy": "Open Model routing and add a model backend, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "model_routing.active_backend_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "model_routing.active_backend_names",
+                        "provenance_class": "unavailable",
+                        "reason": "No active model backend is configured in this organisation.",
+                    },
+                    {
+                        "field": "model_routing.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.model_routing_state",
+                    },
+                ],
+            },
+            {
+                "key": "workspace_rules",
+                "label": "Workspace rules",
+                "state": "needs_setup",
+                "summary": "No compiled rule artefact is recorded for this organisation.",
+                "remedy": "Open Workspace rules and compile the repository rule source into a read-only artefact, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "workspace_rules.repository_source_files",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "workspace_rules.compiled_artefact_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "No compiled rule artefact is recorded for this organisation.",
+                    },
+                    {
+                        "field": "workspace_rules.drift_state",
+                        "provenance_class": "derived",
+                        "value": "not_evaluated",
+                        "method": "rules_projection.detect_drift",
+                    },
+                ],
+            },
+            {
+                "key": "execution_environment",
+                "label": "Execution environment",
+                "state": "needs_setup",
+                "summary": "No runner environment profile is recorded in this organisation.",
+                "remedy": "Open Runners and create a runner environment profile, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "execution_environment.profile",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.runner",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.readiness_state",
+                        "provenance_class": "derived",
+                        "value": "not_ready",
+                        "method": "first_run.resolve_runner_readiness",
+                    },
+                ],
+            },
+            {
+                "key": "components",
+                "label": "Components",
+                "state": "needs_setup",
+                "summary": "Components are pending and the Python with uv and pytest stack tuple is recorded as not yet supported.",
+                "remedy": "Review the pending components on the Components page.",
+                "provenance": [
+                    {
+                        "field": "components.present_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "components.stack_tuple_status",
+                        "provenance_class": "reported",
+                        "value": "not_yet_supported",
+                        "author": "version-manifest",
+                    },
+                    {
+                        "field": "components.farna_router_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "The bundled router component is not yet pinned by digest in the pinned version manifest.",
+                    },
+                    {
+                        "field": "components.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.components_state",
+                    },
+                ],
+            },
+        ],
+        "stop_state": {
+            "code": "first_run.reference_stack.tracker_connection_missing",
+            "sentence": "No active ticket tracker connection is configured.",
+            "remedy": "Open Connections and add a ticket tracker connection, then run the wizard again.",
+        },
+    },
+    "/api/v1/onboarding/reference-stack/run": {
+        "outcome": "opened_pull_request",
+        "ticket_ref": "FAR-3397",
+        "repository": "farnalabs/farna-control",
+        "stack_tuple": "python-uv-pytest",
+        "snapshot_identity": {
+            "run_id": "00000000-0000-0000-0000-0000000000a1",
+            "minted_at": "2026-01-02T03:04:05Z",
+            "snapshot_digest": "sha256:" + "a" * 64,
+        },
+        "policy_decisions": [
+            {
+                "decision_id": "00000000-0000-0000-0000-0000000000b1",
+                "action": "open_pull_request",
+                "outcome": "allowed",
+                "reason": "All ticket-to-PR policy checks passed.",
+                "policy_bundle_id": "beta-reference-stack",
+                "policy_bundle_version": "1.0.0",
+                "policy_bundle_digest": "sha256:" + "b" * 64,
+            },
+        ],
+        "per_field_provenance": [
+            {
+                "field": "run_id",
+                "provenance_class": "observed",
+                "value": "00000000-0000-0000-0000-0000000000a1",
+            },
+            {
+                "field": "ticket_ref",
+                "provenance_class": "observed",
+                "value": "FAR-3397",
+            },
+            {
+                "field": "repository",
+                "provenance_class": "observed",
+                "value": "farnalabs/farna-control",
+            },
+            {
+                "field": "stack_tuple",
+                "provenance_class": "reported",
+                "value": "python-uv-pytest",
+                "author": "version-manifest",
+            },
+            {
+                "field": "pull_request_url",
+                "provenance_class": "observed",
+                "value": "https://github.com/farnalabs/farna-control/pull/1",
+            },
+            {
+                "field": "branch_name",
+                "provenance_class": "derived",
+                "value": "first-run/far-3397",
+                "method": "ticket_to_pr.branch_name",
+            },
+            {
+                "field": "outcome",
+                "provenance_class": "derived",
+                "value": "opened_pull_request",
+                "method": "ticket_to_pr.dedupe_lookup",
+            },
+            {
+                "field": "snapshot_identity.snapshot_digest",
+                "provenance_class": "derived",
+                "value": "sha256:" + "a" * 64,
+                "method": "snapshot.canonical_digest",
+            },
+            {
+                "field": "policy_decisions",
+                "provenance_class": "observed",
+                "value": "open_pull_request:allowed",
+            },
+            {
+                "field": "ticket_title",
+                "provenance_class": "reported",
+                "value": "First-run wizard over the Beta reference stack",
+                "author": "linear",
+            },
+            {
+                "field": "model_served_identity",
+                "provenance_class": "unavailable",
+                "reason": "This governed ticket-to-PR run makes no model call, so no served model identity is observed.",
+            },
+        ],
+    },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
     "/api/v1/onboarding/runner-preflight": {
@@ -2457,6 +2978,20 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     "/api/v1/auth/accept-invite": {
         "detail": "Invitation accepted",
         "existing_account": False,
+    },
+    "/api/v1/admin/runtime-config": {
+        "items": [
+            {
+                "key": "FARNA_CONTROL_SCIM_TOKEN",
+                "current_value": "••••••",
+                "default_value": "",
+                "env_value": "",
+                "override_value": "••••••",
+                "provenance": "override",
+                "hot_reloadable": True,
+            }
+        ],
+        "has_drift": False,
     },
     "/api/v1/admin/telemetry": {"enabled": False},
     "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {
@@ -2639,6 +3174,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-000000000010",
         "status": "pending",
         "pipeline_id": "00000000-0000-0000-0000-000000000011",
+        "queue_priority": 5,
         "langgraph_thread_id": "contract-roundtrip-thread",
         "child_runs_cost_usd": "0.000000",
         "child_runs_count": 0,
@@ -2721,6 +3257,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-000000000020",
         "status": "queued",
         "pipeline_id": "00000000-0000-0000-0000-000000000021",
+        "queue_priority": 5,
         "langgraph_thread_id": "thread-000000000020",
         "snapshot_id": "00000000-0000-0000-0000-000000000022",
         "snapshot_version": 1,
@@ -3027,6 +3564,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "run_id": "00000000-0000-0000-0000-000000000004",
         "status": "complete",
         "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "queue_priority": 5,
         "run_number": 1,
         "pipeline_name": "contract-roundtrip",
         "langgraph_thread_id": "contract-roundtrip-thread",
@@ -5080,27 +5618,16 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
-    "/api/v1/pipelines/{pipeline_id}/clone": {
-        "id": "00000000-0000-0000-0000-000000000030",
-        "organisation_id": "00000000-0000-0000-0000-000000000001",
-        "name": "Contract Roundtrip Clone",
-        "description": None,
-        "visibility": "private",
-        "max_concurrent_runs": 1,
-        "lock_wait_timeout_seconds": 30,
-        "node_timeout_seconds": 600,
-        "run_context_defaults": {},
-        "stale_run_timeout_minutes": 30,
-        "retry_policy": {},
-        "circuit_breaker_tripped": False,
-        "run_enabled": True,
-        "snapshot_count": 0,
-        "node_count": 0,
-        "connector_rebind_required": False,
-        "created_by": "00000000-0000-0000-0000-000000000002",
-        "created_at": "2026-01-02T03:04:05Z",
-        "updated_at": "2026-01-02T03:04:05Z",
-    },
+    # FAR-2042 judge-backend registry payloads. GET and POST share
+    # ``/api/v1/judge-backends`` with different response shapes, so each
+    # declares a qualified ``"<method> <path>"`` key; the bare path key carries
+    # the list shape for the path-keyed contract checks.
+    "/api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "get /api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "post /api/v1/judge-backends": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}/probe": {"ok": True, "detail": "linked model backend 'stub' is active"},
+    "/api/v1/judge-backends/{backend_id}/activate": _JUDGE_BACKEND_RESPONSE_SAMPLE,
 }
 
 
@@ -5187,11 +5714,12 @@ async def rerun_source_run(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6630,11 +7158,12 @@ async def _seed_minimal_pipeline(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6741,11 +7270,12 @@ async def _seed_run_start(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -6940,6 +7470,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded_folder.status_code == 201, f"seed POST /api/v1/runners/workspaces -> {seeded_folder.status_code}: {seeded_folder.text}"
         url = url.replace("{folder_id}", seeded_folder.json()["id"])
+    if "{workspace_id}" in url:
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        url = url.replace("{workspace_id}", seeded_workspace.json()["id"])
     request_json = sample.get("request_json")
     if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
         request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
@@ -6967,6 +7505,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         # fresh write_org account has a non-loggable placeholder, so stamp a
         # real password and target that account's actual email in the body.
         request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
+    elif sample.get("seed") == "clone_pipeline":
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        seeded_pipeline = await integration_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": seeded_workspace.json()["id"], "name": f"contract-source-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
+        url = url.replace("{pipeline_id}", seeded_pipeline.json()["id"])
+        request_json = {**(request_json or {}), "workspace_id": seeded_workspace.json()["id"]}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -7186,6 +7739,84 @@ async def test_live_valid_invite_token_reports_the_invited_identity(
     assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
 
 
+async def test_workspace_contract_refusals(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    """Pin the workspace contract's refusal arms through the real ASGI app."""
+    org_id, account_id = write_org
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    workspace = await integration_client.post(
+        "/api/v1/workspaces",
+        json={"name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert workspace.status_code == 201, workspace.text
+    workspace_id = workspace.json()["id"]
+    pipeline = await integration_client.post(
+        "/api/v1/pipelines",
+        json={"workspace_id": workspace_id, "name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert pipeline.status_code == 201, pipeline.text
+
+    missing_workspace = await integration_client.post(
+        f"/api/v1/pipelines/{pipeline.json()['id']}/clone",
+        json={"name": "Copy without a workspace"},
+        headers=headers,
+    )
+    assert missing_workspace.status_code == 422, missing_workspace.text
+    assert missing_workspace.json()["code"] == "workspace_required"
+
+    missing = await integration_client.get(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing.status_code == 404, missing.text
+    missing_delete = await integration_client.delete(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing_delete.status_code == 404, missing_delete.text
+
+    team = await integration_client.post(
+        "/api/v1/admin/teams",
+        json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert team.status_code == 201, team.text
+    private_workspace = uuid.uuid4()
+    operator_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO workspaces (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, :name, 'team', :team)",
+            ),
+            {"id": str(private_workspace), "oid": str(org_id), "name": f"private-{private_workspace.hex[:8]}", "team": team.json()["id"]},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)",
+            ),
+            {"id": str(operator_id), "email": f"contract-operator-{operator_id.hex[:8]}@example.com", "name": "Contract Operator"},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'operator')",
+            ),
+            {"mid": str(uuid.uuid4()), "aid": str(operator_id), "oid": str(org_id)},
+        )
+    operator_token = create_access_token(
+        subject=f"user-{operator_id.hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(org_id),
+        account_id=str(operator_id),
+        org_role="operator",
+        is_system_admin=False,
+        client_kind="browser",
+    )
+    forbidden = await integration_client.get(
+        f"/api/v1/workspaces/{private_workspace}",
+        headers={"Authorization": f"Bearer {operator_token}"},
+    )
+    assert forbidden.status_code == 404, forbidden.text
+
+
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
     integration_client: AsyncClient,
     test_org: uuid.UUID,
@@ -7384,6 +8015,16 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "tag",
     },
     {
+        # The directory-check connection DELETE answers 204 with no body. The
+        # live case saves a connection through the real PUT first.
+        "path": "/api/v1/admin/directory-check/connection",
+        "request_path": "/api/v1/admin/directory-check/connection",
+        "method": "delete",
+        "operation_id": "delete_directory_connection_api_v1_admin_directory_check_connection_delete",
+        "response_shape": "empty",
+        "seed": "directory_connection",
+    },
+    {
         # FAR-2922 added the release-scoped signed evidence pack download. The
         # success body is binary zip bytes rather than a JSON document, so it is
         # a shaped ``binary`` case. The live case seeds a signed
@@ -7407,6 +8048,27 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "delete_team_endpoint_api_v1_teams__team_id__delete",
         "response_shape": "empty",
         "seed": "admin_team",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "request_path": "/api/v1/workspaces/{workspace_id}",
+        "method": "delete",
+        "operation_id": "delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete",
+        "response_shape": "empty",
+        "seed": "workspace",
+    },
+    {
+        # FAR-2042 added the judge-backend registry DELETE (a provenance-
+        # preserving disable). It answers 204 with no body, so it is a shaped
+        # ``empty`` case; the live case enables the org-scoped typed_judge
+        # override for the fresh write_org and seeds the row through the same
+        # real API first.
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "request_path": "/api/v1/judge-backends/{backend_id}",
+        "method": "delete",
+        "operation_id": "delete_judge_backend_endpoint_api_v1_judge_backends__backend_id__delete",
+        "response_shape": "empty",
+        "seed": "judge_backend",
     },
 )
 
@@ -7957,7 +8619,7 @@ async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
-    db_engine: Any,
+    db_engine: AsyncEngine,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -8020,7 +8682,7 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
         seeded_pipeline = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
             headers=headers,
         )
         assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
@@ -8058,6 +8720,14 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "workspace":
+        seeded = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{workspace_id}", seeded.json()["id"])
     elif sample.get("seed") == "org_member":
         seeded = await integration_client.post(
             f"/api/v1/admin/orgs/{org_id}/users",
@@ -8095,9 +8765,41 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "directory_connection":
+        seeded = await integration_client.put(
+            "/api/v1/admin/directory-check/connection",
+            json={
+                "provider": "entra",
+                "tenant_id": str(uuid.uuid4()),
+                "client_id": f"contract-{uuid.uuid4().hex[:8]}",
+                "credential": "contract-client-secret",
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 200, f"seed PUT /api/v1/admin/directory-check/connection -> {seeded.status_code}: {seeded.text}"
     elif sample.get("seed") == "release_evidence_pack":
         record_id = await _seed_release_evidence_pack(db_engine, org_id)
         url = url.replace("{release_id}", str(record_id))
+    elif sample.get("seed") == "judge_backend":
+        # The registry routes are gated on the org-scoped ``typed_judge`` flag
+        # (default off), so enable it on this test's fresh org only. The row is
+        # seeded inactive (the create default), so no probe or network runs.
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text("UPDATE organisations SET settings_json = CAST(:settings AS jsonb) WHERE id = :id"),
+                {"id": str(org_id), "settings": json.dumps({"feature_overrides": {"typed_judge": True}})},
+            )
+        seeded = await integration_client.post(
+            "/api/v1/judge-backends",
+            json={
+                "name": f"contract-judge-backend-{uuid.uuid4().hex[:8]}",
+                "kind": "model_backend",
+                "model_backend_id": str(_write_org_backend_id(org_id)),
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/judge-backends -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{backend_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

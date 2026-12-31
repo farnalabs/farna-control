@@ -469,7 +469,11 @@ async function loadEvents(offset?: number) {
 
 async function loadUsers() {
   try {
-    const { data } = await api.GET('/api/v1/admin/users')
+    const { data, error } = await api.GET('/api/v1/admin/users')
+    if (error) {
+      console.warn('Failed to load users', error)
+      return
+    }
     if (data) {
       users.value = data.items
     }

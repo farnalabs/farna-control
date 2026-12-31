@@ -949,6 +949,37 @@ async def test_dispatch_event_no_subscribers_returns_empty(notifier: Notifier) -
     assert result == []
 
 
+async def test_dispatch_event_forwards_target_user_id_to_in_app_mapper(notifier: Notifier) -> None:
+    target_user_id = uuid.uuid4()
+    mapper_instance = MagicMock()
+    mapper_instance.create_from_event = AsyncMock(return_value=None)
+
+    with (
+        patch.object(notifier, "_get_subscribed_endpoints", AsyncMock(return_value=[])),
+        patch(
+            "farna.core.notifier.event_mapper.NotificationEventMapper",
+            return_value=mapper_instance,
+        ),
+        patch.object(notifier, "_session_factory") as factory,
+    ):
+        session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        session.begin = MagicMock(return_value=begin_context())
+        factory.return_value.__aenter__.return_value = session
+
+        results = await notifier.dispatch_event(
+            _ORG,
+            "autonomy_demoted",
+            {"pipeline_name": "pipeline"},
+            target_user_id=target_user_id,
+        )
+
+    assert results == []
+    mapper_instance.create_from_event.assert_awaited_once()
+    kwargs = mapper_instance.create_from_event.call_args.kwargs
+    assert kwargs["event_type"] == "autonomy_demoted"
+    assert kwargs["target_user_id"] == target_user_id
+
+
 async def test_dispatch_event_creates_in_app_notification_with_zero_webhook_endpoints(
     notifier: Notifier,
 ) -> None:

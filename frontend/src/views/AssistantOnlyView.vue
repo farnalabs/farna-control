@@ -1,5 +1,5 @@
 <template>
-  <div class="assistant-only-view flex h-screen h-screen-dvh flex-col overflow-hidden bg-background" data-testid="assistant-only-view">
+  <div class="assistant-only-view flex h-screen h-screen-dvh flex-col overflow-hidden bg-background" data-testid="assistant-only-view" data-assistant-context="off">
     <h1 class="sr-only">{{ $t('components.assistant.AssistantOnlyView.assistant_title') }}</h1>
 
     <div
@@ -72,7 +72,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, onMounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import Button from '../components/ui/Button.vue'
@@ -89,10 +89,18 @@ const planStore = usePlanStore()
 const { canUseAssistant } = useAssistantPermissions()
 const {
   canChat,
+  canReadUi,
   tier: capabilitiesTier,
   error: capabilitiesError,
   load: loadCapabilities,
 } = useAssistantCapabilities({ autoLoad: false })
+watch(
+  canReadUi,
+  (enabled) => {
+    store.setUiReadEnabled(enabled)
+  },
+  { immediate: true },
+)
 const chatRef = ref<InstanceType<typeof AssistantChat> | null>(null)
 const planCheckFailed = ref(false)
 const capabilityCheckFailed = ref(false)

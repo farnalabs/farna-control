@@ -6,6 +6,7 @@ hermetic ``custom`` provider for registered backends.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import AsyncGenerator
@@ -18,6 +19,9 @@ from cryptography.fernet import Fernet
 
 from farna.core.model_backend_hub import (
     _NO_CREDENTIALS_REQUIRED_PROVIDERS,
+    BackendInitialisationError,
+    BackendNotFoundError,
+    BackendUnavailableError,
     ModelBackendHub,
     _extract_fixture_map,
 )
@@ -35,6 +39,7 @@ def _row(
     id_: uuid.UUID | None = None,
     provider: str = "custom",
     model_id: str = "stub",
+    name: str | None = None,
     default_params: dict | None = None,
     credentials_ciphertext: bytes = b"",
     fallback_backend_ids: object = (),
@@ -43,6 +48,7 @@ def _row(
     row.id = id_ or uuid.uuid4()
     row.provider = provider
     row.model_id = model_id
+    row.name = name
     row.credentials_ciphertext = credentials_ciphertext
     row.default_params = default_params or {}
     row.fallback_backend_ids = fallback_backend_ids
@@ -447,6 +453,198 @@ async def test_initialise_decrypt_failure_fails_closed_for_that_backend_only(hub
     assert good.id in hub.backend_ids
     assert "Failed to decrypt credentials_ciphertext" in caplog.text
     assert "Failed to initialise backend" in caplog.text
+
+
+# ---------------------------------------------------------------------------
+# get() / get_with_rotation() — initialisation failure reporting (FAR-3744)
+# ---------------------------------------------------------------------------
+
+
+def _wrong_key_settings() -> SimpleNamespace:
+    return SimpleNamespace(fernet_key=Fernet.generate_key().decode(), fernet_key_old="")
+
+
+@pytest.mark.anyio
+async def test_get_after_credential_init_failure_names_backend_without_leaking_secret(
+    hub: ModelBackendHub,
+) -> None:
+    canary = "sk-CANARY-INIT-7d2c"
+    row = _row(
+        provider="custom",
+        name="Stub Model (Demo)",
+        credentials_ciphertext=Fernet(Fernet.generate_key()).encrypt(canary.encode()),
+    )
+    with patch("farna.settings.get_settings", return_value=_wrong_key_settings()):
+        await hub.initialise([row], secrets_backend=_secrets(error=KeyError(str(row.id))))
+
+    assert row.id not in hub.backend_ids
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    err = exc_info.value
+    assert isinstance(err, BackendNotFoundError)
+    assert err.backend_id == row.id
+    assert err.backend_name == "Stub Model (Demo)"
+    assert str(row.id) in str(err)
+    assert "Stub Model (Demo)" in str(err)
+    assert "credentials could not be resolved or decrypted" in str(err)
+    assert "BackendDecryptError" in str(err)
+    assert "not found" not in str(err)
+    assert canary not in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_after_credential_init_failure_raises_initialisation_error(
+    hub: ModelBackendHub,
+) -> None:
+    row = _row(
+        provider="custom",
+        name="Stub Model (Demo)",
+        credentials_ciphertext=b"not-a-fernet-token",
+    )
+    with patch("farna.settings.get_settings", return_value=_wrong_key_settings()):
+        await hub.initialise([row], secrets_backend=_secrets(error=KeyError(str(row.id))))
+
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get_with_rotation(row.id)
+
+    err = exc_info.value
+    assert isinstance(err, BackendUnavailableError)
+    assert err.backend_name == "Stub Model (Demo)"
+    assert "could not be initialised" in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_after_validation_init_failure_records_no_credential_value(
+    hub: ModelBackendHub,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "sk-CANARY-LEAK"
+    row = _row(provider="openai", model_id="gpt-4o", name="Malformed Credentials Backend")
+    caplog.set_level(logging.WARNING, logger="farna.core.model_backend_hub")
+    await hub.initialise([row], secrets_backend=_secrets(secret=json.dumps({"api_key": [canary]})))
+
+    assert row.id not in hub.backend_ids
+    assert canary not in caplog.text
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    err = exc_info.value
+    assert err.backend_name == "Malformed Credentials Backend"
+    assert err.credentials_failed is False
+    assert "ValidationError" in err.reason
+    assert "invalid model backend configuration or credentials" in err.reason
+    assert canary not in str(err)
+    assert canary not in err.reason
+
+
+@pytest.mark.anyio
+async def test_get_after_unreadable_secret_reports_credential_init_failure(
+    hub: ModelBackendHub,
+) -> None:
+    row = _row(provider="custom", name="Malformed Secret Backend")
+    await hub.initialise([row], secrets_backend=_secrets(secret="{not json"))
+
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    message = str(exc_info.value)
+    assert "credentials could not be resolved or decrypted" in message
+    assert "Malformed Secret Backend" in message
+
+
+@pytest.mark.anyio
+async def test_get_after_non_credential_init_failure_reports_hub_initialisation_reason(
+    hub: ModelBackendHub,
+) -> None:
+    row = _row(provider="no_such_provider_xyz", name="Broken Provider Backend")
+    await hub.initialise([row], secrets_backend=_secrets(secret='{"api_key": "sk-x"}'))
+
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    message = str(exc_info.value)
+    assert "hub initialisation failed" in message
+    assert "Unknown model backend provider" in message
+    assert "credentials could not be resolved or decrypted" not in message
+    assert "Broken Provider Backend" in message
+
+
+@pytest.mark.anyio
+async def test_get_initialisation_error_omits_blank_backend_name(hub: ModelBackendHub) -> None:
+    row = _row(provider="custom", name="   ", credentials_ciphertext=b"corrupt")
+    with patch("farna.settings.get_settings", return_value=_wrong_key_settings()):
+        await hub.initialise([row], secrets_backend=_secrets(error=KeyError(str(row.id))))
+
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    err = exc_info.value
+    assert err.backend_name is None
+    assert f"Model backend {row.id} exists but could not be initialised" in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_unknown_id_keeps_plain_not_found_semantics(hub: ModelBackendHub) -> None:
+    failed = _row(provider="custom", credentials_ciphertext=b"corrupt")
+    with patch("farna.settings.get_settings", return_value=_wrong_key_settings()):
+        await hub.initialise([failed], secrets_backend=_secrets(error=KeyError(str(failed.id))))
+
+    with pytest.raises(BackendNotFoundError) as exc_info:
+        await hub.get(uuid.uuid4())
+
+    assert type(exc_info.value) is BackendNotFoundError
+
+
+@pytest.mark.anyio
+async def test_get_with_rotation_unknown_id_keeps_plain_unavailable_semantics(
+    hub: ModelBackendHub,
+) -> None:
+    with pytest.raises(BackendUnavailableError) as exc_info:
+        await hub.get_with_rotation(uuid.uuid4())
+
+    assert type(exc_info.value) is BackendUnavailableError
+
+
+@pytest.mark.anyio
+async def test_aexit_clears_recorded_init_failures() -> None:
+    hub = ModelBackendHub()
+    row = _row(provider="custom", credentials_ciphertext=b"corrupt")
+    with patch("farna.settings.get_settings", return_value=_wrong_key_settings()):
+        await hub.initialise([row], secrets_backend=_secrets(error=KeyError(str(row.id))))
+    with pytest.raises(BackendInitialisationError):
+        await hub.get(row.id)
+
+    await hub.__aexit__(None, None, None)
+
+    with pytest.raises(BackendNotFoundError) as exc_info:
+        await hub.get(row.id)
+    assert type(exc_info.value) is BackendNotFoundError
+
+
+class _ExplodingFallbackRow:
+    def __init__(self, id_: uuid.UUID) -> None:
+        self.id = id_
+        self.provider = "custom"
+        self.model_id = "stub"
+        self.name = "Exploding Fallback"
+        self.credentials_ciphertext = b""
+        self.default_params: dict[str, object] = {}
+
+    @property
+    def fallback_backend_ids(self) -> list[uuid.UUID]:
+        raise ValueError("fallback list unreadable")
+
+
+@pytest.mark.anyio
+async def test_register_survives_fallback_parse_failure_and_is_not_marked_failed(
+    hub: ModelBackendHub,
+) -> None:
+    row = _ExplodingFallbackRow(uuid.uuid4())
+    await hub.initialise([row], secrets_backend=_secrets(secret="{}"))
+
+    got = await hub.get(row.id)
+    assert got.backend_id == "custom/stub"
 
 
 # ---------------------------------------------------------------------------

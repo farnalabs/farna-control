@@ -73,12 +73,12 @@ describe('RunnersConcurrencyTab', () => {
 
   it('round-trips an explicit 0 as deny-all and SAVES 0 unchanged', async () => {
     const { api } = await import('../../lib/api/client')
-    ;vi.mocked(api.GET).mockImplementation((path: string) => {
+    ;vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/org/sandbox-concurrency') {
         return Promise.resolve({ data: { sandbox_concurrency_limit: 0, is_default: false }, error: null })
       }
       return Promise.resolve({ data: null, error: null })
-    })
+    }) as never)
 
     const wrapper = mountTab()
     await nextTick()
@@ -98,12 +98,12 @@ describe('RunnersConcurrencyTab', () => {
 
   it('shows an empty input for an explicit null (no gate) and saves null', async () => {
     const { api } = await import('../../lib/api/client')
-    ;vi.mocked(api.GET).mockImplementation((path: string) => {
+    ;vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/org/sandbox-concurrency') {
         return Promise.resolve({ data: { sandbox_concurrency_limit: null, is_default: false }, error: null })
       }
       return Promise.resolve({ data: null, error: null })
-    })
+    }) as never)
 
     const wrapper = mountTab()
     await nextTick()
@@ -183,11 +183,12 @@ describe('RunnersConcurrencyTab', () => {
 
   it('refetches the limit source after a successful save (qa F6)', async () => {
     const { api } = await import('../../lib/api/client')
+    const getMock = api.GET as unknown as ReturnType<typeof vi.fn>
     const wrapper = mountTab()
     await nextTick()
     await flushPromises()
     await nextTick()
-    const initialGetCalls = vi.mocked(api.GET).mock.calls.length
+    const initialGetCalls = getMock.mock.calls.length
     expect(initialGetCalls).toBeGreaterThan(0)
 
     await wrapper.find('[data-testid="admin-sandbox-concurrency-save"]').trigger('click')
@@ -198,7 +199,7 @@ describe('RunnersConcurrencyTab', () => {
     // qa F6: the effective-cap panel reads limitData — a successful PUT
     // must refetch the limit endpoint too, or the panel shows the PRE-save
     // cap until the next manual reload.
-    expect(vi.mocked(api.GET).mock.calls.length).toBeGreaterThan(initialGetCalls)
+    expect(getMock.mock.calls.length).toBeGreaterThan(initialGetCalls)
     expect(wrapper.text()).toContain('Runner concurrency limit updated.')
   })
 

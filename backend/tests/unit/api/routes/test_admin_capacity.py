@@ -109,7 +109,7 @@ def test_admin_gets_the_capacity_status(client: TestClient) -> None:
     assert status_mock.call_args.args == ("engine",)
 
 
-@pytest.mark.parametrize("source", ["env", "filesystem", "none"])
+@pytest.mark.parametrize("source", ["env", "filesystem", "platform", "none"])
 def test_source_is_serialised(client: TestClient, source: str) -> None:
     engine_patch, status_patch = _patch_status({**_STATUS, "source": source})
     with engine_patch, status_patch:
@@ -127,6 +127,23 @@ def test_fail_open_when_the_measurement_raises(client: TestClient) -> None:
         new=AsyncMock(side_effect=RuntimeError("measurement blew up")),
     )
     with engine_patch, status_patch:
+        response = client.get("/api/v1/admin/db-capacity")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["capacity_percent"] is None
+    assert body["alert_level"] == "ok"
+    assert body["source"] == "none"
+
+
+def test_fail_open_when_shared_engine_construction_raises(client: TestClient) -> None:
+    # The fail-open boundary covers engine construction as well as the probe,
+    # so a settings/engine failure cannot turn the monitor into a 5xx.
+    engine_patch = patch(
+        "farna.db.session.get_shared_engine",
+        new=MagicMock(side_effect=RuntimeError("engine unavailable")),
+    )
+    with engine_patch:
         response = client.get("/api/v1/admin/db-capacity")
 
     assert response.status_code == 200

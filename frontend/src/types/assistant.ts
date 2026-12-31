@@ -32,10 +32,30 @@ export interface ChatMessage {
   created_at: string
 }
 
+export type PageContextProvenance = 'browser_observed' | 'user_typed'
+
+export interface PageContextValue {
+  entity: string
+  field: string
+  value: string
+  provenance: PageContextProvenance
+}
+
+export interface PageContextDirtyEntry {
+  entity: string
+  field: string
+  value: string
+}
+
 export interface PageContext {
+  schema_version: number
   route: string
   params: Record<string, string>
   entities: string[]
+  visible: PageContextValue[]
+  typed: PageContextValue[]
+  dirty: PageContextDirtyEntry[]
+  truncated: boolean
 }
 
 export interface SkillBase {

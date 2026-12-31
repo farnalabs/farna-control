@@ -32,6 +32,7 @@ from farna.db.models.audit_event import AuditEvent
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.connector_instance import ConnectorInstance
+from farna.db.models.directory_check import DirectoryCheckRun, DirectoryGroupLink
 from farna.db.models.library_primitive import LibraryPrimitive
 from farna.db.models.model_backend import ModelBackend
 from farna.db.models.org_membership import OrgMembership
@@ -178,6 +179,10 @@ async def _collect_org_export(session: AsyncSession, org: Organisation) -> dict[
 
     scim_rejected = (await session.execute(select(ScimRejectedWrite).where(ScimRejectedWrite.organisation_id == org_id))).scalars().all()
 
+    # The connection row is left out on purpose: it is the provider credential.
+    directory_links = (await session.execute(select(DirectoryGroupLink).where(DirectoryGroupLink.organisation_id == org_id))).scalars().all()
+    directory_runs = (await session.execute(select(DirectoryCheckRun).where(DirectoryCheckRun.organisation_id == org_id))).scalars().all()
+
     def _serialise(records: Any) -> list[dict[str, Any]]:
         result: list[dict[str, Any]] = []
         for r in records:
@@ -209,6 +214,8 @@ async def _collect_org_export(session: AsyncSession, org: Organisation) -> dict[
         "connector_instances": _serialise(connectors),
         "model_backends": _serialise(backends),
         "scim_rejected_writes": _serialise(scim_rejected),
+        "directory_group_links": _serialise(directory_links),
+        "directory_check_runs": _serialise(directory_runs),
         "exported_at": datetime.now(UTC).isoformat(),
     }
 

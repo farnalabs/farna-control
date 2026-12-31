@@ -118,6 +118,7 @@ def _pipeline(*, org_id: uuid.UUID = _ORG_ID, name: str | None = None) -> Pipeli
         account_id=_ACCOUNT_ID,
         name=name or f"pipeline-{uuid.uuid4().hex[:8]}",
         description="pipeline",
+        workspace_id=uuid.uuid4(),
     )
 
 
@@ -266,7 +267,7 @@ def test_runner_with_kubernetes_profile_placeholder_image_ref_is_not_ready() -> 
         configured_providers=("kubernetes",),
     )
     assert readiness.state == "not_ready"
-    assert readiness.reason == ("The Kubernetes Runner profile still carries the release placeholder image_ref, so it cannot provision a workspace pod.")
+    assert readiness.reason == ("The Kubernetes Runner profile still carries the release placeholder image_ref, so it cannot provision a sandbox pod.")
     assert readiness.fix == ("Set the Kubernetes Runner profile's image_ref to a real runner container image on the Runners page, then re-check.")
 
 
@@ -279,7 +280,7 @@ def test_runner_with_kubernetes_profile_missing_image_ref_is_not_ready() -> None
         configured_providers=("kubernetes",),
     )
     assert readiness.state == "not_ready"
-    assert readiness.reason == "The Kubernetes Runner profile declares no image_ref, so it cannot provision a workspace pod."
+    assert readiness.reason == "The Kubernetes Runner profile declares no image_ref, so it cannot provision a sandbox pod."
     assert readiness.fix is not None
 
 

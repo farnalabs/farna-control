@@ -181,7 +181,7 @@ def step_first_doc_trigger(request, pipeline: str) -> None:
 
 @given(parsers.parse('a second apply document declaring pipeline "{pipeline}"'))
 def step_second_doc_pipeline(request, pipeline: str) -> None:
-    text = _DOC_SEP + "api_version: farna.dev/v1\n" + "entities:\n" + "  pipelines:\n" + f"    - name: {pipeline}\n"
+    text = _DOC_SEP + "api_version: farna.dev/v1\n" + "entities:\n" + "  pipelines:\n" + f"    - name: {pipeline}\n" + "      workspace: Default\n"
     _state(request)["docs"].append(text)
 
 

@@ -35,6 +35,7 @@ def _make_run(
     r.status = status
     r.trigger_type = "manual"
     r.run_number = 1
+    r.queue_priority = 5
     r.created_at = datetime(2026, 8, 1, 10, 0, tzinfo=UTC)
     r.started_at = datetime(2026, 8, 1, 10, 0, 1, tzinfo=UTC)
     r.completed_at = datetime(2026, 8, 1, 10, 5, tzinfo=UTC)

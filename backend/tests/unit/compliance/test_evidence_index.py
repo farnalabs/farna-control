@@ -127,7 +127,7 @@ async def _make_account(session: AsyncSession, email: str) -> uuid.UUID:
 
 async def _make_pipeline(session: AsyncSession, org_id: uuid.UUID, name: str, account_id: uuid.UUID) -> uuid.UUID:
     pipeline_id = uuid.uuid4()
-    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name=name, account_id=account_id))
+    session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name=name, account_id=account_id, workspace_id=uuid.uuid4()))
     await session.flush()
     return pipeline_id
 
