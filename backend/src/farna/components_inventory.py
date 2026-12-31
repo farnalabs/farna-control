@@ -47,7 +47,7 @@ from farna.version_manifest import (
 )
 from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
 
-SCHEMA_VERSION: Final[int] = 3
+SCHEMA_VERSION: Final = 3
 INVENTORY_FILENAME: Final[str] = "components_inventory.json"
 CURATORIAL_HEALTH_SIGNAL: Final[str] = "curation_only"
 CURATORIAL_HEALTH_NOTE: Final[str] = "Curatorial health is a curation signal about the component record, not a readiness assessment."
@@ -86,6 +86,13 @@ class LicenceLinkRecord(BaseModel):
     licence: str
     url: str
 
+    @model_validator(mode="after")
+    def _validate_url(self) -> LicenceLinkRecord:
+        problem = licence_url_problem(self.url)
+        if problem is not None:
+            raise ValueError(f"licence link {self.url!r} {problem}")
+        return self
+
 
 class ComponentCompatibilityRecord(BaseModel):
     """One component compatibility declaration published on the Components page."""
@@ -108,6 +115,10 @@ class ComponentCompatibilityRecord(BaseModel):
     def _validate_field_provenance(self) -> ComponentCompatibilityRecord:
         if self.field_provenance != COMPONENT_COMPATIBILITY_RECORD_FIELD_PROVENANCE:
             raise ValueError("component compatibility field_provenance must cover every declared field with its provenance class")
+        if self.compatible != (self.status == "compatible"):
+            raise ValueError("component compatibility compatible flag must match status")
+        if self.compatible and self.stack_status != "supported":
+            raise ValueError("component compatibility compatible declaration must name a supported stack tuple")
         return self
 
 
@@ -182,7 +193,7 @@ class ComponentsInventory(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    schema_version: int = SCHEMA_VERSION
+    schema_version: Literal[3]
     reference_stack: ReferenceStackRecord
     supported_stack_tuples: tuple[StackTupleRecord, ...] = ()
     declared_stack_tuples: tuple[StackTupleRecord, ...] = ()
@@ -197,6 +208,17 @@ class ComponentsInventory(BaseModel):
             raise ValueError("supported_stack_tuples must contain only supported stack tuples")
         if any(stack.status == "supported" for stack in self.declared_stack_tuples):
             raise ValueError("declared_stack_tuples must not contain a supported stack tuple")
+        stack_ids = [stack.id for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)]
+        if len(stack_ids) != len(set(stack_ids)):
+            raise ValueError("stack tuple ids must be unique across the Components inventory")
+        stack_status_by_id = {stack.id: stack.status for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)}
+        for component in self.components:
+            declared_ids = [declaration.stack_tuple for declaration in component.compatibility]
+            if len(declared_ids) != len(set(declared_ids)):
+                raise ValueError(f"component {component.id!r} declares compatibility for a stack tuple more than once")
+            for declaration in component.compatibility:
+                if stack_status_by_id.get(declaration.stack_tuple) != declaration.stack_status:
+                    raise ValueError(f"component {component.id!r} compatibility stack_status must match the declared stack tuple {declaration.stack_tuple!r}")
         return self
 
 
@@ -440,6 +462,7 @@ def build_components_inventory(manifest: VersionManifest | None = None) -> Compo
     declared = tuple(stack for stack in stack_tuples if stack.status != "supported")
     deltas = tuple(_capability_delta_record(resolved, index, delta) for index, delta in enumerate(resolved.capability_deltas))
     return ComponentsInventory(
+        schema_version=SCHEMA_VERSION,
         reference_stack=ReferenceStackRecord(
             id=resolved.reference_stack.id,
             name=resolved.reference_stack.name,

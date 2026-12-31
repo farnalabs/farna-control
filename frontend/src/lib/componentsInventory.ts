@@ -71,7 +71,7 @@ function isStringOrNull(value: unknown): boolean {
   return value === null || typeof value === 'string'
 }
 
-function isStackTuple(value: unknown): value is { status: string } {
+function isStackTuple(value: unknown): value is { id: string; status: string } {
   if (!isRecord(value)) return false
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
@@ -118,7 +118,13 @@ function isCapabilityDelta(value: unknown): boolean {
   return ['required', 'optional'].includes(String(value.requirement))
 }
 
-function isCompatibilityDeclaration(value: unknown): boolean {
+type CompatibilityDeclarationShape = Record<string, unknown> & {
+  stack_tuple: string
+  stack_status: string
+  compatible: boolean
+}
+
+function isCompatibilityDeclaration(value: unknown): value is CompatibilityDeclarationShape {
   if (!isRecord(value)) return false
   if (typeof value.stack_tuple !== 'string') return false
   if (typeof value.stack_name !== 'string') return false
@@ -126,6 +132,8 @@ function isCompatibilityDeclaration(value: unknown): boolean {
   if (!['supported', 'not_yet_supported', 'planned'].includes(value.stack_status)) return false
   if (!['compatible', 'incompatible'].includes(String(value.status))) return false
   if (typeof value.compatible !== 'boolean') return false
+  if ((value.status === 'compatible') !== value.compatible) return false
+  if (value.compatible && value.stack_status !== 'supported') return false
   if (!Array.isArray(value.versions)) return false
   if (!value.versions.every((version) => typeof version === 'string')) return false
   if (typeof value.reference !== 'string') return false
@@ -139,7 +147,7 @@ function isCompatibilityDeclaration(value: unknown): boolean {
   return true
 }
 
-function isComponentRecord(value: unknown): boolean {
+function isComponentRecord(value: unknown): value is Record<string, unknown> & { compatibility: CompatibilityDeclarationShape[] } {
   if (!isRecord(value)) return false
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
@@ -165,18 +173,34 @@ export function isComponentsInventory(data: unknown): data is ComponentsInventor
     || typeof data.reference_stack.stack_tuple !== 'string'
   ) return false
   if (!Array.isArray(data.supported_stack_tuples)) return false
-  if (!data.supported_stack_tuples.every((tuple) => isStackTuple(tuple) && tuple.status === 'supported')) return false
+  const supportedTuples = data.supported_stack_tuples
   if (!Array.isArray(data.declared_stack_tuples)) return false
-  if (!data.declared_stack_tuples.every((tuple) => isStackTuple(tuple) && tuple.status !== 'supported')) return false
-  if (!Array.isArray(data.components)) return false
+  const declaredTuples = data.declared_stack_tuples
+  const stackStatuses = new Map<string, string>()
+  for (const [tuples, expectSupported] of [[supportedTuples, true], [declaredTuples, false]] as const) {
+    for (const tuple of tuples) {
+      if (!isStackTuple(tuple)) return false
+      if ((tuple.status === 'supported') !== expectSupported) return false
+      if (stackStatuses.has(tuple.id)) return false
+      stackStatuses.set(tuple.id, tuple.status)
+    }
+  }
   if (!Array.isArray(data.capability_deltas)) return false
   if (!data.capability_deltas.every(isCapabilityDelta)) return false
   if (data.curatorial_health_signal !== 'curation_only') return false
   if (typeof data.curatorial_health_note !== 'string') return false
-  return data.components.every(isComponentRecord)
+  if (!Array.isArray(data.components)) return false
+  const components = data.components
+  if (!components.every(isComponentRecord)) return false
+  for (const component of components) {
+    for (const declaration of component.compatibility) {
+      if (stackStatuses.get(declaration.stack_tuple) !== declaration.stack_status) return false
+    }
+  }
+  return true
 }
 
-function isCompatibilityDecision(value: unknown): boolean {
+function isCompatibilityDecision(value: unknown): value is Record<string, unknown> & { compatible: boolean } {
   if (!isRecord(value)) return false
   if (typeof value.component_id !== 'string') return false
   if (typeof value.component_name !== 'string') return false
@@ -203,8 +227,6 @@ export function isCompatibilityReport(data: unknown): data is ComponentCompatibi
   if (!Array.isArray(data.components)) return false
   if (!data.components.every(isCompatibilityDecision)) return false
   const stackSupported = data.stack_status === 'supported'
-  return !data.components.some((decision) => {
-    const compatible = isRecord(decision) && decision.compatible === true
-    return compatible && !stackSupported
-  })
+  const decisions = data.components
+  return !decisions.some((decision) => decision.compatible && !stackSupported)
 }

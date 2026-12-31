@@ -520,16 +520,15 @@ function componentCompatibility(component: ComponentItem): ComponentCompatibilit
   return component.compatibility
 }
 
-// A declaration is only shown as compatible when it is declared compatible AND
-// its stack tuple is actually supported. A compatible declaration for a
-// not-yet-supported stack cannot be used, so it must never render a success
-// badge.
+// Compatible declarations and report decisions are only accepted by the
+// response guards when the stack tuple is supported, so the success badge can
+// follow the guarded compatible flag.
 function declarationCompatible(declaration: ComponentCompatibility): boolean {
-  return declaration.compatible === true && declaration.stack_status === 'supported'
+  return declaration.compatible
 }
 
 function reportResultCompatible(result: ComponentCompatibilityReport['components'][number]): boolean {
-  return result.compatible === true && compatibilityReport.value?.stack_status === 'supported'
+  return result.compatible
 }
 
 function declarationVersionText(declaration: ComponentCompatibility): string {

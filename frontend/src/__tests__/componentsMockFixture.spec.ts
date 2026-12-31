@@ -11,6 +11,7 @@ import { isCompatibilityReport, isComponentsInventory, isSafeLicenceUrl } from '
 
 const component = MOCK_COMPONENTS_INVENTORY.components[0]
 const declaration = component.compatibility[0]
+const compatibleDeclaration = component.compatibility[1]
 const supportedStack = MOCK_COMPONENTS_INVENTORY.supported_stack_tuples[0]
 const declaredStack = MOCK_COMPONENTS_INVENTORY.declared_stack_tuples[0]
 const delta = MOCK_COMPONENTS_INVENTORY.capability_deltas[0]
@@ -35,6 +36,8 @@ const invalidInventories: Array<[string, unknown]> = [
   ['supported-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: 'bad' }] }],
   ['supported-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: { language: 5 } }] }],
   ['supported-stack-partition', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [declaredStack] }],
+  ['supported-stack-duplicate', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [supportedStack, supportedStack] }],
+  ['stack-duplicate-across-lists', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [{ ...declaredStack, id: supportedStack.id }] }],
   ['declared-stack-tuples', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: null }],
   ['declared-stack-entry-not-record', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [null] }],
   ['declared-stack-partition', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [supportedStack] }],
@@ -81,6 +84,9 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-stack-status-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_status: 'unknown' }] }] }],
   ['declaration-status', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, status: 'maybe' }] }] }],
   ['declaration-compatible', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, compatible: 'yes' }] }] }],
+  ['declaration-compatible-mismatch', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, status: 'incompatible' }] }] }],
+  ['declaration-compatible-unsupported', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...compatibleDeclaration, stack_tuple: 'python-uv-pytest', stack_status: 'not_yet_supported' }] }] }],
+  ['declaration-stack-status-mismatch', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_status: 'supported' }] }] }],
   ['declaration-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: null }] }] }],
   ['declaration-version-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: [1] }] }] }],
   ['declaration-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: 1 }] }] }],

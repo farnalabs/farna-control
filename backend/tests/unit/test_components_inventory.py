@@ -333,6 +333,53 @@ def test_components_inventory_rejects_a_mismatched_supported_and_declared_stack_
         ComponentsInventory.model_validate(declared_with_supported)
 
 
+def test_loaded_inventory_model_rejects_schema_version_licence_duplicate_and_declaration_invariants(tmp_path: Path) -> None:
+    inventory = build_components_inventory()
+    base = inventory.model_dump(mode="json")
+
+    def assert_rejected(mutated: dict[str, Any], match: str) -> None:
+        with pytest.raises(ValidationError, match=match):
+            ComponentsInventory.model_validate(mutated)
+        path = tmp_path / "bad-inventory.json"
+        path.write_text(json.dumps(mutated), encoding="utf-8")
+        with pytest.raises(ComponentsInventoryError, match="does not match the schema"):
+            load_generated_components_inventory(path)
+
+    missing_version = copy.deepcopy(base)
+    missing_version.pop("schema_version")
+    assert_rejected(missing_version, "schema_version")
+
+    wrong_version = copy.deepcopy(base)
+    wrong_version["schema_version"] = 2
+    assert_rejected(wrong_version, "schema_version")
+
+    bad_url = copy.deepcopy(base)
+    bad_url["components"][0]["licence_links"][0]["url"] = "javascript:alert(1)"
+    assert_rejected(bad_url, "licence link")
+
+    duplicate_stack = copy.deepcopy(base)
+    duplicate_stack["supported_stack_tuples"].append(duplicate_stack["supported_stack_tuples"][0])
+    assert_rejected(duplicate_stack, "unique")
+
+    duplicate_declaration = copy.deepcopy(base)
+    component_compatibility = duplicate_declaration["components"][0]["compatibility"]
+    component_compatibility.append(copy.deepcopy(component_compatibility[0]))
+    assert_rejected(duplicate_declaration, "more than once")
+
+    status_mismatch = copy.deepcopy(base)
+    status_mismatch["components"][0]["compatibility"][1]["status"] = "incompatible"
+    assert_rejected(status_mismatch, "compatible flag must match status")
+
+    compatible_unsupported = copy.deepcopy(base)
+    python_declaration = compatible_unsupported["components"][0]["compatibility"][0]
+    python_declaration.update({"status": "compatible", "compatible": True, "versions": ["3.12.4"], "reason": None})
+    assert_rejected(compatible_unsupported, "must name a supported stack tuple")
+
+    stack_status_mismatch = copy.deepcopy(base)
+    stack_status_mismatch["components"][0]["compatibility"][0]["stack_status"] = "supported"
+    assert_rejected(stack_status_mismatch, "stack_status must match")
+
+
 def test_components_inventory_rejects_a_component_missing_a_compatibility_declaration() -> None:
     manifest = load_manifest()
     broken_component = manifest.components[0].model_copy(update={"compatibility": ()})

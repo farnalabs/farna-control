@@ -462,7 +462,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
   })
 
   it('renders the empty supported stack tuple state when none are supported', async () => {
-    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [] })))
+    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [], components: [] })))
 
     const wrapper = await mountView()
 
@@ -527,6 +527,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               digest: null,
               digest_pinned: false,
               curatorial_health: { state: 'pending', reasons: ['pending reason'] },
+              compatibility: [],
             }),
           ],
           capability_deltas: [],
@@ -580,7 +581,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.get('[data-testid="components-compatibility-basis"]').text()).toContain('not a runtime compatibility check')
   })
 
-  it('never shows a success badge for a compatible declaration on an unsupported stack tuple', async () => {
+  it('rejects a compatible declaration on an unsupported stack tuple instead of showing a success badge', async () => {
     mockComponentsWithReport(
       inventory({
         components: [
@@ -609,10 +610,8 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     const wrapper = await mountView()
 
-    const row = wrapper.get('[data-testid="components-item-stale_component"] [data-testid="components-compatibility-row"]')
-    expect(row.get('[data-testid="components-compatibility-status"]').text()).toBe('Declared not compatible')
-    expect(row.get('[data-testid="components-compatibility-stack-status"]').text()).toBe('Not yet supported')
-    expect(row.text()).not.toContain('Declared compatible')
+    expect(wrapper.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
+    expect(wrapper.find('[data-testid="components-list"]').exists()).toBe(false)
   })
 
   it('explains a compatible selection and the reason an incompatible component cannot be used', async () => {
@@ -793,6 +792,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
             pending_reason: null,
           },
         ],
+        components: [],
       }),
       () =>
         compatibilityReport({
@@ -1096,7 +1096,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
   })
 
   it('shows the no stack tuples state when every stack tuple is absent', async () => {
-    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [] })))
+    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [], components: [] })))
 
     const wrapper = await mountView()
 
