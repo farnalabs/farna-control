@@ -76,6 +76,8 @@ from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
+from farna.component_compatibility import ComponentCompatibilityReport, ComponentCompatibilitySelection
+from farna.components_inventory import ComponentsInventory
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 from farna.settings import get_settings
@@ -282,9 +284,10 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_workspace_rules_api_v1_workspace_rules_get",
     },
     {
-        # COMP-01/02/04: the read-only Components inventory generated from the
+        # COMP-01/02/04/05: the read-only Components inventory generated from the
         # pinned version manifest answers 200 with every installed component
-        # field, supported stack tuples, capability deltas and curatorial health.
+        # field, supported stack tuples, compatibility declarations, capability
+        # deltas and curatorial health.
         "path": "/api/v1/components",
         "method": "get",
         "operation_id": "get_components_inventory_api_v1_components_get",
@@ -608,6 +611,23 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: the ratchet and is NOT live coverage, so it declares no live-call key (see
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
+    {
+        # COMP-05: the compatibility report explains every component for a
+        # selected stack tuple and version from the generated declarations; the
+        # wire shape is pinned deterministically against ``ComponentCompatibilityReport``.
+        "path": "/api/v1/components/compatibility",
+        "method": "get",
+        "operation_id": "get_components_compatibility_api_v1_components_compatibility_get",
+    },
+    {
+        # COMP-05: selecting a component for a stack tuple and version enforces
+        # the generated compatibility declarations and refuses unsupported
+        # selections with a named 409 reason; the compatible success body is
+        # pinned deterministically against ``ComponentCompatibilitySelection``.
+        "path": "/api/v1/components/compatibility/selection",
+        "method": "post",
+        "operation_id": "select_component_compatibility_endpoint_api_v1_components_compatibility_selection_post",
+    },
     {
         # FAR-3527 made ``get_agent_endpoint`` return the current-version
         # metadata (version no/status/digest/parent/harness and used_by_count).
@@ -4044,7 +4064,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "disclosure": DETECTION_ONLY_DISCLOSURE,
     },
     "/api/v1/components": {
-        "schema_version": 2,
+        "schema_version": 3,
         "reference_stack": {
             "id": "beta-reference-stack",
             "name": "Beta reference stack",
@@ -4111,6 +4131,66 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "note": None,
                 "pending_reason": None,
                 "curatorial_health": {"state": "complete", "reasons": []},
+                "compatibility": [
+                    {
+                        "stack_tuple": "python-uv-pytest",
+                        "stack_name": "Python with uv and pytest",
+                        "stack_status": "not_yet_supported",
+                        "stack_versions": {
+                            "language": "3.12.4",
+                            "toolchain": "0.11.13",
+                            "package_manager": "0.11.13",
+                            "test": "9.1.1",
+                            "lint": "0.17.8",
+                        },
+                        "status": "incompatible",
+                        "compatible": False,
+                        "versions": [],
+                        "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
+                        "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
+                        "provenance": "declared",
+                        "field_provenance": {
+                            "stack_tuple": "declared",
+                            "stack_name": "declared",
+                            "stack_status": "declared",
+                            "stack_versions": "declared",
+                            "status": "declared",
+                            "compatible": "derived",
+                            "versions": "declared",
+                            "reason": "declared",
+                            "reference": "derived",
+                        },
+                    },
+                    {
+                        "stack_tuple": "typescript-pnpm-vitest",
+                        "stack_name": "TypeScript with pnpm and vitest",
+                        "stack_status": "supported",
+                        "stack_versions": {
+                            "language": "6.0.2",
+                            "toolchain": "12.31.0",
+                            "package_manager": "12.31.0",
+                            "test": "5.1.2",
+                            "lint": "10.17.0",
+                        },
+                        "status": "compatible",
+                        "compatible": True,
+                        "versions": ["6.0.2"],
+                        "reason": None,
+                        "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest",
+                        "provenance": "declared",
+                        "field_provenance": {
+                            "stack_tuple": "declared",
+                            "stack_name": "declared",
+                            "stack_status": "declared",
+                            "stack_versions": "declared",
+                            "status": "declared",
+                            "compatible": "derived",
+                            "versions": "declared",
+                            "reason": "declared",
+                            "reference": "derived",
+                        },
+                    },
+                ],
             }
         ],
         "capability_deltas": [
@@ -4129,6 +4209,76 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         ],
         "curatorial_health_signal": "curation_only",
         "curatorial_health_note": "Curatorial health is a curation signal about the component record, not a readiness assessment.",
+    },
+    "/api/v1/components/compatibility": {
+        "stack_tuple": "typescript-pnpm-vitest",
+        "stack_name": "TypeScript with pnpm and vitest",
+        "stack_status": "supported",
+        "version": "6.0.2",
+        "selection_allowed": False,
+        "components": [
+            {
+                "component_id": "postgres",
+                "component_name": "PostgreSQL",
+                "compatible": True,
+                "reason": None,
+                "code": None,
+                "declared_versions": ["6.0.2"],
+                "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+                "provenance": "declared",
+                "field_provenance": {
+                    "component_id": "declared",
+                    "component_name": "declared",
+                    "compatible": "derived",
+                    "reason": "derived",
+                    "code": "derived",
+                    "declared_versions": "declared",
+                    "reference": "derived",
+                },
+            },
+            {
+                "component_id": "queue",
+                "component_name": "Queue",
+                "compatible": False,
+                "reason": "Queue cannot be used with TypeScript with pnpm and vitest (typescript-pnpm-vitest) version 6.0.2: The reference stack licence policy blocks the Redis 8 queue.",
+                "code": "component_compatibility.declaration_incompatible",
+                "declared_versions": [],
+                "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest",
+                "provenance": "declared",
+                "field_provenance": {
+                    "component_id": "declared",
+                    "component_name": "declared",
+                    "compatible": "derived",
+                    "reason": "derived",
+                    "code": "derived",
+                    "declared_versions": "declared",
+                    "reference": "derived",
+                },
+            },
+        ],
+    },
+    "/api/v1/components/compatibility/selection": {
+        "component_id": "postgres",
+        "component_name": "PostgreSQL",
+        "stack_tuple": "typescript-pnpm-vitest",
+        "stack_name": "TypeScript with pnpm and vitest",
+        "version": "6.0.2",
+        "compatible": True,
+        "reason": None,
+        "declared_versions": ["6.0.2"],
+        "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+        "provenance": "declared",
+        "field_provenance": {
+            "component_id": "declared",
+            "component_name": "declared",
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "version": "declared",
+            "compatible": "derived",
+            "reason": "derived",
+            "declared_versions": "declared",
+            "reference": "derived",
+        },
     },
     "/api/v1/runs/{run_id}/workspace-rules": {
         "run_id": "00000000-0000-0000-0000-0000000000a1",
@@ -5476,6 +5626,15 @@ def test_sampled_routes_have_a_generated_frontend_type() -> None:
             )
 
     assert not problems, "\n".join(problems)
+
+
+def test_components_contract_samples_validate_against_production_models() -> None:
+    inventory = ComponentsInventory.model_validate(SAMPLE_PAYLOADS["/api/v1/components"])
+    report = ComponentCompatibilityReport.model_validate(SAMPLE_PAYLOADS["/api/v1/components/compatibility"])
+    selection = ComponentCompatibilitySelection.model_validate(SAMPLE_PAYLOADS["/api/v1/components/compatibility/selection"])
+    assert inventory.schema_version == 3
+    assert report.stack_tuple == "typescript-pnpm-vitest"
+    assert selection.component_id == "postgres"
 
 
 def test_checker_catches_camelcase_snake_case_mismatch() -> None:

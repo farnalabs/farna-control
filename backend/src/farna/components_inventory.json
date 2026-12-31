@@ -1,5 +1,5 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "reference_stack": {
     "id": "beta-reference-stack",
     "name": "Beta reference stack",
@@ -70,7 +70,69 @@
         "reasons": [
           "image digest is not pinned"
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
+          "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "compatible",
+          "compatible": true,
+          "versions": [
+            "6.0.2"
+          ],
+          "reason": null,
+          "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "worker",
@@ -95,7 +157,69 @@
         "reasons": [
           "image digest is not pinned"
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
+          "reference": "version_manifest.components.worker.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "compatible",
+          "compatible": true,
+          "versions": [
+            "6.0.2"
+          ],
+          "reason": null,
+          "reference": "version_manifest.components.worker.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "postgres",
@@ -120,7 +244,69 @@
         "reasons": [
           "image digest is not pinned"
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
+          "reference": "version_manifest.components.postgres.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "compatible",
+          "compatible": true,
+          "versions": [
+            "6.0.2"
+          ],
+          "reason": null,
+          "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "queue",
@@ -146,7 +332,67 @@
           "image digest is not pinned",
           "curator note recorded"
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
+          "reference": "version_manifest.components.queue.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
+          "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "runner_service",
@@ -171,7 +417,67 @@
         "reasons": [
           "The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet."
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
+          "reference": "version_manifest.components.runner_service.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
+          "reference": "version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "per_run_job_container",
@@ -196,7 +502,67 @@
         "reasons": [
           "Starts from the same digest-pinned reference runner image as the runner service, which is not built yet."
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
+          "reference": "version_manifest.components.per_run_job_container.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
+          "reference": "version_manifest.components.per_run_job_container.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "enforcement_sidecar",
@@ -221,7 +587,67 @@
         "reasons": [
           "Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container."
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
+          "reference": "version_manifest.components.enforcement_sidecar.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
+          "reference": "version_manifest.components.enforcement_sidecar.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     },
     {
       "id": "farna_router",
@@ -250,7 +676,67 @@
         "reasons": [
           "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here."
         ]
-      }
+      },
+      "compatibility": [
+        {
+          "stack_tuple": "python-uv-pytest",
+          "stack_name": "Python with uv and pytest",
+          "stack_status": "not_yet_supported",
+          "stack_versions": {
+            "language": "3.12.4",
+            "toolchain": "0.11.13",
+            "package_manager": "0.11.13",
+            "test": "9.1.1",
+            "lint": "0.17.8"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The router gateway is not bundled yet, so it cannot be used.",
+          "reference": "version_manifest.farna_router.compatibility:python-uv-pytest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        },
+        {
+          "stack_tuple": "typescript-pnpm-vitest",
+          "stack_name": "TypeScript with pnpm and vitest",
+          "stack_status": "supported",
+          "stack_versions": {
+            "language": "6.0.2",
+            "toolchain": "12.31.0",
+            "package_manager": "12.31.0",
+            "test": "5.1.2",
+            "lint": "10.17.0"
+          },
+          "status": "incompatible",
+          "compatible": false,
+          "versions": [],
+          "reason": "The router gateway is not bundled yet, so it cannot be used.",
+          "reference": "version_manifest.farna_router.compatibility:typescript-pnpm-vitest",
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
+        }
+      ]
     }
   ],
   "capability_deltas": [

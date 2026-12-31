@@ -1,4 +1,4 @@
-"""Architecture guard: the Components inventory is generated, not hand-edited.
+"""Architecture guard: the Components inventory (including compatibility) is generated, not hand-edited.
 
 The pinned version manifest is the single source for the Components inventory
 artifact ``backend/src/farna/components_inventory.json``. The committed artifact
@@ -84,6 +84,19 @@ def test_manifest_component_change_fails_the_generated_inventory_drift_check() -
     assert render_components_inventory(changed) != committed_text
 
 
+def test_manifest_compatibility_change_fails_the_generated_inventory_drift_check() -> None:
+    data = _manifest_data()
+    data["components"][0]["compatibility"][1]["versions"] = ["6.0.3"]
+    data["components"][3]["compatibility"][0]["reason"] = "The seeded reason explains why the queue cannot be used."
+    changed = validate_manifest_data(data)
+    committed_text = inventory_path().read_text(encoding="utf-8")
+
+    problems = inventory_problems(committed_text, changed)
+
+    assert problems
+    assert render_components_inventory(changed) != committed_text
+
+
 def test_manifest_capability_delta_change_fails_the_generated_inventory_drift_check() -> None:
     data = _manifest_data()
     data["capability_deltas"][0]["effect"] = "The seeded run proceeds without work-item listing."
@@ -112,6 +125,24 @@ def test_committed_inventory_covers_every_manifest_component_and_delta_with_ever
             assert link.url.startswith("https://")
         assert component.curatorial_health.state in {"complete", "needs_attention", "pending"}
         assert component.digest_pinned is (component.digest is not None)
+        assert [entry.stack_tuple for entry in component.compatibility] == [stack.id for stack in manifest.supported_stacks]
+        for entry in component.compatibility:
+            assert entry.stack_name.strip()
+            assert entry.stack_versions
+            assert entry.reference.strip()
+            assert entry.provenance == "declared"
+            assert entry.field_provenance["versions"] == "declared"
+            assert entry.field_provenance["compatible"] == "derived"
+            assert entry.field_provenance["reference"] == "derived"
+            if entry.compatible:
+                assert entry.status == "compatible"
+                assert entry.stack_status == "supported"
+                assert entry.versions
+                assert entry.reason is None
+            else:
+                assert entry.status == "incompatible"
+                assert not entry.versions
+                assert (entry.reason or "").strip()
 
     assert len(inventory.capability_deltas) == len(manifest.capability_deltas)
     for delta, declared in zip(inventory.capability_deltas, manifest.capability_deltas, strict=True):

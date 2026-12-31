@@ -80,6 +80,9 @@ def _inventory_buyer_strings() -> str:
         parts.extend((delta.source_identity, delta.capability, delta.effect))
     for stack in (*inventory.supported_stack_tuples, *inventory.declared_stack_tuples):
         parts.extend((stack.name, stack.support_window or "", stack.pending_reason or ""))
+    for component in inventory.components:
+        for declaration in component.compatibility:
+            parts.extend((declaration.stack_name, ", ".join(declaration.versions), declaration.reason or ""))
     return "\n".join(parts)
 
 
@@ -116,6 +119,21 @@ def test_components_curatorial_health_is_labelled_a_curation_signal_not_readines
     assert "inventory.curatorial_health_note" in template
     assert "components-curatorial-health-note" in template
     assert "curatorial health" in _locale_block().lower()
+
+
+def test_components_compatibility_copy_names_supported_versions_and_unsupported_reasons_in_plain_wording() -> None:
+    locale = _locale_block()
+    assert '"compatibility_compatible": "Declared compatible"' in locale
+    assert '"compatibility_incompatible": "Declared not compatible"' in locale
+    assert "compatibility_declared_basis" in locale
+    assert "compatibility_load_error" in locale
+    assert "compatibility_invalid_response" in locale
+    assert "not a runtime compatibility check" in locale
+    template = _vue_template(VIEW_PATH)
+    assert "components-compatibility-check" in template
+    assert "components-item-compatibility" in template
+    assert "components-compatibility-basis" in template
+    assert not find_excluded_terms(locale + "\n" + _inventory_buyer_strings())
 
 
 def test_components_delta_sentence_is_one_plain_sentence_without_excluded_terms() -> None:

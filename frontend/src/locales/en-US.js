@@ -5871,7 +5871,22 @@ export default {
       "delta_requirement_optional": "optional",
       "delta_source_unknown": "An unreported source",
       "delta_capability_unknown": "an unreported capability",
-      "delta_effect_unknown": "its effect is not reported"
+      "delta_effect_unknown": "its effect is not reported",
+      "compatibility_title": "Stack compatibility",
+      "compatibility_help": "Choose a stack tuple and version to see how each component matches the declarations in the pinned version manifest and why an unsupported choice cannot be used.",
+      "compatibility_no_stacks": "No stack tuples are declared yet.",
+      "compatibility_stack_label": "Stack tuple",
+      "compatibility_version_label": "Version",
+      "compatibility_hint": "Enter the exact version recorded for the selected stack tuple.",
+      "compatibility_declared_basis": "These are declared compatibility records from the pinned version manifest, not a runtime compatibility check.",
+      "compatibility_results_title": "Compatibility for the selected stack and version",
+      "compatibility_loading": "Checking compatibility...",
+      "compatibility_load_error": "Compatibility could not be checked: {error}",
+      "compatibility_invalid_response": "The compatibility response was incomplete.",
+      "compatibility_declaration_title": "Compatibility declarations",
+      "compatibility_declaration_versions": "Versions: {versions}",
+      "compatibility_compatible": "Declared compatible",
+      "compatibility_incompatible": "Declared not compatible"
     },
     "GovernanceStackView": {
       "title": "Governance Stack",

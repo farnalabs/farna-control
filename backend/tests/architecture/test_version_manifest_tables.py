@@ -86,6 +86,30 @@ def test_hand_edited_reference_stack_binding_fails_the_drift_check(tmp_path: Pat
     assert problems, "a hand-edited reference-stack binding must fail the drift check"
 
 
+def test_generated_compatibility_table_matches_every_declared_component_stack_pair() -> None:
+    manifest = load_manifest()
+    rendered = GENERATOR.render_generated_block(manifest)
+    compatibility_section = rendered.split("### Component compatibility declarations", maxsplit=1)[1].split("### Named bindings", maxsplit=1)[0]
+
+    for component in (*manifest.components, manifest.farna_router):
+        for declaration in component.compatibility:
+            assert f"| {component.id} | {declaration.stack_tuple} | {declaration.status} |" in compatibility_section
+
+
+def test_manifest_compatibility_change_fails_the_generated_tables_drift_check() -> None:
+    data: dict[str, Any] = yaml.safe_load(_MANIFEST_PATH.read_text(encoding="utf-8"))
+    data = copy.deepcopy(data)
+    data["components"][0]["compatibility"][1]["status"] = "incompatible"
+    data["components"][0]["compatibility"][1]["reason"] = "Seeded reason"
+    data["components"][0]["compatibility"][1].pop("versions")
+    changed = validate_manifest_data(data)
+    docs_text = _DOCS.read_text(encoding="utf-8")
+
+    problems = GENERATOR.generated_block_problems(docs_text, changed)
+
+    assert problems
+
+
 def test_unsupported_tuples_are_absent_from_the_supported_and_tuple_tables() -> None:
     manifest = load_manifest()
     rendered = GENERATOR.render_generated_block(manifest)
@@ -121,6 +145,7 @@ def test_generated_block_carries_all_required_tables() -> None:
     assert "### Declared stack tuples not yet supported" in rendered
     assert "### Proof cells" in rendered
     assert "### Component inventory" in rendered
+    assert "### Component compatibility declarations" in rendered
     assert "### Named bindings" in rendered
     assert "### Adapter capability manifests" in rendered
     assert "### Capability deltas" in rendered
@@ -156,6 +181,12 @@ def test_supported_stack_end_to_end_test_gate_rejects_missing_and_accepts_dedica
         if existing["status"] == "supported":
             existing["status"] = "not_yet_supported"
             existing["pending_reason"] = "not under test"
+            for component in (*data["components"], data["farna_router"]):
+                for declaration in component.get("compatibility", []):
+                    if declaration.get("stack_tuple") == existing["id"] and declaration.get("status") == "compatible":
+                        declaration["status"] = "incompatible"
+                        declaration.pop("versions", None)
+                        declaration["reason"] = "not under test"
     data["supported_stacks"].append(
         {
             "id": "fake-stack",
@@ -176,6 +207,14 @@ def test_supported_stack_end_to_end_test_gate_rejects_missing_and_accepts_dedica
             "pending_reason": None,
         },
     )
+    for component in (*data["components"], data["farna_router"]):
+        component.setdefault("compatibility", []).append(
+            {
+                "stack_tuple": "fake-stack",
+                "status": "compatible",
+                "versions": ["1.2.3"],
+            },
+        )
     data["proof_cells"].append(
         {
             "id": "fake-stack-base",
