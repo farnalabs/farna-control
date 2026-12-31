@@ -483,6 +483,84 @@ def test_execute_additive_sql_without_index_is_allowed(tmp_path: Path) -> None:
     assert not gate.classify_file(path)
 
 
+def test_execute_additive_sql_immediately_valid_constraint_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_bad_constraint.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "add_constraint"
+    assert "immediately valid" in violations[0].detail
+    assert "runs" in violations[0].detail
+
+
+def test_execute_additive_sql_not_valid_constraint_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_not_valid_constraint.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute('ALTER TABLE runs ADD CONSTRAINT ck_runs CHECK (id > 0) NOT VALID')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_constraint_on_created_table_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_new_table_constraint.py",
+        "import sqlalchemy as sa\nfrom alembic import op\n\ndef upgrade():\n    op.create_table('fresh', sa.Column('id', sa.Integer(), nullable=False))\n    op.execute('ALTER TABLE fresh ADD CONSTRAINT pk_fresh PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_do_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'CREATE INDEX ix_runs ON runs (id)'; END $$;\")  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert "unresolved DO" in violations[0].detail
+
+
+def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_safe_do_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'GRANT SELECT ON TABLE public.runs TO app'; END $$;\")  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_top_level_execute_block_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_execute_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"EXECUTE 'CREATE INDEX ix_runs ON runs (id)'\")  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert "unresolved EXECUTE" in violations[0].detail
+
+
+def test_data_only_and_unannotated_do_blocks_stay_fail_closed(tmp_path: Path) -> None:
+    data_only = _write(
+        tmp_path,
+        "do_data_only.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'GRANT SELECT ON TABLE public.runs TO app'; END $$;\")  # migration-gate: data-only\n",
+    )
+    unannotated = _write(
+        tmp_path,
+        "do_unannotated.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'GRANT SELECT ON TABLE public.runs TO app'; END $$;\")\n",
+    )
+    assert gate.classify_file(data_only)
+    assert gate.classify_file(unannotated)
+
+
 def test_execute_index_with_unresolvable_target_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -552,6 +630,27 @@ def test_strip_sql_comments_preserves_quoted_text_and_drops_comment_tails() -> N
     assert gate._strip_sql_comments("SELECT 1 /* a /* b */ c */") == "SELECT 1  "
     assert gate._strip_sql_comments("SELECT $x$ open") == "SELECT $x$ open"
     assert gate._strip_sql_comments("SELECT 'open") == "SELECT 'open"
+
+
+def test_strip_sql_comments_preserves_escape_string_literals() -> None:
+    escaped = "SELECT E'it\\'s -- not comment' -- tail"
+    assert gate._strip_sql_comments(escaped) == "SELECT E'it\\'s -- not comment' "
+    doubled = "SELECT E'it''s -- not comment' -- tail"
+    assert gate._strip_sql_comments(doubled) == "SELECT E'it''s -- not comment' "
+    assert gate._strip_sql_comments("SELECT E'a\\'b /* not comment */' /* tail */") == "SELECT E'a\\'b /* not comment */'  "
+
+
+def test_split_sql_statements_preserves_escape_string_literals() -> None:
+    sql = "UPDATE t SET note = E'it\\'s; -- not split' -- tail\n; SELECT 1"
+    statements = gate._split_sql_statements(sql)
+    assert len(statements) == 2
+    assert "E'it\\'s; -- not split'" in statements[0]
+    assert statements[1].strip() == "SELECT 1"
+    doubled = "UPDATE t SET note = E'it''s;still'; SELECT 2"
+    statements = gate._split_sql_statements(doubled)
+    assert len(statements) == 2
+    assert "E'it''s;still'" in statements[0]
+    assert statements[1].strip() == "SELECT 2"
 
 
 def test_quoted_identifier_with_hyphen_does_not_match_a_created_table_prefix(tmp_path: Path) -> None:

@@ -161,3 +161,27 @@ def test_classify_stop_excludes_an_unannotated_raw_grant() -> None:
         SimpleNamespace(name="execute", args=("GRANT SELECT ON public.runs TO app",), lineno=7, filename="m.py"),
     ]
     assert stops.classify_stop_from_ops(ops, "r") is None
+
+
+def test_classify_stop_from_ops_maps_data_only_non_index_ddl_to_blocking(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    sql = "/* a /* b */ UPDATE */ ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)"
+    migration.write_text(
+        f"from alembic import op\n\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: data-only\n",
+        encoding="utf-8",
+    )
+    ops = [SimpleNamespace(name="execute", args=(sql,), lineno=5, filename=str(migration))]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"
+
+
+def test_classify_stop_maps_additive_sql_immediate_constraint_to_blocking(tmp_path: Path) -> None:
+    migration = tmp_path / "m.py"
+    migration.write_text(
+        "from alembic import op\n\n\ndef upgrade():\n    op.execute('ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(migration)
+    assert impact is not None
+    assert impact.kind == "blocking-constraint"

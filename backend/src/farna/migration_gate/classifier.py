@@ -176,15 +176,36 @@ def _skip_nested_block_comment(sql: str, i: int) -> int:
     return j if depth == 0 else -1
 
 
-def _copy_quoted_literal(sql: str, i: int, out: list[str]) -> int:
+def _is_escape_string_start(sql: str, i: int) -> bool:
+    """Whether ``E'`` at *i* opens a PostgreSQL escape string literal."""
+    if sql[i] not in ("E", "e"):
+        return False
+    if i + 1 >= len(sql) or sql[i + 1] != "'":
+        return False
+    if i == 0:
+        return True
+    previous = sql[i - 1]
+    return not (previous.isalnum() or previous in "_$")
+
+
+def _copy_quoted_literal(sql: str, i: int, out: list[str], *, backslash_escapes: bool = False) -> int:
     """Copy one single- or double-quoted literal, returning the next index."""
     quote = sql[i]
     out.append(quote)
     i += 1
     length = len(sql)
     while i < length:
-        out.append(sql[i])
-        if sql[i] == quote:
+        char = sql[i]
+        if backslash_escapes and char == "\\":
+            out.append(char)
+            if i + 1 < length:
+                out.append(sql[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        out.append(char)
+        if char == quote:
             if i + 1 < length and sql[i + 1] == quote:
                 out.append(sql[i + 1])
                 i += 2
@@ -231,6 +252,10 @@ def _strip_sql_comments(sql: str) -> str:
     length = len(sql)
     while i < length:
         char = sql[i]
+        if char in ("E", "e") and _is_escape_string_start(sql, i):
+            out.append(char)
+            i = _copy_quoted_literal(sql, i + 1, out, backslash_escapes=True)
+            continue
         if char in ("'", '"'):
             i = _copy_quoted_literal(sql, i, out)
             continue
@@ -258,6 +283,18 @@ def _consume_quoted(sql: str, i: int, terminator: str, buffer: list[str]) -> tup
     """
     char = sql[i]
     buffer.append(char)
+    if terminator == "E'":
+        if char == "\\":
+            if i + 1 < len(sql):
+                buffer.append(sql[i + 1])
+                return i + 2, terminator
+            return i + 1, terminator
+        if char == "'":
+            if i + 1 < len(sql) and sql[i + 1] == "'":
+                buffer.append(sql[i + 1])
+                return i + 2, terminator
+            return i + 1, None
+        return i + 1, terminator
     if terminator in ("'", '"'):
         if char != terminator:
             return i + 1, terminator
@@ -296,6 +333,10 @@ def _unquoted_step(sql: str, i: int, buffer: list[str]) -> tuple[int, str | None
     Returns ``(next_index, opened_terminator, statement_ended)``.
     """
     char = sql[i]
+    if char in ("E", "e") and _is_escape_string_start(sql, i):
+        buffer.append(char)
+        buffer.append("'")
+        return i + 2, "E'", False
     if char in ("'", '"'):
         buffer.append(char)
         return i + 1, char, False
@@ -318,8 +359,9 @@ def _split_sql_statements(sql: str) -> list[str]:
 
     A data-only declaration may legitimately batch several DML statements, so
     the gate classifies every statement rather than only the fragment before the
-    first semicolon. Semicolons inside single/double quotes, ``$$``-quoted
-    blocks, line comments and block comments do not split.
+    first semicolon. Semicolons inside single/double quotes, PostgreSQL ``E''``
+    escape strings, ``$$``-quoted blocks, line comments and block comments do
+    not split.
     """
     statements: list[str] = []
     buffer: list[str] = []
@@ -608,12 +650,14 @@ def _classify_execute(
 ) -> Violation | None:
     """Classify an ``op.execute`` / bind execute statement.
 
-    Annotated additive SQL is checked for contraction tokens and for a raw
-    non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE INDEX`` on a table the
-    migration does not itself create; a justified plain build needs a declared
-    acceptance for the migration revision. A same-name index replacement, a
-    raw drop recreated by the same migration or a raw create rebuilding an
-    index dropped by the same migration, is permitted.
+    Annotated additive SQL is checked for contraction tokens, for an
+    unresolved ``DO``/``EXECUTE`` block, for a raw non-concurrent
+    ``CREATE INDEX`` / ``CREATE UNIQUE INDEX`` on a table the migration does not
+    itself create, and for an immediately-valid ``ADD CONSTRAINT`` on an
+    existing table; a justified plain index build needs a declared acceptance
+    for the migration revision. A same-name index replacement, a raw drop
+    recreated by the same migration or a raw create rebuilding an index dropped
+    by the same migration, is permitted.
     """
     label = "op.execute" if op.name == "execute" else op.name
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
@@ -730,6 +774,157 @@ def _raw_blocking_index(
     return False, None
 
 
+def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
+    """Find an immediately-valid ADD CONSTRAINT on an existing table in *sql*.
+
+    ``NOT VALID`` constraints and constraints on a table created in the same
+    text or migration are additive, as are ``USING INDEX`` adoptions (which
+    attach an existing index without scanning the table).
+    """
+    tables = set(created_tables)
+    blocking_table: str | None = None
+    for statement in _split_sql_statements(sql):
+        stripped = _strip_sql_comments(statement).strip()
+        first = _first_keyword(stripped)
+        if first == "CREATE":
+            table_match = _parse_create_table(stripped)
+            if table_match is not None and not table_match[1]:
+                tables.add(table_match[0])
+            continue
+        if first != "ALTER":
+            continue
+        alter_match = _ALTER_TABLE_RE.match(stripped)
+        if alter_match is None:
+            continue
+        table = _normalize_table_name(alter_match.group("table"))
+        action = stripped[alter_match.end() :].strip()
+        add_constraint = _ADD_CONSTRAINT_RE.match(action)
+        if add_constraint is None:
+            continue
+        rest = add_constraint.group("rest")
+        if table in tables or _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+            continue
+        if blocking_table is None:
+            blocking_table = table
+    return blocking_table is not None, blocking_table
+
+
+_EXECUTE_KEYWORD_RE = re.compile(r"\bEXECUTE\b", re.IGNORECASE)
+_DO_FORBIDDEN_BODY_RE = re.compile(
+    r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|UPDATE|INSERT|DELETE|MERGE|COPY)\b",
+    re.IGNORECASE,
+)
+_SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"^(?:GRANT|REVOKE)\b", re.IGNORECASE),
+    re.compile(r"^ALTER\s+(?:TABLE|FUNCTION|SEQUENCE|TYPE|SCHEMA|VIEW|MATERIALIZED\s+VIEW)\b[\s\S]*\bOWNER\s+TO\b", re.IGNORECASE),
+    re.compile(r"^ALTER\s+DEFAULT\s+PRIVILEGES\b[\s\S]*\bGRANT\b", re.IGNORECASE),
+)
+
+
+def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
+    """Read a quoted or dollar-quoted literal at *i*; return its content and next index."""
+    if i >= len(sql):
+        return None
+    backslash = False
+    if sql[i] in ("E", "e") and _is_escape_string_start(sql, i):
+        backslash = True
+        i += 1
+    if sql[i] == "'":
+        i += 1
+        characters: list[str] = []
+        length = len(sql)
+        while i < length:
+            char = sql[i]
+            if backslash and char == "\\":
+                if i + 1 < length:
+                    characters.append(sql[i + 1])
+                    i += 2
+                    continue
+                i += 1
+                break
+            if char == "'":
+                if i + 1 < length and sql[i + 1] == "'":
+                    characters.append("'")
+                    i += 2
+                    continue
+                return "".join(characters), i + 1
+            characters.append(char)
+            i += 1
+        return None
+    dollar = _DOLLAR_QUOTE_RE.match(sql, i)
+    if dollar is not None:
+        tag = dollar.group(0)
+        end = sql.find(tag, dollar.end())
+        if end == -1:
+            return None
+        return sql[dollar.end() : end], end + len(tag)
+    return None
+
+
+def _extract_do_body(statement: str) -> str | None:
+    """Extract the code body from a ``DO`` statement, or ``None`` if none resolves."""
+    after_do = re.match(r"DO\b", statement, re.IGNORECASE)
+    if after_do is None:
+        return None
+    index = after_do.end()
+    while index < len(statement) and statement[index].isspace():
+        index += 1
+    language = re.match(r"LANGUAGE\s+\S+\s*", statement[index:], re.IGNORECASE)
+    if language is not None:
+        index += language.end()
+    if index >= len(statement):
+        return None
+    if statement[index] == "'" or statement[index] == "$" or _is_escape_string_start(statement, index):
+        parsed = _read_quoted_content(statement, index)
+        if parsed is not None:
+            return parsed[0]
+    return None
+
+
+def _do_body_is_resolvable_additive(body: str) -> bool:
+    """Whether every dynamic EXECUTE in a DO block is a recognised additive statement."""
+    cleaned = _strip_sql_comments(body)
+    sanitized: list[str] = []
+    cursor = 0
+    found_execute = False
+    while True:
+        match = _EXECUTE_KEYWORD_RE.search(cleaned, cursor)
+        if match is None:
+            sanitized.append(cleaned[cursor:])
+            break
+        sanitized.append(cleaned[cursor : match.end()])
+        index = match.end()
+        while index < len(cleaned) and cleaned[index].isspace():
+            index += 1
+        if index >= len(cleaned) or not (cleaned[index] == "'" or cleaned[index] == "$" or _is_escape_string_start(cleaned, index)):
+            return False
+        parsed = _read_quoted_content(cleaned, index)
+        if parsed is None:
+            return False
+        content, cursor = parsed
+        if not any(pattern.match(content.strip()) for pattern in _SAFE_DO_EXECUTE_PATTERNS):
+            return False
+        found_execute = True
+        sanitized.append(" ")
+    if not found_execute:
+        return False
+    return _DO_FORBIDDEN_BODY_RE.search("".join(sanitized)) is None
+
+
+def _raw_unresolved_block(sql: str) -> str | None:
+    """Return the keyword of an unresolved DO/EXECUTE block in *sql*, or ``None``."""
+    for statement in _split_sql_statements(sql):
+        stripped = _strip_sql_comments(statement).strip()
+        first = _first_keyword(stripped)
+        if first == "EXECUTE":
+            return "EXECUTE"
+        if first == "DO":
+            body = _extract_do_body(stripped)
+            if body is None or not _do_body_is_resolvable_additive(body):
+                return "DO"
+    return None
+
+
 def _classify_execute_statements(
     op: RecordedOp,
     sql: str,
@@ -737,6 +932,17 @@ def _classify_execute_statements(
     revision: str,
     replaced_index_names: set[str] | None = None,
 ) -> Violation | None:
+    unresolved_block = _raw_unresolved_block(sql)
+    if unresolved_block is not None:
+        label = "op.execute" if op.name == "execute" else op.name
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail=f"declared additive-sql but contains an unresolved {unresolved_block} block; the gate cannot resolve dynamic SQL",
+            remedy="express the operation as recognised additive SQL the gate can classify, or move the dynamic block to a later release behind a declared upgrade stop",
+            lineno=op.lineno,
+        )
     found, table = _raw_blocking_index(sql, created_tables, replaced_index_names)
     if found and table is None:
         return Violation(
@@ -756,6 +962,16 @@ def _classify_execute_statements(
             operation="create_index",
             detail=f"non-concurrent index on existing table {table!r} blocks writes for the duration of the build",
             remedy="build it CONCURRENTLY (CREATE INDEX CONCURRENTLY), create the table in the same migration, or add the migration revision and rationale to farna.migration_gate.acceptances",
+            lineno=op.lineno,
+        )
+    blocking_constraint, constraint_table = _raw_blocking_constraint(sql, created_tables)
+    if blocking_constraint:
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="add_constraint",
+            detail=f"constraint is added as immediately valid on existing table {constraint_table!r}, scanning the whole table under a lock",
+            remedy="add it NOT VALID and VALIDATE it in a separate statement, or move it to a later release",
             lineno=op.lineno,
         )
     return None
@@ -958,6 +1174,7 @@ _ADD_CONSTRAINT_RE = re.compile(
 )
 _SET_RELOPTIONS_RE = re.compile(r"^SET\s*\(", re.IGNORECASE)
 _NOT_VALID_RE = re.compile(r"\bNOT\s+VALID\b", re.IGNORECASE)
+_USING_INDEX_RE = re.compile(r"\bUSING\s+INDEX\b", re.IGNORECASE)
 _NOT_NULL_RE = re.compile(r"\bNOT\s+NULL\b", re.IGNORECASE)
 _DEFAULT_START_RE = re.compile(r"\bDEFAULT\s+", re.IGNORECASE)
 _DEFAULT_BOUNDARY_RE = re.compile(
@@ -1075,7 +1292,8 @@ def _classify_raw_alter_table(action: str, table: str, created_tables: set[str],
         )
     add_constraint = _ADD_CONSTRAINT_RE.match(action)
     if add_constraint is not None:
-        if table in created_tables or _NOT_VALID_RE.search(add_constraint.group("rest")):
+        rest = add_constraint.group("rest")
+        if table in created_tables or _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
             return None
         return _raw_violation(
             path,

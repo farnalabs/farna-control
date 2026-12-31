@@ -585,7 +585,7 @@ migration files a pull request **adds**, relative to the last published
 | A bounded, idempotent data backfill | A column with a volatile server default (`gen_random_uuid()`, `clock_timestamp()`, `nextval()`) |
 | A literal server default, optionally cast (`0::bigint`, `'{}'::jsonb`) | `CREATE OR REPLACE` of a function, procedure, view or trigger |
 | Widen a type where PostgreSQL does not rewrite the table (written as an annotated `op.execute`; a bare `alter_column` type change fails closed) | A non-concurrent index on a populated table |
-| | Any DDL the classifier cannot resolve (for example a `DO`/`EXECUTE` block) |
+| | Any DDL the classifier cannot resolve (for example an unresolved `DO`/`EXECUTE` block) |
 
 **Raw SQL needs an explicit classification.** A gate cannot reliably parse SQL,
 so `op.execute` with a raw string or a `sa.text` clause must carry a
@@ -601,7 +601,7 @@ op.execute(_CREATE_IF_MISSING_SQL)
 | Category | Means | Rejected when |
 |---|---|---|
 | `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
-| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE`, or a non-concurrent `CREATE [UNIQUE] INDEX` on a table the same migration does not create |
+| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE`, an immediately-valid `ADD CONSTRAINT` on an existing table (use `NOT VALID`), a non-concurrent `CREATE [UNIQUE] INDEX` on a table the same migration does not create, or an unresolved `DO`/`EXECUTE` block |
 
 A raw `CREATE [UNIQUE] INDEX` is classified like `op.create_index`: `CONCURRENTLY`
 and an index on a table created in the same migration are accepted; a
