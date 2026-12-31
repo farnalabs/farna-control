@@ -357,13 +357,7 @@ def block_check_owned_node_ids(
     node_ids: Iterable[str],
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> frozenset[str]:
-    """Node ids whose automatic block checks are barrier-owned, scoped to *node_ids*.
-
-    The stream path already holds the graph's node-id set and its node-scoped
-    check definitions, so it can derive the same barrier ownership without
-    threading a separate ``block_check_owned_nodes`` argument through every
-    stream seam (SonarQube S107: too many parameters).
-    """
+    """Return node ids whose automatic block checks are barrier-owned."""
     if not check_definitions_by_node:
         return frozenset()
     scoped = {str(node_id) for node_id in node_ids}
