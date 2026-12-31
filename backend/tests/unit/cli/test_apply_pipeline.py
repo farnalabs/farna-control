@@ -158,6 +158,7 @@ def _mock_graphless_pipeline_apply_routes(
 ) -> dict[str, respx.Route]:
     respx.get("https://api.test/api/v1/schemas", params=_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
     respx.get("https://api.test/api/v1/model-backends", params=_BACKENDS_LIST_PARAMS).respond(json={"items": [], "total": 0, "page": 1, "page_size": 100})
+    _mock_workspaces()
     routes: dict[str, respx.Route] = {"pipelines_get": respx.get("https://api.test/api/v1/pipelines", params=_LIST_PARAMS).respond(json={"items": pipelines, "total": len(pipelines), "page": 1, "page_size": 100})}
     if create:
         routes["pipelines_post"] = respx.post("https://api.test/api/v1/pipelines").mock(return_value=httpx.Response(201, json=_pipeline_item("sample", str(uuid.uuid4()))))
