@@ -126,7 +126,7 @@ export function useCheckPolicyGate({
             params: { path: { check_id: ev.id } },
           })
           if (error) {
-            const status = (error as { status?: number }).status ?? response?.status
+            const status = response?.status ?? (error as { status?: number }).status
             if (status !== 404) {
               console.warn(
                 '[check-policy-gate] could not load a gate badge; treating it as gateless',
