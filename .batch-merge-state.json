@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "3334c0949fcdb56e956b1390afe5874cabf9acd2",
+  "batch_head_sha": "d0b2683ef030a032dd9f55b292d8d327151f0039",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -187,13 +187,7 @@
       ],
       "number": 4983,
       "title": "feat(FAR-3739): pipeline run priority in the capacity queue"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3441-assistant-screen-context",
       "head_sha": "5eaac9e35c5b8a51c27b59bf1611e1bc5ea9ea86",
@@ -206,7 +200,13 @@
       ],
       "number": 4984,
       "title": "feat(FAR-3441): attach typed bounded page context to assistant messages"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "feat/far-3735-directory-check",
       "head_sha": "76c47ebe13a1f35537b0cac396f46d376ed1bcd2",
@@ -300,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:11:22Z",
+  "updated_at": "2026-12-31T01:15:40Z",
   "version": 1
 }
