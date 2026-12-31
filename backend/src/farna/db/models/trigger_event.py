@@ -1,10 +1,24 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func
+from sqlalchemy import (
+    CheckConstraint,
+    ColumnElement,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    UniqueConstraint,
+    Uuid,
+    case,
+    func,
+    literal_column,
+)
+from sqlalchemy.ext.hybrid import hybrid_property
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import OrgScoped
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE
 
 # Full validation_result vocabulary. Generated into the ORM CheckConstraint SQL
 # below and HARDCODED (separately) in migrations 0069, 0104, 0106 and 0176 —
@@ -70,6 +84,10 @@ class TriggerEvent(OrgScoped):
             _TRIGGER_EVENT_VALIDATION_SQL,
             name="ck_trigger_events_validation_result",
         ),
+        CheckConstraint(
+            "alert_provider IS NULL OR alert_provider IN ('sentry', 'datadog')",
+            name="ck_trigger_events_alert_provider",
+        ),
         # Age-based retention (FAR-167) reads ``received_at`` in a bounded
         # select-then-delete sweep (migration 0092).
         Index("ix_trigger_events_received_at", "received_at"),
@@ -82,9 +100,30 @@ class TriggerEvent(OrgScoped):
         nullable=False,
         index=True,
     )
-    trigger_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    stored_trigger_type: Mapped[str] = mapped_column("trigger_type", String(20), nullable=False)
+    alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     raw_payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, server_default=func.current_timestamp())
     validation_result: Mapped[str] = mapped_column(String(50), nullable=False)
     run_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("runs.id", ondelete="SET NULL"), index=True)
     error_detail: Mapped[str | None] = mapped_column(String(2000))
+
+    @hybrid_property
+    def trigger_type(self) -> str:
+        if self.alert_provider is not None:
+            return OBSERVABILITY_ALERT_TRIGGER_TYPE
+        return self.stored_trigger_type
+
+    @trigger_type.inplace.setter
+    def _trigger_type_setter(self, value: str) -> None:
+        if value == OBSERVABILITY_ALERT_TRIGGER_TYPE:
+            raise ValueError("observability_alert trigger events are stored as trigger_type='webhook' with alert_provider set")
+        self.stored_trigger_type = value
+
+    @trigger_type.inplace.expression
+    @classmethod
+    def _trigger_type_expression(cls) -> ColumnElement[str]:
+        return case(
+            (cls.alert_provider.isnot(None), literal_column("'observability_alert'")),
+            else_=cls.stored_trigger_type,
+        )

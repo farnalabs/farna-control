@@ -67,6 +67,9 @@ def _make_agent() -> MagicMock:
     a.template_id = None
     a.parameter_schema_id = None
     a.schema_profile = None
+    a.kind = "inline_llm"
+    a.slug = None
+    a.current_version_id = None
     a.created_at = _NOW
     a.updated_at = _NOW
     return a
@@ -302,6 +305,9 @@ def _agent_with_parameter_schema(parameter_schema_id: uuid.UUID | None) -> Any:
         agent_commands=None,
         schema_profile=None,
         parameter_schema_id=parameter_schema_id,
+        kind="inline_llm",
+        slug=None,
+        current_version_id=None,
         prompt_version_history=[],
         created_at=_NOW,
         updated_at=_NOW,
@@ -587,13 +593,17 @@ def _seed_parameter_schema_db(engine: Any, rows: list[Any]) -> None:
 
     from farna.db.models.agent import Agent
     from farna.db.models.agent_version import AgentVersion
+    from farna.db.models.composite_template import CompositeTemplate
     from farna.db.models.parameter_schema import ParameterSchema
+    from farna.db.models.pipeline import Pipeline
 
     async def _setup() -> None:
         async with engine.begin() as conn:
             await conn.run_sync(Agent.__table__.create, checkfirst=True)
             await conn.run_sync(AgentVersion.__table__.create, checkfirst=True)
             await conn.run_sync(ParameterSchema.__table__.create, checkfirst=True)
+            await conn.run_sync(Pipeline.__table__.create, checkfirst=True)
+            await conn.run_sync(CompositeTemplate.__table__.create, checkfirst=True)
         factory = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
         async with factory() as session, session.begin():
             for row in rows:
@@ -1099,3 +1109,45 @@ def test_apply_optimized_prompt_with_unpinned_git_prompt_is_rejected(client: Tes
     )
     assert resp.status_code == 422
     assert "not pinned" in resp.json()["detail"]
+
+
+def test_agent_response_coerces_version_metadata_types() -> None:
+    from farna.api.routes.agents import AgentResponse
+
+    agent = _make_agent()
+    int_cases: list[tuple[object, object]] = [
+        (True, None),
+        (5, 5),
+        ("published", None),
+        (None, None),
+        (object(), None),
+    ]
+    for value, expected in int_cases:
+        agent.current_version_no = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_no == expected
+    str_cases: list[tuple[object, object]] = [
+        ("published", "published"),
+        (5, None),
+        (None, None),
+    ]
+    for value, expected in str_cases:
+        agent.current_version_status = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_status == expected
+    valid_uuid = uuid.uuid4()
+    uuid_cases: list[tuple[object, object]] = [
+        (valid_uuid, valid_uuid),
+        (str(valid_uuid), valid_uuid),
+        ("not-a-uuid", None),
+        (5, None),
+        (None, None),
+    ]
+    for value, expected in uuid_cases:
+        agent.current_version_parent_agent_id = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_parent_agent_id == expected
+    for value, expected in str_cases:
+        agent.current_version_parent_agent_name = value
+        response = AgentResponse.model_validate(agent)
+        assert response.current_version_parent_agent_name == expected

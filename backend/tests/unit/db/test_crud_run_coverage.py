@@ -205,6 +205,11 @@ class TestMergeRankGuardedRefs:
     def test_empty_dicts_ignored(self):
         assert _merge_rank_guarded_refs([{}], [{}]) is None
 
+    def test_legacy_reported_source_is_normalised_to_agent(self):
+        existing = [{"kind": "issue", "ref": "FAR-1", "source": "reported"}]
+        result = _merge_rank_guarded_refs(existing, None)
+        assert result == [{"kind": "issue", "ref": "FAR-1", "source": "agent"}]
+
 
 # ---------------------------------------------------------------------------
 # _canonicalise_ref_entries
@@ -715,6 +720,13 @@ class TestStampGuardrailBlockedRun:
         assert run.error_code == "check.blocked"
         assert run.error_detail == "blocked by guardrail X"
         assert run.completed_at is not None
+
+    def test_scrubs_credential_from_error_detail(self):
+        seeded = "ghp_" + ("a" * 40)
+        run = SimpleNamespace(status="pending", error_code=None, error_detail=None, completed_at=None)
+        _stamp_guardrail_blocked_run(run, f"blocked payload carrying {seeded}")
+        assert seeded not in run.error_detail
+        assert run.error_detail is not None
 
 
 # ---------------------------------------------------------------------------

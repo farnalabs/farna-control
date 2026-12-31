@@ -26,6 +26,7 @@ from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.evidence_pack.manifest import sha256_hex
 from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.release_evidence.collect import collect_release_records
+from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -105,6 +106,27 @@ _RAW_AUTHORIZATION = "Bearer ghp_00112233445566778899aabbccddeeff00112233"
 _RAW_API_KEY = "sk-live-raw-binding-secret"
 
 
+def _valid_binding_snapshots() -> tuple[Any, ...]:
+    agent_id = "22222222-2222-4222-8222-222222222222"
+    snapshots: list[Any] = []
+    for snapshot in build_slot_snapshots():
+        if snapshot.slot == "execution_environment":
+            snapshots.append(
+                replace(
+                    snapshot,
+                    binding_config={
+                        **snapshot.binding_config,
+                        "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                        "conformance_agents": [{"agent_id": agent_id, "present": True, "registry_gated": False, "connector_type_refs": []}],
+                        "conformance_connectors": [],
+                    },
+                )
+            )
+        else:
+            snapshots.append(snapshot)
+    return tuple(snapshots)
+
+
 def _credential_snapshots() -> tuple[Any, ...]:
     snapshots = build_slot_snapshots()
     return tuple(
@@ -134,7 +156,7 @@ async def _seed(engine: AsyncEngine) -> None:
         session.add(Organisation(id=_ORG_ID, name="Release Org", slug="release-org"))
         session.add(Organisation(id=_OTHER_ORG_ID, name="Other Org", slug="other-org"))
         session.add(Account(id=_ACCOUNT_ID, email="dev@example.com", display_name="Dev", kind="human", auth_provider="local", active=True))
-        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="Release Pipeline", account_id=_ACCOUNT_ID))
+        session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, name="Release Pipeline", account_id=_ACCOUNT_ID, workspace_id=uuid.uuid4()))
         await session.flush()
         session.add(
             PipelineSnapshot(
@@ -334,6 +356,84 @@ class TestWaivers:
         assert not records.waivers
 
 
+class TestPinnedRunRecordDigest:
+    async def test_record_sha256_matches_the_signed_pack_record_with_agent_pins(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        node_id = "11111111-1111-4111-8111-111111111111"
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+            assert snapshot is not None
+            snapshot.agent_pins_json = {
+                "schemaVersion": 1,
+                "nodes": {
+                    node_id: {
+                        "node_id": node_id,
+                        "agent_id": "22222222-2222-4222-8222-222222222222",
+                        "agent_name": "PR Reviewer",
+                        "agent_version_id": "33333333-3333-4333-8333-333333333333",
+                        "agent_version_no": 3,
+                        "kind": "harness",
+                        "harness": "opencodev1",
+                        "model_class": "builder",
+                        "resolved_digest": "a" * 64,
+                        "bundle_digest": "b" * 64,
+                        "capabilities": [],
+                        "snippets": [],
+                        "files": [],
+                        "mcp_servers": [],
+                    }
+                },
+            }
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
+            run = await session.get(Run, _RUN_1)
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+        assert run is not None
+        assert snapshot is not None
+        expected = sha256_hex(encode_run_record(run, agent_provenance=serialize_run_agent_provenance(snapshot, run=run)))
+        ref = next(item for item in records.runs if item.run_id == str(_RUN_1))
+        assert ref.record_sha256 == expected
+        assert ref.record_sha256 != sha256_hex(encode_run_record(run))
+
+    async def test_record_sha256_marks_malformed_frozen_pins_in_the_posture(self, engine: AsyncEngine) -> None:
+        await _seed(engine)
+        node_id = "11111111-1111-4111-8111-111111111111"
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+            assert snapshot is not None
+            snapshot.agent_pins_json = {
+                "schemaVersion": 1,
+                "nodes": {
+                    node_id: {
+                        "node_id": node_id,
+                        "agent_id": "22222222-2222-4222-8222-222222222222",
+                        "agent_version_id": "33333333-3333-4333-8333-333333333333",
+                        "kind": "harness",
+                        "harness": "opencodev1",
+                    }
+                },
+            }
+            snapshot.environment_profile_pins_json = {"schemaVersion": 1, "leaves": {node_id: "corrupt-leaf"}}
+        async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+            session.add_all([RunBindingSnapshot(run_id=_RUN_1, **item.to_record()) for item in _valid_binding_snapshots()])
+
+        async with AsyncSession(engine, expire_on_commit=False) as session:
+            records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
+            run = await session.get(Run, _RUN_1)
+            snapshot = await session.get(PipelineSnapshot, _SNAPSHOT_ID)
+            loaded = (await load_run_binding_snapshots_in_session(session, org_id=_ORG_ID, run_ids=[_RUN_1]))[_RUN_1]
+        assert run is not None
+        assert snapshot is not None
+        rendered = render_binding_snapshot_payload(loaded)
+        agent_provenance = serialize_run_agent_provenance(snapshot, run=run)
+        expected = sha256_hex(encode_run_record(run, agent_provenance=agent_provenance, binding_snapshot=rendered, agent_pins_malformed=True))
+        without_flag = sha256_hex(encode_run_record(run, agent_provenance=agent_provenance, binding_snapshot=rendered))
+        ref = next(item for item in records.runs if item.run_id == str(_RUN_1))
+        assert ref.record_sha256 == expected
+        assert ref.record_sha256 != without_flag
+
+
 class TestReleaseEvidenceSnapshotMasking:
     async def test_release_digest_hashes_the_masked_binding_snapshot_and_keeps_stored_row_raw(self, engine: AsyncEngine) -> None:
         await _seed(engine)
@@ -401,3 +501,6 @@ class TestReleaseEvidenceSnapshotMasking:
         assert len(records.runs) == 2
         snapshot_queries = [statement for statement in statements if "run_binding_snapshots" in statement.lower()]
         assert len(snapshot_queries) == 1
+        pipeline_snapshot_queries = [statement for statement in statements if "FROM pipeline_snapshots" in statement]
+        assert pipeline_snapshot_queries
+        assert all("graph_json" not in statement for statement in pipeline_snapshot_queries)

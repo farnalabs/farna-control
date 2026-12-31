@@ -979,6 +979,40 @@ class TestManualNodeOutputSchemaErrorMapping:
         assert "node-123" in excinfo.value.detail
 
 
+class TestWorkItemRefsCapMapping:
+    async def test_chain_less_refusal_maps_to_422(self) -> None:
+        from farna.db.crud.run import WorkItemRefsCapExceededError
+
+        refusal = WorkItemRefsCapExceededError(limit=2, submitted=3)
+
+        @handle_db_errors("test.work_item_refs_cap")
+        async def fail() -> None:
+            raise refusal
+
+        with pytest.raises(HTTPException) as exc_info:
+            await _run(fail())
+        assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
+        assert exc_info.value.detail == "Too many work_item_refs: supplied 3, the cap is 2"
+        assert str(refusal) == refusal.detail
+
+
+class TestEnvironmentProfileInUseErrorMapping:
+    """A referenced environment-profile delete refusal maps to a generic 409."""
+
+    def test_maps_to_409_without_leaking_reference_labels(self) -> None:
+        from farna.api.db_error_handling import _translate_wrapped_exception
+        from farna.db.crud.environment_profile import EnvironmentProfileInUseError
+
+        profile_id = uuid.uuid4()
+        exc = EnvironmentProfileInUseError(profile_id, ["pipeline:hidden-pipeline"])
+        with pytest.raises(HTTPException) as excinfo:
+            _translate_wrapped_exception(exc, "test_prefix")
+        assert excinfo.value.status_code == status.HTTP_409_CONFLICT
+        assert "environment_profile_in_use" in excinfo.value.detail
+        assert str(profile_id) in excinfo.value.detail
+        assert "hidden-pipeline" not in excinfo.value.detail
+
+
 class TestInstallationBindingRefusals:
     async def test_unbound_slot_maps_to_409_with_named_refusal(self) -> None:
         error = UnboundSlotError(EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT, cause="no provider")
@@ -1011,14 +1045,17 @@ class TestInstallationBindingRefusals:
         with pytest.raises(HTTPException) as exc_info:
             await _run(fail())
         assert exc_info.value.status_code == status.HTTP_409_CONFLICT
-        assert exc_info.value.detail == "This execution environment does not provide required capabilities: workspace.exec."
+        assert exc_info.value.detail == ("This execution environment binding (port 'execution_environment', adapter 'test-adapter') does not provide required capabilities: workspace.exec.")
+        assert "test-adapter" in exc_info.value.detail
+        assert "execution_environment" in exc_info.value.detail
+        assert "workspace.exec" in exc_info.value.detail
 
     async def test_catalogue_bundle_refusal_keeps_its_named_detail(self) -> None:
         from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError
 
         error = CatalogueBundleStackMismatchError(
             bundle_identifier="runtime-repository",
-            required_stack_tuple="python-uv-pytest",
+            compatible_stack_tuples=("python-uv-pytest",),
             run_stack_tuple="typescript-pnpm-vitest",
         )
 
@@ -1032,3 +1069,17 @@ class TestInstallationBindingRefusals:
         assert exc_info.value.detail == str(error)
         assert "runtime-repository" in exc_info.value.detail
         assert "typescript-pnpm-vitest" in exc_info.value.detail
+
+
+async def test_snapshot_pipeline_mismatch_maps_to_409() -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    @handle_db_errors("test.snapshot_mismatch")
+    async def fail() -> None:
+        raise SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+
+    with pytest.raises(HTTPException) as exc:
+        await fail()
+
+    assert exc.value.status_code == 409
+    assert "does not belong to this pipeline" in exc.value.detail

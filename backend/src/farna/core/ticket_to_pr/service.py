@@ -259,7 +259,7 @@ async def _load_leased_pending_delivery(
     return delivery
 
 
-async def _append_run_evidence(
+def _append_run_evidence(
     session: AsyncSession,
     *,
     run: Run,
@@ -305,7 +305,7 @@ async def _deduplicated_outcome(
         first_run_id=str(existing.first_run_id) if existing.first_run_id is not None else None,
         pull_request_url=existing.pull_request_url,
     )
-    await _append_run_evidence(
+    _append_run_evidence(
         session,
         run=run,
         ticket_linkage_evidence=linkage,
@@ -337,17 +337,16 @@ async def _authorize_writes(
     organisation_id: uuid.UUID,
     subject: str,
 ) -> tuple[WritePolicyAuthorization, ...]:
-    return tuple(
-        [
-            await gate.authorize(
-                session,
-                organisation_id=organisation_id,
-                subject=subject,
-                action=action,
-            )
-            for action in TICKET_TO_PR_WRITE_ACTIONS
-        ],
-    )
+    authorizations: list[WritePolicyAuthorization] = []
+    for action in TICKET_TO_PR_WRITE_ACTIONS:
+        authorization = await gate.authorize(
+            session,
+            organisation_id=organisation_id,
+            subject=subject,
+            action=action,
+        )
+        authorizations.append(authorization)
+    return tuple(authorizations)
 
 
 async def _verify_recorded_decisions(
@@ -641,7 +640,7 @@ async def _finalise_delivery(
         delivery.completed_at = datetime.now(UTC)
         delivery.lease_token = None
         delivery.lease_expires_at = None
-        await _append_run_evidence(
+        _append_run_evidence(
             session,
             run=run,
             ticket_linkage_evidence=ticket_linkage,

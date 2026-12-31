@@ -74,6 +74,7 @@ from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.db.crud.account import get_account_by_email, get_account_by_id
+from farna.db.crud.api_key import revoke_keys_for_deprovisioned_identity
 from farna.db.crud.base import apply_updates
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org, reactivate_membership
 from farna.db.crud.team import create_team, delete_team, get_team, update_team
@@ -382,6 +383,44 @@ def _is_break_glass(account: Account) -> bool:
     return getattr(account, "is_break_glass", False) is True
 
 
+class ScimProtectedAccountError(Exception):
+    """The data-layer refusal to adopt or modify a protected account through SCIM.
+
+    System admin accounts are never written through SCIM, and a local-password
+    account that is not a member of the organisation is never adopted. The
+    routes refuse both first with a SCIM error envelope; like
+    :class:`ScimBreakGlassRefusedError`, this is the fail-loud second line of
+    defence and no route catches it.
+    """
+
+    def __init__(self, account_id: uuid.UUID, operation: str) -> None:
+        super().__init__(f"SCIM {operation} refused for protected account {account_id}")
+        self.account_id = account_id
+        self.operation = operation
+
+
+def scim_is_system_admin(account: Any) -> bool:
+    return getattr(account, "is_system_admin", False) is True
+
+
+def scim_has_local_password(account: Any) -> bool:
+    return getattr(account, "password_hash", None) is not None
+
+
+def _refuse_protected(account: Account, operation: str) -> None:
+    _log.warning(
+        "SCIM %s refused: protected account",
+        operation,
+        extra={"account_id": str(account.id), "operation": operation},
+    )
+    raise ScimProtectedAccountError(account.id, operation)
+
+
+def _refuse_if_system_admin(account: Account, operation: str) -> None:
+    if scim_is_system_admin(account):
+        _refuse_protected(account, operation)
+
+
 def scim_membership_is_deleted(membership: Any) -> bool:
     """Whether *membership* is in the SCIM-deleted state.
 
@@ -431,8 +470,11 @@ async def scim_create_user(
         # means the re-create branch below can never clear its tombstone or
         # reset its password.
         _refuse_if_break_glass(existing, "create")
+        _refuse_if_system_admin(existing, "create")
         membership = await get_membership_by_account_and_org(session, existing.id, org_id)
         if membership is None:
+            if scim_has_local_password(existing):
+                _refuse_protected(existing, "create")
             membership = await create_membership(
                 session,
                 account_id=existing.id,
@@ -500,6 +542,7 @@ async def scim_revive_user(
     that global flag is the operator-only ban.
     """
     _refuse_if_break_glass(account, "create")
+    _refuse_if_system_admin(account, "create")
     membership = await get_membership_by_account_and_org(session, account.id, org_id)
     if membership is None:
         raise ValueError(f"SCIM revive for account {account.id} has no membership in organisation {org_id}")
@@ -687,6 +730,7 @@ async def scim_update_user(
     single-organisation Beta.
     """
     _refuse_if_break_glass(account, "update")
+    _refuse_if_system_admin(account, "update")
     if active is False:
         raise ValueError("scim_update_user cannot deactivate a membership: deactivation must run through scim_deactivate_user (last-admin guard and credential revocation live there)")
     updates: dict[str, object] = {}
@@ -743,11 +787,18 @@ async def scim_deactivate_user(
     an earlier DELETE whose ``deactivated_at`` an external reactivation later
     cleared) is cleared here so ``active=false`` always leaves the membership
     readable rather than hidden as a SCIM-deleted resource.
+
+    KEYS-05: identity-provider deprovisioning revokes the account's live keys
+    in the same transaction with the ``account_decommissioned`` reason before
+    the SECURITY DEFINER tombstones access, so the revocation is tied to the
+    IdP event and cannot depend on the generic definer's reason-less update.
     """
     account = await scim_get_user(session, org_id, user_id)
     if account is None:
         return None
     _refuse_if_break_glass(account, "deactivate")
+    _refuse_if_system_admin(account, "deactivate")
+    await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -783,6 +834,10 @@ async def scim_delete_user_by_id(
     if account is None:
         return False
     _refuse_if_break_glass(account, "delete")
+    _refuse_if_system_admin(account, "delete")
+    # KEYS-05: IdP DELETE is a deprovisioning event too; revoke keys explicitly
+    # with the deprovisioning reason before the definer tombstones the account.
+    await revoke_keys_for_deprovisioned_identity(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text("SELECT public.deactivate_break_glass(:caller, :target, false)"),
         {"caller": caller_account_id, "target": user_id},
@@ -958,6 +1013,18 @@ async def scim_list_groups(
 # ── Group membership mapping ─────────────────────────────────────────
 
 
+async def scim_touch_group(session: AsyncSession, team_id: uuid.UUID) -> None:
+    """Advance the group's ``updated_at`` after a membership change.
+
+    Members live in ``team_memberships``, so adding or removing one never
+    dirties the parent ``teams`` row and SQLAlchemy's ``onupdate`` does not
+    fire; the SCIM Group ``meta.lastModified`` would stay at its created/renamed
+    value. Write the timestamp explicitly when the membership set actually
+    changes.
+    """
+    await session.execute(sa_update(Team).where(Team.id == team_id).values(updated_at=datetime.now(UTC)))
+
+
 async def scim_add_group_member(
     session: AsyncSession,
     *,
@@ -978,7 +1045,9 @@ async def scim_add_group_member(
     existing = await get_membership_by_team_and_account(session, team_id, user_id)
     if existing is not None:
         return existing
-    return await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    membership = await add_team_member(session, org_id=org_id, team_id=team_id, account_id=user_id, role=role)
+    await scim_touch_group(session, team_id)
+    return membership
 
 
 async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -986,6 +1055,7 @@ async def scim_remove_group_member(session: AsyncSession, team_id: uuid.UUID, us
     if membership is None:
         return False
     await remove_team_member(session, membership.id)
+    await scim_touch_group(session, team_id)
     return True
 
 

@@ -1,7 +1,9 @@
 """SentryConnector — async Sentry API connector (v0)."""
 
 import asyncio
-from collections.abc import Sequence
+import hashlib
+import hmac
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 import httpx
@@ -22,14 +24,33 @@ from farna.core.ssrf import pinned_async_client_sync
 
 
 class SentryConnector(ConnectorBase):
-    def __init__(self, token: str, organization: str, base_url: str = "https://sentry.io") -> None:
+    _WEBHOOK_SIGNATURE_HEADER = "sentry-hook-signature"
+
+    def __init__(
+        self,
+        token: str,
+        organization: str,
+        base_url: str = "https://sentry.io",
+        *,
+        webhook_signing_secret: str = "",
+    ) -> None:
         self._token = token
         self._organization = organization
         self._base = f"{base_url.rstrip('/')}/api/0"
-        self._redactor = CredentialRedactor([token])
+        self._webhook_signing_secret = webhook_signing_secret
+        self._redactor = CredentialRedactor([token, webhook_signing_secret])
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
+
+    def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
+        if not self._webhook_signing_secret:
+            return False
+        signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
+        if signature is None:
+            return False
+        expected = hmac.new(self._webhook_signing_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        return hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8"))
 
     @property
     def connector_type(self) -> ConnectorType:

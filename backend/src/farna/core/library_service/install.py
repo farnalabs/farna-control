@@ -34,6 +34,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 from sqlalchemy import inspect as sa_inspect
@@ -41,6 +42,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import ProgrammingError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.auth.permissions import SECRET_USE_PERMISSION, PermissionDenied, resolve_required
 from farna.core.connector_refs import connector_ref_type_id
 from farna.core.library.risk_tiered_review import (
     INSTALL_CONFIG_KEY,
@@ -55,8 +57,15 @@ from farna.core.licence_gate.content import entry_declares_licence_gate_baseline
 from farna.core.licence_gate.policy import LicencePolicy, default_policy
 from farna.core.licence_gate.scanner import collect_dependencies
 from farna.core.licence_gate.verdict import Finding, evaluate
+from farna.core.secret_use import SecretUseActor
 from farna.core.team_visibility import install_visible_to_viewer
-from farna.core.workflow_import_export import BUNDLE_FORMAT_VERSION, materialize_import, resolve_connector_type
+from farna.core.wire_keys import CONFIG_JSON_KEY, OBSERVABILITY_ALERT, TRIGGER_TYPE_KEY, WEBHOOK
+from farna.core.workflow_import_export import (
+    BUNDLE_FORMAT_VERSION,
+    _non_executable_bundle_agent_binding_message,
+    materialize_import,
+    resolve_connector_type,
+)
 from farna.db.models.agent import Agent
 from farna.db.models.check import CHECK_TYPE_VALUES, Check
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
@@ -72,6 +81,7 @@ __all__ = [
     "InstallTierBackendMappingNotFoundError",
     "LibraryItemInstallResult",
     "TierBackendMappingNotApplicableError",
+    "TriggerInstallOptions",
     "agent_entity_fingerprint",
     "check_pin_definition",
     "check_pin_name",
@@ -151,6 +161,7 @@ TEMPLATE_GRAPH_NODE_FIELDS: frozenset[str] = frozenset(
         "composite_input_mapping",
         "composite_output_mapping",
         "environment_profile_id",
+        "agent_version_id",
         "parameter_set_id",
         "parameter_overrides",
         "template_id",
@@ -218,7 +229,7 @@ TEMPLATE_GRAPH_EDGE_FIELDS: frozenset[str] = frozenset(
 # ``ck_triggers_type`` DB CHECK enforces; a declaration naming anything else is
 # refused before any write so an install can never smuggle an unpersistable row.
 _KNOWN_TRIGGER_TYPES: frozenset[str] = frozenset(
-    {"manual", "webhook", "cron", "polling", "agent_signal", "ongoing", "slack_app_mention"},
+    {"manual", WEBHOOK, "cron", "polling", "agent_signal", "ongoing", "slack_app_mention", OBSERVABILITY_ALERT},
 )
 
 # Guidance for routes that build a pipeline DIRECTLY from a template, bypassing
@@ -624,7 +635,16 @@ async def _validate_trigger_declarations_pre_write(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
-        _validate_trigger_config_keys(fields["config_json"], owner=owner, name=fields["name"])
+        _validate_trigger_config_keys(fields[CONFIG_JSON_KEY], owner=owner, name=fields["name"])
+        if fields[CONFIG_JSON_KEY].get("snapshot_id"):
+            raise CollectionInstallError(f"trigger '{fields['name']}' of '{owner}' cannot pin a snapshot_id: the installed pipeline has no snapshot to pin")
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
         selector = _validate_trigger_work_selector(fields["config_json"], owner=owner, name=fields["name"])
         await _validate_trigger_connector_scope(
             session,
@@ -730,6 +750,15 @@ async def _materialise_bundle_triggers(
     seen_names: set[str] = set()
     for declaration in declarations:
         fields = _normalise_trigger_declaration(declaration, owner=owner, seen_names=seen_names)
+        if fields[TRIGGER_TYPE_KEY] == OBSERVABILITY_ALERT:
+            from farna.core.trigger_engine.observability_alert import ObservabilityAlertConfigError, resolve_alert_provider_from_config
+
+            try:
+                provider = await resolve_alert_provider_from_config(session, config=fields[CONFIG_JSON_KEY], org_id=org_id)
+            except ObservabilityAlertConfigError as exc:
+                raise CollectionInstallError(f"trigger {fields['name']!r} of {owner!r} is invalid: {exc.reason}") from exc
+            fields[TRIGGER_TYPE_KEY] = WEBHOOK
+            fields["alert_provider"] = provider
         trigger = Trigger(
             id=uuid.uuid4(),
             organisation_id=org_id,
@@ -1127,6 +1156,19 @@ def _materialise_check_pins(
 
 
 @dataclass(frozen=True)
+class TriggerInstallOptions:
+    """Caller trigger choices applied to a bundle's declared triggers (FAR-2931).
+
+    ``create_triggers=False`` suppresses every declared trigger;
+    ``trigger_presets`` overrides non-secret scheduling fields per declared
+    trigger name. Both default to the existing behaviour.
+    """
+
+    create_triggers: bool = True
+    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None
+
+
+@dataclass(frozen=True)
 class LibraryItemInstallResult:
     """Outcome of :func:`install_library_item`.
 
@@ -1392,6 +1434,50 @@ async def _persist_collection_row(
         await set_rls_org(session, org_id)
 
 
+def _append_workflow_pin_entities(
+    content: dict[str, Any],
+    *,
+    agents: list[dict[str, Any]],
+    graph_nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    schemas: list[dict[str, Any]],
+    redacted_credentials: list[dict[str, Any]],
+) -> None:
+    workflow_content = content.get("bundle") or content
+    pipeline_info = workflow_content.get("pipeline", {})
+    graph_nodes.extend(pipeline_info.get("graph_nodes_json", []))
+    edges.extend(workflow_content.get("edges", []))
+    agents.extend(workflow_content.get("agents", []))
+    schemas.extend(workflow_content.get("schemas", []))
+    # FAR-1181: the embedded workflow bundle may carry the export's
+    # credential-redaction record (a v1 export STRIPS node credentials
+    # and records what it removed). The record is the only thing that
+    # lets ``materialize_import`` warn the operator which keys to
+    # re-provision — dropping it here would install the stripped nodes
+    # silently. Merge every embedded pin's record so a multi-workflow
+    # collection warns about all of them.
+    embedded_redactions = workflow_content.get("redacted_credentials")
+    if isinstance(embedded_redactions, list):
+        redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+
+
+def _apply_pipeline_template_pin(
+    pin: LibraryPrimitive,
+    content: dict[str, Any],
+    *,
+    pipeline_config: dict[str, Any],
+    agents: list[dict[str, Any]],
+    graph_nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    schema_ids_by_slug: dict[str, str],
+    connector_requirements: list[dict[str, Any]],
+) -> None:
+    pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
+    raw_requirements = content.get("connector_requirements")
+    if isinstance(raw_requirements, list):
+        connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
+
+
 def _build_bundle_from_pins(
     resolved_pins: list[LibraryPrimitive],
 ) -> dict[str, Any]:
@@ -1419,6 +1505,8 @@ def _build_bundle_from_pins(
     edges: list[dict[str, Any]] = []
     redacted_credentials: list[dict[str, Any]] = []
     triggers: list[dict[str, Any]] = []
+    pipeline_config: dict[str, Any] = {}
+    connector_requirements: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
 
@@ -1429,24 +1517,25 @@ def _build_bundle_from_pins(
         if ptype == "schema":
             schemas.append(_schema_bundle_entry(pin))
         elif ptype == "workflow":
-            workflow_content = content.get("bundle") or content
-            pipeline_info = workflow_content.get("pipeline", {})
-            graph_nodes.extend(pipeline_info.get("graph_nodes_json", []))
-            edges.extend(workflow_content.get("edges", []))
-            agents.extend(workflow_content.get("agents", []))
-            schemas.extend(workflow_content.get("schemas", []))
-            # FAR-1181: the embedded workflow bundle may carry the export's
-            # credential-redaction record (a v1 export STRIPS node credentials
-            # and records what it removed). The record is the only thing that
-            # lets ``materialize_import`` warn the operator which keys to
-            # re-provision — dropping it here would install the stripped nodes
-            # silently. Merge every embedded pin's record so a multi-workflow
-            # collection warns about all of them.
-            embedded_redactions = workflow_content.get("redacted_credentials")
-            if isinstance(embedded_redactions, list):
-                redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
+            _append_workflow_pin_entities(
+                content,
+                agents=agents,
+                graph_nodes=graph_nodes,
+                edges=edges,
+                schemas=schemas,
+                redacted_credentials=redacted_credentials,
+            )
         elif ptype == "pipeline_template":
-            _append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug)
+            _apply_pipeline_template_pin(
+                pin,
+                content,
+                pipeline_config=pipeline_config,
+                agents=agents,
+                graph_nodes=graph_nodes,
+                edges=edges,
+                schema_ids_by_slug=schema_ids_by_slug,
+                connector_requirements=connector_requirements,
+            )
         elif ptype == "agent":
             _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
         elif ptype == "check":
@@ -1465,7 +1554,18 @@ def _build_bundle_from_pins(
         edges=edges,
         redacted_credentials=redacted_credentials,
         triggers=triggers,
+        config_json=pipeline_config,
+        connector_requirements=connector_requirements,
     )
+
+
+def _reject_non_executable_agent_bindings(
+    graph_nodes: list[dict[str, Any]],
+    agents: list[dict[str, Any]],
+) -> None:
+    message = _non_executable_bundle_agent_binding_message(graph_nodes, agents)
+    if message is not None:
+        raise CollectionInstallError(message)
 
 
 def _assemble_bundle(
@@ -1476,6 +1576,8 @@ def _assemble_bundle(
     edges: list[dict[str, Any]],
     redacted_credentials: list[dict[str, Any]],
     triggers: list[dict[str, Any]] | None = None,
+    config_json: dict[str, Any] | None = None,
+    connector_requirements: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Assemble the top-level bundle ``materialize_import`` consumes.
 
@@ -1489,6 +1591,7 @@ def _assemble_bundle(
     materialises pipelines/agents/schemas, never triggers) and creates the
     ``Trigger`` rows against the freshly created pipeline.
     """
+    _reject_non_executable_agent_bindings(graph_nodes, agents)
     return {
         "format_version": BUNDLE_FORMAT_VERSION,
         "pipeline": {
@@ -1501,6 +1604,7 @@ def _assemble_bundle(
             # install — the installed pipeline inherits the org/instance default.
             "hitl_review_window_seconds": None,
             "retry_policy": {},
+            "config_json": dict(config_json or {}),
         },
         "agents": agents,
         "schemas": schemas,
@@ -1509,6 +1613,7 @@ def _assemble_bundle(
         # collection-install path runs through the identical warning mechanism.
         "redacted_credentials": redacted_credentials,
         "triggers": list(triggers or []),
+        "connector_requirements": list(connector_requirements or []),
     }
 
 
@@ -1652,7 +1757,7 @@ async def _resolve_legacy_workflow_schemas(
 
 
 def _agent_bundle_entry(
-    pin: LibraryPrimitive,
+    pin: LibraryPrimitive | SimpleNamespace,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
     """Build one bundle ``agents`` entry from an ``agent`` primitive.
@@ -1668,19 +1773,91 @@ def _agent_bundle_entry(
         "id": str(pin.id),
         "name": pin.name,
         "description": pin.description,
+        "slug": content.get("slug"),
         "input_schema_id": content.get("input_schema_id", ""),
+        "input_schema_version": content.get("input_schema_version"),
         "output_schema_id": content.get("output_schema_id", ""),
+        "output_schema_version": content.get("output_schema_version"),
         "prompt_template": content.get("prompt_template", ""),
         "connector_type_refs": content.get("connector_type_refs", []),
         "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
         "token_budget": content.get("token_budget"),
+        "kind": content.get("kind", "inline_llm"),
+        "is_executable": content.get("is_executable", True),
+        "parent_version_id": content.get("parent_version_id"),
+        "extends": copy.deepcopy(content.get("extends")),
+        "agent_version_id": content.get("agent_version_id"),
+        "agent_version": content.get("agent_version"),
+        "agent_version_source": content.get(
+            "agent_version_source",
+            "library" if content.get("agent_version") is not None else None,
+        ),
+        "agent_version_status": content.get("agent_version_status"),
+        "harness": content.get("harness"),
+        "model_class": content.get("model_class"),
+        "agent_commands": copy.deepcopy(content.get("agent_commands")),
+        "schema_profile": content.get("schema_profile"),
+        "required_environment_capabilities": copy.deepcopy(content.get("required_environment_capabilities")),
+        "permissions_json": copy.deepcopy(content.get("permissions_json")),
+        "snippet_refs": copy.deepcopy(list(content.get("snippet_refs") or [])),
+        "snippets": copy.deepcopy(list(content.get("snippets") or [])),
+        "files": copy.deepcopy(list(content.get("files") or [])),
+        "mcp_servers": copy.deepcopy(list(content.get("mcp_servers") or [])),
+        "secret_refs": copy.deepcopy(list(content.get("secret_refs") or [])),
     }
+    _apply_agent_schema_refs(entry, content, schema_ids_by_slug)
+    _validate_agent_bundle_entry(pin, content, entry)
+    return entry
+
+
+def _apply_agent_schema_refs(
+    entry: dict[str, Any],
+    content: Mapping[str, Any],
+    schema_ids_by_slug: dict[str, str],
+) -> None:
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = content.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
             entry[id_key] = schema_ids_by_slug[slug_ref]
-    return entry
+
+
+def _agent_primitive_label(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: Mapping[str, Any],
+) -> str:
+    for candidate in (
+        getattr(pin, "slug", None),
+        content.get("slug"),
+        getattr(pin, "name", None),
+        entry.get("name"),
+    ):
+        if candidate:
+            return str(candidate)
+    return "<unknown>"
+
+
+def _is_valid_agent_version(raw_version: Any) -> bool:
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int):
+        return False
+    return raw_version >= 1
+
+
+def _validate_agent_bundle_entry(
+    pin: LibraryPrimitive | SimpleNamespace,
+    content: Mapping[str, Any],
+    entry: dict[str, Any],
+) -> None:
+    # A versioned library agent needs an explicit positive version number when
+    # it declares snippet/file/secret composition; legacy entries simply omit it.
+    raw_version = entry["agent_version"]
+    if raw_version is not None and not _is_valid_agent_version(raw_version):
+        label = _agent_primitive_label(pin, content, entry)
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid agent_version")
+    if not isinstance(entry["is_executable"], bool):
+        label = _agent_primitive_label(pin, content, entry)
+        raise CollectionInstallError(f"Agent library primitive '{label}' declares an invalid is_executable")
 
 
 def _append_agent_pin(
@@ -1690,7 +1867,10 @@ def _append_agent_pin(
     schema_ids_by_slug: dict[str, str],
 ) -> None:
     """Contribute a standalone ``agent`` pin's definition and graph node."""
-    agents.append(_agent_bundle_entry(pin, schema_ids_by_slug))
+    entry = _agent_bundle_entry(pin, schema_ids_by_slug)
+    agents.append(entry)
+    if entry["is_executable"] is False:
+        return
 
     node_id = str(uuid.uuid4())
     graph_nodes.append(
@@ -1711,7 +1891,7 @@ def _append_pipeline_template_pin(
     graph_nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
-) -> None:
+) -> dict[str, Any]:
     """Contribute a ``pipeline_template`` pin to the bundle.
 
     The template's embedded agents become bundle agent entries (with fresh
@@ -1730,6 +1910,16 @@ def _append_pipeline_template_pin(
     export_agent_ids = _append_template_agents(template_agents, agents, schema_ids_by_slug)
     node_id_map = _append_template_nodes(template_nodes, graph_nodes, export_agent_ids, schema_ids_by_slug)
     _append_template_edges(template_edges, edges, node_id_map)
+    return _template_pipeline_config(pin, content)
+
+
+def _template_pipeline_config(pin: LibraryPrimitive, content: dict[str, Any]) -> dict[str, Any]:
+    raw_config = content.get("config_json")
+    if raw_config is None:
+        return {}
+    if not isinstance(raw_config, dict):
+        raise CollectionInstallError(f"Pipeline template '{pin.name}' declares a non-object 'config_json'")
+    return dict(raw_config)
 
 
 def _append_template_agents(
@@ -1749,17 +1939,51 @@ def _template_agent_entry(
     export_id: str,
     schema_ids_by_slug: dict[str, str],
 ) -> dict[str, Any]:
-    """Build one bundle agent entry from a template's embedded agent."""
-    entry: dict[str, Any] = {
-        "id": export_id,
-        "name": tmpl_agent.get("name", ""),
-        "description": tmpl_agent.get("description"),
-        "prompt_template": tmpl_agent.get("prompt_template", ""),
-        "connector_type_refs": tmpl_agent.get("connector_type_refs", []),
-        "checks": tmpl_agent.get("checks"),
-        "retry_policy": tmpl_agent.get("retry_policy"),
-        "token_budget": tmpl_agent.get("token_budget"),
-    }
+    """Build one bundle agent entry using the canonical agent projection shape."""
+    entry = _agent_bundle_entry(
+        SimpleNamespace(
+            content_json=tmpl_agent,
+            source="library",
+            id=export_id,
+            name=tmpl_agent.get("name", ""),
+            description=tmpl_agent.get("description"),
+            input_schema_id=None,
+            input_schema_version=None,
+            output_schema_id=None,
+            output_schema_version=None,
+            prompt_template=tmpl_agent.get("prompt_template", ""),
+            model_backend_id=None,
+            connector_type_refs=tmpl_agent.get("connector_type_refs", []),
+            checks=tmpl_agent.get("checks"),
+            retry_policy=tmpl_agent.get("retry_policy"),
+            token_budget=tmpl_agent.get("token_budget"),
+        ),
+        schema_ids_by_slug,
+    )
+    for key in (
+        "kind",
+        "is_executable",
+        "parent_version_id",
+        "extends",
+        "agent_version_id",
+        "agent_version",
+        "agent_version_source",
+        "agent_version_status",
+        "harness",
+        "model_class",
+        "agent_commands",
+        "schema_profile",
+        "required_environment_capabilities",
+        "permissions_json",
+        "snippet_refs",
+        "snippets",
+        "files",
+        "mcp_servers",
+        "secret_refs",
+        "slug",
+    ):
+        if key in tmpl_agent:
+            entry[key] = copy.deepcopy(tmpl_agent[key])
     for slug_key, id_key in (("input_schema", "input_schema_id"), ("output_schema", "output_schema_id")):
         slug_ref = tmpl_agent.get(slug_key)
         if isinstance(slug_ref, str) and slug_ref in schema_ids_by_slug:
@@ -1941,23 +2165,32 @@ def schema_entity_fingerprint(
     )
 
 
+def _agent_entity_fingerprint_payload(agent: Agent, *, include_is_executable: bool) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "name": agent.name,
+        "description": agent.description,
+        "prompt_template": agent.prompt_template,
+        "connector_type_refs": agent.connector_type_refs,
+        "checks": agent.checks,
+        "retry_policy": agent.retry_policy,
+        "token_budget": agent.token_budget,
+        "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
+        "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
+        "input_schema_version": agent.input_schema_version,
+        "output_schema_version": agent.output_schema_version,
+    }
+    if include_is_executable:
+        payload["is_executable"] = bool(getattr(agent, "is_executable", True))
+    return payload
+
+
 def agent_entity_fingerprint(agent: Agent) -> str:
     """Content fingerprint of an installed agent entity."""
-    return _canonical_hash(
-        {
-            "name": agent.name,
-            "description": agent.description,
-            "prompt_template": agent.prompt_template,
-            "connector_type_refs": agent.connector_type_refs,
-            "checks": agent.checks,
-            "retry_policy": agent.retry_policy,
-            "token_budget": agent.token_budget,
-            "input_schema_id": str(agent.input_schema_id) if agent.input_schema_id else None,
-            "output_schema_id": str(agent.output_schema_id) if agent.output_schema_id else None,
-            "input_schema_version": agent.input_schema_version,
-            "output_schema_version": agent.output_schema_version,
-        }
-    )
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=True))
+
+
+def legacy_agent_entity_fingerprint(agent: Agent) -> str:
+    return _canonical_hash(_agent_entity_fingerprint_payload(agent, include_is_executable=False))
 
 
 def check_entity_fingerprint(check_row: Check) -> str:
@@ -2141,32 +2374,61 @@ def _map_pin_entity_ids(
     return out
 
 
-def _build_connector_checklist(
-    bundle: dict[str, Any],
-) -> list[dict[str, Any]]:
-    """Build the connector requirement checklist from the bundle's agents.
+def _add_connector_entry(
+    seen: dict[str, dict[str, Any]],
+    ctid: str,
+    group: Any,
+    *,
+    group_key: str = "alternative_group",
+) -> None:
+    if not ctid or ctid in seen:
+        return
+    entry: dict[str, Any] = {"connector_type_id": ctid, "status": "pending"}
+    if isinstance(group, str) and group.strip():
+        entry[group_key] = group.strip()
+    seen[ctid] = entry
 
-    The checklist is derived from the ASSEMBLED bundle, not the resolved pins:
-    a ``pipeline_template`` embeds its agents, and a legacy ``workflow`` builds
-    them from the primitives its nodes reference, so pin-level scanning would
-    miss both and report a template/workflow with unbound connectors as
-    runnable. Every agent the bundle will materialise carries its
-    ``connector_type_refs``, so this is the single complete source.
 
-    Each unique connector_type_id gets an entry with ``status='pending'``. The
-    runnability check on read verifies all entries are ``'configured+bound'``.
-    """
-    seen: dict[str, dict[str, Any]] = {}
+def _requirement_group(declaration: dict[str, Any]) -> tuple[str, Any]:
+    if declaration.get("requirement_group"):
+        return "requirement_group", declaration.get("requirement_group")
+    return "alternative_group", declaration.get("alternative_group")
+
+
+def _collect_requirement_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
+    for requirement in bundle.get("connector_requirements", []) or []:
+        if not isinstance(requirement, dict) or requirement.get("optional") is True:
+            continue
+        group_key, group = _requirement_group(requirement)
+        _add_connector_entry(seen, str(requirement.get("connector_type_id") or ""), group, group_key=group_key)
+
+
+def _collect_agent_connectors(seen: dict[str, dict[str, Any]], bundle: dict[str, Any]) -> None:
     for agent in bundle.get("agents", []) or []:
         if not isinstance(agent, dict):
             continue
         for ref in agent.get("connector_type_refs", []) or []:
-            ctid = connector_ref_type_id(ref)
-            if ctid and ctid not in seen:
-                seen[ctid] = {
-                    "connector_type_id": ctid,
-                    "status": "pending",
-                }
+            if isinstance(ref, dict) and ref.get("optional") is True:
+                continue
+            group_key, group = _requirement_group(ref) if isinstance(ref, dict) else ("alternative_group", None)
+            _add_connector_entry(seen, connector_ref_type_id(ref), group, group_key=group_key)
+
+
+def _build_connector_checklist(
+    bundle: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Build the connector requirement checklist from the assembled bundle.
+
+    Requirements come from the bundle's explicit ``connector_requirements``
+    (for model-backed onboarding templates whose placeholder node carries no
+    agent) plus every materialised agent's ``connector_type_refs``. Each unique
+    connector_type_id gets an entry with ``status='pending'``; the runnability
+    check on read verifies all entries are ``'configured+bound'`` (or one entry
+    per alternative group is met).
+    """
+    seen: dict[str, dict[str, Any]] = {}
+    _collect_requirement_connectors(seen, bundle)
+    _collect_agent_connectors(seen, bundle)
     return list(seen.values())
 
 
@@ -2355,6 +2617,25 @@ async def _find_live_install_for_slug(
     return (await session.execute(existing_stmt)).scalars().first()
 
 
+def _bundle_declares_secret_refs(bundle: dict[str, Any]) -> bool:
+    """True when any bundle agent entry declares secret_refs (including remove)."""
+    agents = bundle.get("agents") if isinstance(bundle, dict) else None
+    if not isinstance(agents, list):
+        return False
+    return any(isinstance(agent, dict) and agent.get("secret_refs") for agent in agents)
+
+
+def _enforce_bundle_secret_use(bundle: dict[str, Any], secret_use_allowed: bool) -> None:
+    if secret_use_allowed or not _bundle_declares_secret_refs(bundle):
+        return
+    raise PermissionDenied(
+        permission=SECRET_USE_PERMISSION,
+        required_role=resolve_required(SECRET_USE_PERMISSION),
+        actual_role=None,
+        reason="not_granted",
+    )
+
+
 async def _materialise_install(
     session: AsyncSession,
     *,
@@ -2368,6 +2649,8 @@ async def _materialise_install(
     tier_backend_mapping: TierBackendMapping | None = None,
     owner_team_id: uuid.UUID | None = None,
     licence_gate_baseline: _FrozenLicenceGateBaseline | None = None,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstall:
     """Create the install provenance row and materialise the bundle.
 
@@ -2383,6 +2666,7 @@ async def _materialise_install(
     FAR-2971: ``check`` pins are materialised HERE too (after the import gives us
     the pipeline id) as real ``checks`` rows bound to that pipeline.
     """
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # Triggers are materialised HERE (after ``materialize_import`` gives us the
     # pipeline id), not by the import engine — pop them so the engine's bundle
     # contract is unchanged.
@@ -2423,6 +2707,8 @@ async def _materialise_install(
             # org-scoped — a content leak past the very boundary the install
             # record declares.
             owner_team_id=owner_team_id,
+            secret_use_allowed=secret_use_allowed,
+            secret_use_actor=secret_use_actor,
         )
     except Exception:
         logger.exception(
@@ -2548,6 +2834,8 @@ async def install_collection(
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> CollectionInstallResult:
     """Install a published collection into the organisation.
 
@@ -2610,6 +2898,7 @@ async def install_collection(
     # on its own content in addition to those on its pins; both are installed.
     bundle = _build_bundle_from_pins(resolved_pins)
     bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
 
     # 3b. Freeze the install-time tier → backend mapping BEFORE any write: an
     # unknown tier or blank backend id must refuse the install, not leave a
@@ -2685,6 +2974,8 @@ async def install_collection(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else collection.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
+        secret_use_actor=secret_use_actor,
     )
     return CollectionInstallResult(install=install, already_installed=False)
 
@@ -2754,14 +3045,15 @@ async def install_library_item(
     created_by: uuid.UUID,
     primitive_id: uuid.UUID,
     *,
-    create_triggers: bool = True,
-    trigger_presets: Mapping[str, Mapping[str, Any]] | None = None,
+    trigger_options: TriggerInstallOptions | None = None,
     pipeline_name: str | None = None,
     pipeline_description: str | None = None,
     tier_backend_mapping: Mapping[str, str] | None = None,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
     licence_gate_baseline: Mapping[str, Any] | None = None,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> LibraryItemInstallResult:
     """Install one library primitive as a real, materialised pipeline (FAR-2838).
 
@@ -2804,14 +3096,15 @@ async def install_library_item(
     idempotent path, so neither materialises nor reveals content outside the
     caller's team.
 
-    ``create_triggers`` (default True) and ``trigger_presets`` let a caller
-    control the triggers the entry DECLARES (FAR-2931), without a second
-    installer: ``False`` suppresses them entirely, and ``trigger_presets``
-    overrides non-secret scheduling fields per declared trigger name (see
-    :func:`_apply_trigger_options`). Both default to the existing behaviour, so
-    every prior caller is unchanged; credential-bearing trigger configuration
-    can never be supplied through a preset.
+    ``trigger_options`` lets a caller control the triggers the entry DECLARES
+    (FAR-2931), without a second installer: ``create_triggers=False`` suppresses
+    them entirely, and ``trigger_presets`` overrides non-secret scheduling
+    fields per declared trigger name (see :func:`_apply_trigger_options`). Both
+    default to the existing behaviour, so every prior caller is unchanged;
+    credential-bearing trigger configuration can never be supplied through a
+    preset.
     """
+    options = trigger_options or TriggerInstallOptions()
     # Resolve the primitive with the shared resolver: org-scoped DB row first,
     # then the visible-everywhere built-in registry (ADR 032 §4). A collection
     # is judged on its resolved pins (a nested ``pipeline_template``/``workflow``
@@ -2839,13 +3132,14 @@ async def install_library_item(
         return already_installed
 
     bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
+    _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # FAR-2841: apply the caller's trigger choices BEFORE validation, so a
     # suppressed trigger is neither validated nor materialised and a preset is
     # part of the declaration the validator checks.
     bundle["triggers"] = _apply_trigger_options(
         bundle.get("triggers", []),
-        create_triggers=create_triggers,
-        presets=trigger_presets,
+        create_triggers=options.create_triggers,
+        presets=options.trigger_presets,
     )
 
     # Validate every declared trigger BEFORE any write: an invalid declaration
@@ -2899,6 +3193,8 @@ async def install_library_item(
         tier_backend_mapping=tier_mapping,
         owner_team_id=owner_team_id if owner_team_id is not None else primitive.owner_team_id,
         licence_gate_baseline=frozen_baseline,
+        secret_use_allowed=secret_use_allowed,
+        secret_use_actor=secret_use_actor,
     )
     return LibraryItemInstallResult(install=install, already_installed=False, primitive_type=primitive.primitive_type)
 
@@ -2926,6 +3222,8 @@ async def install_collection_batch(
     *,
     owner_team_id: uuid.UUID | None = None,
     viewer_team_id: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> list[CollectionInstallBatchItem]:
     """Install N library bundles and report an independent outcome per bundle.
 
@@ -2962,6 +3260,8 @@ async def install_collection_batch(
                     created_by,
                     collection_id,
                     owner_team_id=owner_team_id,
+                    secret_use_allowed=secret_use_allowed,
+                    secret_use_actor=secret_use_actor,
                 )
                 install = result.install
                 # FAR-2883: the boundary covers a FRESH install too, not only a
@@ -2985,6 +3285,11 @@ async def install_collection_batch(
                 )
             )
             continue
+        except PermissionDenied:
+            # Permission refusals are NOT per-item failures: the caller lacks
+            # secret.use for the whole request. Roll back the current item and
+            # abort the batch so the route maps it to 403.
+            raise
         except Exception as exc:
             # This is the ONE place a batch swallows an error: each bundle is
             # independently atomic, and the alternative (abort the whole

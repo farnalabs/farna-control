@@ -6,6 +6,7 @@ from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -15,16 +16,23 @@ from farna.api.constants import (
     MSG_RESOURCE_ALREADY_EXISTS,
     MSG_UNEXPECTED_ERROR,
 )
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import (
+    handle_db_errors,
+    mint_refusal_http,
+    raise_session_contract_error,
+    snapshot_mismatch_http,
+    work_item_refs_cap_http,
+)
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
-from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, pipeline_not_runnable_http
+from farna.api.routes.runs import _mask_output_value, _serialize_node_token_usage, budget_reservation_http, pipeline_not_runnable_http
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
 from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
-from farna.core.exceptions import PipelineNotRunnableError
-from farna.db.crud.run import get_run
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
+from farna.db.crud.run import WorkItemRefsCapExceededError, get_run
 from farna.db.crud.variant_group import (
     check_pipeline_run_quota,
     create_variant_group,
@@ -41,7 +49,9 @@ from farna.db.crud.variant_group import (
     update_variant_group,
     validate_batch_ownership,
 )
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_VARIANTS_CREATE_GROUP = "variants.create_group"
@@ -50,6 +60,8 @@ _CODE_VARIANT_LIST = "variant.list"
 _CODE_VARIANTS_LIST_GROUPS = "variants.list_groups"
 _CODE_VARIANTS_GET_GROUP = "variants.get_group"
 _MSG_VARIANT_GROUP_NOT_FOUND = "Variant group not found"
+_MSG_VARIANT_SNAPSHOT_NOT_UUID = "variants[].snapshot_id must be a UUID"
+_MSG_VARIANT_SNAPSHOT_PIPELINE = "variants[].snapshot_id must refer to a snapshot of this variant group's pipeline"
 _CODE_VARIANTS_UPDATE_GROUP = "variants.update_group"
 _CODE_VARIANTS_DELETE_GROUP = "variants.delete_group"
 _CODE_VARIANTS_RESTORE_GROUP = "variants.restore_group"
@@ -192,7 +204,10 @@ def _collect_snapshot_ids(variants: list[Any]) -> list[uuid.UUID]:
         if isinstance(raw, uuid.UUID):
             out.append(raw)
         else:
-            out.append(uuid.UUID(str(raw)))
+            try:
+                out.append(uuid.UUID(str(raw)))
+            except ValueError:
+                raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_VARIANT_SNAPSHOT_NOT_UUID) from None
     return out
 
 
@@ -219,6 +234,24 @@ async def _assert_variant_ownership(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Variant group references a pipeline or snapshot outside your organisation.",
         ) from None
+
+
+async def _require_variant_snapshot_pins(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+    snapshot_ids: list[uuid.UUID],
+) -> None:
+    result = await session.execute(
+        select(PipelineSnapshot.id).where(
+            PipelineSnapshot.id.in_(snapshot_ids),
+            PipelineSnapshot.pipeline_id == pipeline_id,
+            PipelineSnapshot.organisation_id == org_id,
+        )
+    )
+    if set(snapshot_ids) - set(result.scalars()):
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_MSG_VARIANT_SNAPSHOT_PIPELINE)
 
 
 def _variant_to_response(group: Any) -> dict[str, Any]:
@@ -253,11 +286,18 @@ async def create_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            snapshot_ids = _collect_snapshot_ids([v.model_dump() for v in req.variants])
             await _assert_variant_ownership(
                 session,
                 org_id=principal.organisation_id,
                 pipeline_id=req.pipeline_id,
-                snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+                snapshot_ids=snapshot_ids,
+            )
+            await _require_variant_snapshot_pins(
+                session,
+                org_id=principal.organisation_id,
+                pipeline_id=req.pipeline_id,
+                snapshot_ids=snapshot_ids,
             )
             group = await create_variant_group(
                 session,
@@ -405,12 +445,21 @@ async def update_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            snapshot_ids = _collect_snapshot_ids([v.model_dump() for v in req.variants])
             await _assert_variant_ownership(
                 session,
                 org_id=principal.organisation_id,
                 pipeline_id=req.pipeline_id,
-                snapshot_ids=_collect_snapshot_ids([v.model_dump() for v in req.variants]),
+                snapshot_ids=snapshot_ids,
             )
+            existing = await get_variant_group(session, group_id)
+            if existing is not None:
+                await _require_variant_snapshot_pins(
+                    session,
+                    org_id=principal.organisation_id,
+                    pipeline_id=existing.pipeline_id,
+                    snapshot_ids=snapshot_ids,
+                )
             group = await update_variant_group(
                 session,
                 group_id,
@@ -519,6 +568,13 @@ async def restore_group(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             group = await restore_variant_group(session, group_id)
+            if group is not None:
+                await _require_variant_snapshot_pins(
+                    session,
+                    org_id=principal.organisation_id,
+                    pipeline_id=group.pipeline_id,
+                    snapshot_ids=_collect_snapshot_ids(group.variants),
+                )
     except IntegrityError:
         _log.exception(_CODE_VARIANTS_RESTORE_GROUP)
         raise HTTPException(
@@ -623,6 +679,8 @@ async def run_variant(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: variant runs go through the same create_run choke point —
         # an archived/soft-deleted pipeline is refused with 409 Conflict, not
@@ -633,8 +691,12 @@ async def run_variant(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from None
     except HTTPException:
         raise
     except Exception:
@@ -655,6 +717,34 @@ async def run_variant(
         "variant_name": result["variant"].get("name", "unknown"),
         "merged_payload": _mask_output_value(result["merged_payload"]),
     }
+
+
+def _snapshot_mismatch_or_budget_http(
+    exc: SnapshotPipelineMismatchError | BudgetReservationExceededError,
+) -> HTTPException:
+    if isinstance(exc, BudgetReservationExceededError):
+        return budget_reservation_http(exc)
+    return snapshot_mismatch_http(exc)
+
+
+async def _run_variant_batch_capped(
+    session: AsyncSession,
+    *,
+    org_id: uuid.UUID,
+    group: Any,
+    input_payload: dict[str, Any],
+    account_id: uuid.UUID,
+) -> list[dict[str, Any]] | None:
+    try:
+        return await run_variant_batch(
+            session,
+            org_id=org_id,
+            group=group,
+            input_payload=input_payload,
+            account_id=account_id,
+        )
+    except WorkItemRefsCapExceededError as exc:
+        raise work_item_refs_cap_http(exc) from exc
 
 
 @router.post(
@@ -698,7 +788,7 @@ async def run_batch(
             )
             await enforce_run_start_team_gate(session, principal, group.pipeline_id)
 
-            results = await run_variant_batch(
+            results = await _run_variant_batch_capped(
                 session,
                 org_id=principal.organisation_id,
                 group=group,
@@ -726,6 +816,8 @@ async def run_batch(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DB_OPERATION_FAILED,
         ) from None
+    except (SnapshotPipelineMismatchError, BudgetReservationExceededError) as exc:
+        raise _snapshot_mismatch_or_budget_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: a batch is all-or-nothing through the create_run choke
         # point — an archived/soft-deleted pipeline refuses the whole batch
@@ -736,7 +828,7 @@ async def run_batch(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

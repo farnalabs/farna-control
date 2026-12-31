@@ -2,8 +2,9 @@
 #
 # Weekly, on demand, and not on PRs: it builds the backend and frontend images
 # from the checkout, creates a throwaway two-node kind cluster with in-cluster
-# Postgres 16 and Redis 8, installs the Helm chart's default HA shape and runs
-# the FAR-3140 failure injections:
+# Postgres 16 and Redis 8, installs the Helm chart's default values (deferred
+# topology design evidence, PKG-10, not a Beta or v1 supported topology) and
+# runs the FAR-3140 failure injections:
 #   * kill a backend pod mid-request with two replicas and the PDB in place;
 #   * graceful (SIGTERM) and hard (SIGKILL) stop of the SAQ runs worker mid-run;
 #   * drain a node with the PodDisruptionBudget in place;

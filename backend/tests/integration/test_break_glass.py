@@ -121,12 +121,8 @@ async def test_break_glass_columns_and_check_exist(db_engine: AsyncEngine) -> No
             # Fallback: the container superuser owns the tables
             assert all(owner != "farna_control_migrate" for owner in owners.values()), owners
 
-        func_owner = (await conn.execute(text("SELECT pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid = 'public.lookup_api_key_org(text)'::regprocedure"))).scalar_one()
-        # The baseline migrations (0351) create this function as the migration runner
-        # (farna_control_test superuser). The old reconciliation chain (0108) would have
-        # re-owned it to farna_control_migrate, but that chain no longer exists.
-        # Assert the actual owner in the current migration state.
-        assert func_owner == "farna_control_test", f"Expected farna_control_test, got {func_owner}"
+        func_owners = {row[0]: row[1] for row in (await conn.execute(text("SELECT p.oid::regprocedure::text, pg_get_userbyid(p.proowner) FROM pg_proc p WHERE p.oid IN ('public.lookup_api_key_org(text)'::regprocedure, 'public.deactivate_break_glass(uuid, uuid, boolean)'::regprocedure)"))).fetchall()}
+        assert set(func_owners.values()) == {"farna_control_migrate"}, func_owners
 
 
 async def test_break_glass_columns_not_writable_by_farna_control_app(farna_control_app_engine: AsyncEngine, db_engine: AsyncEngine, bg_org: uuid.UUID) -> None:

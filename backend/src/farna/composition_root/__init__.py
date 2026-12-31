@@ -11,6 +11,13 @@ concrete adapters; adapter assembly lives in
 ``farna.composition_root.installation``.
 """
 
+from farna.composition_root.agent_runtime import (
+    AGENT_RUNTIME_ARTIFACT_PATH,
+    AGENT_RUNTIME_BINDING_NAME,
+    AGENT_RUNTIME_MAX_TASK_CHARS,
+    AgentRuntimeError,
+    build_agent_runtime_adapter,
+)
 from farna.composition_root.execution_environment import (
     SANDBOX_TEST_REQUIRED_CAPABILITIES,
     build_execution_environment_adapter,
@@ -18,6 +25,12 @@ from farna.composition_root.execution_environment import (
     execution_environment_refusal_message,
     register_execution_environment_adapter,
     require_execution_environment_binding,
+)
+from farna.composition_root.model_endpoint import (
+    MODEL_ENDPOINT_BINDING_NAME,
+    MODEL_ENDPOINT_MAX_PROMPT_CHARS,
+    ModelEndpointError,
+    build_model_endpoint_adapter,
 )
 from farna.composition_root.rules_projection import (
     BETA_RULES_PROJECTION_BINDING_NAME,
@@ -56,15 +69,24 @@ from farna.composition_root.tracker import (
 )
 
 __all__ = [
+    "AGENT_RUNTIME_ARTIFACT_PATH",
+    "AGENT_RUNTIME_BINDING_NAME",
+    "AGENT_RUNTIME_MAX_TASK_CHARS",
     "BETA_RULES_PROJECTION_BINDING_NAME",
     "BETA_SOURCE_HOST_BINDING_NAME",
     "BETA_TRACKER_BINDING_NAME",
     "EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT",
+    "MODEL_ENDPOINT_BINDING_NAME",
+    "MODEL_ENDPOINT_MAX_PROMPT_CHARS",
     "REQUIRED_INSTALLATION_SLOTS",
     "SANDBOX_TEST_REQUIRED_CAPABILITIES",
+    "AgentRuntimeError",
+    "ModelEndpointError",
+    "build_agent_runtime_adapter",
     "build_execution_environment_adapter",
     "build_gitlab_source_host_adapter",
     "build_jira_tracker_adapter",
+    "build_model_endpoint_adapter",
     "build_rules_projection_adapter",
     "build_source_host_adapter",
     "build_source_host_adapter_for_connector_type",

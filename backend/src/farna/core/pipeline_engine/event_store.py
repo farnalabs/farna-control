@@ -33,6 +33,7 @@ from typing import Any
 from sqlalchemy import func, insert, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.run_event import DEFAULT_REPLAY_LIMIT, RunEventRecord
 
 __all__ = ["DEFAULT_REPLAY_LIMIT", "ReplayPage", "RunEvent", "RunEventStore"]
@@ -101,16 +102,18 @@ class RunEventStore:
         """
         if not events:
             return
-        rows = [
-            {
-                "run_id": event.run_id,
-                "seq": event.seq,
-                "event_type": event.event_type,
-                "payload": event.payload,
-                "event_timestamp": event.timestamp,
-            }
-            for event in events
-        ]
+        rows = []
+        for event in events:
+            scrubbed_payload, _changed = scrub_credentials(event.payload, sentinel=REDACTED_VALUE, scrub_keys=True)
+            rows.append(
+                {
+                    "run_id": event.run_id,
+                    "seq": event.seq,
+                    "event_type": event.event_type,
+                    "payload": scrubbed_payload,
+                    "event_timestamp": event.timestamp,
+                }
+            )
         async with self._session_factory() as session, session.begin():
             await session.execute(insert(RunEventRecord), rows)
 

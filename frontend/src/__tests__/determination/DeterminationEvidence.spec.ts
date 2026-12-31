@@ -245,6 +245,16 @@ describe('Determination evidence drill-down', () => {
     expect(refs[0].find('[data-testid="determination-evidence-provenance"]').text()).toBe('Observed')
   })
 
+  it('separates the evidence provenance label from its badge with a single space', async () => {
+    const wrapper = mountPanel()
+
+    const panel = await openEvidence(wrapper, 'determination-observed-fact', 0)
+    const ref = panel.find('[data-testid="determination-evidence-ref"]')
+    const badge = ref.find('[data-testid="determination-evidence-provenance"]')
+    expect(ref.text()).toContain('Provenance: Observed')
+    expect(badge.classes()).not.toContain('ml-1')
+  })
+
   it('shows a low-confidence element with its own uncertainty and marks it derived', async () => {
     const wrapper = mountPanel()
 
@@ -454,6 +464,20 @@ describe('Determination proposal panel states', () => {
     })
 
     expect(wrapper.find('[data-testid="determination-proposal-empty"]').exists()).toBe(true)
+  })
+
+  it('separates the assumption reason label from its value with a single space', () => {
+    const wrapper = mountPanel()
+
+    const assumption = wrapper.find('[data-testid="determination-assumption"]')
+    expect(assumption.text()).toContain('Reason: Insufficient evidence to resolve the claim.')
+  })
+
+  it('separates the unavailable reason label from its value with a single space', () => {
+    const wrapper = mountPanel()
+
+    const row = wrapper.find('[data-testid="determination-unavailable-row"]')
+    expect(row.text()).toContain('Reason: connector query timed out')
   })
 
   it('withholds a credential-shaped unavailable-evidence reason', () => {

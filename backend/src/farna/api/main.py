@@ -48,6 +48,7 @@ from farna.api.middleware.rate_limiter import (
     AuthRateLimitMiddleware,
     RateLimitMiddleware,
     ScimRateLimitMiddleware,
+    ScimTokenOverrideMiddleware,
     shutdown_rate_limiters,
 )
 from farna.api.middleware.request_timeout import RequestTimeoutMiddleware
@@ -73,13 +74,18 @@ from farna.api.routes.admin_rate_limits import router as admin_rate_limits_route
 from farna.api.routes.admin_rotation import router as admin_rotation_router
 from farna.api.routes.admin_run_retention import router as admin_run_retention_router
 from farna.api.routes.admin_runtime_config import router as admin_runtime_config_router
+from farna.api.routes.admin_scim_clients import router as admin_scim_clients_router
+from farna.api.routes.admin_scim_sync import router as admin_scim_sync_router
 from farna.api.routes.admin_sso import router as admin_sso_router
 from farna.api.routes.admin_system_audit import router as admin_system_audit_router
 from farna.api.routes.admin_system_config import router as admin_system_config_router
 from farna.api.routes.admin_tiers import router as admin_tiers_router
 from farna.api.routes.admin_triggers import router as admin_triggers_router
 from farna.api.routes.admin_update_check import router as admin_update_check_router
+from farna.api.routes.agent_activity import router as agent_activity_router
+from farna.api.routes.agent_bundles import router as agent_bundles_router
 from farna.api.routes.agent_catalogue import router as agent_catalogue_router
+from farna.api.routes.agent_versions import router as agent_versions_router
 from farna.api.routes.agents import router as agents_router
 from farna.api.routes.air_gap import router as air_gap_router
 from farna.api.routes.analytics import router as analytics_router
@@ -111,6 +117,7 @@ from farna.api.routes.guardrail_config import router as guardrail_config_router
 from farna.api.routes.health import router as health_router
 from farna.api.routes.hitl import router as hitl_router
 from farna.api.routes.in_app_notifications import router as in_app_notifications_router
+from farna.api.routes.judge_backends import router as judge_backends_router
 from farna.api.routes.library import router as library_router
 from farna.api.routes.lifecycle_maps import router as lifecycle_maps_router
 from farna.api.routes.manifest import router as manifest_router
@@ -126,6 +133,7 @@ from farna.api.routes.notifications import router as notifications_router
 from farna.api.routes.oauth_metadata import router as oauth_metadata_router
 from farna.api.routes.observability import router as observability_router
 from farna.api.routes.onboarding import router as onboarding_router
+from farna.api.routes.onboarding_reference import router as onboarding_reference_router
 from farna.api.routes.org_login import router as org_login_router
 from farna.api.routes.org_settings import router as org_settings_router
 from farna.api.routes.parameter_schemas import router as parameter_schemas_router
@@ -142,13 +150,17 @@ from farna.api.routes.runs import router as runs_router
 from farna.api.routes.schema_folders import router as schema_folders_router
 from farna.api.routes.schemas import router as schemas_router
 from farna.api.routes.scim import router as scim_router
+from farna.api.routes.scim_oauth import router as scim_oauth_router
 from farna.api.routes.service_accounts import router as service_accounts_router
 from farna.api.routes.setup import router as setup_router
 from farna.api.routes.slack import router as slack_router
+from farna.api.routes.snippet_folders import router as snippet_folders_router
+from farna.api.routes.snippets import router as snippets_router
 from farna.api.routes.sso import router as sso_router
 from farna.api.routes.stripe_webhook import router as stripe_webhook_router
 from farna.api.routes.system_maps import published_router as system_maps_published_router
 from farna.api.routes.system_maps import router as system_maps_router
+from farna.api.routes.tags import router as tags_router
 from farna.api.routes.teams import router as teams_router
 from farna.api.routes.templates import router as templates_router
 from farna.api.routes.triggers import pipeline_triggers_router
@@ -158,8 +170,11 @@ from farna.api.routes.variants import router as variants_router
 from farna.api.routes.viewmodel import router as viewmodel_router
 from farna.api.routes.webhooks import router as webhooks_router
 from farna.api.routes.workspace_rules import router as workspace_rules_router
+from farna.api.routes.workspaces import router as workspaces_router
 from farna.api.schemas.system_maps import PublishValidationErrorHTTP
 from farna.api.scim.errors import install_scim_error_rendering
+from farna.api.scim.refusal_audit import ScimRefusalAuditMiddleware
+from farna.api.scim.rejected_writes import ScimRejectedWriteMiddleware
 from farna.auth.sso import SsoCallbackError
 from farna.core import boot_timing
 from farna.core.events.event_bus import configure_event_bus
@@ -167,6 +182,7 @@ from farna.core.events.listeners import register_listeners
 from farna.core.graceful_shutdown import ShutdownManager, ShutdownMiddleware
 from farna.core.hitl_manager.expiry_job import ClaimExpiryJob
 from farna.core.logging_config import configure_logging
+from farna.core.model_call_capture import drain_model_call_captures
 from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.seed_data.catalog import FLAGS, TIERS
 from farna.db.capacity import StorageExhaustedError
@@ -696,6 +712,24 @@ async def _boot_seed(name: str, coro: Awaitable[Any]) -> None:
     except Exception as exc:
         print(f"[boot] seed {name}: FAILED ({exc!r})", flush=True)  # noqa: T201
         logger.exception("startup.seed_failed", extra={"seed": name})
+
+
+async def _hydrate_persisted_runtime_overrides(settings: Settings) -> None:
+    """Load durable runtime-config overrides into this process's store at boot.
+
+    FAR-3661: the SCIM bearer rotation is persisted (encrypted) in the
+    deployment-wide ``system_config`` store, so a restart adopts the rotated
+    token rather than the boot-time environment value. Best-effort at boot;
+    the per-request SCIM refresh fails closed if the store cannot be read.
+    """
+    from farna.core.runtime_config.durable import hydrate_persisted_overrides
+    from farna.core.runtime_config.store import get_runtime_config_store
+
+    engine = get_or_create_engine(settings)
+    factory = get_or_create_session_factory(engine)
+    store = get_runtime_config_store()
+    async with factory() as session, session.begin():
+        await hydrate_persisted_overrides(store, session, settings)
 
 
 async def _warn_if_first_run_setup_unavailable(settings: Settings) -> None:
@@ -1241,6 +1275,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     # is truthy AND FARNA_CONTROL_DEMO_USER/FARNA_CONTROL_DEMO_PASSWORD are set — otherwise the
     # seed is a no-op and the default release path behaviour is unchanged.
     await _boot_seed("demo_user", _seed_demo_login(settings))
+
+    # ADR 077 §1 / FAR-3678: every organisation (existing, default-boot, demo)
+    # gets an org-visible Default workspace; idempotent per org.
+    await _boot_seed("default_workspaces", _seed_default_workspaces(settings))
     seeds_timer.finish()
 
     # Initialise the LangGraph checkpointer schema (langgraph.* tables).
@@ -1259,6 +1297,10 @@ async def _run_boot_guards_and_seeds(settings: Settings) -> None:
     from farna.core.runtime_config.store import get_runtime_config_store
 
     get_runtime_config_store()
+    try:
+        await _hydrate_persisted_runtime_overrides(settings)
+    except Exception:
+        logger.warning("startup.persisted_runtime_config_hydration_failed", exc_info=True)
 
     # NOTE: the in-process cron scheduler (run_scheduler) is intentionally NOT
     # started here. Plan F1 "single scheduler at a time": the SAQ system worker's
@@ -1287,6 +1329,7 @@ def _register_shutdown_manager(settings: Settings) -> None:
         _shutdown_manager.register("db_engine", db_engine.dispose)
         _shutdown_manager.register("di_engine", di_engine.dispose)
         _shutdown_manager.register("rate_limiter_redis", shutdown_rate_limiters)
+        _shutdown_manager.register("model_call_captures", drain_model_call_captures)
     except Exception:
         logger.warning("startup.shutdown_manager_init_failed", exc_info=True)
 
@@ -1363,6 +1406,35 @@ async def _teardown_tasks(tasks: dict[str, Any]) -> None:
         with suppress(asyncio.CancelledError):
             await watchdog_task
     await _shutdown_manager.shutdown()
+
+
+async def _seed_default_workspaces(settings: Settings) -> None:
+    """Ensure every organisation has its org-visible Default workspace (ADR 077 §1).
+
+    Covers organisations created outside ``create_organisation`` (sentinel orgs,
+    demo-org specs, restored rows) and legacy databases. Per-org transaction with
+    the RLS context bound so the workspace policy accepts the insert; one org's
+    failure is logged and the remaining orgs continue.
+    """
+    from sqlalchemy import select
+
+    from farna.api.dependencies import get_or_create_engine, get_or_create_session_factory
+    from farna.db.crud.workspace import ensure_default_workspace
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_execution_context, set_rls_org
+
+    engine = get_or_create_engine(settings)
+    factory = get_or_create_session_factory(engine)
+    async with factory() as session, session.begin():
+        org_ids = [row[0] for row in (await session.execute(select(Organisation.id).order_by(Organisation.created_at))).all()]
+    for org_id in org_ids:
+        try:
+            async with factory() as session, session.begin():
+                await set_rls_org(session, org_id)
+                await set_rls_execution_context(session)
+                await ensure_default_workspace(session, org_id=org_id)
+        except Exception:
+            logger.exception("startup.default_workspace_seed_org_failed", extra={"org_id": str(org_id)})
 
 
 async def _seed_cost_components(settings: Settings) -> None:
@@ -1528,7 +1600,6 @@ app.add_middleware(StrictQueryParameterMiddleware)
 # innermost-first: NUL guard, strict query parameters, authentication, then
 # correlation id.
 app.add_middleware(AuthenticationOrderMiddleware)
-app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(CsrfMiddleware)
 app.add_middleware(RateLimitMiddleware)  # type: ignore[arg-type]
 app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
@@ -1536,6 +1607,24 @@ app.add_middleware(AuthRateLimitMiddleware)  # type: ignore[arg-type]
 # unthrottled online guessing oracle. Registered innermost-to-outermost like
 # its siblings; it is a no-op unless the SCIM surface is enabled.
 app.add_middleware(ScimRateLimitMiddleware)  # type: ignore[arg-type]
+# FAR-3656: outside the SCIM limiter, so a throttled provider write is recorded
+# like any other rejected one.
+app.add_middleware(ScimRejectedWriteMiddleware)
+# FAR-3661: refresh the durable SCIM token override (TTL-cached, single-flight;
+# at most one store read per refresh window per process) for a bearer-bearing
+# SCIM API request. Registered OUTSIDE the rejected-write recorder and the SCIM
+# limiter so both see a rotated token, and INSIDE the refusal-audit middleware
+# (registered next) so a persisted rotation is adopted before the response is
+# audited. A failed refresh is deferred to the limiter, which enforces the
+# lockout and request ceiling first and only then fails closed with 503.
+app.add_middleware(ScimTokenOverrideMiddleware)  # type: ignore[arg-type]
+# FAR-3661: audit refused/unknown SCIM requests. Registered OUTSIDE the SCIM
+# rate limiter and rejected-write recorder so an authenticated 429 from the
+# limiter still reaches this middleware and is audited. It sits INSIDE
+# CorrelationIdMiddleware (registered next) so both the refusal event and the
+# rate-limit 429 carry the request correlation id.
+app.add_middleware(ScimRefusalAuditMiddleware)
+app.add_middleware(CorrelationIdMiddleware)
 app.add_middleware(DeprecationHeaderMiddleware)  # type: ignore[arg-type]
 DeprecationHeaderMiddleware.deprecate(
     "/api/v1/system-admin/config",
@@ -1566,6 +1655,7 @@ app.add_middleware(
 
 app.include_router(health_router)
 app.include_router(admin_router)
+app.include_router(admin_scim_sync_router)
 app.include_router(admin_dev_mode_router)
 app.include_router(admin_email_router)
 app.include_router(admin_feature_flags_router)
@@ -1573,6 +1663,7 @@ app.include_router(admin_license_router)
 app.include_router(admin_rate_limits_router)
 app.include_router(admin_runtime_config_router)
 app.include_router(admin_sso_router)
+app.include_router(admin_scim_clients_router)
 app.include_router(admin_system_audit_router)
 app.include_router(admin_system_config_router)
 app.include_router(admin_tiers_router)
@@ -1599,18 +1690,26 @@ app.include_router(pipelines_router)
 app.include_router(pipeline_folders_router)
 app.include_router(agent_catalogue_router)
 app.include_router(agents_router)
+app.include_router(agent_versions_router)
+app.include_router(snippet_folders_router)
+app.include_router(snippets_router)
+app.include_router(tags_router)
+app.include_router(agent_bundles_router)
 app.include_router(parameter_schemas_router)
 app.include_router(hitl_router)
 app.include_router(schemas_router)
 app.include_router(schema_folders_router)
 app.include_router(model_backends_router)
+app.include_router(judge_backends_router)
 app.include_router(node_categories_router)
 app.include_router(composite_templates_router)
 app.include_router(connectors_router)
 app.include_router(contributions_router)
 app.include_router(runs_router)
+app.include_router(agent_activity_router)
 app.include_router(detection_only_router)
 app.include_router(workspace_rules_router)
+app.include_router(workspaces_router)
 app.include_router(runners_router)
 app.include_router(run_ws_router)
 app.include_router(triggers_router)
@@ -1685,8 +1784,12 @@ if _settings.scim_enabled:
     # the SCIM error document.
     install_scim_error_rendering(scim_router.routes)
     app.include_router(scim_router)
+    # FAR-3657: the OAuth client-credentials token endpoint. Its own router
+    # because it answers in the RFC 6749 error shape, not the SCIM one.
+    app.include_router(scim_oauth_router)
 app.include_router(templates_router)
 app.include_router(onboarding_router)
+app.include_router(onboarding_reference_router)
 app.include_router(environment_profiles_router)
 app.include_router(error_forwarder_config_router)
 app.include_router(error_notification_rules_router)
@@ -1779,9 +1882,11 @@ _SERVE_SPA_ENV = SERVE_SPA_ENV
 _FRONTEND_DIST_ENV = FRONTEND_DIST_ENV
 _TRUTHY = frozenset({"1", "true", "yes", "on"})
 _ASSETS_PREFIX = "/assets/"
+_CACHE_CONTROL_HEADER = "Cache-Control"
 # Matches farna.api.routes.library._MAX_UPLOAD_SIZE (50 MB) — the native
 # single-port path must never accept MORE than the Docker path accepts.
 _UPLOAD_LIMIT_BYTES = 50 * 1024 * 1024
+_CACHE_CONTROL_HEADER = "Cache-Control"
 
 
 class _SpaCacheHeadersMiddleware(BaseHTTPMiddleware):
@@ -1790,9 +1895,9 @@ class _SpaCacheHeadersMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         response = await call_next(request)
         if request.url.path.startswith(_ASSETS_PREFIX):
-            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+            response.headers[_CACHE_CONTROL_HEADER] = "public, max-age=31536000, immutable"
         elif response.headers.get("content-type", "").startswith("text/html"):
-            response.headers["Cache-Control"] = "no-cache, must-revalidate"
+            response.headers[_CACHE_CONTROL_HEADER] = "no-cache, must-revalidate"
         return response
 
 
@@ -1914,7 +2019,7 @@ def _init_once_mount_spa(app: FastAPI, env: Mapping[str, str] | None = None) -> 
         return Response(
             content=render_runtime_config_js(payload),
             media_type="application/javascript",
-            headers={"Cache-Control": "no-cache, must-revalidate"},
+            headers={_CACHE_CONTROL_HEADER: "no-cache, must-revalidate"},
         )
 
     if assets_dir.is_dir():

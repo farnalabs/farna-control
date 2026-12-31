@@ -27,11 +27,14 @@ from typing import Any
 from farna.cli.apply.models import strip_secret_shaped_graph
 from farna.cli.apply.plan import (
     _CURRENT_VIEWS,
+    KIND_AGENT,
     KIND_BACKEND,
     KIND_PIPELINE,
     KIND_SCHEMA,
+    KIND_SNIPPET,
     KIND_SYSTEM_MAP,
     KIND_TRIGGER,
+    _current_view,
     _system_map_managed_desired_view,
     _trigger_current_view,
 )
@@ -287,6 +290,8 @@ def _managed_current_view(
         from farna.cli.apply.plan import _backend_managed_current_view
 
         return _backend_managed_current_view(current, desired_view)
+    if kind in (KIND_SNIPPET, KIND_AGENT):
+        return _current_view(kind, current, desired_view)
     view_builder = _CURRENT_VIEWS.get(kind)
     if view_builder is None:
         return None
@@ -315,7 +320,7 @@ def build_drift_detail(
       ``"<kind>:<name>"`` so a schema or trigger named like a pipeline can
       never collide with the bare-name pipeline key.
     """
-    updated = {kind: {e["name"] for e in (report.get("updated") or []) if e.get("kind") == kind} for kind in (KIND_SCHEMA, KIND_BACKEND, KIND_PIPELINE, KIND_TRIGGER, KIND_SYSTEM_MAP)}
+    updated = {kind: {e["name"] for e in (report.get("updated") or []) if e.get("kind") == kind} for kind in (KIND_SCHEMA, KIND_BACKEND, KIND_SNIPPET, KIND_AGENT, KIND_PIPELINE, KIND_TRIGGER, KIND_SYSTEM_MAP)}
     detail: dict[str, dict[str, Any]] = {}
     _add_pipeline_drift(detail, updated[KIND_PIPELINE], desired, current_entities)
     _add_managed_field_drift(detail, updated, desired, current_entities)
@@ -380,7 +385,7 @@ def _add_managed_field_drift(
     current_entities: dict[str, Any],
 ) -> None:
     """Add the managed-field breakdown for drifted non-pipeline entities."""
-    for kind in (KIND_SCHEMA, KIND_BACKEND, KIND_TRIGGER, KIND_SYSTEM_MAP):
+    for kind in (KIND_SCHEMA, KIND_BACKEND, KIND_SNIPPET, KIND_AGENT, KIND_TRIGGER, KIND_SYSTEM_MAP):
         desired_views = dict(desired.get(kind) or [])
         for name in updated[kind]:
             entry = _managed_field_breakdown(kind, name, desired_views, current_entities)

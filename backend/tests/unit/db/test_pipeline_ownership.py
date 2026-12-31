@@ -59,6 +59,7 @@ async def _pipeline(session: AsyncSession, owner_team_id: uuid.UUID | None) -> P
         account_id=uuid.uuid4(),
         visibility="org" if owner_team_id is None else "team",
         owner_team_id=owner_team_id,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

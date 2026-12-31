@@ -68,6 +68,12 @@ API_KEY_MANAGE_ANY_PERMISSION = "api_key.manage_any"
 # grant for one privileged surface cannot imply access to another.
 FERNET_ROTATION_PERMISSION = "admin.rotation.manage"
 SENSITIVE_REVEAL_PERMISSION = "admin.sensitive.manage"
+SECRET_USE_PERMISSION = "secret.use"
+SNIPPET_LIST_PERMISSION = "snippet.list"
+SNIPPET_MANAGE_PERMISSION = "snippet.manage"
+RUNS_AGENT_ACTIVITY_PERMISSION = "runs.agent_activity.read"
+# Shared by every route module that creates pipelines (REST + template copy).
+PIPELINE_CREATE_PERMISSION = "pipeline.create"
 
 PERMISSIONS: dict[str, str] = {
     # pipelines
@@ -92,9 +98,16 @@ PERMISSIONS: dict[str, str] = {
     "run.output": "runner",
     "run.checks": "runner",
     "run.status": "viewer",
+    "runs.agent_activity.read": "admin",
     # FAR-582: artifact side-car download — reading run-produced artifact content,
     # scoped like run.output (runner).
     "runs.get_run_artifact": "runner",
+    # ADR 077 §1 / FAR-3678: Workspace grouping container. Reads are viewer
+    # floor; create/update/delete are org-admin only in Phase 1 and every phase.
+    "workspace.list": "viewer",
+    "workspace.create": "admin",
+    "workspace.update": "admin",
+    "workspace.delete": "admin",
     # Workspace rules read surface (RULES-01): read-only compiled rule artefact,
     # repository source and drift states; viewer-floor read, never a write.
     "workspace_rules.read": "viewer",
@@ -148,6 +161,7 @@ PERMISSIONS: dict[str, str] = {
     "system_map.binding.delete": "operator",
     # secrets
     "secret.manage": "operator",
+    SECRET_USE_PERMISSION: "operator",
     # triggers
     "trigger.create": "operator",
     "trigger.update": "operator",
@@ -211,6 +225,11 @@ PERMISSIONS: dict[str, str] = {
     "agent.update": "operator",
     "agent.delete": "operator",
     "agent.list": "viewer",
+    "agent.publish": "operator",
+    "agent.export": "operator",
+    # snippets
+    "snippet.list": "viewer",
+    "snippet.manage": "operator",
     # schemas
     "schema.create": "operator",
     "schema.update": "operator",
@@ -223,6 +242,10 @@ PERMISSIONS: dict[str, str] = {
     "model_backend.update": "operator",
     "model_backend.delete": "operator",
     "model_backend.list": "viewer",
+    # typed judge backends (ADR 066 S3): namespace-qualified keys chosen to
+    # avoid one-character near-collisions with existing permissions.
+    "judge.backend.read": "viewer",
+    "judge.backend.manage": "operator",
     # agent runner bindings (FAR-592 / D6): standing-credential injection —
     # guarded at the operator level, same as model-credential management.
     "model_backend.binding.manage": "operator",
@@ -285,6 +308,11 @@ PERMISSIONS: dict[str, str] = {
     # admin / secondary routes
     "cost.manage": "admin",
     "sso.manage": "admin",
+    # FAR-3656: rejected SCIM writes (list, and clear a possibly-out-of-sync warning)
+    "scim_sync.list": "admin",
+    "scim_sync.acknowledge": "admin",
+    # FAR-3657: SCIM OAuth client credentials (mint, rotate, revoke, list).
+    "scim_oauth_client.manage": "admin",
     "monitor_config.manage": "admin",
     "runtime_config.manage": "admin",
     "error_forwarder.manage": "admin",
@@ -496,6 +524,7 @@ NON_DELEGABLE_PERMISSIONS: frozenset[str] = frozenset(
         # become OAuth scopes or API-key grants in the ``admin.*`` namespace.
         FERNET_ROTATION_PERMISSION,
         SENSITIVE_REVEAL_PERMISSION,
+        RUNS_AGENT_ACTIVITY_PERMISSION,
     }
 )
 # Credential lifecycle (api_key.*, oauth.client.*) and system administration
@@ -673,6 +702,55 @@ def assert_org_role(
             actual_role=role,
             reason="insufficient",
         )
+
+
+def effective_permission_denied(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> PermissionDenied | None:
+    """Return the accurate denial for a missing effective permission, or ``None``.
+
+    Mirrors ``has_effective_permission`` (grant-set leg first, then the live org
+    role floor) while preserving which leg denied: a grant-set denial carries
+    ``reason="not_granted"``; a role shortfall carries the caller's actual role.
+    """
+    if not grants_permit(grants, permission):
+        return PermissionDenied(
+            permission=permission,
+            required_role=resolve_required(permission),
+            actual_role=None,
+            reason="not_granted",
+        )
+    try:
+        assert_org_role(
+            role,
+            resolve_required(permission),
+            permission,
+            kill_switch_eligible=kill_switch_eligible,
+        )
+    except PermissionDenied as exc:
+        return exc
+    return None
+
+
+def has_effective_permission(
+    role: str | None,
+    grants: frozenset[str] | None,
+    permission: str,
+    *,
+    kill_switch_eligible: bool = True,
+) -> bool:
+    """Return whether ``role`` intersect ``grants`` effectively holds *permission*.
+
+    Fail-closed helper for conditional service-layer gates: the live org role
+    must meet the permission's registry floor AND the credential grant-set (if
+    any) must permit it. Pass ``kill_switch_eligible=False`` for sensitive
+    checks that must not be lifted by the org authz-enforce kill switch.
+    """
+    return effective_permission_denied(role, grants, permission, kill_switch_eligible=kill_switch_eligible) is None
 
 
 def _clamp_role(minted_role: str, live_role: str | None) -> str:

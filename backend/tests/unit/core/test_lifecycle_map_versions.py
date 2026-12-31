@@ -2647,11 +2647,7 @@ class TestAdvanceJourneysExplicitStage:
         finally:
             await engine.dispose()
 
-    async def test_legacy_reported_source_is_dropped_not_matched(self) -> None:
-        """Inverted regression (FAR-795): an entry still carrying the legacy
-        ``source: "reported"`` alias is REJECTED by the ref validator, so the
-        advance call drops it entirely — the journey is never matched, never
-        minted, and its stored state is untouched."""
+    async def test_legacy_reported_source_is_normalised_and_advanced(self) -> None:
         engine = create_async_engine(
             "sqlite+aiosqlite://",
             connect_args={"check_same_thread": False},
@@ -2672,12 +2668,12 @@ class TestAdvanceJourneysExplicitStage:
                     completed_at=now,
                     run_created_at=now,
                 )
-                assert advanced == 0
+                assert advanced == 1
                 await s.flush()
 
             journey = await _fetch_seeded_journey(engine)
-            assert journey.latest_status != "complete"
-            assert journey.latest_provenance != "reported"
+            assert journey.latest_status == "complete"
+            assert journey.latest_provenance == "agent"
         finally:
             await engine.dispose()
 

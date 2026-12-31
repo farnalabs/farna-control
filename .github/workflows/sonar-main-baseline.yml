@@ -1,0 +1,143 @@
+name: "SonarCloud: main baseline"
+
+# Refresh the SonarCloud main-branch baseline after a merge to main.
+#
+# Why this exists
+# ---------------
+# The main baseline only refreshes from an analysis that reports
+# `sonar.branch.name=main`. The validation run's SonarCloud scan executes in
+# pull-request mode against the temporary validation PR (SonarCloud FREE
+# rejects non-main branch analysis), and SonarCloud exposes no API to promote a
+# pull-request analysis to main. Merges to main therefore used to leave the
+# main baseline stale even though main kept moving.
+#
+# How it works
+# ------------
+# On every push to main this workflow runs ONLY the SonarCloud scanner on the
+# landed commit. It reuses the coverage artifacts produced by the successful
+# merge-validate.yml run for that exact commit: the push is the fast-forward
+# landing of the validated batch branch, so the artifacts match the landed
+# tree. No test suite or build is re-run here.
+#
+# It fails closed (loud ::error:: + exit 1) when there is no successful
+# validation run, or no required coverage artifact, for the pushed SHA.
+#
+# The quality gate wait stays enabled via sonar-project.properties
+# (sonar.qualitygate.wait=true), so a red workflow run can mean the analysis
+# landed but main's quality gate is red.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: sonar-main-baseline-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  baseline:
+    name: "SonarCloud main baseline"
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 30
+    steps:
+      - name: Check out the landed commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the successful validation run for this commit
+        id: resolve_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          RUNS_JSON="$(mktemp)"
+          ARTIFACTS_JSON="$(mktemp)"
+          trap 'rm -f "$RUNS_JSON" "$ARTIFACTS_JSON"' EXIT
+          # The push is the fast-forward landing of the just-validated batch
+          # branch, so the successful workflow_dispatch validation run whose
+          # head_sha equals the landed commit carries the coverage artifacts
+          # for this exact tree. The API query asks for those runs directly;
+          # the jq filter re-checks head_sha, event and conclusion locally so a
+          # silently ignored server-side filter cannot match the wrong run.
+          if ! gh api "repos/${REPO}/actions/workflows/merge-validate.yml/runs?event=workflow_dispatch&head_sha=${SHA}&per_page=30" > "$RUNS_JSON"; then
+            echo "::error::Could not query merge-validate.yml runs for commit ${SHA}; failing closed because a missing validation run cannot be assumed to have coverage artifacts."
+            exit 1
+          fi
+          RUN_ID="$(jq -r --arg sha "$SHA" '[.workflow_runs[] | select(.head_sha == $sha and .event == "workflow_dispatch" and .conclusion == "success")] | sort_by(.created_at) | reverse | (.[0].id // empty)' "$RUNS_JSON")"
+          if [ -z "$RUN_ID" ]; then
+            echo "::error::No successful merge-validate.yml run (event=workflow_dispatch) exists for commit ${SHA}; the SonarCloud main baseline was not refreshed."
+            exit 1
+          fi
+          if ! gh api "repos/${REPO}/actions/runs/${RUN_ID}/artifacts?per_page=100" > "$ARTIFACTS_JSON"; then
+            echo "::error::Could not list artifacts for merge-validate.yml run ${RUN_ID} (commit ${SHA}); the SonarCloud main baseline was not refreshed."
+            exit 1
+          fi
+          for ARTIFACT in coverage-report frontend-coverage; do
+            if ! jq -e --arg name "$ARTIFACT" '.artifacts | any(.name == $name and .expired == false)' "$ARTIFACTS_JSON" >/dev/null; then
+              echo "::error::merge-validate.yml run ${RUN_ID} for commit ${SHA} is missing the required '${ARTIFACT}' artifact (or it has expired); the SonarCloud main baseline was not refreshed."
+              exit 1
+            fi
+          done
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Using successful merge-validate.yml run ${RUN_ID} for commit ${SHA}."
+
+      - name: Download the coverage artifacts from the validation run
+        id: download_coverage
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ steps.resolve_run.outputs.run_id }}
+        run: |
+          set -euo pipefail
+          if ! gh run download "$RUN_ID" --repo "$REPO" --name coverage-report --dir backend; then
+            echo "::error::Failed to download the 'coverage-report' artifact from merge-validate.yml run ${RUN_ID}."
+            exit 1
+          fi
+          if ! gh run download "$RUN_ID" --repo "$REPO" --name frontend-coverage --dir frontend/coverage; then
+            echo "::error::Failed to download the 'frontend-coverage' artifact from merge-validate.yml run ${RUN_ID}."
+            exit 1
+          fi
+          # These are the exact paths sonar-project.properties declares:
+          # sonar.python.coverage.reportPaths=backend/coverage.xml and
+          # sonar.javascript.lcov.reportPaths=frontend/coverage/lcov.info.
+          if ! test -s backend/coverage.xml; then
+            echo "::error::backend/coverage.xml is missing or empty after downloading coverage-report from merge-validate.yml run ${RUN_ID}."
+            exit 1
+          fi
+          if ! test -s frontend/coverage/lcov.info; then
+            echo "::error::frontend/coverage/lcov.info is missing or empty after downloading frontend-coverage from merge-validate.yml run ${RUN_ID}."
+            exit 1
+          fi
+          ls -l backend/coverage.xml frontend/coverage/lcov.info
+
+      - name: Install SonarScanner CLI
+        id: install_scanner
+        shell: bash
+        run: bash .github/scripts/install-sonar-scanner.sh
+
+      - name: SonarCloud scan (main baseline)
+        id: scan
+        shell: bash
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: https://sonarcloud.io
+          # SonarScanner 8.1's default heap is too small for the Python security
+          # taint analysis on this 8 GB runner. Scanner 6.0+ reads JVM options
+          # from SONAR_SCANNER_JAVA_OPTS (not SONAR_SCANNER_OPTS); 4 GB matches
+          # the validation scan.
+          SONAR_SCANNER_JAVA_OPTS: "-Xmx4g"
+        run: |
+          set -euo pipefail
+          echo "::notice::SonarCloud analysis is pinned to branch 'main' (main-baseline refresh for ${GITHUB_SHA})."
+          SCAN_ARGS=(-Dsonar.projectBaseDir=. -Dsonar.branch.name=main)
+          bash .github/scripts/run-sonar-scan.sh "${SCAN_ARGS[@]}"

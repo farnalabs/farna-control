@@ -35,6 +35,7 @@ ITEMS: tuple[tuple[str, str, str, tuple[str, ...]], ...] = (
             "run: uv run --project backend --no-sync --frozen python scripts/run_affected_tests.py --base origin/main --prepush",
             "frontend changes (from frontend/): pnpm exec vitest run <affected-spec-path> - only the affected Vitest specs, not the full suite when a targeted selection suffices.",
             "do NOT run `pytest tests/unit` at pre-push - the full backend unit suite takes 35-40 minutes and CI runs it.",
+            "test-style scanner (changed test files only): uv run --project backend --no-sync --frozen python scripts/run_test_suite_quality.py --changed-files origin/main",
         ),
     ),
     (

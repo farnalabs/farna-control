@@ -50,6 +50,12 @@ fail() {
   exit 1
 }
 
+install_validation_tools() {
+  apt-get update -qq
+  apt-get install -y -qq --no-install-recommends binutils curl procps >/dev/null
+  command -v readelf >/dev/null 2>&1 || fail "required validation tool readelf (binutils) is missing after install"
+}
+
 [[ "$(id -u)" -eq 0 ]] || fail "run as root (it installs and removes the package)"
 if [[ "${FROM_INSTALLED}" -eq 0 ]]; then
   [[ -f "${DEB}" ]] || fail "no such .deb: ${DEB}"
@@ -101,18 +107,14 @@ step "distro"
 . /etc/os-release
 printf '%s (%s)\n' "${PRETTY_NAME}" "${VERSION_CODENAME:-?}"
 
+install_validation_tools
+
 if [[ "${FROM_INSTALLED}" -eq 1 ]]; then
   step "farna-control already installed (from the apt repository)"
   dpkg-query -W -f='${Status}
 ' farna-control 2>/dev/null | grep -qx 'install ok installed'     || fail "--installed given but the farna-control package is not installed"
-  apt-get update -qq
-  # curl + procps (pgrep) are validation tools only, not package dependencies.
-  apt-get install -y -qq --no-install-recommends curl procps >/dev/null
 else
   step "apt-get install ./$(basename -- "${DEB}")"
-  apt-get update -qq
-  # curl + procps (pgrep) are validation tools only, not package dependencies.
-  apt-get install -y -qq --no-install-recommends curl procps >/dev/null
   apt-get install -y --no-install-recommends "${DEB}"
 fi
 dpkg -s farna-control | sed -n '/^Package:/p;/^Version:/p;/^Depends:/p'

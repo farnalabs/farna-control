@@ -369,6 +369,21 @@ class TestProvisionWorkspaceInputsInSandbox:
         assert sandbox.commands.run.call_count >= 1
 
     @pytest.mark.asyncio
+    async def test_invalid_dest_raises_provisioning_error(self) -> None:
+        sandbox = MagicMock()
+        sandbox.commands.run = AsyncMock()
+        resolved = [
+            ResolvedInput(
+                url="https://github.com/org/repo.git",
+                dest="/home/user/../escape",
+                resolved_sha="0123456789abcdef0123456789abcdef01234567",
+            )
+        ]
+        with pytest.raises(ProvisioningError, match="workspace_input dest"):
+            await provision_workspace_inputs_in_sandbox(sandbox, resolved)
+        sandbox.commands.run.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_credential_setup_teardown(self) -> None:
         sandbox = MagicMock()
         sandbox.commands.run = AsyncMock()

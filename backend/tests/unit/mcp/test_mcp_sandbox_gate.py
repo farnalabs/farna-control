@@ -120,6 +120,9 @@ class _AgentResult:
     def scalars(self) -> _AgentScalars:
         return _AgentScalars(self._rows)
 
+    def scalar_one_or_none(self) -> object | None:
+        return self._rows[0] if self._rows else None
+
 
 class _GraphWriteSession:
     """Minimal session double for ``_replace_pipeline_graph_txn``.
@@ -142,6 +145,10 @@ class _GraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):
@@ -253,6 +260,10 @@ class _TransactionalGraphWriteSession:
             return result
         if "FROM agents" in sql:
             return _AgentResult(self._agent_rows)
+        if "FROM composite_templates" in sql:
+            result = MagicMock()
+            result.all.return_value = []
+            return result
         raise AssertionError(f"unexpected query: {sql}")
 
     def get_bind(self):

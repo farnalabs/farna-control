@@ -132,7 +132,7 @@ async def _seed(session: AsyncSession) -> None:
 
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
@@ -166,7 +166,7 @@ async def _seed_kill_switch(session: AsyncSession, *, enabled: bool) -> None:
         )
     )
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
@@ -345,11 +345,11 @@ async def test_create_run_replay_is_detection_only(session: AsyncSession):
     # created pending with detection results only (item 10).
     run = await _create(
         session,
-        input_payload={"credentials": {"api_key": "sk-live-123"}, "body": "leak SECRET_ABC12345"},
+        input_payload={"payload": {"note": "sk-live-123"}, "body": "leak SECRET_ABC12345"},
         is_replay=True,
     )
     assert run.status == "pending"
-    assert run.input_payload["credentials"]["api_key"] == "sk-live-123"
+    assert run.input_payload["payload"]["note"] == "sk-live-123"
     rows = (await session.execute(select(CheckResult).where(CheckResult.run_id == run.id))).scalars().all()
     assert len(rows) == 1
     assert rows[0].passed is True  # raw regex matched → violation detected, no act
@@ -546,16 +546,16 @@ async def test_create_run_kill_switch_never_redacts(session: AsyncSession):
         session,
         name="redact-key",
         action="redact",
-        config={"redaction": [{"path": "credentials.api_key", "mode": "transform"}]},
+        config={"redaction": [{"path": "payload.note", "mode": "transform"}]},
     )
     run = await _create(
         session,
-        input_payload={"credentials": {"api_key": "sk-live-123"}, "body": "clean"},
+        input_payload={"payload": {"note": "sk-live-123"}, "body": "clean"},
     )
     assert run.status == "pending"
     # Shadow-only: the raw value is NOT redacted because the kill-switch
     # downgraded the action to observe before the pass.
-    assert run.input_payload["credentials"]["api_key"] == "sk-live-123"
+    assert run.input_payload["payload"]["note"] == "sk-live-123"
 
 
 async def test_create_run_kill_switch_off_still_blocks(session: AsyncSession):
@@ -804,6 +804,36 @@ async def test_create_run_conformance_satisfied_passes(session: AsyncSession):
     )
     run = await _create(session, input_payload={"body": "clean"})
     assert run.status == "pending"
+
+
+async def test_create_run_conformance_satisfied_escalate_passes(session: AsyncSession):
+    await _seed(session)
+    await _seed_env_profile(session, capabilities=["docker"])
+    await _seed_guardrail(
+        session,
+        name="escalate-needs-docker",
+        action="escalate",
+        config={"required_capabilities": ["docker"]},
+    )
+    run = await _create(session, input_payload={"body": "clean"})
+    assert run.status == "pending"
+
+
+@pytest.mark.parametrize("profile_capabilities", [None, ["other-capability"]])
+async def test_create_run_conformance_non_conformant_escalate_fails_closed(session: AsyncSession, profile_capabilities: list[str] | None):
+    await _seed(session)
+    if profile_capabilities is not None:
+        await _seed_env_profile(session, capabilities=profile_capabilities)
+    await _seed_guardrail(
+        session,
+        name="escalate-needs-docker",
+        action="escalate",
+        config={"required_capabilities": ["docker"]},
+    )
+    run = await _create(session, input_payload={"body": "clean"})
+    assert run.status == "check_failed"
+    assert run.error_code == "check.blocked"
+    assert "non-conformant" in (run.error_detail or "")
 
 
 async def test_create_run_conformance_observe_never_blocks(session: AsyncSession):

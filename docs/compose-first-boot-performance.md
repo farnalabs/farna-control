@@ -43,7 +43,7 @@ with:
   `StartedAt` (`docker inspect -f '{{.State.StartedAt}}'`), polling every 5 s;
 - **Metric B** = import phase = `(first-200 time − uptime_seconds)` minus the
   entrypoint's `Starting uvicorn...` log timestamp. `uptime_seconds` starts when
-  `farna/api/routes/health.py` is first imported, i.e. near the end of the
+  `farna/core/health.py` is first imported, i.e. near the end of the
   `farna.api.main` import chain;
 - `./scripts/smoke-compose.sh` (login, checkpointer, checkpoint tables,
   credential round-trip) run against the same boot.

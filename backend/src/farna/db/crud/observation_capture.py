@@ -1,28 +1,34 @@
-"""Persistence boundary for allowlisted observation capture (OBS-01).
+"""Persistence boundary for allowlisted observation capture (OBS-01/OBS-02/OBS-03).
 
 Every durable observation capture record goes through :func:`capture_record`,
-which validates the payload against the closed allowlist schema before adding
-the row to the session. The configuration-snapshot payload builder emits only
-allowlisted metadata and configuration fields.
+which scrubs credentials before validation and before adding the row to the
+session. A scrub failure writes a tombstone payload marked capture-degraded and
+never persists the unredacted value.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
 from collections.abc import Mapping
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.capture.contract import CAPTURE_SCHEMA_VERSION, validate_capture_payload
+from farna.capture.redaction import capture_tombstone_payload, scrub_capture_payload
 from farna.db.models.observation_capture import ObservationCapture
 
 __all__ = [
     "capture_record",
     "configuration_snapshot_payload",
+    "list_observation_captures",
 ]
+
+_log = logging.getLogger(__name__)
 
 
 def _canonical_digest(value: Mapping[str, Any]) -> str:
@@ -71,6 +77,18 @@ def configuration_snapshot_payload(
     return payload
 
 
+def _scrub_or_tombstone(
+    record_class: str,
+    payload: Mapping[str, Any],
+) -> tuple[dict[str, Any], bool]:
+    try:
+        scrubbed = scrub_capture_payload(payload)
+    except Exception:
+        _log.warning("observation_capture.scrub_failed record_class=%s", record_class)
+        return capture_tombstone_payload(), True
+    return scrubbed, False
+
+
 def capture_record(
     session: AsyncSession,
     *,
@@ -78,13 +96,29 @@ def capture_record(
     record_class: str,
     payload: Mapping[str, Any],
 ) -> ObservationCapture:
-    """Validate *payload* against its class allowlist and stage the capture row."""
-    validated_payload = validate_capture_payload(record_class, payload)
+    """Scrub, validate and stage the capture row in that order."""
+    scrubbed_payload, capture_degraded = _scrub_or_tombstone(record_class, payload)
+    validated_payload = scrubbed_payload if capture_degraded else validate_capture_payload(record_class, scrubbed_payload)
     row = ObservationCapture(
         run_id=run_id,
         capture_class=record_class,
         schema_version=CAPTURE_SCHEMA_VERSION,
         payload=validated_payload,
+        capture_degraded=capture_degraded,
     )
     session.add(row)
     return row
+
+
+async def list_observation_captures(
+    session: AsyncSession,
+    *,
+    run_id: uuid.UUID,
+) -> list[ObservationCapture]:
+    """Return the run's capture rows in deterministic capture order.
+
+    Callers resolve and authorise the org-scoped run first (RLS context set);
+    this read is keyed to that run and never spans organisations.
+    """
+    result = await session.execute(select(ObservationCapture).where(ObservationCapture.run_id == run_id).order_by(ObservationCapture.captured_at.asc(), ObservationCapture.id.asc()))
+    return list(result.scalars().all())

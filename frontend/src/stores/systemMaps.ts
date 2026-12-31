@@ -100,11 +100,26 @@ export function isReleaseGatedVisibility(
  * applies the same gate: `unreleased` needs developer mode, and a demo session
  * never sees it.
  */
-const systemMapsReleaseGated = isReleaseGatedVisibility(
+export const SYSTEM_MAPS_ROUTE_RELEASE_GATED = isReleaseGatedVisibility(
   (manifest as {
     routes?: Record<string, { visibility?: string | null } | null>
   }).routes?.['/system-maps'],
 )
+
+export interface SystemMapsReleaseInput {
+  devMode: boolean
+  demoSession: boolean
+}
+
+/**
+ * The single release-gate rule for System Maps surfaces. The store's
+ * `systemMapsReleased` computed and the onboarding result's next-steps gate
+ * both call this function, so the sidebar, router and onboarding share one
+ * decision derived from the manifest route visibility.
+ */
+export function resolveSystemMapsReleased(input: SystemMapsReleaseInput): boolean {
+  return !SYSTEM_MAPS_ROUTE_RELEASE_GATED || (input.devMode && !input.demoSession)
+}
 
 // The store is not a component, so it cannot call useI18n(). Use the shared
 // i18n instance directly so error strings stay translatable and consistent.
@@ -168,7 +183,7 @@ export const useSystemMapsStore = defineStore('systemMaps', () => {
    * point and the sidebar state the same rule.
    */
   const systemMapsReleased = computed(
-    () => !systemMapsReleaseGated || (planStore.devMode && !isDemoSession()),
+    () => resolveSystemMapsReleased({ devMode: planStore.devMode, demoSession: isDemoSession() }),
   )
 
   function reset(): void {

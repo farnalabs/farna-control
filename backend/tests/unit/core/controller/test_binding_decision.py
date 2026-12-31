@@ -271,6 +271,21 @@ def test_binding_refusal_message_names_the_actual_port_for_non_execution_environ
         assert "execution environment" not in port_message
 
 
+def test_binding_refusal_message_names_port_capability_and_adapter_when_supplied() -> None:
+    decision = BindingDecision(
+        port="tracker",
+        eligible=False,
+        refusal_code=REFUSAL_MISSING_REQUIRED_CAPABILITY,
+        missing_required=("ticket.write",),
+        capability_deltas=(),
+        available_capabilities=frozenset(),
+    )
+    message = binding_refusal_message(decision, adapter_identity="linear")
+    assert "port 'tracker'" in message
+    assert "adapter 'linear'" in message
+    assert "ticket.write" in message
+
+
 def test_decision_ignores_adapter_identity_on_the_manifest() -> None:
     left = decide_binding(
         _manifest(("a",), adapter_identity="adapter-one"),

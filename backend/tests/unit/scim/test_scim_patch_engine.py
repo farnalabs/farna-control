@@ -472,7 +472,7 @@ def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: 
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[123]), SCIM_TYPE_INVALID_VALUE, id="member-not-object"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"type": "User"}]), SCIM_TYPE_INVALID_VALUE, id="member-missing-value"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": ""}]), SCIM_TYPE_INVALID_VALUE, id="member-empty-value"),
-        pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": str(USER_ID), "display": "x"}]), SCIM_TYPE_INVALID_PATH, id="member-unimplemented-sub"),
+        pytest.param(USER_SCHEMA, ScimPatchOperation(op="replace", path="emails", value=[{"value": "a@example.com", "display": "x"}]), SCIM_TYPE_INVALID_PATH, id="email-unimplemented-sub"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{"value": str(USER_ID), "unknown": "x"}]), SCIM_TYPE_INVALID_PATH, id="member-unknown-sub"),
         pytest.param(GROUP_SCHEMA, ScimPatchOperation(op="replace", path="members", value=[{1: "x"}]), SCIM_TYPE_INVALID_VALUE, id="member-non-string-key"),
         pytest.param(USER_SCHEMA, ScimPatchOperation(op="add", value={"name": {"givenName": 1}}), SCIM_TYPE_INVALID_VALUE, id="no-path-nested-invalid"),
@@ -481,6 +481,46 @@ def test_boolean_accepts_json_and_rfc_string_forms(raw_value: object, expected: 
 def test_invalid_values_are_rejected(schema: ScimSchema, operation: ScimPatchOperation, scim_type: str) -> None:
     detail = _parse_error(schema, [operation])
     assert detail["scimType"] == scim_type
+
+
+@pytest.mark.parametrize("op_name", ["add", "replace", "remove"])
+def test_member_display_is_accepted_and_discarded(op_name: str) -> None:
+    member = {"value": str(USER_ID), "Display": "someone@example.com"}
+    parsed = parse_patch_operations(GROUP_SCHEMA, [ScimPatchOperation(op=op_name, path="members", value=[member])])
+    assert parsed[0].value == [{"value": str(USER_ID)}]
+
+
+@pytest.mark.parametrize("op_name", ["add", "replace"])
+@pytest.mark.parametrize("key", ["id", "ID", f"{GROUP_SCHEMA.urn}:id"])
+def test_no_path_echo_of_own_id_is_dropped(op_name: str, key: str) -> None:
+    operation = ScimPatchOperation(op=op_name, value={key: str(TEAM_ID), "displayName": "new name"})
+    parsed = parse_patch_operations(GROUP_SCHEMA, [operation], resource_id=TEAM_ID)
+    assert [entry.path.attribute.name for entry in parsed] == ["displayName"]
+
+
+def test_schema_urn_keyed_object_echo_of_own_id_is_dropped() -> None:
+    operation = ScimPatchOperation(op="replace", value={USER_SCHEMA.urn: {"id": str(USER_ID), "userName": "n@example.com"}})
+    parsed = parse_patch_operations(USER_SCHEMA, [operation], resource_id=USER_ID)
+    assert [entry.path.attribute.name for entry in parsed] == ["userName"]
+
+
+@pytest.mark.parametrize(
+    ("operation", "resource_id"),
+    [
+        pytest.param(ScimPatchOperation(op="replace", value={"id": str(USER_ID)}), TEAM_ID, id="different-id"),
+        pytest.param(ScimPatchOperation(op="add", value={"id": 1}), TEAM_ID, id="non-string-id"),
+        pytest.param(ScimPatchOperation(op="replace", value={"id": str(TEAM_ID)}), None, id="unknown-target"),
+        pytest.param(ScimPatchOperation(op="remove", value={"id": str(TEAM_ID)}), TEAM_ID, id="remove-verb"),
+        pytest.param(ScimPatchOperation(op="replace", path="id", value=str(TEAM_ID)), TEAM_ID, id="explicit-path"),
+        pytest.param(ScimPatchOperation(op="replace", value={"meta": str(TEAM_ID)}), TEAM_ID, id="other-read-only-key"),
+    ],
+)
+def test_other_id_writes_are_still_mutability_errors(operation: ScimPatchOperation, resource_id: uuid.UUID | None) -> None:
+    with pytest.raises(HTTPException) as exc_info:
+        parse_patch_operations(GROUP_SCHEMA, [operation], resource_id=resource_id)
+    detail = exc_info.value.detail
+    assert isinstance(detail, dict)
+    assert detail["scimType"] == SCIM_TYPE_MUTABILITY
 
 
 # ── User application ────────────────────────────────────────────────
@@ -1525,3 +1565,56 @@ def test_http_add_member_persists_viewer_role_through_crud(client: TestClient) -
     assert resp.status_code == 200
     add_team_member.assert_awaited_once()
     assert add_team_member.await_args.kwargs["role"] == "viewer"
+
+
+def test_http_okta_group_member_add_with_display_is_accepted(client: TestClient) -> None:
+    team = make_team()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "add", "path": "members", "value": [{"value": str(USER_ID), "display": "someone@example.com"}]}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_group", return_value=team),
+        patch("farna.api.routes.scim.scim_get_user", return_value=make_user()),
+        patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+        patch("farna.api.routes.scim.scim_add_group_member", new=AsyncMock()) as add_member,
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    add_member.assert_awaited_once()
+    assert add_member.await_args.kwargs["user_id"] == USER_ID
+
+
+def test_http_okta_group_rename_echoing_own_id_is_accepted(client: TestClient) -> None:
+    team = make_team()
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "value": {"id": str(TEAM_ID), "displayName": "new name"}}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_group", return_value=team),
+        patch("farna.api.routes.scim.scim_list_group_members", return_value=[]),
+        patch("farna.api.routes.scim.scim_update_group", new=AsyncMock()) as update_group,
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Groups/{TEAM_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    update_group.assert_awaited_once()
+    assert update_group.await_args.kwargs == {"name": "new name"}
+
+
+def test_http_user_no_path_replace_echoing_own_id_is_accepted(client: TestClient) -> None:
+    account = make_user(display_name="Scim Okta")
+    body = {
+        "schemas": [PATCH_SCHEMA],
+        "Operations": [{"op": "replace", "value": {"id": str(USER_ID), "name": {"familyName": "Renamed"}}}],
+    }
+    with (
+        patch("farna.api.routes.scim.scim_get_user", return_value=account),
+        patch("farna.api.routes.scim.scim_user_active", new=AsyncMock(return_value=True)),
+        patch("farna.api.routes.scim.set_rls_org"),
+    ):
+        resp = client.patch(f"/scim/v2/Users/{USER_ID}", json=body, headers=AUTH_HEADERS)
+    assert resp.status_code == 200
+    assert resp.json()["name"]["familyName"] == "Renamed"

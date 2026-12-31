@@ -72,6 +72,13 @@ export interface UseTriggerFormOptions {
   reload: () => Promise<void>
 }
 
+export const SNAPSHOT_PIN_TRIGGER_TYPES: ReadonlySet<string> = new Set([
+  'agent_signal',
+  'cron',
+  'ongoing',
+  'polling',
+])
+
 /** Parse a JSON string; returns the parsed object or an i18n error key on failure. */
 function parseJsonOrError(
   value: string,
@@ -217,7 +224,14 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         return 'views.SettingsTriggersView.target_runs_invalid'
       }
     }
+    if (triggerType === 'observability_alert' && !form.value.connector_instance_id.trim()) {
+      return 'views.SettingsTriggersView.connector_instance_id_required'
+    }
     return ''
+  }
+
+  function buildObservabilityAlertConfigJson(): Record<string, unknown> {
+    return { connector_instance_id: form.value.connector_instance_id.trim() }
   }
 
   /** Build the config_json payload for a webhook trigger. Returns an i18n error key on invalid JSON. */
@@ -274,8 +288,21 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
       if (typeof result === 'string') return result
       configJson.input_template = result
     }
-    if (form.value.snapshot_id) configJson.snapshot_id = form.value.snapshot_id
     return configJson
+  }
+
+  function applySnapshotPin(
+    configJson: Record<string, unknown>,
+    triggerType: string,
+    isEditing: boolean,
+  ): void {
+    if (!SNAPSHOT_PIN_TRIGGER_TYPES.has(triggerType)) return
+    const pin = form.value.snapshot_id.trim()
+    if (pin) {
+      configJson.snapshot_id = pin
+    } else if (isEditing) {
+      configJson.snapshot_id = null
+    }
   }
 
   /** Build the config_json payload for the given trigger type. Returns an i18n error key on invalid JSON. */
@@ -291,6 +318,8 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
         return buildAgentSignalConfigJson()
       case 'ongoing':
         return buildOngoingConfigJson()
+      case 'observability_alert':
+        return buildObservabilityAlertConfigJson()
       default:
         return {}
     }
@@ -360,6 +389,7 @@ export function useTriggerForm(options: UseTriggerFormOptions) {
       formError.value = t(configResult)
       return
     }
+    applySnapshotPin(configResult, triggerType, editingId.value !== null)
 
     try {
       saving.value = true

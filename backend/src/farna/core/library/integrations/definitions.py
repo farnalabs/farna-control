@@ -18,6 +18,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from farna.core.wire_keys import DESCRIPTION_KEY, REQUIRED_KEY, STRING_TYPE
+
 AUTHOR = "Farna Control"
 
 # ---------------------------------------------------------------------------
@@ -45,6 +47,11 @@ SENTRY_INTEGRATION: dict[str, Any] = {
             "type": "string",
             "description": "Sentry authentication token (org-level)",
             "required": True,
+        },
+        "webhook_signing_secret": {
+            "type": STRING_TYPE,
+            DESCRIPTION_KEY: "Sentry Internal Integration Client Secret used to verify Sentry-Hook-Signature webhooks (optional; required by the observability_alert trigger; not the REST auth token)",
+            REQUIRED_KEY: False,
         },
     },
     "tool_group": "monitoring",
@@ -170,6 +177,11 @@ DATADOG_INTEGRATION: dict[str, Any] = {
             "type": "string",
             "description": "Datadog application key",
             "required": True,
+        },
+        "webhook_signing_secret": {
+            "type": STRING_TYPE,
+            DESCRIPTION_KEY: "Dedicated secret for X-Datadog-Webhook-Signature webhook verification: matched constant-time as the native custom header value or as the HMAC-SHA256 key for a body-signed relay digest (optional; required by the observability_alert trigger; separate from DD-API-KEY)",
+            REQUIRED_KEY: False,
         },
     },
     "tool_group": "monitoring",

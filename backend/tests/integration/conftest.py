@@ -67,6 +67,48 @@ BACKEND_ROOT = Path(__file__).parents[2]
 #: Org-scoped tables whose RLS the migrations ENABLE. The testcontainers
 #: postgres user is the table owner/superuser, so the shared fixture also FORCEs
 #: RLS to make isolation assertions meaningful for engines that connect as it.
+# Test-only helper: resolve or lazily create an organisation's Default workspace
+# so raw pipeline inserts in integration fixtures satisfy the FAR-3678
+# ``ck_pipelines_workspace_id_required`` CHECK without every fixture hand-seeding
+# a workspace row. Security definer: the caller may be a non-app role with no
+# RLS context; the inserted workspace is the org's mandatory Default row.
+_TEST_DEFAULT_WORKSPACE_FN_SQL = """
+CREATE OR REPLACE FUNCTION public.test_default_workspace(p_org uuid)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    wid uuid;
+BEGIN
+    SELECT id INTO wid
+      FROM public.workspaces
+     WHERE organisation_id = p_org
+       AND lower(name) = 'default'
+       AND deleted_at IS NULL
+     ORDER BY created_at
+     LIMIT 1;
+    IF wid IS NULL THEN
+        BEGIN
+            INSERT INTO public.workspaces (organisation_id, name, description, visibility)
+            VALUES (p_org, 'Default', 'Default workspace', 'org')
+            RETURNING id INTO wid;
+        EXCEPTION WHEN unique_violation THEN
+            SELECT id INTO wid
+              FROM public.workspaces
+             WHERE organisation_id = p_org
+               AND lower(name) = 'default'
+               AND deleted_at IS NULL
+             ORDER BY created_at
+             LIMIT 1;
+        END;
+    END IF;
+    RETURN wid;
+END
+$$;
+"""
+
 _FORCE_RLS_TABLES: tuple[str, ...] = (
     "org_daily_run_counts",
     "org_memberships",
@@ -92,6 +134,7 @@ _FORCE_RLS_TABLES: tuple[str, ...] = (
     "webhook_payloads",
     "environment_profiles",
     "cost_components",
+    "workspaces",
 )
 
 
@@ -525,6 +568,7 @@ def migrated_db_url(db_url: str, session_monkeypatch: pytest.MonkeyPatch) -> str
             # which bypasses ENABLE RLS, hence the explicit FORCE in tests.
             for _tbl in _FORCE_RLS_TABLES:
                 await conn.execute(text(f"ALTER TABLE {_tbl} FORCE ROW LEVEL SECURITY"))
+            await conn.execute(text(_TEST_DEFAULT_WORKSPACE_FN_SQL))
 
             await conn.commit()
         await eng.dispose()
@@ -588,6 +632,7 @@ async def _apply_test_schema_surface(database_url: str) -> None:
                 await conn.execute(text(ddl))
             for table in _FORCE_RLS_TABLES:
                 await conn.execute(text(f"ALTER TABLE {table} FORCE ROW LEVEL SECURITY"))
+            await conn.execute(text(_TEST_DEFAULT_WORKSPACE_FN_SQL))
             await conn.commit()
     finally:
         await engine.dispose()
@@ -1289,7 +1334,11 @@ async def test_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:i"
+                    "d, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json, :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -1446,7 +1495,7 @@ class _AllFeatures:
 @pytest_asyncio.fixture
 async def integration_client(db_url: str, app_engine: AsyncEngine) -> AsyncClient:
     """ASGI ``AsyncClient`` wired with the app's dependency overrides."""
-    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
+    from farna.api.dependencies import _get_engine, get_db_session, get_plan_context, get_plan_context_any_credential
     from farna.api.main import app
     from farna.core.feature_flags import PlanContext
     from farna.settings import Settings, get_settings
@@ -1473,6 +1522,11 @@ async def integration_client(db_url: str, app_engine: AsyncEngine) -> AsyncClien
     app.dependency_overrides[_get_engine] = lambda: app_engine
     app.dependency_overrides[get_db_session] = override_session
     app.dependency_overrides[get_plan_context] = _all_features_ctx
+    # Routes that also accept an ``mk_`` org API key resolve the plan through
+    # the any-credential variant (e.g. the entitlement-gated compliance
+    # release-evidence pack); the same all-features stub must apply there or a
+    # live sample would wrongly answer 402 against the unlicensed org.
+    app.dependency_overrides[get_plan_context_any_credential] = _all_features_ctx
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test", timeout=30.0) as client:

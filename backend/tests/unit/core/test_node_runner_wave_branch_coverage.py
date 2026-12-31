@@ -544,3 +544,58 @@ async def test_derive_status_maps_agent_outcome_and_session_lost() -> None:
     assert lost.sandbox_session_lost
     assert lost.agent_status is None
     assert lost.agent_outcome is None
+
+
+async def test_exec_phase_propagates_agent_bundle_grant_error() -> None:
+    """FAR-3522: an AgentBundleGrantError inside the command try propagates."""
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+    state = _state(sandbox=MagicMock())
+    request = nr._SandboxApplyPolicyExecRequest(
+        node_id="n1",
+        run_id=_RUN_ID,
+        org_id=_ORG_ID,
+        pipeline_id="pipe-1",
+        session_factory=None,
+        state={},
+        node_def={"id": "n1"},
+        sandbox_mode="script",
+        rendered_agent_command="python3 /home/user/main.py",
+        sandbox_timeout=60,
+        start_time=0.0,
+        stdout_cap=1024,
+        stdout_retention_mode="tail",
+        resource_limits=None,
+        read_only=False,
+        git_credentials=None,
+        single_pr_per_run=False,
+        delivery_sentinel=None,
+        enable_heartbeat=False,
+        watch_log_path=None,
+        stdout_percentage_delta=None,
+        watch_globs=[],
+        wallclock_budget_seconds=None,
+        stall_timeout_override=None,
+        loop_intercept_config=None,
+        drained_chunks=[],
+        _resolved_provider="e2b",
+    )
+    with (
+        patch.object(sandbox_execution, "_sandbox_apply_runtime_policy", new=AsyncMock(return_value=None)),
+        patch.object(
+            sandbox_execution,
+            "_sandbox_build_exec_runtime",
+            new=MagicMock(return_value=SimpleNamespace(watchdog=MagicMock())),
+        ),
+        patch.object(
+            sandbox_execution,
+            "_sandbox_prepare_command",
+            new=AsyncMock(side_effect=AgentBundleGrantError("bootstrap.runtime_missing", "missing")),
+        ),
+        pytest.raises(AgentBundleGrantError, match=r"bootstrap\.runtime_missing"),
+    ):
+        await sandbox_execution._sandbox_apply_policy_and_exec(
+            state,
+            nr._SandboxMaterialisation(schema_dir={}, input_json="{}", env_vars_extra={}),
+            request,
+        )

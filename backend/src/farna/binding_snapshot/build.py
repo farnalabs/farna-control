@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from typing import Any
 
 from farna.binding_decision import decide_binding
 from farna.binding_slots import BINDING_SNAPSHOT_SLOT_VALUES
+from farna.binding_snapshot.agent_components import AGENT_COMPONENTS_KEY, build_agent_components
 from farna.binding_snapshot.schema import (
     MODEL_IDENTITY_PROVENANCE_FIELDS,
     BindingSnapshotValidationError,
@@ -681,6 +683,15 @@ def _model_fields(  # NOSONAR S3776 - one snapshot field-assembly pass over the 
     return fields, frozen_backends, backend_ids
 
 
+def freeze_egress_mediation(provider_type: FrozenEnvironmentProfile | None) -> dict[str, Any]:
+    resolved_provider = getattr(provider_type, "provider_type", provider_type) if provider_type is not None else None
+    return {
+        "provider_type": resolved_provider,
+        "mode": os.environ.get("FARNA_CONTROL_EGRESS_MEDIATION", "").strip().lower() or None,
+        "network": os.environ.get("FARNA_CONTROL_EGRESS_MEDIATED_NETWORK", "").strip() or None,
+    }
+
+
 def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly step; every slot arm is the documented slot contract
     *,
     graph_json: Any = None,
@@ -695,6 +706,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     source_host_binding: Any = None,
     policy_bundle_pin: PolicyBundlePin | None = None,
     compiled_rules_digest: str | None = None,
+    agent_versions: Mapping[uuid.UUID, Any] | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build every closed slot snapshot for a run's mint before any node executes.
 
@@ -705,6 +717,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     every other unbound slot, never claiming the reference capability surface.
     """
     frozen_profile = FrozenEnvironmentProfile.from_profile(environment_profile) if environment_profile is not None else None
+    frozen_egress_mediation = freeze_egress_mediation(frozen_profile)
     resolved_policy_pin = policy_bundle_pin if policy_bundle_pin is not None else control_plane_policy_bundle_pin()
     model_fields, frozen_backends, _backend_ids = _model_fields(
         graph_json=graph_json,
@@ -719,6 +732,7 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
     for slot in BINDING_SNAPSHOT_SLOT_VALUES:
         execution_binding_config: dict[str, Any] = {
             "environment_profile": frozen_profile.to_binding_config() if frozen_profile is not None else None,
+            "egress_mediation": frozen_egress_mediation,
             "conformance_agents": frozen_agents,
             "conformance_connectors": frozen_connectors,
             "runner_binding_backends": frozen_binding_backends,
@@ -814,6 +828,8 @@ def build_slot_snapshots(  # NOSONAR S3776 - one closed-port snapshot assembly s
         manifest, deltas = _unbound_slot_manifest_and_deltas(Port(slot))
         model_slot_fields = model_fields if slot == Port.MODEL_ENDPOINT.value else _unavailable_model_fields(reason=NON_MODEL_SLOT_PROVENANCE_REASON)
         binding_config: dict[str, Any] = {}
+        if slot == Port.AGENT_RUNTIME.value:
+            binding_config = {AGENT_COMPONENTS_KEY: build_agent_components(graph_json, agent_versions or {})}
         if slot == Port.MODEL_ENDPOINT.value:
             binding_config = {"model_backends": frozen_backends, "environment_profile": None}
         elif slot == Port.EXECUTION_ENVIRONMENT.value:
@@ -935,6 +951,7 @@ __all__ = [
     "adapter_digest",
     "base_cell_slot_manifests",
     "build_slot_snapshots",
+    "freeze_egress_mediation",
     "frozen_conformance_agent_entries",
     "frozen_environment_profile",
     "frozen_model_backends",

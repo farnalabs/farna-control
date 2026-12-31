@@ -115,7 +115,7 @@ async def _insert_run(
             organisation_id=org_id,
             pipeline_id=pipeline_id,
             snapshot_id=snapshot_id,
-            trigger_type="manual",
+            stored_trigger_type="manual",
             status="complete",
             input_hash=uuid.uuid4().hex,
             langgraph_thread_id=f"thread-{run_id.hex[:16]}",
@@ -156,7 +156,7 @@ async def _create_test_pipeline(db_engine: AsyncEngine, org_id: uuid.UUID, test_
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=test_user)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile)",
+                ("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile, test_default_workspace(:org_id))"),
             ),
             {"id": str(pipeline_id), "org_id": str(org_id), "name": pipeline_name, "uid": str(test_user), "profile": str(profile_id)},
         )

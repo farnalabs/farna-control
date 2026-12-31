@@ -1,3 +1,16 @@
+/**
+ * FAR-2605 — structural guard for the ratified sidebar shape.
+ *
+ * The sidebar is driven entirely by `frontend/src/manifest.yaml`, so a
+ * regroup is a pure data edit: nothing in the code says "these are the nav
+ * rows". That makes a dropped row invisible — delete one `sidebar_group` line
+ * and the page silently leaves the nav with every other gate green.
+ *
+ * This spec pins membership explicitly against the REAL manifest (no mock), so
+ * a future regroup has to state its intent here before it can ship. The
+ * expectations are one route path per line, ordered exactly as the sidebar
+ * renders them, so a reviewer can diff the shape.
+ */
 import { describe, it, expect } from 'vitest'
 import manifest from '../manifest.yaml'
 import enUS from '../locales/en-US.js'
@@ -24,6 +37,10 @@ interface ManifestGroupEntry {
 const routes = (manifest as { routes: Record<string, ManifestRouteEntry> }).routes
 const groups = (manifest as { sidebar_groups: Record<string, ManifestGroupEntry> }).sidebar_groups
 
+/**
+ * The rendered rows of each group, in `sidebar_order` order. 44 paths.
+ * Rendered order is asserted because the ticket ratifies "most-used first".
+ */
 const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
   pipelines: [
     '/pipelines',
@@ -91,7 +108,7 @@ const EXPECTED_GROUPED_ROWS: Record<string, string[]> = {
  */
 const EXPECTED_DETAIL_GROUP_ROUTES: Record<string, string[]> = {
   pipelines: ['/runs/:id'],
-  runs: ['/admin/errors/:id', '/variants/compare/:batchId'],
+  runs: ['/admin/errors/:id', '/runs/:id/activity', '/variants/compare/:batchId'],
 }
 
 const EXPECTED_GROUPED_PATHS = Object.keys(EXPECTED_GROUPED_ROWS).reduce<string[]>(
@@ -143,15 +160,15 @@ describe('manifest nav membership (FAR-2605)', () => {
     }
   })
 
-  it('carries a sidebar_group on exactly the expected 47 routes', () => {
+  it('carries a sidebar_group on exactly the expected 48 routes', () => {
     const actual = Object.entries(routes)
       .filter(([, route]) => Boolean(route.sidebar_group))
       .map(([path]) => path)
       .sort()
 
     expect(actual).toEqual([...EXPECTED_GROUPED_PATHS].sort())
-    expect(actual).toHaveLength(47)
-    expect(EXPECTED_GROUPED_PATHS).toHaveLength(47)
+    expect(actual).toHaveLength(48)
+    expect(EXPECTED_GROUPED_PATHS).toHaveLength(48)
   })
 
   it('pins exactly the Dashboard, and nothing else', () => {
@@ -196,7 +213,7 @@ describe('manifest nav membership (FAR-2605)', () => {
     expect(unresolved).toEqual([])
   })
 
-  it('accounts for every nav row: 44 grouped + 1 pinned = 45 rows, next to 47 group-carrying routes', () => {
+  it('accounts for every nav row: 44 grouped + 1 pinned = 45 rows, next to 48 group-carrying routes', () => {
     const renderedGroupedRows = Object.values(EXPECTED_GROUPED_ROWS).reduce((sum, rows) => sum + rows.length, 0)
     const detailGroupRoutes = Object.values(EXPECTED_DETAIL_GROUP_ROUTES).reduce((sum, rows) => sum + rows.length, 0)
     const pinnedRows = Object.entries(routes).filter(([, route]) => route.sidebar_pinned === true).length
@@ -204,7 +221,7 @@ describe('manifest nav membership (FAR-2605)', () => {
     // FAR-2605's 51 rows, minus FAR-3300's 9 removed nav rows (FAR-3346 added
     // the feature-flags row as Features; FAR-3488 moved it to CONFIGURATION).
     expect(renderedGroupedRows + pinnedRows).toBe(45)
-    expect(renderedGroupedRows + detailGroupRoutes).toBe(47)
+    expect(renderedGroupedRows + detailGroupRoutes).toBe(48)
   })
 
   it('hides System Config from the sidebar until developer mode is on', () => {

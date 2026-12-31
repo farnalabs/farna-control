@@ -1,15 +1,19 @@
-"""Seeded-run persistence and capture-boundary tests (OBS-01)."""
+"""Seeded-run persistence and capture-boundary tests (OBS-01/OBS-02/OBS-03)."""
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncGenerator, Mapping
+from datetime import datetime
 from typing import Any, cast
 
 import pytest
-from sqlalchemy import Table, select
+from sqlalchemy import Table, event, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+import farna.db.crud.observation_capture as capture_crud
+import farna.db.crud.run as run_crud
 from farna.capture.contract import (
     CAPTURE_SCHEMA_VERSION,
     CaptureForbiddenFieldError,
@@ -17,7 +21,9 @@ from farna.capture.contract import (
     capture_allowlist_schema,
     validate_capture_payload,
 )
-from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload
+from farna.capture.redaction import CaptureScrubError, capture_tombstone_payload
+from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
+from farna.db.crud.observation_capture import capture_record, configuration_snapshot_payload, list_observation_captures
 from farna.db.crud.run import create_run
 from farna.db.models.account import Account
 from farna.db.models.base import Base
@@ -82,7 +88,7 @@ async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
 
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org"))
     session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT, profile_id=_ENV_PROFILE)
     session.add(
         PipelineSnapshot(
@@ -240,6 +246,45 @@ async def test_capture_record_persists_allowlisted_metadata_for_every_class(sess
         assert _all_keys(row.payload) <= _allowed_keys(row.capture_class)
 
 
+async def test_list_observation_captures_returns_only_the_runs_records_in_order(session: AsyncSession) -> None:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await _manual_run(session, spec="run it")
+    other_run = await _manual_run(session, spec="other run")
+    other_capture = capture_record(
+        session,
+        run_id=other_run.id,
+        record_class="approval",
+        payload={"approval_id": "ap-other", "decision": "approved", "actor_id": "actor-other"},
+    )
+    later = capture_record(
+        session,
+        run_id=run.id,
+        record_class="approval",
+        payload={"approval_id": "ap-1", "decision": "approved", "actor_id": "actor-1"},
+    )
+    later.id = uuid.UUID("00000000-0000-0000-0000-000000000001")
+    later.captured_at = datetime(2026, 12, 16, 12, 0)
+    earlier = capture_record(
+        session,
+        run_id=run.id,
+        record_class="governance_event",
+        payload={"event_id": "evt-1", "event_type": "run.started", "sequence": 1},
+    )
+    earlier.id = uuid.UUID("00000000-0000-0000-0000-000000000002")
+    earlier.captured_at = datetime(2026, 12, 15, 12, 0)
+    await session.flush()
+
+    rows = await list_observation_captures(session, run_id=run.id)
+
+    assert len(rows) == 3
+    assert {row.run_id for row in rows} == {run.id}
+    assert other_capture.id not in {row.id for row in rows}
+    assert {row.capture_class for row in rows} == {"configuration_snapshot", "approval", "governance_event"}
+    assert [row.id for row in rows] == [row.id for row in sorted(rows, key=lambda row: (row.captured_at, row.id))]
+    ids = [row.id for row in rows]
+    assert ids.index(earlier.id) < ids.index(later.id)
+
+
 def test_configuration_snapshot_payload_covers_optional_fields_and_graph_shapes() -> None:
     payload = configuration_snapshot_payload(
         snapshot_id=_SNAPSHOT,
@@ -289,7 +334,7 @@ async def test_create_run_without_snapshot_row_fails_closed_at_mint(session: Asy
 
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org-empty"))
     session.add(Account(id=_ACCOUNT, email="capture-empty@example.com", display_name="capture"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     with pytest.raises(UnboundSlotError) as excinfo:
         await create_run(
@@ -306,3 +351,220 @@ async def test_create_run_without_snapshot_row_fails_closed_at_mint(session: Asy
     assert not runs
     captures = (await session.execute(select(ObservationCapture))).scalars().all()
     assert not captures
+
+
+_SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
+
+
+async def _manual_run(session: AsyncSession, *, spec: str) -> Run:
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={"spec": spec},
+    )
+    await session.flush()
+    return run
+
+
+async def _ready_run(session: AsyncSession) -> Run:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    return await _manual_run(session, spec="run it")
+
+
+def _serialized(value: Any) -> str:
+    return json.dumps(value, sort_keys=True, default=str)
+
+
+async def test_redaction_runs_before_insert(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = await _ready_run(session)
+    order: list[str] = []
+    original_scrub = capture_crud.scrub_capture_payload
+
+    def recording_scrub(payload: Mapping[str, Any]) -> dict[str, Any]:
+        pending = [row for row in session.new if isinstance(row, ObservationCapture)]
+        assert not pending
+        order.append("scrub")
+        return original_scrub(payload)
+
+    monkeypatch.setattr(capture_crud, "scrub_capture_payload", recording_scrub)
+
+    def record_flush(sync_session: Any, flush_context: Any, instances: Any) -> None:
+        pending = [obj for obj in session.new if isinstance(obj, ObservationCapture) and obj.capture_class == "governance_event"]
+        if pending:
+            order.append("insert")
+
+    event.listen(session.sync_session, "before_flush", record_flush)
+    capture_record(
+        session,
+        run_id=run.id,
+        record_class="governance_event",
+        payload={
+            "event_id": "evt-1",
+            "event_type": "run.started",
+            "resource_id": _SEEDED_CREDENTIAL,
+            "sequence": 1,
+        },
+    )
+    await session.flush()
+    event.remove(session.sync_session, "before_flush", record_flush)
+
+    assert order == ["scrub", "insert"]
+    rows = [row for row in await _captures(session, run.id) if row.capture_class == "governance_event"]
+    assert len(rows) == 1
+    assert rows[0].payload["resource_id"] == SENSITIVE_VALUE_MASK
+    assert _SEEDED_CREDENTIAL not in _serialized(rows[0].payload)
+
+
+async def test_successful_capture_request_scrubs_seeded_credential(session: AsyncSession) -> None:
+    run = await _ready_run(session)
+
+    capture_record(
+        session,
+        run_id=run.id,
+        record_class="governance_event",
+        payload={
+            "event_id": "evt-1",
+            "event_type": "run.started",
+            "resource_id": _SEEDED_CREDENTIAL,
+            "sequence": 1,
+        },
+    )
+    await session.flush()
+
+    rows = [row for row in await _captures(session, run.id) if row.capture_class == "governance_event"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.capture_degraded is False
+    assert _SEEDED_CREDENTIAL not in _serialized(row.payload)
+    assert _SEEDED_CREDENTIAL not in _serialized(run.input_payload)
+
+
+async def test_refused_capture_request_with_credential_persists_nothing(session: AsyncSession) -> None:
+    run = await _ready_run(session)
+    before = len(await _captures(session, run.id))
+
+    with pytest.raises(CaptureForbiddenFieldError):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class="approval",
+            payload={
+                "approval_id": "ap-1",
+                "decision": "approved",
+                "reasoning": _SEEDED_CREDENTIAL,
+            },
+        )
+    with pytest.raises(CaptureValidationError):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class="approval",
+            payload={
+                "approval_id": "ap-2",
+                "decision": "approved",
+                "api_key": "opaque-api-secret",
+            },
+        )
+    with pytest.raises(CaptureValidationError):
+        capture_record(
+            session,
+            run_id=run.id,
+            record_class="approval",
+            payload=cast(Any, ["not", "a", "mapping"]),
+        )
+    await session.flush()
+
+    rows = await _captures(session, run.id)
+    assert len(rows) == before
+    assert _SEEDED_CREDENTIAL not in _serialized([row.payload for row in rows])
+    assert "opaque-api-secret" not in _serialized([row.payload for row in rows])
+
+
+async def test_scrub_failure_writes_tombstone_and_marks_capture_degraded(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = await _ready_run(session)
+    before = len(await _captures(session, run.id))
+
+    def failing_scrub(payload: Mapping[str, Any]) -> dict[str, Any]:
+        raise CaptureScrubError("injected scrub failure")
+
+    monkeypatch.setattr(capture_crud, "scrub_capture_payload", failing_scrub)
+    capture_record(
+        session,
+        run_id=run.id,
+        record_class="approval",
+        payload={
+            "approval_id": "ap-1",
+            "decision": "approved",
+            "actor_id": _SEEDED_CREDENTIAL,
+        },
+    )
+    await session.flush()
+
+    all_rows = await _captures(session, run.id)
+    assert len(all_rows) == before + 1
+    rows = [row for row in all_rows if row.capture_class == "approval"]
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.capture_degraded is True
+    assert row.payload == capture_tombstone_payload()
+    assert "approval_id" not in row.payload
+    assert "decision" not in row.payload
+    assert _SEEDED_CREDENTIAL not in _serialized(row.payload)
+    assert _SEEDED_CREDENTIAL not in _serialized([item.payload for item in all_rows])
+
+
+async def test_create_run_scrubs_credential_from_stored_input_payload(session: AsyncSession) -> None:
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={
+            "spec": f"use {_SEEDED_CREDENTIAL}",
+            "api_key": "opaque-api-secret",
+            "nested": {"password": "opaque-password"},
+        },
+    )
+    await session.flush()
+
+    stored = _serialized(run.input_payload)
+    assert _SEEDED_CREDENTIAL not in stored
+    assert "opaque-api-secret" not in stored
+    assert "opaque-password" not in stored
+    assert run.input_payload["api_key"] == REDACTED_VALUE
+    assert run.input_payload["nested"]["password"] == REDACTED_VALUE
+    rows = await _captures(session, run.id)
+    assert _SEEDED_CREDENTIAL not in _serialized([row.payload for row in rows])
+
+
+async def test_create_run_input_scrub_failure_stores_tombstone_only(
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def failing_scrub(payload: Mapping[str, Any]) -> dict[str, Any]:
+        raise RuntimeError("injected scrub failure")
+
+    monkeypatch.setattr(run_crud, "scrub_capture_payload", failing_scrub)
+    await _seed(session, graph_json={"nodes": [], "edges": []})
+    run = await create_run(
+        session,
+        org_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_id=_SNAPSHOT,
+        trigger_type="manual",
+        input_payload={"spec": _SEEDED_CREDENTIAL},
+    )
+    await session.flush()
+
+    assert run.input_payload == capture_tombstone_payload()
+    assert _SEEDED_CREDENTIAL not in _serialized(run.input_payload)
+    rows = await _captures(session, run.id)
+    assert _SEEDED_CREDENTIAL not in _serialized([row.payload for row in rows])

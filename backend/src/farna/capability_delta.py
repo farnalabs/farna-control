@@ -2,9 +2,19 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from farna.port_contracts import Port
+
+_REQUIRED_TEXT_FIELDS: tuple[str, ...] = (
+    "contract_version",
+    "adapter_identifier",
+    "adapter_version",
+    "capability",
+    "reason",
+    "effect",
+    "reference",
+)
 
 
 class CapabilityDelta(BaseModel):
@@ -21,6 +31,13 @@ class CapabilityDelta(BaseModel):
     reason: str = Field(min_length=1)
     effect: str = Field(min_length=1)
     reference: str = Field(min_length=1)
+
+    @field_validator(*_REQUIRED_TEXT_FIELDS)
+    @classmethod
+    def _require_named_text(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("capability delta fields must be non-empty named values")
+        return value
 
     def display_row(self) -> dict[str, str]:
         """Return the displayed capability-delta row; every field is a named value."""

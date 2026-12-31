@@ -248,11 +248,12 @@ class TestIoRoundTrip:
 
         body = self._get_io(client, run)
 
-        # The pure-return surface never carries telemetry content.
+        # The pure-return surface never carries telemetry content, and the
+        # credential-shaped value is masked on the telemetry surface too
+        # (value-pattern masking covers every string field, not only sensitive
+        # keys).
         assert secret not in json.dumps(body["outputs_json"])
-        # The telemetry surface is where it lives (unmasked — it is not under
-        # a sensitive key).
-        assert secret in body["node_telemetry"]["planner"]["agent_stdout"]
+        assert body["node_telemetry"]["planner"]["agent_stdout"] == f"issued credential {SENSITIVE_VALUE_MASK}"
 
     def test_sensitive_keys_masked_on_both_surfaces(self, client: TestClient, mock_session: AsyncMock) -> None:
         run = _make_run(

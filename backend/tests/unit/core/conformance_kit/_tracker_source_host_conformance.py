@@ -14,18 +14,10 @@ deterministically.
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
-from importlib import resources
 from typing import Any
 
-import httpx
-
-import farna.connectors.github as github_module
-import farna.connectors.gitlab as gitlab_module
-import farna.connectors.jira as jira_module
-import farna.connectors.linear as linear_module
 from farna.adapters.source_host import SourceHostAdapter, SourceHostAdapterError
 from farna.adapters.tracker import TrackerAdapter, TrackerAdapterError
 from farna.composition_root import (
@@ -36,6 +28,12 @@ from farna.composition_root import (
     require_source_host_binding,
     require_tracker_binding,
 )
+from farna.composition_root.conformance_wire_replay import (
+    WireReplayError,
+    load_fixture_set,
+)
+from farna.composition_root.conformance_wire_replay import replay_source_host_record as _production_replay_source_host_record
+from farna.composition_root.conformance_wire_replay import replay_tracker_record as _production_replay_tracker_record
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
 from farna.connectors.jira import JiraConnector
@@ -66,6 +64,7 @@ from farna.core.conformance_kit.errors import ConformanceKitError
 from farna.ports import BindingRefusedError, CapabilityProbeResult
 from farna.ports.source_host import CAPABILITY_PULL_REQUEST_CREATE
 from farna.ports.tracker import CAPABILITY_TICKET_LINK
+from farna.reference_bindings import GITLAB_SOURCE_HOST_BINDING, JIRA_TRACKER_BINDING
 
 TRACKER_FIXTURE_PACKAGE = "farna.adapters.tracker"
 SOURCE_HOST_FIXTURE_PACKAGE = "farna.adapters.source_host"
@@ -123,23 +122,10 @@ def load_reference_wire_fixtures(
     filename: str = REFERENCE_WIRE_FILE,
 ) -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
     """Load the synthetic reference wire fixture set and its explicit provenance."""
-    path = resources.files(package).joinpath(filename)
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ConformanceKitError(f"{package}/{filename} must contain a fixture set object")
-    provenance = payload.get("provenance")
-    if not isinstance(provenance, Mapping):
-        raise ConformanceKitError(f"{package}/{filename} must record fixture provenance")
-    if provenance.get("kind") != REFERENCE_WIRE_PROVENANCE_KIND:
-        raise ConformanceKitError(f"{package}/{filename} must declare synthetic reference wire fixture provenance")
-    if provenance.get("recorded_from_live_provider") is not False:
-        raise ConformanceKitError(f"{package}/{filename} must not claim these fixtures were recorded from a live provider")
-    if provenance.get("live_parity_claimed") is not False:
-        raise ConformanceKitError(f"{package}/{filename} must not claim live parity from synthetic fixtures")
-    fixtures = payload.get("fixtures")
-    if not isinstance(fixtures, list):
-        raise ConformanceKitError(f"{package}/{filename} must contain a list of fixtures")
-    return dict(provenance), tuple(dict(fixture) for fixture in fixtures)
+    try:
+        return load_fixture_set(package, filename)
+    except WireReplayError as exc:
+        raise ConformanceKitError(str(exc)) from exc
 
 
 def _load_reference_wire_records(package: str, filename: str = REFERENCE_WIRE_FILE) -> tuple[dict[str, Any], ...]:
@@ -147,270 +133,35 @@ def _load_reference_wire_records(package: str, filename: str = REFERENCE_WIRE_FI
     return fixtures
 
 
-def _fixture_handler(record: Mapping[str, Any], captured: list[dict[str, Any]]) -> Callable[[httpx.Request], httpx.Response]:
-    request_block = record.get("request")
-    exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
-    responses = record.get("wire_responses")
-    if not isinstance(exchanges, list) or not exchanges:
-        raise ConformanceKitError(f"fixture {record.get('name')!r} must declare non-empty request.exchanges")
-    if not isinstance(responses, list) or len(responses) != len(exchanges):
-        raise ConformanceKitError(f"fixture {record.get('name')!r} must declare one wire response per request exchange")
-
-    def _handler(request: httpx.Request) -> httpx.Response:
-        index = len(captured)
-        if index >= len(exchanges):
-            raise ConformanceKitError(f"fixture {record.get('name')!r} issued more requests than the {len(exchanges)} recorded exchanges")
-        actual = _canonical_request(request)
-        expected = exchanges[index]
-        if actual != expected:
-            raise ConformanceKitError(f"fixture {record.get('name')!r} request exchange {index} drifted: expected {expected!r}, got {actual!r}")
-        captured.append(actual)
-        response = responses[index]
-        return httpx.Response(int(response["status"]), json=response["body"])
-
-    return _handler
-
-
-def _canonical_request(request: httpx.Request) -> dict[str, Any]:
-    body: Any = None
-    if request.content:
-        try:
-            body = json.loads(request.content)
-        except ValueError:
-            body = request.content.decode("utf-8", errors="replace")
-    payload: dict[str, Any] = {
-        "method": request.method,
-        "path": request.url.path,
-        "body": body,
-    }
-    params = dict(request.url.params)
-    if params:
-        payload["params"] = params
-    return payload
-
-
-def _mock_client_factory(handler: Callable[[httpx.Request], httpx.Response]) -> Callable[..., httpx.AsyncClient]:
-    def _factory(*_args: Any, **kwargs: Any) -> httpx.AsyncClient:
-        client_kwargs: dict[str, Any] = {}
-        if "base_url" in kwargs:
-            client_kwargs["base_url"] = str(kwargs["base_url"])
-        if "headers" in kwargs:
-            client_kwargs["headers"] = kwargs["headers"]
-        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **client_kwargs)
-
-    return _factory
-
-
 def _run_async(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def _exchange_count(record: Mapping[str, Any]) -> int:
-    request_block = record.get("request")
-    exchanges = request_block.get("exchanges") if isinstance(request_block, Mapping) else None
-    if not isinstance(exchanges, list):
-        raise ConformanceKitError(f"fixture {record.get('name')!r} must declare request.exchanges")
-    return len(exchanges)
+def _kit_replay_error(replay: Callable[[], WireReplayResult]) -> WireReplayResult:
+    try:
+        return replay()
+    except WireReplayError as exc:
+        raise ConformanceKitError(str(exc)) from exc
 
 
 def replay_tracker_record(record: Mapping[str, Any]) -> WireReplayResult:
     """Replay one synthetic reference Linear fixture through the real connector and adapter."""
-    captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
-    original = linear_module.pinned_async_client_sync
-    linear_module.pinned_async_client_sync = _mock_client_factory(handler)
-
-    async def _run() -> Any:
-        adapter = build_tracker_adapter(LinearConnector(token=TRACKER_FIXTURE_TOKEN))
-        arguments = record["arguments"]
-        operation = record["operation"]
-        if operation == "read_ticket":
-            return await adapter.read_ticket(arguments["issue_ref"])
-        if operation == "write_ticket_status":
-            return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
-        if operation == "write_ticket_comment":
-            return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
-        if operation == "link_ticket":
-            return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
-        if operation == "find_ticket_link":
-            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
-        raise ConformanceKitError(f"unsupported reference tracker operation {operation!r}")
-
-    try:
-        result = _run_async(_run())
-    finally:
-        linear_module.pinned_async_client_sync = original
-    expected_count = _exchange_count(record)
-    if len(captured) != expected_count:
-        raise ConformanceKitError(f"reference tracker fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return _kit_replay_error(lambda: _production_replay_tracker_record(record))
 
 
 def replay_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
     """Replay one synthetic reference GitHub fixture through the real connector and adapter."""
-    captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
-    original = github_module.pinned_async_client_sync
-    github_module.pinned_async_client_sync = _mock_client_factory(handler)
-
-    async def _run() -> Any:
-        adapter = build_source_host_adapter(GitHubConnector(token=SOURCE_HOST_FIXTURE_TOKEN))
-        arguments = record["arguments"]
-        operation = record["operation"]
-        if operation == "read_repository":
-            return await adapter.read_repository(arguments["repo"])
-        if operation == "read_repository_file":
-            return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
-        if operation == "read_pull_request":
-            return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
-        if operation == "read_branch":
-            return await adapter.read_branch(arguments["repo"], arguments["branch"])
-        if operation == "find_pull_request":
-            return await adapter.find_pull_request(
-                arguments["repo"],
-                head=arguments["head"],
-                base=arguments.get("base", "main"),
-            )
-        if operation == "create_pull_request":
-            return await adapter.create_pull_request(
-                arguments["repo"],
-                arguments["title"],
-                head=arguments["head"],
-                base=arguments["base"],
-                body=arguments.get("body"),
-            )
-        if operation == "create_branch":
-            return await adapter.create_branch(
-                arguments["repo"],
-                arguments["branch"],
-                from_ref=arguments.get("from_ref", "main"),
-            )
-        if operation == "create_commit":
-            return await adapter.create_commit(
-                arguments["repo"],
-                arguments["actions"],
-                ref=arguments.get("ref", "main"),
-                message=arguments.get("message", "Update via Farna Control"),
-            )
-        if operation == "write_repository_file":
-            return await adapter.write_repository_file(
-                arguments["repo"],
-                arguments["path"],
-                arguments["content"],
-                message=arguments.get("message", "Update via Farna Control"),
-                sha=arguments.get("sha"),
-            )
-        raise ConformanceKitError(f"unsupported reference source-host operation {operation!r}")
-
-    try:
-        result = _run_async(_run())
-    finally:
-        github_module.pinned_async_client_sync = original
-    expected_count = _exchange_count(record)
-    if len(captured) != expected_count:
-        raise ConformanceKitError(f"reference source-host fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return _kit_replay_error(lambda: _production_replay_source_host_record(record))
 
 
 def replay_jira_tracker_record(record: Mapping[str, Any]) -> WireReplayResult:
     """Replay one synthetic Jira fixture through the real connector and adapter."""
-    captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
-    original = jira_module.pinned_async_client_sync
-    jira_module.pinned_async_client_sync = _mock_client_factory(handler)
-
-    async def _run() -> Any:
-        connector = JiraConnector(instance="fixture.atlassian.net", creds={"token": JIRA_FIXTURE_TOKEN})
-        adapter = build_jira_tracker_adapter(connector)
-        arguments = record["arguments"]
-        operation = record["operation"]
-        if operation == "read_ticket":
-            return await adapter.read_ticket(arguments["issue_ref"])
-        if operation == "write_ticket_status":
-            return await adapter.write_ticket(arguments["issue_ref"], status=arguments["status"])
-        if operation == "write_ticket_comment":
-            return await adapter.write_ticket(arguments["issue_ref"], comment=arguments["comment"])
-        if operation == "link_ticket":
-            return await adapter.link_ticket(arguments["issue_ref"], arguments["pull_request_url"])
-        if operation == "find_ticket_link":
-            return await adapter.find_ticket_link(arguments["issue_ref"], arguments["pull_request_url"])
-        raise ConformanceKitError(f"unsupported Jira tracker operation {operation!r}")
-
-    try:
-        result = _run_async(_run())
-    finally:
-        jira_module.pinned_async_client_sync = original
-    expected_count = _exchange_count(record)
-    if len(captured) != expected_count:
-        raise ConformanceKitError(f"Jira tracker fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return _kit_replay_error(lambda: _production_replay_tracker_record(record, binding=JIRA_TRACKER_BINDING))
 
 
 def replay_gitlab_source_host_record(record: Mapping[str, Any]) -> WireReplayResult:
     """Replay one synthetic GitLab fixture through the real connector and adapter."""
-    captured: list[dict[str, Any]] = []
-    handler = _fixture_handler(record, captured)
-    original = gitlab_module.pinned_async_client_sync
-    gitlab_module.pinned_async_client_sync = _mock_client_factory(handler)
-
-    async def _run() -> Any:
-        adapter = build_gitlab_source_host_adapter(GitLabConnector(token=GITLAB_FIXTURE_TOKEN))
-        arguments = record["arguments"]
-        operation = record["operation"]
-        if operation == "read_repository":
-            return await adapter.read_repository(arguments["repo"])
-        if operation == "read_repository_file":
-            return await adapter.read_repository(arguments["repo"], path=arguments["path"], ref=arguments["ref"])
-        if operation == "read_pull_request":
-            return await adapter.read_pull_request(arguments["repo"], arguments["pull_number"])
-        if operation == "read_branch":
-            return await adapter.read_branch(arguments["repo"], arguments["branch"])
-        if operation == "find_pull_request":
-            return await adapter.find_pull_request(
-                arguments["repo"],
-                head=arguments["head"],
-                base=arguments.get("base", "main"),
-            )
-        if operation == "create_pull_request":
-            return await adapter.create_pull_request(
-                arguments["repo"],
-                arguments["title"],
-                head=arguments["head"],
-                base=arguments["base"],
-                body=arguments.get("body"),
-                draft=arguments.get("draft"),
-            )
-        if operation == "create_branch":
-            return await adapter.create_branch(
-                arguments["repo"],
-                arguments["branch"],
-                from_ref=arguments.get("from_ref", "main"),
-            )
-        if operation == "create_commit":
-            return await adapter.create_commit(
-                arguments["repo"],
-                arguments["actions"],
-                ref=arguments.get("ref", "main"),
-                message=arguments.get("message", "Update via Farna Control"),
-            )
-        if operation == "write_repository_file":
-            return await adapter.write_repository_file(
-                arguments["repo"],
-                arguments["path"],
-                arguments["content"],
-                message=arguments.get("message", "Update via Farna Control"),
-                sha=arguments.get("sha"),
-            )
-        raise ConformanceKitError(f"unsupported GitLab source-host operation {operation!r}")
-
-    try:
-        result = _run_async(_run())
-    finally:
-        gitlab_module.pinned_async_client_sync = original
-    expected_count = _exchange_count(record)
-    if len(captured) != expected_count:
-        raise ConformanceKitError(f"GitLab source-host fixture {record['name']!r} issued {len(captured)} requests, expected {expected_count}")
-    return WireReplayResult(request={"exchanges": captured}, response=result)
+    return _kit_replay_error(lambda: _production_replay_source_host_record(record, binding=GITLAB_SOURCE_HOST_BINDING))
 
 
 class _LiveWireReplays(Mapping[str, WireReplayResult]):

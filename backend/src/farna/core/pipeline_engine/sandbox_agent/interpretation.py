@@ -64,6 +64,7 @@ from farna.core.pipeline_engine.sandbox_agent.execution import (
     _is_script_post_claim_fault,
     _persist_full_stderr_artifact,
     _persist_full_stdout_artifact,
+    _raise_on_runner_wrapper_error,
     _sandbox_capture_output_streams,
     _sandbox_derive_command_error,
     _sandbox_read_output_json,
@@ -718,6 +719,7 @@ async def _sandbox_interpret_result(
         drained_chunks=drained_chunks,
         stdout_cap=stdout_cap,
     )
+    await _raise_on_runner_wrapper_error(_state, provider_type=_resolved_provider)
     command_error = await _sandbox_derive_command_error(
         _state,
         cmd_result=cmd_result,
@@ -848,6 +850,13 @@ def _sandbox_emit_output_span(
                 "attempt_key": attempt_key or "",
             },
         )
+
+
+def _escalation_exemption_evidence(exemption: Any) -> Any:
+    """Envelope evidence for a granted escalation exemption, else the _UNSET sentinel."""
+    if exemption is None:
+        return _UNSET
+    return exemption.evidence()
 
 
 async def _sandbox_finalise_envelope(  # NOSONAR S3776 - one terminal-envelope assembly step; the sentinel/artifact/envelope writes are a single documented success-path contract
@@ -1034,6 +1043,7 @@ async def _sandbox_finalise_envelope(  # NOSONAR S3776 - one terminal-envelope a
             if _drift_results
             else _UNSET,
             workspace_drift_detected=(any(d.drift_detected for d in _drift_results) if _drift_results else _UNSET),
+            escalation_exemption=_escalation_exemption_evidence(_state.escalation_exemption),
         ),
         exclude_from_output=frozenset({"changed_files", "pr_url"}),
         provider=_resolved_provider,

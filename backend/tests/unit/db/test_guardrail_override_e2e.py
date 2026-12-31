@@ -32,6 +32,7 @@ session), so a wiring regression between the pure seam and the DB path is
 caught here.
 """
 
+import json
 import os
 import re
 import uuid
@@ -53,7 +54,8 @@ from farna.core.pipeline_engine.recovery import (
     guardrail_override,
 )
 from farna.core.pipeline_execution import claim_resume_run_async
-from farna.db.crud.run import create_run
+from farna.credential_redaction import REDACTED_VALUE
+from farna.db.crud.run import _input_hash, create_run
 from farna.db.models.account import Account
 from farna.db.models.audit_event import AuditChainHead, AuditEvent
 from farna.db.models.base import Base
@@ -71,6 +73,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.db.models.workspace import Workspace
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _PIPELINE = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -130,7 +133,7 @@ async def _seed(session: AsyncSession) -> None:
 
     session.add(Organisation(id=_ORG, name="test org", slug="test-org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
         PipelineSnapshot(
@@ -253,6 +256,34 @@ async def test_override_journey_increments_once(session: AsyncSession):
     # Only ONE run row exists in the table.
     rows = (await session.execute(select(Run).where(Run.id == run_id))).scalars().all()
     assert len(rows) == 1
+
+
+async def test_override_scrubs_credential_from_persisted_input_and_hash(session: AsyncSession):
+    """OBS-02: guardrail override scrubs credential-shaped values before the
+    durable input_payload write and computes input_hash from the scrubbed value."""
+    await _seed(session)
+    await _seed_guardrail(session)
+    run = await _blocked_run(session)
+    run_id = run.id
+    original_hash = run.input_hash
+    seeded = "ghp_" + ("a" * 40)
+
+    override_run = await guardrail_override(
+        session,
+        org_id=_ORG,
+        run_id=run_id,
+        input_data={"body": "clean replacement text", "api_key": seeded, "notes": f"use {seeded}"},
+        actor_id=_ACTOR,
+    )
+
+    fresh = (await session.execute(select(Run).where(Run.id == run_id))).scalar_one()
+    assert override_run.id == fresh.id
+    stored_text = json.dumps(fresh.input_payload, default=str)
+    assert seeded not in stored_text
+    assert fresh.input_payload["api_key"] == REDACTED_VALUE
+    assert fresh.input_payload["body"] == "clean replacement text"
+    assert fresh.input_hash == _input_hash(fresh.input_payload)
+    assert fresh.input_hash != original_hash
 
 
 async def test_override_node_started_run_flips_to_running_for_resume(session: AsyncSession):
@@ -445,7 +476,7 @@ async def _seed_pg(session: AsyncSession) -> None:
     # so the (fail-open) audit write does not log a foreign-key violation.
     session.add(Account(id=_ACTOR, email="actor@example.com", display_name="actor"))
     await session.flush()
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace=Workspace(organisation_id=_ORG, name=f"Workspace {uuid.uuid4().hex[:8]}")))
     await session.flush()
     from tests.helpers.run_binding import seed_bound_local_profile
 

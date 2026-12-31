@@ -32,7 +32,8 @@ from farna.core.guardrails.config import GuardrailConfigItem, GuardrailDetection
 from farna.core.guardrails.policy_pack import PolicyControl, PolicyPack
 
 # CC6.1 — AWS access-key identifiers (AKIA/ASIA prefix) are sourced from the
-# canonical shared list in :mod:`farna.core.secret_patterns` so the
+# canonical shared list in :mod:`farna.credential_redaction` (re-exported by
+# :mod:`farna.core.secret_patterns`) so the
 # secret-format knowledge is never duplicated or drifted across redaction sites.
 # ``GuardrailDetection`` requires a *string* pattern, so we use the compiled
 # pattern's ``.pattern`` source string rather than the compiled object.

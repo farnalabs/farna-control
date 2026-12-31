@@ -32,6 +32,7 @@ export interface RunListItem extends Record<string, unknown> {
   heartbeat_at?: string | null
   capacity?: { active_runs: number; concurrency_limit: number | null; waiting: boolean } | null
   warnings_count?: number
+  execution_attempt_count?: number
 }
 
 export interface RunListResponse {
@@ -48,6 +49,7 @@ export interface FetchRunsParams {
   trigger_type?: string
   search?: string
   pipeline_id?: string
+  created_after?: string
   page?: number
   page_size?: number
   cursor?: string
@@ -64,6 +66,7 @@ export async function fetchRuns(params: FetchRunsParams = {}): Promise<RunListRe
   if (params.trigger_type) q.trigger_type = params.trigger_type
   if (params.search) q.search = params.search
   if (params.pipeline_id) q.pipeline_id = params.pipeline_id
+  if (params.created_after) q.created_after = params.created_after
   if (params.page !== undefined) q.page = params.page
   if (params.page_size !== undefined) q.page_size = params.page_size
   if (params.cursor) q.cursor = params.cursor

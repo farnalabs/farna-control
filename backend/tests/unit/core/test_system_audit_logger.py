@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from farna.core.system_audit_logger import append_system_audit_event
+from farna.credential_redaction import REDACTED_VALUE
 
 
 def _session() -> MagicMock:
@@ -56,3 +57,19 @@ async def test_present_org_and_actor_are_recorded_in_payload() -> None:
     params = session.execute.await_args.args[0].compile().params
     assert params["payload_json"]["organisation_id"] == str(org_id)
     assert params["payload_json"]["actor_user_id"] == str(actor_id)
+
+
+async def test_payload_credentials_are_scrubbed_before_insert() -> None:
+    session = _session()
+    token = "ghp_" + ("a" * 40)
+
+    await append_system_audit_event(
+        session,
+        event_type="org_teardown_sealed",
+        payload_json={"api_key": "opaque-api-secret", "detail": f"token {token}"},
+    )
+
+    payload = session.execute.await_args.args[0].compile().params["payload_json"]
+    assert payload["api_key"] == REDACTED_VALUE
+    assert "opaque-api-secret" not in str(payload)
+    assert token not in str(payload)

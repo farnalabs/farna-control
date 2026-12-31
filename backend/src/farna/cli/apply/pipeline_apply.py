@@ -18,6 +18,7 @@ declared owner is never silently nulled.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
@@ -31,7 +32,7 @@ from farna.cli.apply.models import (
     graph_declares_secrets,
     strip_secret_shaped_graph,
 )
-from farna.cli.apply.plan import KIND_PIPELINE, canonical_hash
+from farna.cli.apply.plan import KIND_PIPELINE, STATUS_CREATED, canonical_hash
 
 if TYPE_CHECKING:
     from farna.cli.apply.executor import ApplyExecutor
@@ -39,6 +40,11 @@ if TYPE_CHECKING:
     from farna.core.pipeline_engine.git_content import GitContentRef
 
 _EMPTY_GRAPH: dict[str, list[dict[str, Any]]] = {"nodes": [], "edges": []}
+_AGENT_SLUGS_KEY = "agent_slugs"
+_DECLARED_AGENTS_KEY = "declared_agents"
+_AGENT_SLUG_BY_ID_KEY = "agent_slug_by_id"
+
+_UPDATED = "updated"
 
 
 def _normalized_node(node_data: dict[str, Any]) -> dict[str, Any]:
@@ -78,11 +84,42 @@ def normalize_current_graph(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _placeholder_agent_id(slug: str) -> str:
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, f"farna-declared-agent:{slug}"))
+
+
+def _resolve_agent_node(
+    node: Any,
+    agent_ids: dict[str, Any],
+    agent_slugs: dict[str, Any],
+    agent_slug_by_id: dict[str, Any],
+    declared_agents: dict[str, Any],
+) -> tuple[str, str]:
+    ref = str(node.agent)
+    if ref in agent_slugs:
+        return str(agent_slugs[ref]), ref
+    if ref in agent_ids:
+        agent_id = str(agent_ids[ref])
+        return agent_id, str(agent_slug_by_id.get(agent_id) or ref)
+    declared = declared_agents.get(ref)
+    if declared is not None:
+        blocked = declared.get("blocked")
+        if blocked:
+            msg = f"agent {ref!r} blocked upstream: {blocked}"
+            raise ApplyEntityResolutionError(msg)
+        return str(declared.get("id") or _placeholder_agent_id(ref)), ref
+    msg = f"agent {ref!r} not found in target org - declare the agent in this config or create it first; apply never auto-creates agents"
+    raise ApplyEntityResolutionError(msg)
+
+
 def resolve_graph(
     entity: PipelineEntity,
     agent_ids: dict[str, Any],
     *,
     git_resolver: Callable[[GitContentRef], str] | None = None,
+    agent_slugs: dict[str, Any] | None = None,
+    declared_agents: dict[str, Any] | None = None,
+    agent_slug_by_id: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Resolve agent name-refs + git content refs, then normalise the declared graph.
 
@@ -107,14 +144,17 @@ def resolve_graph(
     )
 
     declared = entity.graph
+    slugs_map = agent_slugs or {}
+    declared_map = declared_agents or {}
+    slug_by_id = agent_slug_by_id or {}
     nodes_payload: list[dict[str, Any]] = []
     for node in declared.nodes if declared is not None else []:
+        if node.agent_version is not None:
+            msg = f"node {node.id!s} declares agent_version {node.agent_version}, but this server's graph-node model does not persist an exact agent version yet; remove agent_version or wait for the snapshot-pinning schema"
+            raise ApplyEntityResolutionError(msg)
         node_data = node.api_node_payload()
         if node.agent is not None:
-            agent_id = agent_ids.get(node.agent)
-            if agent_id is None:
-                msg = f"agent {node.agent!r} not found in target org - declare the agent in this config or create it first; apply never auto-creates agents"
-                raise ApplyEntityResolutionError(msg)
+            agent_id, _agent_slug = _resolve_agent_node(node, agent_ids, slugs_map, slug_by_id, declared_map)
             node_data["agent_id"] = agent_id
         try:
             pin_git_content_node_fields(node_data, resolver=git_resolver)
@@ -270,16 +310,35 @@ def _pipeline_block_reason(
     return _ambiguous_agent_reason(entity, ambiguous_agents)
 
 
+def _agent_resolution_maps(current_entities: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {
+        _AGENT_SLUGS_KEY: _entity_map(current_entities, _AGENT_SLUGS_KEY),
+        _DECLARED_AGENTS_KEY: _entity_map(current_entities, _DECLARED_AGENTS_KEY),
+        _AGENT_SLUG_BY_ID_KEY: _entity_map(current_entities, _AGENT_SLUG_BY_ID_KEY),
+    }
+
+
 def _resolve_entity_graph(
     entity: PipelineEntity,
     agents: dict[str, Any],
     git_resolver: Callable[[GitContentRef], str] | None,
+    maps: dict[str, dict[str, Any]],
 ) -> tuple[dict[str, Any] | None, str | None]:
     """Resolve the declared graph, turning a resolution failure into a block reason."""
     if entity.graph is None:
         return None, None
     try:
-        return resolve_graph(entity, agents, git_resolver=git_resolver), None
+        return (
+            resolve_graph(
+                entity,
+                agents,
+                git_resolver=git_resolver,
+                agent_slugs=maps[_AGENT_SLUGS_KEY],
+                declared_agents=maps[_DECLARED_AGENTS_KEY],
+                agent_slug_by_id=maps[_AGENT_SLUG_BY_ID_KEY],
+            ),
+            None,
+        )
     except ApplyEntityResolutionError as exc:
         return None, str(exc)
     except ValueError as exc:
@@ -297,7 +356,7 @@ def _plan_pipeline_view(
     Ambiguous name checks happen before this: :func:`_pipeline_block_reason`
     resolves both the pipeline-name and referenced-agent-name conflicts.
     """
-    graph, graph_error = _resolve_entity_graph(entity, agents, git_resolver)
+    graph, graph_error = _resolve_entity_graph(entity, agents, git_resolver, _agent_resolution_maps(current_entities))
     if graph_error is not None:
         return graph_error
     gate_error = resolve_policy_gate_checks(entity, current_entities)
@@ -461,7 +520,7 @@ def _patch_payload(
         "business_owner_id": business_owner_id,
         "reliability_owner_id": reliability_owner_id,
     }
-    if status == "updated" and entity.manages_circuit_breaker:
+    if status == _UPDATED and entity.manages_circuit_breaker:
         payload["circuit_breaker_threshold"] = entity.circuit_breaker_threshold
     # FAR-1163/FAR-1221: send the ceiling only when DECLARED — an omitted
     # ceiling must never clear a UI-set one as a side effect (mirrors the
@@ -527,9 +586,9 @@ def _apply_one_pipeline(
     a DISTINCT change class, AFTER the graph write succeeded — see the loop
     below.
     """
-    graph = resolve_graph(entity, agents, git_resolver=git_resolver) if entity.graph is not None else None
+    graph = resolve_graph(entity, agents, git_resolver=git_resolver, **_agent_resolution_maps(current_entities)) if entity.graph is not None else None
     business_owner_id, reliability_owner_id = resolve_owner_ids(entity, current_entities)
-    if status == "created":
+    if status == STATUS_CREATED:
         response = executor._post("/pipelines", _create_payload(entity, business_owner_id, reliability_owner_id))
         pipeline_id = str(response["id"])
         # FAR-1530: a declared run_enabled (only ever false) pauses the
@@ -558,7 +617,7 @@ def _apply_one_pipeline(
     # FAR-1599: a create with a declared binding must PATCH even without a
     # graph — PipelineCreate cannot carry environment_profile_id, so the
     # bind rides the follow-up PATCH.
-    if status == "updated" or entity.graph is not None or entity.manages_environment_profile:
+    if status == _UPDATED or entity.graph is not None or entity.manages_environment_profile:
         executor._patch(f"/pipelines/{pipeline_id}", patch_payload)
     # FAR-1109: record node-attached policy-gate changes as a DISTINCT change
     # class (gate added / changed / removed on a named node with its action) —
@@ -591,7 +650,7 @@ def _apply_one_pipeline(
     # already paused. The PATCH never carries run_enabled: the pause/resume
     # routes are the single transition surface (audit + 409 traps live
     # there), and config can never express a resume.
-    if status == "updated" and entity.manages_run_enabled:
+    if status == _UPDATED and entity.manages_run_enabled:
         executor._post(f"/pipelines/{pipeline_id}/pause")
     return pipeline_id
 
@@ -619,7 +678,7 @@ def _record_pipeline_failure(
         exc=exc,
         entity_label="pipeline",
     )
-    if status == "created" and entity is not None:
+    if status == STATUS_CREATED and entity is not None:
         pipeline_ids.pop(entity.name, None)
 
 
@@ -667,7 +726,7 @@ def apply_pipelines(
     agents = current_entities.get("agents") or {}
     current_pipelines = current_entities.get(KIND_PIPELINE) or {}
     pipeline_ids: dict[str, str] = {name: str(item["id"]) for name, item in current_pipelines.items() if item.get("id") is not None}
-    for status in ("created", "updated"):
+    for status in (STATUS_CREATED, _UPDATED):
         for entry in tuple(report[status]):
             if entry["kind"] != KIND_PIPELINE:
                 continue

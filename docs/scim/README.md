@@ -4,18 +4,20 @@ This folder holds the SCIM 2.0 provisioning documentation, the frozen acceptance
 contract and the conformance evidence plan. SCIM is **disabled by default and
 planned for Beta**; it is not yet advertised, and it must not be enabled in
 production until the Okta and Microsoft Entra conformance runs (FAR-3239) pass
-and the external claim flip is approved.
+and the external claim flip is approved. Partial live recordings exist (see
+[evidence/](evidence/)); no criterion has passed yet.
 
 ## Documents
 
 | Document | What it is |
 |---|---|
 | [provisioning.md](provisioning.md) | **DRAFT** operator guide: scope, enabling, endpoints, front-door routing, rate limits, supported capabilities, lifecycle, non-goals and known gaps. |
-| [okta-setup.md](okta-setup.md) | **DRAFT** Okta SCIM 2.0 setup guide, pending the FAR-3239 conformance run. |
-| [entra-setup.md](entra-setup.md) | **DRAFT** Microsoft Entra setup guide, pending the FAR-3239 conformance run. |
+| [okta-setup.md](okta-setup.md) | **DRAFT** Okta SCIM 2.0 setup guide, partly checked against a recording. |
+| [entra-setup.md](entra-setup.md) | **DRAFT** Microsoft Entra setup guide, partly checked against a recording. |
+| [evidence/](evidence/) | Anonymised recordings of real Okta and Entra traffic, with a manifest per run. |
 | [security-questionnaire.md](security-questionnaire.md) | **DRAFT** security questionnaire answer bank with evidence pointers; no claim of completed IdP validation. |
 | [acceptance-contract.md](acceptance-contract.md) | The frozen acceptance contract (AC1 to AC14): the observation that must pass and the evidence artefact required for each. |
-| [baseline.md](baseline.md) | The current conformance baseline. Every criterion is currently **blocked** pending the FAR-3239 live runs. |
+| [baseline.md](baseline.md) | The current conformance baseline. Partial recordings exist; every criterion is still **blocked**. |
 | [conformance-matrix.md](conformance-matrix.md) | Readable companion view of what this build implements, partially implements and deliberately does not support. |
 | [conformance-matrix.yaml](conformance-matrix.yaml) | The machine-readable source of truth for the conformance matrix. |
 | [shared-deployment-prerequisites.md](shared-deployment-prerequisites.md) | Why SCIM is single-organisation and self-hosted only, and what a shared deployment would require first. |
@@ -135,10 +137,10 @@ shipped proxy configs route `/scim/`. The compose-backed end-to-end suite proves
 the behaviour over HTTP through the shipped front door (`deploy/nginx/default.conf`)
 against a real migrated backend: SCIM `401`/`200`/`404`/`413`/`429` responses
 with the SCIM media type and envelopes, the SPA fallback for client routes, and
-no SPA capture of `/scim`. Every shipped nginx front door keeps the bare `/scim`
-canonicalisation redirect relative (`absolute_redirect off`), so a front door
-published on a non-default port returns a `Location` that preserves the client's
-origin and port (FAR-3493). Run it locally with Docker:
+no SPA capture of `/scim`. Every shipped nginx front door proxies both bare
+`/scim` and `/scim/` to the backend, so bare `/scim` answers the SCIM `404`
+error envelope (no redirect) while preserving the published origin and port.
+Run it locally with Docker:
 
 ```bash
 cd backend
@@ -215,8 +217,8 @@ IdP cycle — not full RFC 7643/7644 coverage. Explicit non-goals remain
 unsupported and are not claimed as covered: bulk (`/Bulk`), sorting
 (`sortBy` / `sortOrder`), ETag / `meta.version` / conditional requests,
 `/Me`, POST `/.search` (search is supported only through `GET` with `filter`),
-`changePassword`, and per-tenant tokens (one shared boot-configured bearer
-targets one organisation). See `conformance-matrix.md` for the full list. The self-test
+`changePassword`, and per-tenant tokens (the static bearer and every
+[OAuth client](oauth-client-credentials.md) target one organisation). See `conformance-matrix.md` for the full list. The self-test
 `backend/tests/e2e/scim_conformance/test_gate_classifier.py` pins that every
 `ERROR`, `DEVIATION` and `CRITICAL` outcome is classified unexpected and makes
 the report not ok.

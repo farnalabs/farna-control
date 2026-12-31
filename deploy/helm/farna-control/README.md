@@ -119,13 +119,13 @@ docker:
 The chart mounts that Secret read-only at `/etc/docker/certs` into `backend`,
 `saq-runner` and `saq-system`, and sets `DOCKER_TLS_VERIFY=1` and
 `DOCKER_CERT_PATH=/etc/docker/certs` in all three workloads. The default is
-`docker.tls.enabled: false`. The live kind proof exercises this path in TLS mode
+`docker.tls.enabled: false`. The live kind rehearsal exercises this path in TLS mode
 (`--mode tls`) against a TLS-only Docker engine on port 2376 with a real proof
 CA, server certificate and client certificate: all three workloads receive the
 chart Secret mount and TLS environment, a verified TLS client reaches
 `/version` (HTTP 200), and clients without the client certificate, without the
 proof CA, or using cleartext HTTP are rejected; see [Runner replica
-proof](#runner-replica-proof-kind).
+rehearsal](#runner-replica-rehearsal-kind).
 
 #### Running multiple `saq-runner` replicas
 
@@ -160,10 +160,10 @@ Requirements and tradeoffs:
 - A non-local TCP endpoint requires TLS (`DOCKER_TLS_VERIFY=1` and
   `DOCKER_CERT_PATH` plus the client certificates mounted into the pods). The
   filtered `docker-socket-proxy` topology in `deploy/compose/runner.yml` is the
-  supported private-bridge model, and the kind proof runs the two runner
-  replicas behind a filtered `docker-socket-proxy` endpoint configured with the
+  private-bridge model, and the kind rehearsal runs two runner pods behind a
+  filtered `docker-socket-proxy` endpoint configured with the
   compose allowlist (containers, exec, images, ping/version/info) plus
-  `EVENTS=1` for the proof's container-create observer, with no other widening.
+  `EVENTS=1` for the rehearsal's container-create observer, with no other widening.
   The raw engine listens only on a Unix socket shared with that proxy.
   Alternatively the TLS mode of the same proof uses chart `docker.tls` with a
   mutually-authenticated TLS-only engine on port 2376 and no cleartext or
@@ -181,7 +181,7 @@ Requirements and tradeoffs:
   abandoned workspaces carrying its machine id. The sweep is scoped by
   `FARNA_CONTROL_RUNNER_MACHINE_ID`, so a workspace labelled with another
   deployment's machine id is not listed or destroyed.
-- To force the two replicas onto distinct nodes, set the chart-supported
+- To force the two runner pods onto distinct nodes, set the chart's
   `saqRunner.affinity` pod anti-affinity on `kubernetes.io/hostname` (the proof
   uses a required anti-affinity rule and records each pod's actual `nodeName`).
 - The engine must already have the dedicated workspace bridge (the chart does
@@ -194,8 +194,9 @@ Requirements and tradeoffs:
   per-organisation `sandbox_concurrency_limit` caps concurrent dispatches across
   all replicas. Raising the replica count adds run capacity, not a higher cap.
 
-The two-replica Helm topology is proven end to end in kind by
-`scripts/helm-runner-replicas-test.sh`; see [Runner replica proof](#runner-replica-proof-kind).
+The runner-replica harness `scripts/helm-runner-replicas-test.sh` exercises two
+runner pods in kind; see [Runner replica rehearsal](#runner-replica-rehearsal-kind)
+— deferred topology design evidence (PKG-10), not a Beta or v1 supported topology.
 
 ##### Distinct Docker engines with a runner-only release
 
@@ -236,9 +237,9 @@ primary release. Keep one `saq-system` (the primary release): all system crons
 are fleet-wide deduplicated on the shared queue and the orphan reconciler is
 scoped to the endpoint configured on its own deployment. A second engine
 therefore needs its own reconciler if its orphans are to be reclaimed. Two
-runner replicas in two releases, each on its own node and its own Docker
-engine, sharing one runs queue, are live-proven by the distinct-engine mode of
-the runner replica proof below.
+runner pods in two releases, each on its own node and its own Docker engine,
+sharing one runs queue, are exercised by the distinct-engine mode of the
+runner-replica harness below (design evidence only).
 
 A runner-only release renders a Secret with only the keys its `saq-runner`
 Deployment references (`SECRET_KEY`, `FERNET_KEY`, `DATABASE_URL`,
@@ -401,7 +402,7 @@ after it, so the chart never regenerates an existing key.
 The key is delivered as a **Kubernetes Secret** mounted **read-only** at
 `/var/lib/farna/evidence/evidence-signing-key.pem` in every backend pod (Secret
 key `evidence-signing-key.pem`). A Secret is readable through the API server, so
-a `maxSurge 1` rollout can run two backend pods on two nodes off one identity.
+a `maxSurge 1` rollout can schedule two backend pods across two nodes off one identity.
 The chart previously used a ReadWriteOnce PVC; a RWO claim cannot be mounted by a
 surge pod on another node, so that rollout deadlocked.
 
@@ -1049,10 +1050,11 @@ contract index build to finish off the event loop, so a freshly Ready backend
 pod serves its first `/api/v1/...` request without a multi-second event-loop
 stall (FAR-3492).
 
-`saq-system` runs **two replicas** by default (FAR-3338) with `maxSurge 1` /
-`maxUnavailable 0`, so the scheduler, cron and reconcile loops have a hot
-standby through a rollout and after a crash. Two replicas are safe because every
-system cron is `unique=True` (SAQ dedupes on the fleet-wide
+`saq-system` runs **two pods** by default (FAR-3338) with `maxSurge 1` /
+`maxUnavailable 0`. The default replica count of two is deferred topology design
+evidence (PKG-10), not a Beta or v1 supported topology; the per-loop guarantees
+below are why two `saq-system` pods are mechanically safe in the rehearsal.
+Every system cron is `unique=True` (SAQ dedupes on the fleet-wide
 `cron:<function>` key, pinned by `backend/tests/unit/test_saq_worker.py`),
 `dispatcher_reconcile` takes a Redis single-flight lease (FAR-3149), and
 startup cron reconciliation preserves active/queued/due/retry registrations and
@@ -1060,25 +1062,26 @@ atomically replaces a stale future schedule with the current expression
 (FAR-3338). A second replica booting mid-cron therefore neither clears the
 active job's dedupe key, drops a pending retry, nor lets a peer on the old
 expression re-add a stale schedule. The per-loop safety table and the
-two-replica concurrency proof are in
+concurrency tests are in
 [docs/operations/topology.md](../../../docs/operations/topology.md); never add a
 non-unique system cron or raise this replica count without those invariants.
 
-The backend and frontend each default to **two replicas** with `maxSurge 1` /
-`maxUnavailable 0`, so a rollout always keeps a ready pod serving and may run a
-third (surge) pod. The shared evidence Secret is what makes the backend surge
-pod schedulable on another node; the old ReadWriteOnce evidence PVC could not be
-mounted twice across nodes and deadlocked the rollout. The frontend is a static
-nginx SPA, so its two-replica roll and PDB need no shared state; it also keeps
+The backend and frontend each default to **two pods** with `maxSurge 1` /
+`maxUnavailable 0`, so a rollout brings the replacement pod up before the old
+one is removed and may run a third (surge) pod. The shared evidence Secret is
+what makes the backend surge pod schedulable on another node; the old
+ReadWriteOnce evidence PVC could not be mounted twice across nodes and
+deadlocked the rollout. The frontend is a static nginx SPA, so its two-pod roll
+and PDB need no shared state; it also keeps
 the previous release's hashed assets in the new image for one release window so
 an open tab can finish loading after a roll.
 
 A `PodDisruptionBudget` (`pdb.minAvailable`, default 1) is rendered **only for a
-workload running at least two replicas** — backend and `saq-system` by default.
-At two replicas it permits one eviction (so a node drain can proceed) while
-keeping one replica serving. A one-replica PDB would protect nothing real and
-would block every node drain (the only pod could never be evicted), so it is
-deliberately absent at one replica.
+workload running two or more pods** — backend and `saq-system` by default. At
+two pods it permits one eviction (so a node drain can proceed) while another pod
+stays Ready. A one-pod PDB would protect nothing real and would block every
+node drain (the only pod could never be evicted), so it is deliberately absent
+at one pod.
 
 ### Chart lifecycle test
 
@@ -1094,12 +1097,12 @@ properties in the real cluster, not just in `helm template`:
 - the Secret mounts and reads identically on **both** nodes (the property the
   RWO PVC could not provide), and the mounted file is read-only with a
   restrictive mode;
-- a **two-replica roll** (backend and `saq-system` 1 -> 2 replicas, v1 -> v2)
+- a **two-pod roll** (backend and `saq-system` 1 -> 2 pods, v1 -> v2)
   with a live request loop against the backend Service produces zero connection
   errors and zero 5xx, peaks at three backend pods (`maxSurge 1`), leaves two
   ready `saq-system` pods, runs the migration once (single owner), and leaves a
   PDB for each workload that permits a drain (stub images — this proves the
-  chart/rollout mechanics, not SAQ cron concurrency; that is proven by
+  chart/rollout mechanics, not SAQ cron concurrency; that is covered by
   `backend/tests/integration/saq/test_two_system_workers.py`);
 - deleting the Secret and upgrading **fails closed** rather than minting a new
   identity.
@@ -1111,14 +1114,13 @@ bash scripts/helm-lifecycle-test.sh          # build images, test, delete cluste
 bash scripts/helm-lifecycle-test.sh --keep   # leave the cluster for debugging
 ```
 
-### Runner replica proof (kind)
+### Runner replica rehearsal (kind)
 
 `scripts/helm-runner-replicas-test.sh` (delegating to
 `deploy/kind/verify_helm_runner_replicas.py`, wired into
-`.github/workflows/helm-runner-replicas.yml`) proves two real `saq-runner`
-replicas on the chart against one runs queue and one Docker engine in a
-throwaway three-node kind cluster (one control-plane and two workers). It has
-four modes:
+`.github/workflows/helm-runner-replicas.yml`) exercises two real `saq-runner`
+pods on the chart against one runs queue and one Docker engine in a throwaway
+three-node kind cluster (one control-plane and two workers). It has four modes:
 
 - **`socket-proxy` (default):** builds the backend and frontend images from the
   checkout, installs real Postgres and Redis in the cluster plus a test-only
@@ -1196,7 +1198,7 @@ an old orphan workspace container from a runner pod and a foreign-machine-id
 container, wait for the deployed `saq-system` reconciler to run, and clean up
 any injected container that remains.
 
-The proof asserts from observed state:
+The rehearsal asserts from observed state:
 
 - the cluster has three nodes and the two `saq-runner` pods are Running and
   Ready on two distinct `nodeName` values;
@@ -1254,7 +1256,7 @@ Distinct-engines mode asserts:
   reconciler: the primary release's reconciler cannot reach or delete on the
   second engine's Docker endpoint) before the harness cleans them up.
 
-The separate-hosts mode is designed to additionally prove, once run against two
+The separate-hosts mode is designed to additionally observe, given two
 hosts:
 
 - both hosts are Linux and have the same clean checkout revision and tree
@@ -1303,14 +1305,14 @@ The engine is never exposed over cleartext TCP in either mode (TLS mode uses
 port 2376 only; socket-proxy mode's engine listens only on a Unix socket behind
 the filtered proxy). In socket-proxy mode the filtered `docker-socket-proxy`
 container runs the compose allowlist (containers, exec, images,
-ping/version/info) plus `EVENTS=1` for the proof's container-create observer,
+ping/version/info) plus `EVENTS=1` for the rehearsal's container-create observer,
 with no other widening; archive/change/export/logs/top are denied (`ALLOW_*` =
 0) and a denied `GET /networks` probe through the proof proxy returns HTTP 403.
 The test fixture is a throwaway kind cluster and this is a test topology, never
 a chart default; production operators must use a TLS-protected remote engine or
 the same private filtered socket proxy pattern.
 
-Run it locally (multi-node; allow for the five-minute reconciler tick and, in
+Run it locally (kind cluster with more than one node; allow for the five-minute reconciler tick and, in
 socket-proxy mode, the 300s orphan grace age for the crash proof):
 
 ```bash
@@ -1374,9 +1376,9 @@ injected orphan destroyed at age 213.582s (`scanned: 1`,
 the engine B injected orphan and foreign-machine-id container both surviving
 the same primary-reconciler sweep before harness cleanup.
 
-What this proof does and does not establish:
+What this rehearsal does and does not establish:
 
-- **Proved:** two Helm-managed runner pod replicas on two distinct kind nodes,
+- **Observed:** two Helm-managed runner pods on two distinct kind nodes,
   one shared filtered Docker socket proxy in front of one engine (default
   mode), a TLS-only mutually-authenticated engine with chart `docker.tls`
   certificate delivery and endpoint verification (TLS mode), an active proxy
@@ -1388,7 +1390,7 @@ What this proof does and does not establish:
   foreign-machine-id workspace untouched, and the reconciler reclaiming a real
   workspace abandoned by force-deleting the runner pod mid-run after its
   configured grace age while a foreign-machine-id workspace survives.
-  Distinct-engines mode additionally proves two Helm releases sharing
+  Distinct-engines mode additionally exercises two Helm releases sharing
   Postgres, Redis, one `runs` queue and one machine identity with two runner
   pods on distinct nodes, each resolving the same supported endpoint name to a
   distinct Docker engine (verified by distinct engine IDs from each runner's
@@ -1398,7 +1400,7 @@ What this proof does and does not establish:
   destroying an orphan on its own engine while leaving a foreign-machine-id
   container alive, and the primary reconciler not deleting the expired
   shared-machine-id container on the second engine.
-- **Not proved:** a live result for runner replicas on **separate physical
+- **Not observed:** a live result for runner pods on **separate physical
   machines**: the   `separate-hosts` harness exists and is unit-tested, including
   fail-closed refusal of loopback, mapped-loopback and same-host endpoints and
   clean-checkout matching revision/tree requirements, but it has not been run
@@ -1406,10 +1408,10 @@ What this proof does and does not establish:
   expose a single Docker daemon (the dedicated workflow also needs two
   provisioned Linux hosts and the `SEPARATE_HOSTS_SSH_KEY` and
   `SEPARATE_HOSTS_KNOWN_HOSTS` secrets).
-  All observed live proofs above run on one host, where every kind node and
+  All observed live rehearsals above run on one host, where every kind node and
   both DinD engines are containers on that host's Docker daemon;
   distinct Docker engines **inside one Helm release** (one release exposes one
-  `FARNA_CONTROL_DOCKER_HOST`; the proven distinct-engine shape is two
+  `FARNA_CONTROL_DOCKER_HOST`; the observed distinct-engine shape is two
   releases, the second using `saqRunnerOnly=true`); a capacity-denial reset in
   distinct-engines mode (each runner runs at concurrency 1 so the shared cap of
   two is reached exactly; the denial/reset path is proved in the single-engine
@@ -1465,7 +1467,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   nodes (no co-location); backend `/healthz/ready` returned 200 with
   `dispatcher_reconcile` and the full gate list green — proving the FAR-1158
   readiness split (liveness `/healthz`, readiness `/healthz/ready`) holds on
-  multi-node Kubernetes. Two gaps found and fixed during this run: SAQ system
+  a Kubernetes cluster with more than one node. Two gaps found and fixed during this run: SAQ system
   auth was documented as optional (it is fail-closed required — see Required
   Values), and `FARNA_CONTROL_SYSTEM_DATABASE_URL` was not wired by the chart
   (without it `dispatcher_reconcile` never runs and readiness passes only during the post-start warm-up grace, then becomes 503).
@@ -1505,7 +1507,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   kubectl -n farna-control logs deployment/farna-control-backend
   ```
 
-  What was proven on 2026-11-26:
+  What was observed on 2026-11-26:
 
   - **Fresh-database migration.** The backend container ran one
     `alembic upgrade heads` and migrated an empty database from
@@ -1577,7 +1579,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   the schema to `0388_detection_only_outputs` and preserved the seeded
   pre-upgrade marker row. The
   rehearsal runs in the `helm-lifecycle` workflow after the chart lifecycle
-  test; the disk guard is proven by the unit tests because kind's local-path
+  test; the disk guard is covered by the unit tests because kind's local-path
   StorageClass does not enforce PVC capacity.
 - [ ] **Kubernetes restore limits:** full application rollback with an external
   managed Postgres and every supported CSI/StorageClass remains unvalidated.
@@ -1587,15 +1589,15 @@ kubectl delete namespace farna-control  # If namespace.create=true
   completed before the backend pod was created), upgrade 11 s (pre-upgrade Job
   completed before the replacement pod), rollback 3 s (image returned `:v1`,
   workloads Ready), node drain 9 s (no one-replica PDB blocked it), and the
-  two-replica upgrade 26 s, peaking at the `maxSurge 1` bound of three
+  two-pod upgrade 26 s, peaking at the `maxSurge 1` bound of three
   non-terminating pods for each of backend and saq-system (a raw `kubectl get
   pod` count can also show a terminating pod during the roll); the request loop
   made 963 requests with 0 errors and 0 5xx, ending with 2
-  ready backend + 2 ready saq-system replicas, one migration Job, both PDBs
-  permitting a drain, and the evidence key unchanged. That two-replica leg
+  ready backend + 2 ready saq-system pods, one migration Job, both PDBs
+  permitting a drain, and the evidence key unchanged. That two-pod leg
   exercises two `saq-system` pods with **stub images** — it proves the chart
-  and rollout mechanics, not SAQ cron concurrency, which is proven against real
-  Redis and two real SAQ workers in
+  and rollout mechanics, not SAQ cron concurrency, which is exercised against
+  real Redis and two real SAQ workers in
   `backend/tests/integration/saq/test_two_system_workers.py`. The Job uses stub
   images/command in this test (hermetic); the real `alembic upgrade heads`
   runner + timeouts are asserted by `helm template` in the same script. The
@@ -1605,7 +1607,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   migration OFF the backend boot entrypoint onto the Job, so the "backend
   container ran the migration" description in the 2026-11-26 run below is now
   historical.
-- [x] **Two-replica runner proof in kind (FAR-3545, FAR-3556, 2026-12-22):**
+- [x] **Two-pod runner rehearsal in kind (FAR-3545, FAR-3556, 2026-12-22):**
   observed a green run of `deploy/kind/verify_helm_runner_replicas.py` on dev-1
   on a three-node kind cluster (control-plane plus two workers) with two
   `saq-runner` pods Running and Ready on two distinct `nodeName` values via the
@@ -1614,7 +1616,7 @@ kubectl delete namespace farna-control  # If namespace.create=true
   Docker-in-Docker engine behind the digest-pinned filtered
   `docker-socket-proxy` (engine on a Unix socket only; proxy runs the compose
   allowlist for containers/exec/images/ping/version/info plus `EVENTS=1` for
-  the proof's container-create observer, with no other widening, and denies
+  the rehearsal's container-create observer, with no other widening, and denies
   archive/change/export/logs/top; a denied `GET /networks` through the proxy
   returned HTTP 403; workloads use `tcp://docker-socket-proxy:2375` with no
   insecure-endpoint allowance). Both runner worker identities
@@ -1631,9 +1633,10 @@ kubectl delete namespace farna-control  # If namespace.create=true
   `scanned: 1`, `orphans_destroyed: 1`); a foreign-machine-id container
   survived, and zero injected containers remained after cleanup. The chart
   default stays `saqRunner.replicaCount: 1` (see "Running multiple
-  `saq-runner` replicas"). Not covered by that 2026-12-22 run: replicas on
-  separate machines, a TLS remote engine inside this kind topology (the filtered
-  socket proxy path is proved; the TLS gate is covered by unit tests), and a
+  `saq-runner` replicas"). Not covered by that 2026-12-22 run: pods on
+  separate physical machines, a TLS remote engine inside this kind topology (the
+  filtered socket proxy path is observed; the TLS gate is covered by unit
+  tests), and a
   crash-induced workspace leak (the orphan is injected). TLS endpoint proof and
   crash-induced orphan proof were added by the FAR-3559 runs below.
 - [x] **FAR-3559 proof extensions in kind (2026-12-23):** green local runs on
@@ -1660,13 +1663,13 @@ kubectl delete namespace farna-control  # If namespace.create=true
   survived and cleanup left zero proof containers. The harness terminalized the
   crashed run and revoked its per-run API key after observing the abandoned
   workspace, so the separate run-seal sweep could not race the orphan
-  reconciler. Still NOT proved: runner replicas on separate physical machines
+  reconciler. Still NOT observed: runner pods on separate physical machines
   or distinct Docker engines behind one deployment. Blocker recorded: the proof
   environment (dev-1 and GitHub-hosted CI) is one host, kind node containers
   share its Docker daemon, and the chart intentionally exposes one
   `FARNA_CONTROL_DOCKER_HOST` for all replicas with capacity and the orphan
   sweep scoped to one engine.
-- [x] **Distinct Docker engines proof in kind (FAR-3571, 2026-12-24):** green
+- [x] **Distinct Docker engines rehearsal in kind (FAR-3571, 2026-12-24):** green
   local run on dev-1 of
   `python3 deploy/kind/verify_helm_runner_replicas.py --mode distinct-engines
   --evidence-dir /tmp/helm-runner-distinct-engines-evidence2

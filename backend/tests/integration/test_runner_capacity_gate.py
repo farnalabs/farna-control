@@ -102,11 +102,10 @@ async def _seed_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, "
-                "'{}'::json, '[]'::json, 'manual_approval', 'org')"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
+                ") VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_defaul"
+                "t_workspace(:oid))"
             ),
             {"id": str(pipeline_id), "oid": str(org_id), "name": name, "uid": str(account_id), "mcr": max_concurrent},
         )
@@ -154,7 +153,7 @@ async def _seed_run(
         "organisation_id": org_id,
         "pipeline_id": pipeline_id,
         "snapshot_id": snapshot_id,
-        "trigger_type": "manual",
+        "stored_trigger_type": "manual",
         "status": status,
         "input_hash": _hash(_next_run_number()),
         "langgraph_thread_id": _thread_id(org_id, run_id),

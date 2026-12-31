@@ -2671,7 +2671,7 @@ class TestFirePollingTrigger:
         assert log_poll.await_args.kwargs["result"] == "poll_error"
 
     @pytest.mark.asyncio
-    async def test_invalid_snapshot_id_falls_back_to_zero(self) -> None:
+    async def test_invalid_snapshot_id_is_refused(self) -> None:
         trigger = _make_trigger(config_json={"snapshot_id": "not-a-uuid"})
         connector_instance = SimpleNamespace(id=uuid.uuid4(), connector_type_id="github", config_json={})
         connector = MagicMock()
@@ -2704,8 +2704,8 @@ class TestFirePollingTrigger:
                 condition_expression=None,
             )
 
-        assert result["status"] == "fired"
-        assert create_run.await_args.kwargs["snapshot_id"] == uuid.UUID(int=0)
+        assert result == {"status": "skipped", "reason": "invalid_pinned_snapshot"}
+        create_run.assert_not_awaited()
 
 
 class TestClearReportFailureCounter:
@@ -2758,6 +2758,7 @@ class TestCreateRunPauseClassification:
         with (
             patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
             patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+            patch("farna.db.crud.run._enforce_snapshot_ownership_gate", new_callable=AsyncMock),
         ):
             if pause_eligible:
                 with pytest.raises(TriggersPausedError):
@@ -2793,6 +2794,7 @@ class TestCreateRunPauseClassification:
         with (
             patch("farna.db.settings_resolver.org_is_paused", new_callable=AsyncMock, return_value=True),
             patch("farna.composition_root.binding_validation.validate_snapshot_installation_bindings", new_callable=AsyncMock),
+            patch("farna.db.crud.run._enforce_snapshot_ownership_gate", new_callable=AsyncMock),
         ):
             run = await create_run(
                 session,

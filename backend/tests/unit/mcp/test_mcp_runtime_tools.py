@@ -6,6 +6,7 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException as FastAPIHTTPException
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from farna.api.mcp_server import (
@@ -278,6 +279,33 @@ class TestListPipelines(_AuthContext):
         assert mock_list_pipelines.await_args.kwargs["page_size"] == 50
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_invalid_workspace_id_returns_invalid_id(self, mock_validate_auth: AsyncMock) -> None:
+        result = await list_pipelines_tool(workspace_id="not-a-uuid")
+        assert result["error"] == "invalid_id"
+        assert result["field"] == "workspace_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.db.crud.workspace.require_workspace_open")
+    @patch("farna.db.crud.pipeline.list_pipelines")
+    @patch("farna.api.mcp_server._session")
+    async def test_workspace_filter_checks_open_and_threads_workspace(
+        self,
+        mock_session: AsyncMock,
+        mock_list_pipelines: AsyncMock,
+        mock_require_open: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        workspace_id = uuid.uuid4()
+        mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        mock_session.return_value = _make_session_context(mock_sesh)
+        mock_list_pipelines.return_value = _make_page_result([])
+        result = await list_pipelines_tool(workspace_id=str(workspace_id))
+        assert result["total"] == 0
+        mock_require_open.assert_awaited_once()
+        assert mock_require_open.await_args.kwargs["workspace_id"] == workspace_id
+        assert mock_list_pipelines.await_args.kwargs["workspace_id"] == workspace_id
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.db.crud.pipeline.list_pipelines")
     @patch("farna.api.mcp_server._session")
     async def test_migration_required_when_programming_error(
@@ -330,6 +358,29 @@ class TestCreatePipeline(_AuthContext):
         result = await create_pipeline(name="test", folder_id="not-a-uuid")
         assert result["error"] == "invalid_folder_id"
 
+    async def test_invalid_workspace_id_rejected_before_auth(self) -> None:
+        result = await create_pipeline(name="test", workspace_id="not-a-uuid")
+        assert result["error"] == "invalid_id"
+        assert result["field"] == "workspace_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_missing_workspace_returns_workspace_required(self, mock_validate_auth: AsyncMock) -> None:
+        result = await create_pipeline(name="test")
+        assert result["error"] == "workspace_required"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_workspace_http_error_detail_is_preserved(
+        self,
+        mock_session: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        mock_session.return_value = _make_session_context(configure_mock_session(AsyncMock(), allow_empty_execute=True))
+        exc = FastAPIHTTPException(status_code=404, detail={"error": "workspace_not_found", "detail": "Workspace not found"})
+        with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(side_effect=exc)):
+            result = await create_pipeline(name="test", workspace_id=str(uuid.uuid4()))
+        assert result == {"error": "workspace_not_found", "detail": "Workspace not found"}
+
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.db.crud.pipeline.create_pipeline")
     @patch("farna.api.mcp_server._session")
@@ -347,12 +398,13 @@ class TestCreatePipeline(_AuthContext):
         pipeline.max_concurrent_runs = 5
         pipeline.default_autonomy_level = "manual_approval"
         pipeline.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)
+        pipeline.workspace_id = uuid.uuid4()
 
         mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_db_create_pipeline.return_value = pipeline
 
-        result = await create_pipeline(name="test", description="desc")
+        result = await create_pipeline(name="test", description="desc", workspace_id=str(uuid.uuid4()))
 
         assert result["id"] == str(pipeline.id)
         assert result["name"] == "test"
@@ -377,7 +429,7 @@ class TestCreatePipeline(_AuthContext):
         mock_session.return_value = _make_session_context(mock_sesh)
         mock_db_create_pipeline.side_effect = ProgrammingError("stmt", {}, Exception("boom"))
 
-        result = await create_pipeline(name="test")
+        result = await create_pipeline(name="test", workspace_id=str(uuid.uuid4()))
 
         assert result["error"] == "migration_required"
 
@@ -2587,6 +2639,33 @@ class TestCopyLibraryPrimitive(_AuthContext):
         with patch("farna.api.mcp_server.get_settings", return_value=MagicMock(dev_mode=False)):
             result = await copy_library_primitive(primitive_id=str(uuid.uuid4()))
         assert result["error"] == "insufficient_scope"
+        mock_library_copy.assert_not_awaited()
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server.get_primitive")
+    @patch("farna.api.mcp_server.library_copy_to_adapt")
+    @patch("farna.api.mcp_server._session")
+    async def test_secret_use_denied_returns_secret_use_required(
+        self,
+        mock_session: AsyncMock,
+        mock_library_copy: AsyncMock,
+        mock_get_primitive: AsyncMock,
+        mock_validate_auth: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import _ctx_key_grants
+
+        primitive = MagicMock()
+        primitive.primitive_type = "pipeline_template"
+        primitive.content_json = {"graph_nodes_json": [{"id": "n", "env_vars": {"K": "{{ secrets.LIB_KEY }}"}}]}
+        mock_get_primitive.return_value = primitive
+        mock_sesh = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        mock_session.return_value = _make_session_context(mock_sesh)
+        token = _ctx_key_grants.set(frozenset({"library.copy"}))
+        try:
+            result = await copy_library_primitive(primitive_id=str(uuid.uuid4()))
+        finally:
+            _ctx_key_grants.reset(token)
+        assert result["error"] == "secret_use_required"
         mock_library_copy.assert_not_awaited()
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)

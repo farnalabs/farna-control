@@ -498,6 +498,24 @@ def test_capability_delta_record_round_trip() -> None:
     assert CapabilityDeltaRecord.model_validate(delta.model_dump(mode="json")) == delta
 
 
+@pytest.mark.parametrize("field", ["contract_version", "adapter_identifier", "adapter_version", "capability", "reason", "effect", "reference"])
+def test_capability_delta_rejects_empty_named_fields(field: str) -> None:
+    delta = {
+        "port": "execution_environment",
+        "contract_version": "1.0",
+        "adapter_identifier": "execution_environment/e2b",
+        "adapter_version": "1",
+        "capability": "log.tail",
+        "required": False,
+        "reason": "not_declared",
+        "effect": "No live log tail.",
+        "reference": "snapshot:execution_environment",
+    }
+    delta[field] = " "
+    with pytest.raises(ValueError, match="non-empty named values"):
+        CapabilityDeltaRecord.model_validate(delta)
+
+
 def test_complete_slot_set_rejects_missing_and_duplicate_slots() -> None:
     snapshots = build_slot_snapshots(**_mint_inputs())
     with pytest.raises(BindingSnapshotIncompleteError):

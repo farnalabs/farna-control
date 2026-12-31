@@ -92,7 +92,22 @@ entry when a legacy row has no seam coverage, and every reported or unavailable
 per-field provenance fact. The list is `[]` only when the composer finds
 nothing uncovered or unverified (in Alpha `runtime_loop` is always reported as
 `not_applicable`, so a stored run normally carries at least that entry); an
-absent field is never treated as an empty list. When the run has a minted
+absent field is never treated as an empty list. It also carries
+`governance_posture` — the read-time governance posture composed by the same
+shared composer as the run detail API and MCP run status from this record's
+`agent_provenance` pins and `binding_snapshot`: `requested_target` (unavailable,
+because ADR 055 records no `authorized_targets` run-fact on this release),
+`credential_scope` and `run_scope` (derived from the frozen binding snapshot's
+agent grants and bound connector surfaces), `launched_config_verification`
+(derived snapshot-pin and binding-snapshot consistency checks with a
+`consistent` / `mismatch` / `unverifiable` state), `egress_posture` (the
+FAR-1690 typed posture enum resolved from the frozen environment profile's
+network policy and runtime tier; node-level overrides are not in the binding
+snapshot) and `node_start_conformance_revalidation` (unavailable; node-start
+re-validation writes audit events rather than a run-record outcome). Every
+field is its own provenance record with its class and qualifier, and a
+redacted pack redacts covered values while keeping those metadata fields.
+When the run has a minted
 binding snapshot, the record also carries
 `binding_snapshot` — the frozen per-slot adapter identity, capabilities and
 deltas, model identity with per-field provenance and frozen binding
@@ -697,6 +712,63 @@ closure for a force-moved tag; the two `git ls-remote` tag-SHA rechecks in the
 release job (immediately before publishing and immediately before the
 post-upload proof) are detection of a move, not prevention.
 
+## Verifying a pack with the container image
+
+The same verifier is also published as a digest-pinned container image on
+GitHub Container Registry. `.github/workflows/verifier-container.yml` builds
+it from `packaging/farna-verifier/Dockerfile`: a digest-pinned `python:3.14-slim`
+base that installs the published `farna-verifier` wheel from PyPI, runs as the
+non-root `verifier` user (uid 10001), and has `farna-verifier` as its
+entrypoint. Version 1.2.0 is:
+
+    ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74
+
+Run it with no network attached, mounting the directory that holds the pack and
+the public key:
+
+```bash
+docker run --rm --network none -v "$PWD:/work" \
+  ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+  /work/pack.json --public-key /work/key.pem
+```
+
+`--network none` gives the container only a loopback interface, so the run is
+offline by construction. Run 51789480026 of `verifier-container.yml` proved the
+published digest under `--network none`: `--help` exited `0`, `--self-check`
+exited `6`, the golden valid pack exited `0` and the tampered pack exited `1`.
+
+The image is a separate artefact on ghcr and does not carry the
+minisign-signed `SHA256SUMS` checksum file that the `verifier-v<version>` file
+release does. Its anchor is the **digest** (the `verifier-v1.2.0` and `1.2.0`
+tags are conveniences; always reference the digest) plus GitHub build
+provenance, verified against that exact workflow:
+
+    gh attestation verify oci://ghcr.io/farnalabs/farna-verifier@sha256:2d2e7642030c9e68b70502dc4bff41fb85337d4e302aa9555f285420e12f3a74 \
+      --repo farnalabs/farna-control \
+      --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml
+
+## Installing the verifier with Homebrew
+
+On macOS and Linux, Homebrew installs the native verifier binary from the
+`verifier-v<version>` release through the formula in `farnalabs/homebrew-tap`
+(`Formula/farna-verifier.rb`). Formula version `1.2.0` pins the four
+`verifier-v1.2.0` binaries by SHA-256 - `farna-verifier-1.2.0-macos-arm64`,
+`farna-verifier-1.2.0-macos-x64`, `farna-verifier-1.2.0-linux-arm64` and
+`farna-verifier-1.2.0-linux-x86_64` - and installs the matching one as
+`farna-verifier`:
+
+```bash
+brew install farnalabs/tap/farna-verifier
+farna-verifier pack.json --public-key verification-key.pem
+```
+
+The formula's checksums pin the same native binaries whose release assets and
+attestations are described under
+[Verifying a native verifier binary](#verifying-a-native-verifier-binary-the-verifier-vversion-release).
+`brew` was not run when this route was documented: the host used is Windows
+and has no Homebrew, so the install command is taken from the tap and formula
+names and is not locally exercised.
+
 ## Proving it offline
 
 "Offline" is a claim that has to be observed rather than asserted. It is proven
@@ -1061,7 +1133,8 @@ pack and its published key were then handed to a separate
 running). The integration test that produced it is
 `backend/tests/integration/test_evidence_pack_run_record_e2e.py`. The capture
 predates the per-field provenance and NOT PROVEN additions; a current export's
-`run-record.json` additionally carries `field_provenance` and `not_proven`.
+`run-record.json` additionally carries `field_provenance`, `not_proven` and
+`governance_posture`.
 
 ```
 == the signed manifest now covers the run/delivery record ==

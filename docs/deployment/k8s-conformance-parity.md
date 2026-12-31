@@ -49,12 +49,12 @@ weekly run also cannot prove a row, the table says so.
 
 | Dimension | kind per-PR run | managed weekly run | Why |
 | --- | --- | --- | --- |
-| Workload identity (EKS IRSA, GKE Workload Identity, AKS Entra workload identity) | NOT proven | NOT proven by the suite | The suite authenticates with a plain kubeconfig/ServiceAccount token - it never assumes a cloud identity fabric. Cloud workload identity for customer workloads is exercised only when a customer configures it; the parity claim stops at "the ABC contract holds on this cluster". |
+| Workload identity (EKS IRSA, GKE Workload Identity, AKS Entra workload identity) | NOT proven | NOT proven by the suite | The suite authenticates with a plain kubeconfig/ServiceAccount token - it never assumes a cloud identity fabric. Cloud workload identity for customer workloads is exercised only when a customer configures it; the parity claim stops at "the ABC contract holds on this cluster"; the suite does not exercise cloud workload identity on any cloud. |
 | NetworkPolicy enforcement | NOT proven | NOT proven by the suite | kind's kindnet CNI does not enforce NetworkPolicy, so a policy applied on kind proves nothing about traffic. The suite therefore only asserts the provider's TYPED REFUSAL to claim egress enforcement without the chart's manifest (the `ProviderCapabilityUnsupportedError` contract; the conformance run carries no `FARNA_CONTROL_WORKSPACE_NETWORK_POLICY` signal). With `workspaceNetworkPolicy.enabled=true` the chart renders that manifest and injects the signal, and a deny_all claim is accepted as a DECLARED posture; actual egress enforcement remains the customer's NetworkPolicy on an enforcing CNI. |
 | Pod Security `restricted` admission | PROVEN - but only because the conformance namespace opts in | PROVEN as configured on that cluster | kind does NOT enforce Pod Security Admission by default. The conformance fixture labels its namespace `pod-security.kubernetes.io/enforce: restricted` (this is the "CI values" hook), so every workspace pod in the run is admitted under `restricted` or the run fails. A customer cluster's own admission policy can still be stricter. |
 | Cloud control-plane realism (RBAC edge cases, API server quotas, regional rate limits, node pools) | NOT proven | PROVEN (real control plane) | kind is a single-node cluster with a permissive admin kubeconfig. |
 | CNI / multi-node behavior | NOT proven (single node, kindnet) | Partially - depends on the cloud's default CNI | Out of scope for this gate; the gate is the ABC contract, not a distribution matrix. |
-| Chart install/upgrade lifecycle | NOT proven (`helm lint` only) | NOT proven (`helm lint` only) | The gate lints the chart; it never installs it. Chart lifecycle validation is deliberately out of scope (see the workflow comment on the lint step); it is proved separately by `.github/workflows/helm-lifecycle.yml`, and the Helm two-replica runner proof runs in `.github/workflows/helm-runner-replicas.yml` on a multi-node kind cluster with a filtered socket proxy or a TLS-only remote Docker engine, injected orphan reclamation and crash-induced orphan reclamation (see `docs/deployment.md` §Scaling the executors). That workflow also runs `--mode distinct-engines`, proving two Helm releases (primary plus a `saqRunnerOnly` runner-only release) on distinct kind nodes reaching distinct Docker engines while sharing one Postgres, Redis, runs queue and machine id. A separate dispatch-only workflow `.github/workflows/helm-runner-separate-hosts.yml` runs `--mode separate-hosts` over two explicit Linux SSH hosts at the same clean checkout revision and tree (matching git HEAD SHA and tree digest; built image IDs are recorded as observations and need not match across independent builds); the harness is unit-tested and refuses loopback/same-host endpoints, but a live separate-host run has not been observed because no second independent Docker host and neither the `SEPARATE_HOSTS_SSH_KEY` nor `SEPARATE_HOSTS_KNOWN_HOSTS` secret is provisioned. No observed proof claims separate physical machines, and distinct engines inside one release are not supported (one Docker endpoint per release). |
+| Chart install/upgrade lifecycle | NOT proven (`helm lint` only) | NOT proven (`helm lint` only) | The gate lints the chart; it never installs it. Chart lifecycle validation is deliberately out of scope (see the workflow comment on the lint step); it is exercised separately by `.github/workflows/helm-lifecycle.yml`, and the Helm runner-replica harness runs in `.github/workflows/helm-runner-replicas.yml` on a kind cluster with more than one node, with a filtered socket proxy or a TLS-only remote Docker engine, injected orphan reclamation and crash-induced orphan reclamation (see `docs/deployment.md` §Scaling the executors). That workflow also runs `--mode distinct-engines`, exercising two Helm releases (primary plus a `saqRunnerOnly` runner-only release) on distinct kind nodes reaching distinct Docker engines while sharing one Postgres, Redis, runs queue and machine id. A separate dispatch-only workflow `.github/workflows/helm-runner-separate-hosts.yml` runs `--mode separate-hosts` over two explicit Linux SSH hosts at the same clean checkout revision and tree (matching git HEAD SHA and tree digest; built image IDs are recorded as observations and need not match across independent builds); the harness is unit-tested and refuses loopback/same-host endpoints, but a live separate-host run has not been observed because no second independent Docker host and neither the `SEPARATE_HOSTS_SSH_KEY` nor `SEPARATE_HOSTS_KNOWN_HOSTS` secret is provisioned. No observed proof claims separate physical machines, and distinct engines inside one release are not supported (one Docker endpoint per release). |
 
 ## needs-human: managed-cluster secrets (not yet provisioned)
 
@@ -64,6 +64,10 @@ kubeconfig YAML of a dedicated conformance cluster:
 - `K8S_CONFORMANCE_EKS_KUBECONFIG`
 - `K8S_CONFORMANCE_AKS_KUBECONFIG`
 - `K8S_CONFORMANCE_GKE_KUBECONFIG`
+
+DigitalOcean live validation is parked and FAR-3637 is Canceled, so DigitalOcean
+Kubernetes is not in the managed rotation; the DigitalOcean Kubernetes operator
+runbook remains expected-correct but live-unvalidated.
 
 Requirements on each kubeconfig:
 
@@ -109,7 +113,7 @@ job would read as green.
 ```sh
 kind create cluster --name modulo-conformance --wait 180s
 kubectl wait --for=condition=Ready nodes --all --timeout=120s
-# The suite's pods run the runtime provider's default workspace image
+# The suite's pods run the runtime provider's default sandbox image
 # (`python:3.13-slim`, `core/runtime_provider/k8s.py::_DEFAULT_IMAGE`). CI
 # pre-loads it into the kind node to sidestep Docker Hub pull limits; do the
 # same locally, otherwise every pod waits on a registry pull.

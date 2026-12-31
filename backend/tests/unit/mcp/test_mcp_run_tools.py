@@ -43,6 +43,13 @@ def _stub_blob_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mcp_module, "read_run_blobs", _stub)
 
+    async def _stub_posture(session: Any, run: Any, org_id: Any) -> None:
+        return None
+
+    import farna.api.mcp_tools.runs as mcp_runs
+
+    monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub_posture)
+
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
     cm = AsyncMock()
@@ -260,7 +267,7 @@ class TestGetRunStatus(_AuthContext):
         run = _make_mock_run(
             status="failed",
             error_code="task_failure",
-            error_detail="openai call failed: sk-abcdefghijkl1234, auth Bearer xyz123abc",
+            error_detail="openai call failed: sk-abcdefghijkl1234567890, auth Bearer xyz123abc",
         )
         mock_sesh = AsyncMock()
         mock_session.return_value = _make_session_context(mock_sesh)
@@ -269,7 +276,7 @@ class TestGetRunStatus(_AuthContext):
         result = await get_run_status(run_id=str(run.id))
 
         assert result["error_code"] == "harness.worker_failed"
-        assert "sk-abcdefghijkl1234" not in json.dumps(result)
+        assert "sk-abcdefghijkl1234567890" not in json.dumps(result)
         assert "Bearer xyz123abc" not in json.dumps(result)
         assert "<redacted>" in result["error_detail"]
 

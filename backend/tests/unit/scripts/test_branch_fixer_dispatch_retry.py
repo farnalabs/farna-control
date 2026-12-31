@@ -59,6 +59,8 @@ _EXPRESSION_VALUES = {
     "secrets.FARNA_CONTROL_REVIEWBOT_TOKEN || github.token": "ghs_test_token",
     "secrets.FARNA_CONTROL_BRANCH_FIXER_WEBHOOK_URL": "https://control.farna.dev/api/webhooks/branch-fixer",
     "secrets.FARNA_CONTROL_BRANCH_FIXER_HMAC_SECRET": "test-hmac-secret",
+    "steps.retry-check.outputs.signature": "testsignature",
+    "steps.retry-check.outputs.signature_next_attempt": "3",
 }
 
 _EXPRESSION = re.compile(r"\$\{\{\s*(.+?)\s*\}\}")

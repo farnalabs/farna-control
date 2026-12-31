@@ -59,6 +59,7 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_edge import PipelineEdge
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org, set_rls_user_context
 from tests.helpers.pipeline_graph import (
     _ACCOUNT_ID,
@@ -92,6 +93,7 @@ _TABLE_NAMES = {
     "audit_chain_heads",
     "connector_instances",
     "checks",
+    "composite_templates",
     "organisations",
     "org_memberships",
     "pipeline_edges",
@@ -100,6 +102,7 @@ _TABLE_NAMES = {
     "policy_gates",
     "schemas",
     "snapshot_schema_pins",
+    "workspaces",
 }
 
 
@@ -181,6 +184,16 @@ async def seeded_db(session: AsyncSession) -> None:
         )
     )
 
+    # Workspace required by pipeline creation (FAR-3678).
+    session.add(
+        Workspace(
+            id=uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"),
+            organisation_id=_ORG_ID,
+            name="Default",
+            visibility="org",
+        )
+    )
+
     # Empty pipelines (graphs seeded by tests)
     session.add(
         Pipeline(
@@ -189,6 +202,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
     session.add(
@@ -198,6 +212,7 @@ async def seeded_db(session: AsyncSession) -> None:
             account_id=_ACCOUNT_ID,
             name="Roundtrip Pipeline 2",
             graph_nodes_json=[],
+            workspace_id=uuid.uuid4(),
         )
     )
 
@@ -1272,13 +1287,13 @@ class TestOnboardingJobPolicySaveGuard:
     ) -> None:
         rejected = await asgi_client.post(
             "/api/v1/pipelines",
-            json={"name": "Rejected policy pipeline", "config_json": _OVER_SCOPED_ONBOARDING_POLICY},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Rejected policy pipeline", "config_json": _OVER_SCOPED_ONBOARDING_POLICY},
         )
         assert rejected.status_code == 422, rejected.text
 
         accepted = await asgi_client.post(
             "/api/v1/pipelines",
-            json={"name": "Accepted policy pipeline", "config_json": _VALID_ONBOARDING_POLICY},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": "Accepted policy pipeline", "config_json": _VALID_ONBOARDING_POLICY},
         )
         assert accepted.status_code == 201, accepted.text
         assert accepted.json()["config_json"] == _VALID_ONBOARDING_POLICY

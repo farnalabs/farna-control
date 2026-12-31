@@ -157,6 +157,8 @@ EXEMPT: dict[tuple[str, str], str] = {
     # Stripe: Stripe-Signature (HMAC-SHA256 of the raw body with the webhook
     # secret) is the authorization (exempt channel, mirrors the trigger webhook).
     ("POST", "/api/v1/webhooks/stripe"): "Stripe-Signature HMAC channel",
+    # FAR-3657: the client id and secret in the request ARE the authentication.
+    ("POST", "/scim/oauth/token"): "client-credential grant: the presented client secret is the authorization",
     (
         "POST",
         "/api/v1/triggers/{trigger_id}/webhook/replay/{event_id}",
@@ -273,7 +275,8 @@ READ_EXEMPT: dict[tuple[str, str], str] = {
     # org-less BY DESIGN (FAR-1720 for the licence view — it reports the
     # deployment-level licence ladder with no org context).
     ("GET", "/api/v1/libraries/ping"): "public liveness ping (no tenant data)",
-    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated + org-less by design, FAR-1720)",
+    ("GET", "/api/v1/license"): "deployment-level licence view (unauthenticated and org-less by design, FAR-1720)",
+    ("GET", "/api/v1/agent-versions/{version_id}/bundle"): "runner bundle fetch (dedicated per-attempt agent bundle-fetch grant is the credential; generic keys refused)",
 }
 
 

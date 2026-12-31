@@ -76,6 +76,8 @@ def _agent_mock(agent_id: uuid.UUID) -> MagicMock:
     agent.parameter_schema_id = None
     agent.agent_commands = None
     agent.schema_profile = None
+    agent.is_executable = True
+    agent.deleted_at = None
     return agent
 
 

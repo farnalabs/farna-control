@@ -7,7 +7,17 @@
     null (reading 'style')". Modal form dialogs are not draggable by design, so
     opt out of the drag behaviour entirely.
   -->
-  <Dialog v-model:visible="modelValue" :id="dialogId" :modal="true" :draggable="false" :dismissable-mask="true" :style="{ width }">
+  <Dialog
+    :visible="modelValue"
+    :id="dialogId"
+    :modal="true"
+    :draggable="false"
+    :closable="!loading"
+    :close-on-escape="!loading"
+    :dismissable-mask="!loading"
+    :style="{ width }"
+    @update:visible="onVisibleChange"
+  >
     <template #header>
       <div>
         <div :id="`${dialogId}_header`" class="text-lg font-semibold">{{ title }}</div>
@@ -87,4 +97,9 @@ const modelValue = defineModel<boolean>('open')
 const emit = defineEmits<{
   confirm: []
 }>()
+
+function onVisibleChange(visible: boolean): void {
+  if (props.loading) return
+  modelValue.value = visible
+}
 </script>

@@ -13,13 +13,6 @@ The autonomy recommendation can be set at pipeline level
 (default_autonomy_level) and may be overridden at runtime by a
 context-setter agent (via autonomy_recommendation in run_context).
 
-Escalation ceiling (FAR-1163 S0): a recommendation may LOWER autonomy freely,
-but may RAISE it only up to the pipeline's ``max_autonomy_level`` ceiling —
-pinned into the run snapshot as the reserved ``_pipeline_max_autonomy``
-run_context key. When no ceiling is pinned, the effective ceiling is the
-pipeline's default, so a recommendation can only lower autonomy. Every clamp
-is recorded by ``emit_autonomy_clamp_telemetry``.
-
 Earned autonomy (FAR-1175 / ADR 062 S1): behind the ``autonomy_gating`` feature
 flag (default OFF), the ``base`` level is the pipeline's runtime
 ``earned_autonomy_level`` (falling back to the pinned default when never set),
@@ -100,6 +93,15 @@ PIPELINE_EARNED_AT_START_KEY = "_pipeline_earned_at_start"
 # with it off, resolution equals the S0 behaviour.
 AUTONOMY_GATING_FLAG = "autonomy_gating"
 
+AUTONOMY_FLAG_UNREADABLE = "autonomy_gating_flag_unreadable"
+EARNED_AUTONOMY_UNREADABLE = "earned_autonomy_unreadable"
+
+
+class AutonomyStateUnavailableError(RuntimeError):
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
 
 @dataclass(frozen=True)
 class AutonomyResolution:
@@ -110,17 +112,13 @@ class AutonomyResolution:
     requested:
         The raw ``autonomy_recommendation`` the context-setter asked for, or
         ``None`` when no recommendation was present.
-    ceiling:
-        The effective ceiling the recommendation was clamped against.
-    clamped:
-        True when a recommendation above the base was reduced to the ceiling
-        (drives the ``run.autonomy_recommendation_clamped`` audit event).
     """
 
     effective: AutonomyLevel
     requested: AutonomyLevel | None
     ceiling: AutonomyLevel
     clamped: bool
+    capped_at_earned: bool = False
 
 
 def _try_autonomy(value: str | None, label: str) -> AutonomyLevel | None:
@@ -172,18 +170,9 @@ def resolve_autonomy(
     *,
     earned_live: str | None = None,
     gating_enabled: bool = False,
+    state_unavailable: bool = False,
 ) -> AutonomyResolution:
     """Resolve the autonomy level for a run, clamped to the pipeline ceiling.
-
-    Pseudocode (ADR 062 §2)::
-
-        ceiling = run_context[_pipeline_max_autonomy] or pipeline_default or manual_approval
-        base    = min(earned_if_gating else pinned_default, ceiling)
-        rec     = run_context.autonomy_recommendation
-        if rec is None:     effective = base
-        elif rec <= base:   effective = rec            # lowering always allowed
-        else:               effective = min(rec, ceiling)  # raising capped; clamp audited
-        clamped = rec is not None and effective != rec
 
     ``earned_live`` / ``gating_enabled`` (FAR-1175): when gating is on, ``base``
     is the earned level read from the run_context's pinned-at-start value
@@ -194,11 +183,6 @@ def resolve_autonomy(
     still holds. When only one of the two is present it is used directly; when
     neither is, ``base`` falls back to the pinned default. With
     ``gating_enabled=False`` the behaviour is byte-identical to S0.
-
-    With the default ceiling (== the pipeline default) a recommendation can
-    ONLY lower autonomy; a ceiling above the default re-opens raising up to
-    that ceiling. With no ceiling pinned at all, the effective ceiling is the
-    default — the S0 fix for the context-setter escalation hole.
     """
     ceiling_raw: str | None = None
     rec_raw: str | None = None
@@ -225,19 +209,32 @@ def resolve_autonomy(
     )
     base = _min_level(base_source, ceiling)
 
+    if state_unavailable:
+        return AutonomyResolution(effective=AutonomyLevel.MANUAL_APPROVAL, requested=rec, ceiling=ceiling, clamped=False)
+
+    live_level = _try_autonomy(earned_live, "live earned_autonomy_level") if gating_enabled else None
+    capped_at_earned = False
     if rec is None:
         effective = base
     elif autonomy_level_rank(rec) <= autonomy_level_rank(base):
         # Lowering is always allowed.
         effective = rec
+    elif live_level is not None:
+        effective = base
+        capped_at_earned = live_level == base and autonomy_level_rank(base) < autonomy_level_rank(_min_level(rec, ceiling))
     else:
-        # Raising is capped at the ceiling; the clamp is audited by the caller.
         effective = _min_level(rec, ceiling)
 
     # ``effective != rec`` already implies rec > base (the lowering/equal
     # branch sets effective = rec), so only these two terms are needed.
     clamped = rec is not None and effective != rec
-    return AutonomyResolution(effective=effective, requested=rec, ceiling=ceiling, clamped=clamped)
+    return AutonomyResolution(
+        effective=effective,
+        requested=rec,
+        ceiling=ceiling,
+        clamped=clamped,
+        capped_at_earned=capped_at_earned,
+    )
 
 
 def effective_autonomy_level(
@@ -338,16 +335,8 @@ async def read_live_earned_autonomy(
     org_id: Any,
     pipeline_id: Any,
 ) -> str | None:
-    """Read a pipeline's live ``earned_autonomy_level`` (fail-open, FAR-1175).
-
-    Called by the HITL gate at resolution time so a demotion reaches an
-    in-flight run at its next gate. Any failure (no factory, no ids, DB error,
-    RLS error) degrades to ``None`` — the gate then falls back to the
-    pinned-at-start level, then the pinned default. Telemetry/state reads must
-    never break a run.
-    """
     if session_factory is None or org_id is None or pipeline_id is None:
-        return None
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE)
     try:
         from farna.db.crud.pipeline import get_pipeline
         from farna.db.rls import set_rls_execution_context, set_rls_org
@@ -356,29 +345,25 @@ async def read_live_earned_autonomy(
             await set_rls_org(session, org_id)
             await set_rls_execution_context(session)
             pipeline = await get_pipeline(session, pipeline_id, organisation_id=org_id)
-            if pipeline is None:
-                return None
+            found = pipeline is not None
             earned = getattr(pipeline, "earned_autonomy_level", None)
-            return earned if isinstance(earned, str) and earned else None
     except asyncio.CancelledError:
         raise
-    except Exception:  # pragma: no cover - fail-open state read
-        _log.exception("autonomy: failed to read live earned level (ignored)")
-        return None
+    except Exception as exc:
+        _log.exception("autonomy: failed to read live earned level")
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE) from exc
+    if not found:
+        raise AutonomyStateUnavailableError(EARNED_AUTONOMY_UNREADABLE)
+    return earned if isinstance(earned, str) and earned else None
 
 
 async def is_autonomy_gating_enabled(*, org_id: Any) -> bool:
-    """Resolve the ``autonomy_gating`` feature flag (fail-open, FAR-1175).
-
-    Default OFF: any error degrades to ``False`` so a flag-read failure means
-    "today's behaviour", never an accidental widening of autonomy.
-    """
     try:
         from farna.core.feature_flags import get_registry
 
-        return bool(await get_registry().resolve_flag(AUTONOMY_GATING_FLAG, org_id=org_id))
+        return bool(await get_registry().resolve_flag(AUTONOMY_GATING_FLAG, org_id=org_id, raise_on_error=True))
     except asyncio.CancelledError:
         raise
-    except Exception:  # pragma: no cover - fail-open flag read
-        _log.exception("autonomy: failed to resolve autonomy_gating flag; defaulting OFF")
-        return False
+    except Exception as exc:
+        _log.exception("autonomy: failed to resolve autonomy_gating flag")
+        raise AutonomyStateUnavailableError(AUTONOMY_FLAG_UNREADABLE) from exc

@@ -72,7 +72,9 @@ def _make_read_session(
     # lock_timeout bind the dialect guard emits - FAR-1279).
     results = list(pre_results or [])
     results.extend([_scalar_result(source), _scalars_result(edges), _scalars_result(snapshots)])
-    results.extend(_scalars_result(pins_by_snap.get(str(snap.id), [])) for snap in snapshots)
+    for snap in snapshots:
+        results.append(_scalars_result(pins_by_snap.get(str(snap.id), [])))
+        results.append(_scalars_result([]))
 
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.execute = AsyncMock(side_effect=results)
@@ -642,3 +644,32 @@ async def test_clone_no_gate_edges_emits_no_gate_audit(monkeypatch: pytest.Monke
     )
     gate_events = [c for c in audit.call_args_list if c.kwargs.get("event_type") == "edge_created_with_gate"]
     assert not gate_events
+
+
+async def test_clone_explicit_workspace_is_validated_and_applied() -> None:
+    source = _make_source()
+    source.workspace_id = uuid.uuid4()
+    target_workspace_id = uuid.uuid4()
+    read_session = _make_read_session(
+        events=[],
+        on_held=None,
+        source=source,
+        edges=[],
+        snapshots=[],
+        pins_by_snap={},
+    )
+    main_session = _make_main_session()
+    with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()) as require_open:
+        cloned = await clone_pipeline(
+            main_session,
+            org_id=uuid.uuid4(),
+            pipeline_id=source.id,
+            account_id=uuid.uuid4(),
+            org_role="operator",
+            workspace_id=target_workspace_id,
+            _read_session_factory=_read_factory(read_session),
+        )
+    require_open.assert_awaited_once()
+    assert require_open.await_args.kwargs["workspace_id"] == target_workspace_id
+    assert cloned is not None
+    assert cloned.workspace_id == target_workspace_id

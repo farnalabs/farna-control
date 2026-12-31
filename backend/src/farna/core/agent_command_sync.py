@@ -64,6 +64,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.pipeline_engine.git_content import validate_agent_git_content_values
+from farna.core.secret_use import SecretUseActor
 from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
 
@@ -148,6 +149,7 @@ async def sync_agent_row_commands(
     org_id: uuid.UUID,
     nodes: list[dict[str, Any]],
     pipeline_id: uuid.UUID,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> list[uuid.UUID]:
     """Sync a written node ``agent_commands`` into the bound Agent row.
 
@@ -195,6 +197,15 @@ async def sync_agent_row_commands(
         incoming = updates.get(agent.id)
         if incoming is None or agent.agent_commands is None or agent.agent_commands == incoming:
             continue
+        from farna.core.secret_use import enforce_agent_row_secret_use
+
+        await enforce_agent_row_secret_use(
+            session,
+            actor=secret_use_actor,
+            org_id=org_id,
+            agent_id=agent.id,
+            updates={"agent_commands": incoming},
+        )
         logger.info(
             "pipeline.graph.agent_commands_synced",
             extra={

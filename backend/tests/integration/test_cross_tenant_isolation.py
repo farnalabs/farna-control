@@ -135,11 +135,12 @@ async def _seed_pipeline(
     async with db_engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, description, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :desc, :uid, 5, 30, 300, "
-                "'{}'::json, '[]'::json, 'manual_approval', 'org')",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, description, account_id, max_concurrent_runs, lock_wait_time"
+                    "out_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility,"
+                    " workspace_id) VALUES (:id, :oid, :name, :desc, :uid, 5, 30, 300, '{}'::json, '[]'::json, 'manual_approval', '"
+                    "org', test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -703,7 +704,7 @@ class TestSystemAdminAccess:
             headers={"Authorization": f"Bearer {token}"},
         )
         assert resp.status_code == 200, f"Expected 200, got {resp.status_code}: {resp.text}"
-        org_ids = {o["id"] for o in resp.json()}
+        org_ids = {o["id"] for o in resp.json()["items"]}
         assert str(org_a) in org_ids, "System admin should see org A"
         assert str(org_b) in org_ids, "System admin should see org B"
 

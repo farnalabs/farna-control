@@ -13,7 +13,7 @@
   data-testid="settings-trigger-event-log-trigger-type"
   id="settingstriggereventlogview-trigger-type"
   class="w-full"
-  :options="[{ value: '__all__', label: $t('views.AdminNotificationDeliveryLogView.all_types') }, { value: 'manual', label: $t('views.SettingsTriggerEventLogView.manual') }, { value: 'webhook', label: $t('views.SettingsTriggerEventLogView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggerEventLogView.cron') }, { value: 'polling', label: $t('views.SettingsTriggerEventLogView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggerEventLogView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggerEventLogView.ongoing') }]"
+  :options="[{ value: '__all__', label: $t('views.AdminNotificationDeliveryLogView.all_types') }, { value: 'manual', label: $t('views.SettingsTriggerEventLogView.manual') }, { value: 'webhook', label: $t('views.SettingsTriggerEventLogView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggerEventLogView.cron') }, { value: 'polling', label: $t('views.SettingsTriggerEventLogView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggerEventLogView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggerEventLogView.ongoing') }, { value: 'observability_alert', label: $t('views.SettingsTriggerEventLogView.observability_alert') }]"
   option-label="label"
   option-value="value"
 >

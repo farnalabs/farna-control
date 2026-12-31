@@ -1,0 +1,11 @@
+-- Provenance: observed. Run on the install's app machine (flyctl ssh console), asyncpg, READ ONLY transaction,
+-- with app.organisation_id set to the test organisation. Real account and organisation ids are fixed placeholders.
+
+-- redacted: the version() result is cut to the version number.
+-- postgres_version
+SELECT version();
+{"version": "PostgreSQL 17.11"}
+
+-- alembic
+SELECT version_num FROM alembic_version;
+{"version_num": "0404_observation_capture_redaction"}

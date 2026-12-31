@@ -46,6 +46,8 @@ class FilesystemConnector(ConnectorBase):
 
     def _safe_path(self, relative: str) -> Path:
         """Resolve relative path within base_path; raise on traversal attempt."""
+        if len(relative) >= 2 and relative[0] in "/\\" and relative[1] in "/\\":
+            raise PathTraversalError(relative, self._base_path)
         candidate = (self._base_path / relative).resolve()
         if not candidate.is_relative_to(self._base_path):
             raise PathTraversalError(relative, self._base_path)
@@ -74,12 +76,12 @@ class FilesystemConnector(ConnectorBase):
                     raise ValueError(f"File not found: {rel_path!r}") from None
                 except PermissionError:
                     raise ValueError(f"Permission denied reading file: {rel_path!r}") from None
-                return ConnectorResult(records=[{"path": str(path), "content": content}])
+                return ConnectorResult(records=[{"path": path.as_posix(), "content": content}])
             case "directory":
                 dir_path = self._safe_path(q.filters.get("path", "."))
 
                 def _list_dir() -> list[dict[str, Any]]:
-                    return [{"name": p.name, "type": "dir" if p.is_dir() else "file", "path": str(p)} for p in itertools.islice(sorted(dir_path.iterdir()), q.limit)]
+                    return [{"name": p.name, "type": "dir" if p.is_dir() else "file", "path": p.as_posix()} for p in itertools.islice(sorted(dir_path.iterdir()), q.limit)]
 
                 entries = await asyncio.to_thread(_list_dir)
                 return ConnectorResult(records=entries, total=len(entries))
@@ -102,6 +104,6 @@ class FilesystemConnector(ConnectorBase):
                     path.write_text(content, encoding="utf-8")
 
                 await asyncio.to_thread(_write)
-                return {"path": str(path), "bytes_written": len(content)}
+                return {"path": path.as_posix(), "bytes_written": len(content)}
             case _:
                 raise ValueError(f"Unsupported filesystem write resource: {payload.resource!r}")

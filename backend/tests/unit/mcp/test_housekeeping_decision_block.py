@@ -158,3 +158,34 @@ class TestDeleteHousekeepingGroupDecisionBlock:
 
         assert deleted == 0
         assert errors[0]["error"] == "Foreign key constraint violation"
+
+
+@pytest.mark.asyncio
+async def test_environment_profile_in_use_gets_structured_error() -> None:
+    from unittest.mock import patch
+
+    from farna.db.models.environment_profile import EnvironmentProfile
+
+    errors: list[dict[str, str]] = []
+    eid = str(uuid.uuid4())
+    with patch(
+        "farna.db.crud.environment_profile.find_environment_profile_references",
+        new=AsyncMock(return_value=["pipeline:p1"]),
+    ):
+        deleted = await _delete_housekeeping_group(
+            _mock_session(),
+            "environment_profiles",
+            [eid],
+            EnvironmentProfile,
+            uuid.uuid4(),
+            errors,
+        )
+
+    assert deleted == 0
+    assert errors == [
+        {
+            "id": eid,
+            "entity_type": "environment_profiles",
+            "error": "Environment profile is still in use",
+        }
+    ]

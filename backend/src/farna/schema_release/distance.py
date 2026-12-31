@@ -1,7 +1,7 @@
 """Release distance between a database's release and an image's release (ADR 072).
 
 This is the **one** definition of schema/release skew distance. The boot guard
-(:mod:`farna.db.alignment`), readiness (``farna.api.routes.health``), the upgrade
+(:mod:`farna.db.alignment`), readiness (``farna.core.health``), the upgrade
 preflight (:mod:`farna.schema_release.preflight`), the native launcher preflight
 (:mod:`farna.launcher.upgrade`) and the signed release manifest's release floor
 (:func:`farna.schema_release.query.release_floor`) all read the same generated

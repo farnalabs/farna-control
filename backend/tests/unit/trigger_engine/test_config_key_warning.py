@@ -47,6 +47,13 @@ class TestWarnUnrecognisedConfigKeys:
             _warn_unrecognised_config_keys(trigger_id, {})
         assert "does not read" not in caplog.text
 
+    def test_event_exclude_filters_is_recognised(self, caplog: pytest.LogCaptureFixture) -> None:
+        """The event_exclude_filters key is recognised (no load-time warning)."""
+        trigger_id = uuid.uuid4()
+        with caplog.at_level(logging.WARNING, logger="farna.core.trigger_engine"):
+            _warn_unrecognised_config_keys(trigger_id, {"event_exclude_filters": {"pull_request.labels.name": ["manual-delivery"]}})
+        assert "does not read" not in caplog.text
+
     def test_warning_includes_recognised_keys(self, caplog: pytest.LogCaptureFixture) -> None:
         """The warning message tells the operator what keys ARE valid."""
         trigger_id = uuid.uuid4()

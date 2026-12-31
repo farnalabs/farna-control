@@ -197,7 +197,8 @@ operator-facing contract lives in `docs/operations/backup.md`.
       the Helm pre-install/pre-upgrade migration Job writes to its separate
       `migration.snapshot.*` PVC as `DATABASE_ADMIN_URL`, and the native launcher
       writes beside the cluster (a sibling of `pgdata/`, never inside it). Fly
-      is the documented exception in its Known Gaps entry. A pristine database
+      and Railway are the documented exceptions in the Known Gaps entry, now
+      hard-gated on the out-of-band backup acknowledgement. A pristine database
       (first install) is a no-op; a database ahead of the Job's image skips both
       snapshot and migration
       (`deploy/supervisor/entrypoint.sh`, `deploy/helm/farna-control/templates/migration-job.yaml`,
@@ -389,16 +390,27 @@ operator-facing contract lives in `docs/operations/backup.md`.
 - [x] Every upgrade path whose NORMAL migration runs where a snapshot can be
       taken does, through the same helper: the compose entrypoint and the
       supervisor entrypoint call `farna.launcher.upgrade` between the alignment
-      guard and the migrations. Fly cannot - its normal migration is the
-      `[release]` stage, which runs before any machine boots and takes no
-      snapshot. Its boot entrypoint still carries an `alembic upgrade heads`
-      fallback (also entered on any probe error), and THAT migration path is
-      unguarded, so it is recorded as a known gap below rather than described
-      as impossible (`backend/entrypoint.sh`,
-      `deploy/supervisor/entrypoint.sh`,
+      guard and the migrations. Fly's `[release]` stage, Railway's backend boot
+      entrypoint (`backend/entrypoint.sh`) and the all-in-one supervisor
+      entrypoint (`deploy/supervisor/entrypoint.sh`) have no durable snapshot
+      directory when `FARNA_CONTROL_SNAPSHOT_DIR` is unset; FAR-3272 requires an
+      explicit out-of-band backup acknowledgement instead through the one shared
+      gate (`farna.launcher.backup_gate`). A pending migration fails before
+      `alembic upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the
+      backup reference and the target release/head; a stale acknowledgement from
+      a different head is rejected; a fresh, at-head or ahead database needs no
+      acknowledgement; a `FARNA_CONTROL_SNAPSHOT_DIR` snapshot never needs one.
+      The Fly boot entrypoint no longer migrates at all (the 10-attempt fallback
+      is removed): ahead/at-head serves and behind fails loudly naming
+      `/release.sh`. Provider-managed backups (Fly Managed Postgres, Railway
+      Postgres) are documented valid recovery points
+      (`backend/entrypoint.sh`, `deploy/supervisor/entrypoint.sh`,
+      `deploy/fly/release.sh`, `deploy/fly/entrypoint.sh`,
+      `farna.launcher.backup_gate`,
       `test_alignment_entrypoints.py::test_entrypoint_orders_guard_snapshot_migrate`,
-      `test_compose_restore_wiring.py::TestTheFlyBootCannotTakeTheSnapshot`).
-      <!-- behaviour: backup-restore-27 | tests: backend/tests/unit/db/test_alignment_entrypoints.py::test_entrypoint_orders_guard_snapshot_migrate, backend/tests/unit/scripts/test_compose_restore_wiring.py -->
+      `test_compose_restore_wiring.py::TestTheFlyBootCannotTakeTheSnapshot`,
+      `test_migration_backup_gate.py`).
+      <!-- behaviour: backup-restore-27 | tests: backend/tests/unit/db/test_alignment_entrypoints.py::test_entrypoint_orders_guard_snapshot_migrate, backend/tests/unit/scripts/test_compose_restore_wiring.py, backend/tests/unit/db/test_migration_backup_gate.py -->
 - [x] The compose release bundle ships `compose-restore.sh` - the one documented
       recovery command for that path - which stops the application, restores
       through a one-off container, and prints the exact start command without
@@ -463,19 +475,28 @@ and asserts the purge is not visible) and at the unit level by
   snapshot container) is out of scope here.
 
 ## Known Gaps
-- **Fly.io takes no pre-upgrade snapshot, and there is no opt-in.** The Fly
-  `[release]` command (`deploy/fly/release.sh`) is the NORMAL migrator and runs
-  before any machine boots, so in the normal path the boot entrypoint finds the
-  schema at head. A boot-time migration path still exists and is NOT
-  snapshot-protected: `deploy/fly/entrypoint.sh` keeps a 10-attempt
-  `alembic upgrade heads` fallback that runs when its at-head probe reports the
-  database behind - and, because that probe is fail-safe, on any probe error. A
-  schema change applied there has no recovery point. Fly is therefore the
-  documented exception to "every upgrade path keeps a recovery point", and a Fly
-  operator must take an out-of-band backup before a schema-changing deploy.
-  Closing the gap means moving the snapshot into the release stage, where the
-  normal migration happens. The unsupported `FARNA_CONTROL_SNAPSHOT_DIR` opt-in
-  was removed rather than left documented-but-dead.
+- **Fly and Railway take no automatic app-level pre-upgrade snapshot; both now
+  have a hard out-of-band backup acknowledgement gate (FAR-3272).** Fly's
+  `[release]` command (`deploy/fly/release.sh`) and Railway's boot entrypoint
+  (`backend/entrypoint.sh`) migrate where there is no durable snapshot
+  directory. Duncan's decision keeps the out-of-band backup as the documented
+  procedure for both and enforces it through the one shared helper
+  (`farna.launcher.backup_gate`): when a migration is pending,
+  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` must name the backup reference and THIS
+  target release/head (`backup=<ref>;release=<version>;head=<head>`); a
+  missing, malformed or stale acknowledgement fails before `alembic upgrade
+  heads` with the exact `pg_dump` / `farna-control backup` commands and how to
+  set the variable. No acknowledgement is needed for a fresh, at-head or ahead
+  database, and a `FARNA_CONTROL_SNAPSHOT_DIR` snapshot (the production Compose
+  stack) never reaches the gate. Provider-managed database backups (Fly Managed Postgres, Railway
+  Postgres) are documented as another valid recovery point. The unguarded Fly
+  boot fallback (`deploy/fly/entrypoint.sh`) is closed: the boot entrypoint
+  never migrates, serves an ahead/at-head database, and fails loudly naming
+  `/release.sh` when the database is behind. The all-in-one supervisor
+  entrypoint (`deploy/supervisor/entrypoint.sh`) applies the same gate when
+  `FARNA_CONTROL_SNAPSHOT_DIR` is unset; the production Compose stack sets the
+  snapshot directory. Horizontal scaling and an automatic provider-side snapshot
+  inside the product remain the gap.
 - The RC matrix (`scripts/verify_compose_upgrade_rollback.py`) rehearses the
   snapshot-restore leg (FAR-2674): it verifies the pre-upgrade snapshot, asserts
   the previous image is refused by the startup guard, restores the snapshot with
@@ -501,6 +522,17 @@ and asserts the purge is not visible) and at the unit level by
   release.
 
 ## QA History
+
+- 2026-12-25 (FAR-3272): Fly's release command and Railway's boot entrypoint
+  had no pre-upgrade snapshot and nothing enforced the runbook's out-of-band
+  backup step; the Fly boot entrypoint additionally kept an unguarded 10-attempt
+  `alembic upgrade heads` fallback. Added one shared gate
+  (`farna.launcher.backup_gate`) requiring a release/head-bound
+  `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before a pending migration on both paths,
+  removed the Fly boot fallback (ahead/at-head serves; behind fails loudly
+  naming `/release.sh`), and documented provider-managed database backups as a
+  valid recovery point. Executed both entrypoints with stubbed binaries against
+  throwaway databases in `test_migration_backup_gate.py`.
 
 - 2026-12-04 (FAR-2949): `farna-control backup` now builds the whole archive
   from one exported PostgreSQL snapshot. Previously `database.sql` was a

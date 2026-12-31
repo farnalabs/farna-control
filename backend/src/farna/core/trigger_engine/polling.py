@@ -43,6 +43,20 @@ _log = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 
+def _build_polling_github_connector(config: dict[str, Any], creds: dict[str, Any]) -> ConnectorBase:
+    from farna.connectors.github import GitHubConnector
+
+    token = creds.get("token")
+    if not isinstance(token, str) or not token:
+        raise ValueError(
+            "GitHub trigger polling requires a static 'token' credential; GitHub App short-lived credentials need a run agent identity",
+        )
+    base_url = config.get("base_url")
+    if not isinstance(base_url, str) or not base_url:
+        return GitHubConnector(token=token)
+    return GitHubConnector(token=token, base_url=base_url)
+
+
 def _build_polling_connector(
     type_id: str,
     config: dict[str, Any],
@@ -65,7 +79,6 @@ def _build_polling_connector(
     exists to multiply.
     """
     from farna.connectors.filesystem import FilesystemConnector
-    from farna.connectors.github import GitHubConnector
     from farna.connectors.gitlab import GitLabConnector
     from farna.connectors.jira import JiraConnector
     from farna.connectors.linear import LinearConnector
@@ -79,7 +92,7 @@ def _build_polling_connector(
                 raise ValueError("FilesystemConnector requires 'base_path' in config_json")
             return FilesystemConnector(base_path=base_path)
         case "github":
-            return GitHubConnector(token=creds["token"])
+            return _build_polling_github_connector(config, creds)
         case "gitlab":
             base_url = config.get("base_url", "https://gitlab.com/api/v4")
             return GitLabConnector(token=creds["token"], base_url=base_url)

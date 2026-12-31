@@ -66,3 +66,36 @@ def test_runner_image_cmd_is_the_keepalive_command():
     cmd = _exec_form_directives("CMD")[0]
 
     assert cmd == ["sleep", "infinity"]
+
+
+def test_runner_image_pins_runtime_and_bootstrapper_integrity():
+    dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
+
+    assert "ARG NODE_VERSION=22.22.0" in dockerfile
+    assert "ARG NODE_TARBALL_SHA256_X64=9aa8e9d2298ab68c600bd6fb86a6c13bce11a4eca1ba9b39d79fa021755d7c37" in dockerfile
+    assert "ARG NODE_TARBALL_SHA256_ARM64=1bf1eb9ee63ffc4e5d324c0b9b62cf4a289f44332dfef9607cea1a0d9596ba6f" in dockerfile
+    assert "sha256sum -c -" in dockerfile
+    assert "ARG BOOTSTRAPPER_VERSION=0.5.1" in dockerfile
+    assert "ARG BOOTSTRAPPER_TARBALL_SHA256=817f68b386844b2c1de6d9d3c89d0e69a15aae47d820bb81cfbcaaad1ca1a324" in dockerfile
+    assert "farna-bootstrapper/archive/e519f304e8d360e6b9663fbf0cfc105a591e168a.tar.gz" in dockerfile
+    assert "npm run build" in dockerfile
+    assert "npm ci --ignore-scripts" in dockerfile
+    assert "farna-bootstrapper --version" in dockerfile
+
+
+def test_runner_image_includes_executable_wrapper():
+    dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
+    wrapper = _REPO_ROOT / "backend" / "src" / "farna" / "core" / "bundled_runner" / "runner_wrapper.py"
+
+    assert "COPY backend/src/farna/core/bundled_runner/runner_wrapper.py /usr/local/bin/farna-runner-wrapper" in dockerfile
+    assert "chmod 0755 /usr/local/bin/farna-runner-wrapper" in dockerfile
+    assert wrapper.read_text(encoding="utf-8").startswith("#!/usr/bin/env python3")
+
+
+def test_runner_image_does_not_install_bootstrapper_at_runtime():
+    dockerfile = _DOCKERFILE_PATH.read_text(encoding="utf-8")
+
+    assert "npx" not in dockerfile
+    assert "BOOTSTRAPPER_TARBALL" in dockerfile
+    assert "npm install -g --ignore-scripts" in dockerfile
+    assert "npm prune --omit=dev --ignore-scripts" in dockerfile

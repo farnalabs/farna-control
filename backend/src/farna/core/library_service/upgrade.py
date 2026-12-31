@@ -41,6 +41,7 @@ from typing import Any
 from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.core.agent_version_transfer import materialize_agent_version, plan_agent_version_import
 from farna.core.check_engine.check_definition_write import _apply_check_update
 from farna.core.library_service.install import (
     _PIN_TYPE_ORDER,
@@ -50,9 +51,12 @@ from farna.core.library_service.install import (
     check_pin_name,
     compute_entity_fingerprint,
     create_check_from_pin,
+    legacy_agent_entity_fingerprint,
 )
+from farna.core.secret_use import SecretUseActor, enforce_agent_row_secret_use
 from farna.db.crud.agent_version import append_published_version
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.check import Check
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -490,7 +494,13 @@ async def _content_drifted(
     if not stored or etype not in ("schema", "agent", "check"):
         return False
     current = await compute_entity_fingerprint(session, org_id, etype, uuid.UUID(eid))
-    return current is not None and current != stored
+    if current is None or current == stored:
+        return False
+    if etype == "agent":
+        agent = await session.get(Agent, uuid.UUID(eid))
+        if agent is not None and legacy_agent_entity_fingerprint(agent) == stored:
+            return False
+    return True
 
 
 async def _classify_entity(
@@ -770,6 +780,7 @@ def _agent_pin_content_fields(content: dict[str, Any]) -> dict[str, Any]:
     return {
         "prompt_template": content.get("prompt_template", ""),
         "description": content.get("description"),
+        "is_executable": content.get("is_executable"),
         "connector_type_refs": content.get("connector_type_refs", []),
         "checks": content.get("checks"),
         "retry_policy": content.get("retry_policy"),
@@ -847,6 +858,88 @@ async def _reconcile_schema_entity(
     return True
 
 
+class _AgentReconcileSkipError(Exception):
+    """Internal: an agent pin was rejected before writes; roll back the savepoint."""
+
+
+async def _reconcile_agent_version(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent: Agent,
+    content: dict[str, Any],
+    created_by: uuid.UUID | None,
+    warnings: list[str],
+    *,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
+) -> bool:
+    """Materialise a newly-versioned pin definition onto the installed agent.
+
+    Planning runs without writes and its validation errors are skipped with a
+    warning. Publication failures are NOT caught: the caller's savepoint rolls
+    back every agent/version write and the upgrade aborts before advancing the
+    install snapshot.
+    """
+    raw_version = content.get("agent_version")
+    if raw_version is None:
+        return True
+    if not isinstance(raw_version, int) or isinstance(raw_version, bool) or raw_version < 1:
+        warnings.append(f"Agent entity {agent.id} declares an invalid agent_version; skipped.")
+        return False
+    existing = (
+        await session.execute(
+            select(AgentVersion).where(
+                AgentVersion.organisation_id == org_id,
+                AgentVersion.agent_id == agent.id,
+                AgentVersion.version_no == raw_version,
+            )
+        )
+    ).scalar_one_or_none()
+    if existing is not None:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} already exists and was preserved.")
+        return True
+    resolved_fields = {
+        "kind": getattr(agent, "kind", None),
+        "input_schema_id": getattr(agent, "input_schema_id", None),
+        "input_schema_version": getattr(agent, "input_schema_version", None),
+        "output_schema_id": getattr(agent, "output_schema_id", None),
+        "output_schema_version": getattr(agent, "output_schema_version", None),
+        "prompt_template": getattr(agent, "prompt_template", None),
+        "agent_commands": getattr(agent, "agent_commands", None),
+        "token_budget": getattr(agent, "token_budget", None),
+        "schema_profile": getattr(agent, "schema_profile", None),
+        "required_environment_capabilities": list(getattr(agent, "required_environment_capabilities", None) or []),
+        "model_backend_id": getattr(agent, "model_backend_id", None),
+    }
+    try:
+        plan = await plan_agent_version_import(
+            session,
+            org_id,
+            getattr(agent, "name", "Agent"),
+            content,
+            created_by=created_by,
+            resolved_agent_fields=resolved_fields,
+            secret_use_allowed=secret_use_allowed,
+        )
+    except ValueError as exc:
+        warnings.append(f"Agent entity {agent.id} version {raw_version} could not be reconciled; skipped: {exc}")
+        return False
+    if plan is None:
+        return True
+    await materialize_agent_version(
+        session,
+        org_id=org_id,
+        created_by=created_by,
+        agent=agent,
+        ad=content,
+        resolved_agent_fields=resolved_fields,
+        warnings=warnings,
+        plan=plan,
+        secret_use_actor=secret_use_actor,
+    )
+    return True
+
+
 async def _reconcile_agent_entity(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -854,6 +947,10 @@ async def _reconcile_agent_entity(
     content: dict[str, Any],
     schema_slug_map: dict[str, uuid.UUID],
     warnings: list[str],
+    *,
+    created_by: uuid.UUID | None = None,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> bool:
     """Rewrite an unmodified installed agent's content from new pin content.
 
@@ -877,21 +974,57 @@ async def _reconcile_agent_entity(
         warnings.append(f"Agent entity {entity_id} prompt rejected by git-content check; skipped: {exc}")
         return False
 
-    agent.prompt_template = prompt
+    await enforce_agent_row_secret_use(
+        session,
+        actor=secret_use_actor,
+        org_id=org_id,
+        agent_id=entity_id,
+        updates={
+            "prompt_template": prompt,
+            "connector_type_refs": fields["connector_type_refs"] or [],
+            "token_budget": fields["token_budget"],
+        },
+    )
+    try:
+        async with session.begin_nested():
+            agent.prompt_template = prompt
+            _apply_agent_content_fields(agent, fields, schema_slug_map)
+            if not await _reconcile_agent_version(
+                session,
+                org_id,
+                agent,
+                content,
+                created_by,
+                warnings,
+                secret_use_allowed=secret_use_allowed,
+                secret_use_actor=secret_use_actor,
+            ):
+                raise _AgentReconcileSkipError
+            if content.get("agent_version") is None:
+                await append_published_version(session, agent, source="library")
+    except _AgentReconcileSkipError:
+        return False
+    except ValueError as exc:
+        raise CollectionUpgradeError(f"Agent entity {entity_id} reconciliation failed: {exc}") from exc
+    return True
+
+
+def _apply_agent_content_fields(
+    agent: Agent,
+    fields: dict[str, Any],
+    schema_slug_map: dict[str, uuid.UUID],
+) -> None:
     agent.description = fields["description"]
+    if isinstance(fields.get("is_executable"), bool):
+        agent.is_executable = fields["is_executable"]
     agent.connector_type_refs = fields["connector_type_refs"] or []
     agent.checks = fields["checks"]
     agent.retry_policy = fields["retry_policy"] or {}
     agent.token_budget = fields["token_budget"]
-
-    input_slug = fields["input_schema_slug"]
-    if isinstance(input_slug, str) and input_slug in schema_slug_map:
-        agent.input_schema_id = schema_slug_map[input_slug]
-    output_slug = fields["output_schema_slug"]
-    if isinstance(output_slug, str) and output_slug in schema_slug_map:
-        agent.output_schema_id = schema_slug_map[output_slug]
-    await append_published_version(session, agent, source="library")
-    return True
+    for slug_key, id_attr in (("input_schema_slug", "input_schema_id"), ("output_schema_slug", "output_schema_id")):
+        slug = fields[slug_key]
+        if isinstance(slug, str) and slug in schema_slug_map:
+            setattr(agent, id_attr, schema_slug_map[slug])
 
 
 def _schema_slug_map(pin_entity_ids: dict[str, dict[str, list[str]]]) -> dict[str, uuid.UUID]:
@@ -928,6 +1061,8 @@ class _CollectionReconciler:
         *,
         created_by: uuid.UUID,
         pipeline_id: str | None,
+        secret_use_allowed: bool = False,
+        secret_use_actor: SecretUseActor | None = None,
     ) -> None:
         self._session = session
         self._org_id = org_id
@@ -937,6 +1072,8 @@ class _CollectionReconciler:
         self._new_fingerprints = new_fingerprints
         self._created_by = created_by
         self._pipeline_id = pipeline_id
+        self._secret_use_allowed = secret_use_allowed
+        self._secret_use_actor = secret_use_actor
         self.warnings: list[str] = []
         self.reconciled: list[dict[str, str]] = []
         self.preserved: list[dict[str, str]] = []
@@ -1085,6 +1222,9 @@ class _CollectionReconciler:
                 new_prim.content_json or {},
                 self._schema_map,
                 self.warnings,
+                created_by=self._created_by,
+                secret_use_allowed=self._secret_use_allowed,
+                secret_use_actor=self._secret_use_actor,
             )
             if ok:
                 await self._fingerprint_and_record("agent", ent["entity_id"], slug)
@@ -1125,7 +1265,17 @@ class _CollectionReconciler:
         if idx < 0:
             self.warnings.append(f"Embedded agent {ent['entity_id']} of pin '{slug}' not aligned; skipped.")
             return False
-        return await _reconcile_agent_entity(self._session, self._org_id, eid, embedded[idx], self._schema_map, self.warnings)
+        return await _reconcile_agent_entity(
+            self._session,
+            self._org_id,
+            eid,
+            embedded[idx],
+            self._schema_map,
+            self.warnings,
+            created_by=self._created_by,
+            secret_use_allowed=self._secret_use_allowed,
+            secret_use_actor=self._secret_use_actor,
+        )
 
     async def _reconcile_embedded_schema(self, ent: dict[str, Any], slug: str, eid: uuid.UUID, new_prim: LibraryPrimitive) -> bool:
         embedded_schemas = _embedded_schema_contents(new_prim)
@@ -1239,6 +1389,9 @@ async def upgrade_collection(
     created_by: uuid.UUID,
     install_id: uuid.UUID,
     collection_id: uuid.UUID,
+    *,
+    secret_use_allowed: bool = False,
+    secret_use_actor: SecretUseActor | None = None,
 ) -> dict[str, Any]:
     """Upgrade an installed collection to its newest published version.
 
@@ -1294,6 +1447,8 @@ async def upgrade_collection(
         new_fingerprints,
         created_by=created_by,
         pipeline_id=(install.resolved_manifest or {}).get("pipeline_id"),
+        secret_use_allowed=secret_use_allowed,
+        secret_use_actor=secret_use_actor,
     )
     await reconciler.reconcile_delta(delta)
 

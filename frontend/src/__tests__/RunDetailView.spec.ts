@@ -2174,6 +2174,28 @@ describe('RunDetailView', () => {
     wrapper.unmount()
   })
 
+  it('anchors the per-node execution trace and scrolls to it on the logs deep link', async () => {
+    const originalScroll = Element.prototype.scrollIntoView
+    const scrollSpy = vi.fn()
+    Element.prototype.scrollIntoView = scrollSpy
+    let wrapper: Awaited<ReturnType<typeof mountWithDetail>> | null = null
+    Object.assign(testRoute, { hash: '#run-detail-logs' })
+    try {
+      wrapper = await mountWithDetail(baseDetail())
+      await flushPromises()
+      await nextTick()
+      await flushPromises()
+      await nextTick()
+
+      expect(wrapper.find('#run-detail-logs').exists()).toBe(true)
+      expect(scrollSpy).toHaveBeenCalled()
+    } finally {
+      wrapper?.unmount()
+      Object.assign(testRoute, { hash: '' })
+      Element.prototype.scrollIntoView = originalScroll
+    }
+  })
+
   it('shows a warnings strip entry for unreported cost components and scrolls to the cost section on click', async () => {
     const originalScroll = Element.prototype.scrollIntoView
     const scrollSpy = vi.fn()
@@ -2358,7 +2380,7 @@ describe('RunDetailView', () => {
     const wrapper = await mountWithDetail({
       ...baseDetail(),
       status: 'check_failed',
-      error_code: 'check_blocked',
+      error_code: 'check.blocked',
     })
 
     expect(wrapper.find('[data-testid="run-detail-warnings-strip"]').exists()).toBe(true)
@@ -2965,14 +2987,14 @@ describe('RunDetailView HITL gates', () => {
 })
 
 describe('RunDetailView guardrail override access', () => {
-  async function mountBlocked() {
+  async function mountBlocked(errorCode: string | null = 'check.blocked', status = 'check_failed') {
     ;apiGet.mockImplementation((url: string) => {
       if (url === '/api/v1/runs/{run_id}') {
         return Promise.resolve({
           data: {
             ...baseDetail(),
-            status: 'check_failed',
-            error_code: 'check_blocked',
+            status,
+            error_code: errorCode,
             guardrail_summary: { evaluated: 4, passed: 3, violated: 1 },
           },
           error: undefined,
@@ -2991,6 +3013,27 @@ describe('RunDetailView guardrail override access', () => {
     await nextTick()
     return wrapper
   }
+
+  it('renders the guardrail override panel for the canonical check blocked code', async () => {
+    const wrapper = await mountBlocked('check.blocked')
+    expect(wrapper.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="run-detail-override-guardrail"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('hides the guardrail override panel for non-blocked runs', async () => {
+    const wrongCode = await mountBlocked('harness.worker_failed')
+    expect(wrongCode.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(false)
+    wrongCode.unmount()
+
+    const wrongStatus = await mountBlocked('check.blocked', 'failed')
+    expect(wrongStatus.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(false)
+    wrongStatus.unmount()
+
+    const noCode = await mountBlocked(null)
+    expect(noCode.find('[data-testid="run-detail-guardrail-override-panel"]').exists()).toBe(false)
+    noCode.unmount()
+  })
 
   it('shows the operator-required note for a non-operator session', async () => {
     const { getAccessToken } = await import('../lib/api/client')

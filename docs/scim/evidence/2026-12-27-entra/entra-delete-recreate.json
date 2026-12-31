@@ -1,0 +1,184 @@
+{
+  "schema": "scim-conformance/fixture/v1",
+  "provenance": {
+    "scenario": "entra-delete-recreate",
+    "tool_version": "1.0.0",
+    "recorded_at": "2026-12-28T04:58:11+00:00",
+    "base_url": "https://scim.example.com",
+    "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+    "tenant": "entra-dev",
+    "source": "logging relay, anonymised",
+    "note": "Traffic passed through a logging relay in front of the install."
+  },
+  "transactions": [
+    {
+      "name": "entra.get.Users#50",
+      "recorded_at": "2026-12-28T04:58:11+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-0d75c1f23794%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#51",
+      "recorded_at": "2026-12-28T05:06:39+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-28d96f14d585%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#52",
+      "recorded_at": "2026-12-28T05:46:40+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-31b39697b405%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#53",
+      "recorded_at": "2026-12-28T05:46:41+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-4e0c0d51c2e3",
+        "query": "",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-4e0c0d51c2e3\",\"externalId\":\"scim-entra-bob\",\"userName\":\"000000000000400080008adcd32af6f3scim-entra-bob@example.com\",\"name\":{\"formatted\":\"Bob Entratest\",\"givenName\":\"Bob\",\"middleName\":null,\"familyName\":\"Entratest\"},\"displayName\":\"Bob Entratest\",\"active\":false,\"emails\":[{\"value\":\"000000000000400080008adcd32af6f3scim-entra-bob@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-27T18:50:18.749390+00:00\",\"lastModified\":\"2026-12-27T20:26:32.735349+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-4e0c0d51c2e3\"}}"
+      }
+    },
+    {
+      "name": "entra.delete.Users#54",
+      "recorded_at": "2026-12-28T05:46:42+00:00",
+      "request": {
+        "method": "DELETE",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-4e0c0d51c2e3",
+        "query": "",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": ""
+      }
+    },
+    {
+      "name": "entra.get.Users#55",
+      "recorded_at": "2026-12-28T05:53:15+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-979d2a814ccf%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#56",
+      "recorded_at": "2026-12-28T05:53:15+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%22scim-entra-bob%40example.com%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.post.Users#57",
+      "recorded_at": "2026-12-28T05:53:16+00:00",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]",
+          "Content-Type": "application/scim+json; charset=utf-8"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\",\"urn:ietf:params:scim:schemas:extension:enterprise:2.0:User\"],\"externalId\":\"scim-entra-bob\",\"userName\":\"scim-entra-bob@example.com\",\"active\":true,\"displayName\":\"Bob Entratest\",\"meta\":{\"resourceType\":\"User\"},\"name\":{\"formatted\":\"Bob Entratest\",\"familyName\":\"Entratest\",\"givenName\":\"Bob\"}}"
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-4e0c0d51c2e3\",\"externalId\":\"scim-entra-bob\",\"userName\":\"scim-entra-bob@example.com\",\"name\":{\"formatted\":\"Bob Entratest\",\"givenName\":\"Bob\",\"middleName\":null,\"familyName\":\"Entratest\"},\"displayName\":\"Bob Entratest\",\"active\":true,\"emails\":[{\"value\":\"scim-entra-bob@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-27T18:50:18.749390+00:00\",\"lastModified\":\"2026-12-28T05:53:16.223129+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-4e0c0d51c2e3\"}}"
+      }
+    }
+  ]
+}

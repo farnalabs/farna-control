@@ -54,3 +54,7 @@ Feature: Infrastructure health checks
     When I GET the readiness endpoint /healthz/ready
     Then the response status is 200
     And every check has status, latency_ms and detail fields
+
+  Scenario: Full application module imports without circular dependencies
+    When the full application module is imported in a fresh interpreter
+    Then the application import succeeds

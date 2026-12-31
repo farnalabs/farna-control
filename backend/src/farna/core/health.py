@@ -447,7 +447,7 @@ def _get_shared_engine() -> Any:
     return get_shared_engine()
 
 
-async def _get_engine(settings: Settings) -> Any:
+async def _get_engine() -> Any:
     """Acquire the shared async engine in a worker thread.
 
     Calls the ONE process-wide shared engine factory
@@ -565,7 +565,7 @@ async def _check_database() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> None:
-        engine = await _get_engine(settings)
+        engine = await _get_engine()
         async with engine.connect() as conn:
             await conn.execute(text("SELECT 1"))
 
@@ -787,7 +787,7 @@ async def _check_db_hygiene() -> CheckResult:
     start = time.monotonic()
 
     async def _probe() -> DbHygieneReading:
-        engine = await _get_engine(settings)
+        engine = await _get_engine()
         async with engine.connect() as conn:
             result = await conn.execute(
                 _DB_HYGIENE_SQL,
@@ -933,7 +933,7 @@ async def _check_checkpointer() -> CheckResult:
         return f"{detail}; boot-time checkpointer initialisation did not run in this process"
 
     async def _probe() -> tuple[int | None, int]:
-        engine = await _get_engine(settings)
+        engine = await _get_engine()
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT MAX(v) FROM checkpoint_migrations"))
             row = result.first()
@@ -1081,7 +1081,7 @@ async def _check_migrations() -> CheckResult:
         # process-wide cache inside the thread for a few microseconds.
         heads = set(await asyncio.to_thread(_load_repo_heads, settings))
 
-        engine = await _get_engine(settings)
+        engine = await _get_engine()
         async with engine.connect() as conn:
             result = await conn.execute(text("SELECT version_num FROM alembic_version"))
             applied = {row[0] for row in result.fetchall()}
@@ -1231,7 +1231,7 @@ async def _check_schema_alignment() -> CheckResult:
 
     async def _probe() -> tuple[str | None, str]:
         image_head = await asyncio.to_thread(_image_head_revision, settings)
-        engine = await _get_engine(settings)
+        engine = await _get_engine()
         return await _read_runtime_release_identity(engine, image_release, image_head)
 
     try:

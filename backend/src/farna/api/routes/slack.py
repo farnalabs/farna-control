@@ -21,14 +21,14 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import Any, NoReturn
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from farna.api.constants import MSG_INTERNAL_SERVER_ERROR
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.db_error_reporting import log_service_unavailable
 from farna.api.dependencies import (
     _get_engine,
@@ -50,10 +50,12 @@ from farna.core.error_tracking import ErrorIngestionService
 from farna.core.exceptions import (
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
     TriggersPausedError,
 )
 from farna.core.run_provenance import run_provenance_fields
 from farna.core.trigger_engine import (
+    BudgetReservationHTTPError,
     DuplicateWebhookError,
     PipelineRateLimitError,
     TriggerBusyError,
@@ -75,6 +77,9 @@ from farna.core.trigger_engine.slack_app_mention import (
     verify_slack_timestamp,
 )
 from farna.core.trigger_secrets import resolve_trigger_secret_scoped
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+)
 from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS, create_snapshot_from_live_graph
 from farna.db.crud.trigger import load_trigger_and_org_global
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -82,6 +87,7 @@ from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.rls import set_rls_execution_context, set_rls_org
 from farna.db.settings_resolver import ensure_triggers_resumable
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 from farna.settings import get_settings
 from farna.version import get_version
@@ -514,6 +520,55 @@ async def _record_slack_rate_limit_refusal(
     )
 
 
+async def _record_slack_snapshot_mismatch(
+    exc: SnapshotPipelineMismatchError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> None:
+    _log.warning("slack.receive_event.snapshot_pipeline_mismatch trigger=%s pipeline=%s", trigger_id, exc.pipeline_id)
+    if org_id is None:
+        return
+    await _record_refused_delivery(
+        trigger_id=trigger_id,
+        org_id=org_id,
+        trigger_type="slack_app_mention",
+        validation_result="validation_failed",
+        error_detail=str(exc),
+        payload_hash=sha256_hex(raw_body),
+        raw_body=raw_body,
+        raw_payload=raw_payload,
+    )
+
+
+async def _raise_slack_delivery_refusal(
+    exc: SnapshotPipelineMismatchError | BudgetReservationHTTPError,
+    *,
+    trigger_id: uuid.UUID,
+    org_id: uuid.UUID | None,
+    raw_body: bytes,
+    raw_payload: dict[str, Any],
+) -> NoReturn:
+    if isinstance(exc, BudgetReservationHTTPError):
+        if org_id is not None:
+            detail = exc.detail_payload.get("detail")
+            await _record_refused_delivery(
+                trigger_id=trigger_id,
+                org_id=org_id,
+                trigger_type="slack_app_mention",
+                validation_result="spend_limit_reached",
+                error_detail=detail if isinstance(detail, str) else BUDGET_RESERVATION_REFUSAL_ERROR_DETAIL,
+                payload_hash=sha256_hex(raw_body),
+                raw_body=raw_body,
+                raw_payload=raw_payload,
+            )
+        raise exc
+    await _record_slack_snapshot_mismatch(exc, trigger_id=trigger_id, org_id=org_id, raw_body=raw_body, raw_payload=raw_payload)
+    raise snapshot_mismatch_http(exc) from None
+
+
 # FAR-1472 exemption (kept in audit_coverage_baseline.txt): the principal here
 # is OPTIONAL - the event authenticates with Slack's X-Slack-Signature, not a
 # Modulo credential, so there is no guaranteed actor for
@@ -685,6 +740,14 @@ async def receive_slack_event(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=str(exc),
         ) from exc
+    except (SnapshotPipelineMismatchError, BudgetReservationHTTPError) as exc:
+        await _raise_slack_delivery_refusal(
+            exc,
+            trigger_id=trigger_id,
+            org_id=org_id,
+            raw_body=raw_body,
+            raw_payload=raw_payload,
+        )
     except ProgrammingError:
         _log.exception(_CODE_SLACK_RECEIVE_EVENT)
         raise HTTPException(
@@ -698,7 +761,7 @@ async def receive_slack_event(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Database operation failed. Please try again later.",
         ) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise

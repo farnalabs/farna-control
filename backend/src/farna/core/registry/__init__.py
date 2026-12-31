@@ -41,6 +41,7 @@ __all__ = [
     "RegistryEntry",
     "compute_bundle_hash",
     "compute_popularity_score",
+    "entry_payload",
     "fingerprint",
     "generate_signing_key",
     "get_publisher",
@@ -92,7 +93,7 @@ def _sha256_digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _entry_payload(
+def entry_payload(
     author: str,
     name: str,
     version: str,
@@ -101,7 +102,12 @@ def _entry_payload(
     tags: list[str],
     content_json: dict[str, Any],
 ) -> dict[str, Any]:
-    """Build the canonical payload dict for signing/hashing a registry entry."""
+    """Build the canonical payload dict for signing/hashing a registry entry.
+
+    Every surface that signs, checksums or verifies a primitive (built-in
+    entries, the v2 publish route, pull and verify) must build its bytes from
+    this one shape so the signature and checksum always cover the same fields.
+    """
     return {
         "author": author,
         "name": name,
@@ -202,7 +208,7 @@ def _build_entry(
     version: str = "1.0",
 ) -> RegistryEntry:
     public = private_key.public_key()
-    payload = _entry_payload(author, name, version, primitive_type, description, tags, content_json)
+    payload = entry_payload(author, name, version, primitive_type, description, tags, content_json)
     checksum = compute_bundle_hash(payload)
     sig = sign_manifest(payload, private_key)
     slug = f"{author}/{name}"
@@ -558,7 +564,7 @@ def verify_primitive_signature(
         )
         return False
 
-    payload = _entry_payload(
+    payload = entry_payload(
         entry.author,
         entry.name,
         entry.version,

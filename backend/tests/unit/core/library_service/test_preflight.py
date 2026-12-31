@@ -271,6 +271,36 @@ class TestPreflightInformationalFindings:
         assert report.installable
         assert report.to_dict()["model_backend"]["missing"] is True
 
+    async def test_onboarding_job_manual_placeholder_reports_model_requirement(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {
+                "graph_nodes_json": [{"id": "deliver-ticket", "node_type": "manual"}],
+                "config_json": {"onboarding_job": {"job": "deliver-a-ticket"}},
+            },
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(
+            monkeypatch,
+            bundle=bundle,
+            checklist=[],
+            uses_model=False,
+            backend_present=False,
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.model_backend is not None
+        assert report.model_backend.needs_model_backend
+        assert not report.model_backend.present
+        assert report.to_dict()["model_backend"]["missing"] is True
+
     async def test_model_using_bundle_reports_a_present_backend(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_preflight(
             monkeypatch,
@@ -308,6 +338,48 @@ class TestPreflightInformationalFindings:
 
         assert report.installable
         assert report.pending_connector_requirements == [{"connector_type_id": "github", "status": "pending"}]
+
+    async def test_grouped_connector_requirements_are_collapsed_in_preflight(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_preflight(
+            monkeypatch,
+            bundle=_bundle(uses_model=False),
+            checklist=[
+                {"connector_type_id": "github", "status": "pending", "requirement_group": "code_source"},
+                {"connector_type_id": "gitlab", "status": "pending", "requirement_group": "code_source"},
+            ],
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.installable
+        assert report.pending_connector_requirements == [{"connector_type_id": "github | gitlab", "status": "pending", "requirement_group": "code_source"}]
+
+    async def test_alternative_group_connector_requirements_are_collapsed_in_preflight(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _patch_preflight(
+            monkeypatch,
+            bundle=_bundle(uses_model=False),
+            checklist=[
+                {"connector_type_id": "github", "status": "pending", "alternative_group": "code_source"},
+                {"connector_type_id": "gitlab", "status": "pending", "alternative_group": "code_source"},
+            ],
+        )
+        report = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            _primitive(),
+            viewer_team_id=None,
+            role="operator",
+            grants=None,
+        )
+
+        assert report.installable
+        assert report.pending_connector_requirements == [{"connector_type_id": "github | gitlab", "status": "pending", "alternative_group": "code_source"}]
 
     async def test_flag_state_is_reported_but_does_not_block(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_preflight(
@@ -627,3 +699,121 @@ class TestLoadInstall:
         session.get = AsyncMock(return_value=SimpleNamespace(deleted_at=None, organisation_id=uuid.uuid4()))
 
         assert await load_install(session, _ORG_ID, uuid.uuid4()) is None
+
+
+class TestPreflightAgentDefinitionAndEnvironmentProfile:
+    async def test_versioned_agent_plan_failure_blocks_install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "agent"}]},
+            "agents": [{"name": "Broken", "agent_version": 1}],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(preflight_mod, "plan_agent_version_import", AsyncMock(side_effect=ValueError("bad snippet")))
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert not report.installable
+        assert any(issue.code == "agent_definition_invalid" and "bad snippet" in issue.detail for issue in report.issues)
+
+    async def test_versioned_agent_plan_non_dict_entries_are_skipped(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {"pipeline": {"graph_nodes_json": [{"node_type": "manual"}]}, "agents": ["not-a-dict"], "triggers": []}
+        _patch_preflight(monkeypatch, bundle=bundle)
+        plan_mock = AsyncMock()
+        monkeypatch.setattr(preflight_mod, "plan_agent_version_import", plan_mock)
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert report.installable
+        plan_mock.assert_not_awaited()
+
+    async def test_agent_definition_issues_non_list_agents_returns_empty(self) -> None:
+        issues = await preflight_mod._agent_definition_issues(MagicMock(), _ORG_ID, {"agents": "bad"})
+        assert issues == []
+
+    async def test_environment_profile_binding_failure_blocks_install(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
+
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "agent", "environment_profile_id": str(uuid.uuid4())}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(
+            preflight_mod,
+            "validate_node_environment_profile_bindings",
+            AsyncMock(side_effect=EnvironmentProfileBindingError("profile not found")),
+        )
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert not report.installable
+        assert any(issue.code == "environment_profile_unresolved" for issue in report.issues)
+
+    async def test_environment_profile_binding_valid_passes(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "composite", "composite_ref": str(uuid.uuid4())}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        validate = AsyncMock()
+        monkeypatch.setattr(preflight_mod, "validate_node_environment_profile_bindings", validate)
+
+        report = await preflight_bundle(MagicMock(), _ORG_ID, _primitive(), viewer_team_id=None, role="operator", grants=None)
+
+        assert report.installable
+        validate.assert_awaited_once()
+
+
+class TestTemplateAgentInvalidVersionPreflight:
+    async def test_invalid_template_agent_version_is_a_preflight_issue(self) -> None:
+        primitive = LibraryPrimitive(
+            id=uuid.uuid4(),
+            organisation_id=_ORG_ID,
+            source="local",
+            primitive_type="pipeline_template",
+            name="Bad Template",
+            slug="bad-template",
+            author="a",
+            version="1.0",
+            content_json={
+                "agents": [{"name": "Bad Template Agent", "prompt_template": "pt", "agent_version": "one"}],
+                "graph_nodes": [{"id": "n0", "node_type": "agent", "agent_index": 0}],
+                "edges": [],
+            },
+            manifest_pins=[],
+            status="published",
+        )
+        bundle, issues = await preflight_mod._build_preflight_bundle(MagicMock(), _ORG_ID, primitive)
+        assert bundle is None
+        assert issues[0].code == "bundle_unbuildable"
+        assert "invalid agent_version" in issues[0].detail
+        assert "Bad Template Agent" in issues[0].detail
+
+
+class TestPreflightSecretUsePermission:
+    async def test_preflight_resolves_secret_use_when_not_supplied(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        primitive = _primitive()
+        bundle = {
+            "pipeline": {"graph_nodes_json": [{"node_type": "manual"}]},
+            "agents": [],
+            "triggers": [],
+        }
+        _patch_preflight(monkeypatch, bundle=bundle)
+        monkeypatch.setattr(preflight_mod, "has_effective_permission", MagicMock(return_value=True))
+        report = await preflight_bundle(MagicMock(), _ORG_ID, primitive, viewer_team_id=None, role="operator", grants=None)
+        assert report.installable
+        preflight_mod.has_effective_permission.assert_called_once()
+        explicit = await preflight_bundle(
+            MagicMock(),
+            _ORG_ID,
+            primitive,
+            viewer_team_id=None,
+            role="operator",
+            grants=frozenset({"pipeline.create"}),
+            secret_use_allowed=False,
+        )
+        assert explicit.installable
+        assert preflight_mod.has_effective_permission.call_count == 1

@@ -16,11 +16,20 @@ from sqlalchemy.exc import (
 
 from farna.api.constants import MSG_UNEXPECTED_ERROR
 from farna.api.db_error_reporting import log_service_unavailable
-from farna.core.exceptions import DeploymentDrainError, OrgDeletedError, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    DeploymentDrainError,
+    OrgDeletedError,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 from farna.db.crud.pipeline import ManualNodeOutputSchemaError
+from farna.db.crud.run import WorkItemRefsCapExceededError
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
-from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_message
+from farna.floor_components import FloorComponentAbsentError
+from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 _log = logging.getLogger(__name__)
 _P = ParamSpec("_P")
@@ -219,6 +228,20 @@ def _handle_manual_node_output_schema_error(exc: ManualNodeOutputSchemaError, _l
     ) from None
 
 
+def _handle_environment_profile_in_use(exc: EnvironmentProfileInUseError, log_prefix: str) -> NoReturn:
+    """Map a referenced environment-profile delete refusal to 409.
+
+    The detail stays generic (no binding identifiers): it matches the route's
+    own in-use refusal so a caller without membership of the bound resource's
+    team still learns nothing beyond "still referenced".
+    """
+    _log.warning("%s.environment_profile_in_use profile_id=%s", log_prefix, exc.profile_id)
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail=f"environment_profile_in_use: environment profile {exc.profile_id} is still referenced by one or more resources",
+    ) from None
+
+
 def _handle_pipeline_not_runnable(exc: PipelineNotRunnableError, log_prefix: str) -> NoReturn:
     """Map the ``create_run`` pipeline-state gate refusal to 409 (FAR-1528/FAR-1552).
 
@@ -238,6 +261,29 @@ def _handle_pipeline_not_runnable(exc: PipelineNotRunnableError, log_prefix: str
         status_code=status.HTTP_409_CONFLICT,
         detail=f"Cannot create run: pipeline {exc.pipeline_id} is {exc.state}",
     ) from None
+
+
+def snapshot_mismatch_http(exc: SnapshotPipelineMismatchError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc))
+
+
+def work_item_refs_cap_http(exc: WorkItemRefsCapExceededError) -> HTTPException:
+    return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.detail)
+
+
+def _handle_work_item_refs_cap(exc: WorkItemRefsCapExceededError, log_prefix: str) -> NoReturn:
+    _log.warning(
+        "%s.work_item_refs_cap_exceeded limit=%s submitted=%s",
+        log_prefix,
+        exc.limit,
+        exc.submitted,
+    )
+    raise work_item_refs_cap_http(exc) from None
+
+
+def _handle_snapshot_mismatch(exc: SnapshotPipelineMismatchError, log_prefix: str) -> NoReturn:
+    _log.warning("%s.snapshot_pipeline_mismatch pipeline=%s", log_prefix, exc.pipeline_id)
+    raise snapshot_mismatch_http(exc) from None
 
 
 def _handle_deployment_drain(exc: DeploymentDrainError, log_prefix: str) -> NoReturn:
@@ -276,10 +322,16 @@ def _handle_triggers_paused(exc: TriggersPausedError, log_prefix: str) -> NoRetu
     ) from None
 
 
-def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError) -> HTTPException:
-    """Build the fail-closed 409 response for a run-creation binding refusal."""
-    detail = (exc.detail or binding_refusal_message(exc.decision)) if isinstance(exc, BindingRefusedError) else str(exc)
+def mint_refusal_http(exc: UnboundSlotError | BindingRefusedError | FloorComponentAbsentError) -> HTTPException:
+    """Build the fail-closed 409 response for a run-creation binding or floor refusal."""
+    detail = binding_refusal_error_message(exc) if isinstance(exc, BindingRefusedError) else str(exc)
     return HTTPException(status_code=status.HTTP_409_CONFLICT, detail=detail)
+
+
+def _handle_floor_component_absent(exc: FloorComponentAbsentError, log_prefix: str) -> NoReturn:
+    """Map an absent policy-floor component refused at mint to 409 (FLOOR-04)."""
+    _log.warning("%s.floor_component_absent code=%s component=%s", log_prefix, exc.error_code, exc.component.value)
+    raise mint_refusal_http(exc) from None
 
 
 def _handle_unbound_slot(exc: UnboundSlotError, log_prefix: str) -> NoReturn:
@@ -337,6 +389,7 @@ def _handle_unexpected_error(_exc: Exception, log_prefix: str) -> NoReturn:
 #: ``ProgrammingError`` -> 501, ``PendingRollbackError`` -> 503,
 #: ``InvalidRequestError`` -> 500, ``SQLAlchemyError`` -> 503,
 #: ``pydantic.ValidationError`` -> 422, ``ManualNodeOutputSchemaError`` -> 422,
+#: ``EnvironmentProfileInUseError`` -> 409,
 #: ``PipelineNotRunnableError`` -> 409, ``DeploymentDrainError`` -> 409,
 #: ``TriggersPausedError`` -> 409,
 #: ``OrgDeletedError`` -> 409/404. Passthrough arms re-raise for
@@ -353,11 +406,15 @@ _EXCEPTION_HANDLERS: tuple[tuple[type[BaseException], _ExcHandler], ...] = (
     (SQLAlchemyError, _handle_sqlalchemy_error),
     (pydantic.ValidationError, _handle_pydantic_error),
     (ManualNodeOutputSchemaError, _handle_manual_node_output_schema_error),
+    (EnvironmentProfileInUseError, _handle_environment_profile_in_use),
     (StorageExhaustedError, _reraise),
     (HTTPException, _reraise),
     (UnboundSlotError, _handle_unbound_slot),
     (BindingRefusedError, _handle_binding_refused),
+    (FloorComponentAbsentError, _handle_floor_component_absent),
     (PipelineNotRunnableError, _handle_pipeline_not_runnable),
+    (WorkItemRefsCapExceededError, _handle_work_item_refs_cap),
+    (SnapshotPipelineMismatchError, _handle_snapshot_mismatch),
     (DeploymentDrainError, _handle_deployment_drain),
     (TriggersPausedError, _handle_triggers_paused),
     (OrgDeletedError, _handle_org_deleted),

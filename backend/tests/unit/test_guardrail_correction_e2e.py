@@ -269,6 +269,24 @@ async def test_e2e_clean_correction_resolves_no_hitl():
     assert outcome["record"].feedback_status == "resolved"
 
 
+@pytest.mark.asyncio
+async def test_e2e_correction_state_scrubs_credentials_before_persistence():
+    """OBS-02: the produced output recorded in the durable correction_state
+    JSONB column is credential-scrubbed before it is assigned to the record."""
+    guardrail = _guardrail()
+    correction = _correction()
+    seeded = "ghp_" + ("a" * 40)
+    redacted = redact_payload({"body": "secret: hunter2"}, correction.input_redaction_patterns)
+    produced = {"body": "safe now", "api_key": "opaque-api-secret", "note": f"used {seeded}"}
+    backend = _StubCorrectionBackend({_fixture_key(correction, redacted): json.dumps(produced)})
+    outcome = await _run_scenario(backend=backend, correction=correction, guardrail=guardrail)
+    state = outcome["record"].correction_state
+    assert state is not None
+    assert seeded not in str(state)
+    assert "opaque-api-secret" not in str(state)
+    assert state["produced_output"]["api_key"] == "[REDACTED]"
+
+
 # ---------------------------------------------------------------------------
 # Scenario 3: still-violating -> FRESH retry attempt, then HITL on exhaustion
 # (MAJOR-6: max_attempts>1 produces fresh LM attempts, not a re-validation of

@@ -419,7 +419,7 @@ def build_health_query(*, since: datetime) -> Any:
         )
         .join(Pipeline, Pipeline.id == Run.pipeline_id)
         .where(
-            Run.trigger_type == DECAY_TRIGGER_TYPE,
+            Run.stored_trigger_type == DECAY_TRIGGER_TYPE,
             Run.status.in_(DECAY_STATUSES),
             Run.completed_at.is_not(None),
             Run.completed_at >= since,

@@ -4,8 +4,9 @@
 Creates a throwaway two-node kind cluster, installs an in-cluster Postgres 16
 and Redis 8 (the chart ships neither; this fixture pins them to one node so a
 node drain does not evict the dependencies), installs the Helm chart with its
-default HA shape (two backend replicas, PDB minAvailable 1, maxSurge 1 /
-maxUnavailable 0, per-workload grace periods, migration Job), seeds real state
+default values (backend pod count 2, PDB minAvailable 1, maxSurge 1 /
+maxUnavailable 0, per-workload grace periods, migration Job — deferred topology
+design evidence, PKG-10, not a Beta or v1 supported topology), seeds real state
 through the REST API, and injects the FAR-3140 failure cases:
 
 1. backend-pod-kill      - force-delete one backend pod mid-request;
@@ -26,9 +27,11 @@ is written to --evidence-dir. The kind cluster is deleted in a finally block.
 
 This rehearsal is truthful about substitutions:
 
-* The Postgres and Redis failure cases restart a single instance; they do NOT perform
-  a primary-to-standby failover. HA RTO/RPO requires customer-operated HA Postgres and
-  Redis, named in the report.
+* The Postgres and Redis failure cases restart a single instance; they do NOT
+  perform a primary-to-standby failover. Recovery targets that need a standby
+  require customer-operated PostgreSQL and Redis replication — deferred
+  topology design evidence (PKG-10), not a Beta or v1 supported topology —
+  named in the report.
 * The Helm chart takes a pre-upgrade database snapshot from its migration Job on
   a separate PVC (FAR-2675). The migration case records the actual K ->
   rolled-back -> fix-forward behaviour and does not simulate data corruption or
@@ -2912,7 +2915,7 @@ class Rehearsal:
                 rpo=observed_rpo(
                     intact,
                     "committed Postgres items",
-                    f"volatile Redis queue keys reset ({keys_before} -> {keys_after}); queue durability requires customer Redis HA/persistence",
+                    f"volatile Redis queue keys reset ({keys_before} -> {keys_after}); queue durability requires customer-operated Redis replication/persistence",
                 ),
                 required_infrastructure=REQUIRED_INFRASTRUCTURE[name],
                 errors=stats,

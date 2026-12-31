@@ -70,12 +70,17 @@ from unittest.mock import AsyncMock, patch
 import pytest
 import pytest_asyncio
 import sqlalchemy
+from cryptography.fernet import Fernet
 from httpx import AsyncClient
 from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token, decode_principal
+from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
+from farna.settings import get_settings
+from tests.integration._workspace import default_workspace_id
 
 # The live case calls the REAL app through ``integration_client`` (an httpx
 # ``AsyncClient`` on ``ASGITransport``) rather than respx, so the strict
@@ -199,6 +204,11 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "get_first_run_readiness_api_v1_onboarding_first_run_get",
     },
     {
+        "path": "/api/v1/onboarding/reference-stack",
+        "method": "get",
+        "operation_id": "get_reference_stack_preflight_api_v1_onboarding_reference_stack_get",
+    },
+    {
         # FAR-3284 made dismissal a per-account record. The write sample's
         # fresh org takes the dismissal and returns ``dismissed: true``.
         "path": "/api/v1/onboarding/dismiss",
@@ -235,6 +245,12 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "path": "/api/v1/admin/audit/verify",
         "method": "get",
         "operation_id": "verify_chain_endpoint_api_v1_admin_audit_verify_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs",
+        "method": "get",
+        "operation_id": "admin_list_orgs_api_v1_admin_orgs_get",
+        "system_admin": True,
     },
     {
         "path": "/api/v1/agents/catalogue",
@@ -377,6 +393,20 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "operation_id": "list_run_attempts_api_v1_runs__run_id__attempts_get",
         "seed": "run_attempt",
     },
+    {
+        # FAR-1397 exposes the run-frozen authored parameter values a check can
+        # read, sourced only from the run's immutable snapshot.
+        "path": "/api/v1/runs/{run_id}/authored-values",
+        "method": "get",
+        "operation_id": "get_run_authored_values_endpoint_api_v1_runs__run_id__authored_values_get",
+        "seed": "run",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/agent-activity",
+        "method": "get",
+        "operation_id": "get_run_agent_activity_endpoint_api_v1_runs__run_id__agent_activity_get",
+        "seed": "agent_activity_run",
+    },
     # FAR-2910 changed these five run-starting handlers (the new-run team check).
     # Each path names existing rows; ``seed`` says what ``_seed_run_start`` must
     # create in the fresh org before the call.
@@ -422,6 +452,13 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "no_request_body": True,
     },
     {
+        "path": "/api/v1/variant-groups/{group_id}/restore",
+        "method": "post",
+        "operation_id": "restore_group_api_v1_variant_groups__group_id__restore_post",
+        "seed": "deleted_variant_group",
+        "no_request_body": True,
+    },
+    {
         # FAR-2934 changed ``receive_webhook`` (push_mode validation + audit).
         # The route declares no requestBody (it parses ``Request`` manually) and
         # an inline 202 response, so this live case seeds a real webhook trigger
@@ -436,6 +473,18 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "seed": "webhook_trigger",
         "sign_webhook": True,
         "no_request_body": True,
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/triggers",
+        "method": "post",
+        "operation_id": "create_trigger_api_v1_pipelines__pipeline_id__triggers_post",
+        "seed": "observability_alert_create",
+        "request_json": {
+            "name": "contract-observability-alert",
+            "trigger_type": "observability_alert",
+            "config_json": {"connector_instance_id": "00000000-0000-0000-0000-0000000000c1"},
+        },
+        "expected_status": 201,
     },
     {
         # FAR-2924 added the scheduled activity-report export. It is a live
@@ -515,6 +564,88 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "request_json": {"token": "contract-roundtrip-unusable-invite-token"},
         "expected_status": 200,
     },
+    {
+        # FAR-3546 added the runner workspace allowlist management API. The
+        # path-free capability read and the admin-gated list are live against
+        # the shared org; their responses are validated against both contracts.
+        "path": "/api/v1/runners/workspaces",
+        "method": "get",
+        "operation_id": "list_runner_workspace_folders_route_api_v1_runners_workspaces_get",
+    },
+    {
+        "path": "/api/v1/runners/workspaces/capability",
+        "method": "get",
+        "operation_id": "get_runner_workspace_capability_api_v1_runners_workspaces_capability_get",
+    },
+    {
+        # The add route runs against the fresh write_org; the canonical host
+        # directory exists on the runner and is only recorded in the throwaway
+        # org's allowlist (no file is written or deleted).
+        "path": "/api/v1/runners/workspaces",
+        "method": "post",
+        "operation_id": "add_runner_workspace_folder_route_api_v1_runners_workspaces_post",
+        "request_json": {"path": str(_REPO_ROOT), "name": "Contract Roundtrip Workspace", "read_only": False},
+        "expected_status": 201,
+    },
+    {
+        # The remove route needs a real allowlisted folder id in the fresh
+        # write_org; the live harness seeds one through the real add route
+        # (and removes only that entry, never the folder).
+        "path": "/api/v1/runners/workspaces/{folder_id}",
+        "method": "delete",
+        "operation_id": "remove_runner_workspace_folder_route_api_v1_runners_workspaces__folder_id__delete",
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/polling",
+        "method": "patch",
+        "operation_id": "update_polling_config_api_v1_triggers__trigger_id__polling_patch",
+        "seed": "polling_trigger",
+        "request_json": {"poll_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/triggers/{trigger_id}/ongoing",
+        "method": "patch",
+        "operation_id": "update_ongoing_config_api_v1_triggers__trigger_id__ongoing_patch",
+        "seed": "ongoing_trigger",
+        "request_json": {"scan_interval_seconds": 120},
+    },
+    {
+        "path": "/api/v1/pipelines",
+        "method": "get",
+        "operation_id": "list_pipelines_endpoint_api_v1_pipelines_get",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/clone",
+        "method": "post",
+        "operation_id": "clone_pipeline_endpoint_api_v1_pipelines__pipeline_id__clone_post",
+        "seed": "clone_pipeline",
+        "request_json": {"name": "Contract Roundtrip Clone"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "get",
+        "operation_id": "list_workspaces_endpoint_api_v1_workspaces_get",
+    },
+    {
+        "path": "/api/v1/workspaces",
+        "method": "post",
+        "operation_id": "create_workspace_endpoint_api_v1_workspaces_post",
+        "request_json": {"name": "Contract Roundtrip Workspace"},
+        "expected_status": 201,
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "get",
+        "operation_id": "get_workspace_endpoint_api_v1_workspaces__workspace_id__get",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "method": "patch",
+        "operation_id": "update_workspace_endpoint_api_v1_workspaces__workspace_id__patch",
+        "request_json": {"description": "Updated by the contract round-trip"},
+        "expected_status": 200,
+    },
 )
 
 #: CONTRACT-ONLY samples: routes covered by the deterministic OpenAPI +
@@ -529,9 +660,76 @@ SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
 #: ``test_the_two_sample_sets_are_not_conflated``).
 CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {
+        # FAR-3527 made ``get_agent_endpoint`` return the current-version
+        # metadata (version no/status/digest/parent/harness and used_by_count).
+        # The read needs an existing agent row, which the fixed-sample harness
+        # cannot seed without a per-route fixture, so the wire shape is pinned
+        # deterministically against ``AgentResponse``.
+        "path": "/api/v1/agents/{agent_id}",
+        "method": "get",
+        "operation_id": "get_agent_endpoint_api_v1_agents__agent_id__get",
+    },
+    {
+        "path": "/api/v1/onboarding/runner-preflight",
+        "method": "post",
+        "operation_id": "runner_preflight_api_v1_onboarding_runner_preflight_post",
+    },
+    {
+        # FAR-3671 changed ``accept_invite``. A live call needs a freshly seeded
+        # invitation and consumes it, so the wire shape is pinned
+        # deterministically against ``AcceptInviteResponse``.
+        "path": "/api/v1/auth/accept-invite",
+        "method": "post",
+        "operation_id": "accept_invite_api_v1_auth_accept_invite_post",
+    },
+    {
+        # FAR-3671 swapped a permission literal for its constant in this
+        # handler signature; system-admin only, pinned deterministically.
+        "path": "/api/v1/admin/telemetry",
+        "method": "get",
+        "operation_id": "get_telemetry_status_api_v1_admin_telemetry_get",
+    },
+    {
+        # FAR-3661 made ``get_runtime_config`` hydrate durable overrides from
+        # the database. The route is system-admin only and the live harness
+        # does not seed a system-admin principal, so pin the response shape
+        # deterministically (item list + drift flag).
+        "path": "/api/v1/admin/runtime-config",
+        "method": "get",
+        "operation_id": "get_runtime_config_api_v1_admin_runtime_config_get",
+    },
+    {
+        # FAR-3661 made ``set_runtime_config_overrides`` persist durable
+        # overrides before applying them in memory. System-admin only, pinned
+        # deterministically alongside the read route.
+        "path": "/api/v1/admin/runtime-config",
+        "method": "put",
+        "operation_id": "set_runtime_config_overrides_api_v1_admin_runtime_config_put",
+    },
+    {
+        "path": "/api/v1/admin/telemetry",
+        "method": "put",
+        "operation_id": "set_telemetry_status_api_v1_admin_telemetry_put",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock",
+        "method": "get",
+        "operation_id": "get_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_get",
+    },
+    {
+        "path": "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release",
+        "method": "post",
+        "operation_id": "release_pipeline_snapshot_lock_api_v1_admin_pipelines__pipeline_id__snapshot_lock_release_post",
+    },
+    {
         "path": "/api/v1/onboarding/starter-pipeline",
         "method": "post",
         "operation_id": "create_starter_pipeline_api_v1_onboarding_starter_pipeline_post",
+    },
+    {
+        "path": "/api/v1/onboarding/reference-stack/run",
+        "method": "post",
+        "operation_id": "run_reference_stack_endpoint_api_v1_onboarding_reference_stack_run_post",
     },
     {
         # FAR-3497 added ``pipeline_count`` to the model backend read responses.
@@ -657,6 +855,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     # the two sample sets are disjoint
     # (``test_the_two_sample_sets_are_not_conflated``).
     {
+        # FAR-3683 added the created_after time-window filter to the runs list.
+        # The handler answers an inline mapping, so its list envelope wire shape
+        # is pinned deterministically against the inline response type.
+        "path": "/api/v1/runs",
+        "method": "get",
+        "operation_id": "list_runs_endpoint_api_v1_runs_get",
+    },
+    {
         "path": "/api/v1/runs",
         "method": "post",
         "operation_id": "trigger_run_api_v1_runs_post",
@@ -770,6 +976,25 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "download_registry_primitive_endpoint_api_v1_registry_primitives__slug__download_post",
     },
     {
+        # The payload-mismatch fix changed ``publish_primitive_v2`` to sign and
+        # checksum the versioned canonical payload. A live call writes to the
+        # process-global in-memory registry and needs a valid Ed25519 signature,
+        # so pin its response wire shape deterministically against
+        # ``PublishResponseV2``.
+        "path": "/api/v1/registry/publish",
+        "method": "post",
+        "operation_id": "publish_primitive_v2_api_v1_registry_publish_post",
+    },
+    {
+        # The same fix changed ``verify_registry_primitive_v2`` to rebuild the
+        # versioned canonical payload for both the PEM and hex key paths. A live
+        # call needs an authenticated principal (``registry.pull``), so pin the
+        # response wire shape deterministically against ``VerifyResponseV2``.
+        "path": "/api/v1/registry/verify/{slug}",
+        "method": "get",
+        "operation_id": "verify_registry_primitive_v2_api_v1_registry_verify__slug__get",
+    },
+    {
         # FAR-2960 added the tracker event intake route. A live call needs a
         # seeded trigger with a provider secret and a signed body, so the wire
         # shape is pinned deterministically against ``TrackerIntakeResponse``.
@@ -787,6 +1012,15 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/libraries/import/upload-zip",
         "method": "post",
         "operation_id": "upload_zip_and_analyse_endpoint_api_v1_libraries_import_upload_zip_post",
+    },
+    {
+        # FAR-3531 changed ``confirm_import_endpoint`` (secret-use actor and
+        # PermissionDenied arm). A live call needs a real bundle plus seeded
+        # org state to confirm, so its response wire shape is pinned
+        # deterministically here.
+        "path": "/api/v1/libraries/import/confirm",
+        "method": "post",
+        "operation_id": "confirm_import_endpoint_api_v1_libraries_import_confirm_post",
     },
     {
         # FAR-2938 added the triage fallback-rate read. A live call needs a
@@ -873,6 +1107,21 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/composite-templates/{template_id}/editor",
         "method": "put",
         "operation_id": "save_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_put",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/publish",
+        "method": "post",
+        "operation_id": "publish_composite_endpoint_api_v1_composite_templates__template_id__publish_post",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/restore",
+        "method": "post",
+        "operation_id": "restore_composite_template_endpoint_api_v1_composite_templates__template_id__restore_post",
+    },
+    {
+        "path": "/api/v1/pipelines/{pipeline_id}/restore",
+        "method": "post",
+        "operation_id": "restore_pipeline_endpoint_api_v1_pipelines__pipeline_id__restore_post",
     },
     {
         # The reveal handler changed (the audit trail plus the ADR 070 §5 team
@@ -1433,6 +1682,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
     {"path": "/api/v1/checks/{check_id}/policy-gate", "method": "post", "operation_id": "create_policy_gate_api_v1_checks__check_id__policy_gate_post"},
     {"path": "/api/v1/feedback/proposals/{record_id}/publish", "method": "post", "operation_id": "publish_check_proposal_api_v1_feedback_proposals__record_id__publish_post"},
     {"path": "/api/v1/feedback/{record_id}/detect-gap", "method": "post", "operation_id": "detect_check_gap_api_v1_feedback__record_id__detect_gap_post"},
+    {
+        "path": "/api/v1/feedback/inbox/{record_id}/review",
+        "method": "post",
+        "operation_id": "review_feedback_api_v1_feedback_inbox__record_id__review_post",
+    },
     {"path": "/api/v1/guardrails/config/apply", "method": "post", "operation_id": "apply_guardrail_config_api_v1_guardrails_config_apply_post"},
     {"path": "/api/v1/guardrails/config/drift/check", "method": "post", "operation_id": "post_guardrail_drift_check_api_v1_guardrails_config_drift_check_post"},
     {"path": "/api/v1/guardrails/config/import", "method": "post", "operation_id": "import_guardrail_config_api_v1_guardrails_config_import_post"},
@@ -1468,6 +1722,26 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "get_run_workspace_rules_api_v1_runs__run_id__workspace_rules_get",
     },
     {
+        "path": "/api/v1/admin/orgs/{org_id}",
+        "method": "patch",
+        "operation_id": "admin_rename_org_api_v1_admin_orgs__org_id__patch",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members",
+        "method": "get",
+        "operation_id": "admin_list_org_members_api_v1_admin_orgs__org_id__members_get",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "put",
+        "operation_id": "admin_update_org_member_api_v1_admin_orgs__org_id__members__account_id__put",
+    },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore",
+        "method": "post",
+        "operation_id": "admin_restore_org_member_api_v1_admin_orgs__org_id__members__account_id__restore_post",
+    },
+    {
         "path": "/api/v1/connectors/{connector_id}/code-source",
         "method": "get",
         "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
@@ -1491,6 +1765,288 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/connectors/{connector_id}/code-source/operations",
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "get",
+        "operation_id": "list_agent_versions_endpoint_api_v1_agents__agent_id__versions_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions",
+        "method": "post",
+        "operation_id": "create_agent_version_endpoint_api_v1_agents__agent_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "get",
+        "operation_id": "get_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}",
+        "method": "patch",
+        "operation_id": "update_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__patch",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/publish",
+        "method": "post",
+        "operation_id": "publish_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__publish_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/archive",
+        "method": "post",
+        "operation_id": "archive_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__archive_post",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/versions/{version_id}/preview",
+        "method": "get",
+        "operation_id": "preview_agent_version_endpoint_api_v1_agents__agent_id__versions__version_id__preview_get",
+    },
+    {
+        "path": "/api/v1/agents/{agent_id}/export",
+        "method": "get",
+        "operation_id": "export_agent_version_endpoint_api_v1_agents__agent_id__export_get",
+    },
+    {
+        # Deterministic-only: the handler returns raw bundle bytes with an inline
+        # free-form JSON response and a live call needs a seeded agent-bundle
+        # grant.
+        "path": "/api/v1/agent-versions/{version_id}/bundle",
+        "method": "get",
+        "operation_id": "get_agent_version_bundle_api_v1_agent_versions__version_id__bundle_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "get",
+        "operation_id": "list_snippet_folders_endpoint_api_v1_snippet_folders_get",
+    },
+    {
+        "path": "/api/v1/snippet-folders",
+        "method": "post",
+        "operation_id": "create_snippet_folder_endpoint_api_v1_snippet_folders_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "get",
+        "operation_id": "get_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__get",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "get",
+        "operation_id": "list_snippets_endpoint_api_v1_snippets_get",
+    },
+    {
+        "path": "/api/v1/snippets",
+        "method": "post",
+        "operation_id": "create_snippet_endpoint_api_v1_snippets_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "get",
+        "operation_id": "get_snippet_endpoint_api_v1_snippets__snippet_id__get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "method": "patch",
+        "operation_id": "update_snippet_endpoint_api_v1_snippets__snippet_id__patch",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/tags",
+        "method": "put",
+        "operation_id": "set_snippet_tags_endpoint_api_v1_snippets__snippet_id__tags_put",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "get",
+        "operation_id": "list_snippet_versions_endpoint_api_v1_snippets__snippet_id__versions_get",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions",
+        "method": "post",
+        "operation_id": "create_snippet_version_endpoint_api_v1_snippets__snippet_id__versions_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}/versions/{version}",
+        "method": "get",
+        "operation_id": "get_snippet_version_endpoint_api_v1_snippets__snippet_id__versions__version__get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "get",
+        "operation_id": "list_tags_endpoint_api_v1_tags_get",
+    },
+    {
+        "path": "/api/v1/tags",
+        "method": "post",
+        "operation_id": "create_tag_endpoint_api_v1_tags_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source",
+        "method": "get",
+        "operation_id": "connector_code_source_descriptor_endpoint_api_v1_connectors__connector_id__code_source_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/repositories",
+        "method": "get",
+        "operation_id": "connector_code_source_repositories_endpoint_api_v1_connectors__connector_id__code_source_repositories_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/branches",
+        "method": "get",
+        "operation_id": "connector_code_source_branches_endpoint_api_v1_connectors__connector_id__code_source_branches_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/pull-requests",
+        "method": "get",
+        "operation_id": "connector_code_source_pull_requests_endpoint_api_v1_connectors__connector_id__code_source_pull_requests_get",
+    },
+    {
+        "path": "/api/v1/connectors/{connector_id}/code-source/operations",
+        "method": "post",
+        "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
+    },
+    {
+        # FAR-3668 added the credential-scope call inside these handlers; the
+        # reads need a seeded composite template / schema / run row, so the
+        # wire shapes are pinned deterministically against the response models.
+        "path": "/api/v1/composite-templates",
+        "method": "get",
+        "operation_id": "list_composite_templates_endpoint_api_v1_composite_templates_get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}",
+        "method": "get",
+        "operation_id": "get_composite_template_endpoint_api_v1_composite_templates__template_id__get",
+    },
+    {
+        "path": "/api/v1/composite-templates/{template_id}/editor",
+        "method": "get",
+        "operation_id": "get_composite_editor_endpoint_api_v1_composite_templates__template_id__editor_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/work-items/enrichment",
+        "method": "get",
+        "operation_id": "get_run_work_item_enrichment_api_v1_runs__run_id__work_items_enrichment_get",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/schema-enforcement",
+        "method": "get",
+        "operation_id": "get_run_schema_enforcement_api_v1_runs__run_id__schema_enforcement_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "get",
+        "operation_id": "list_schemas_endpoint_api_v1_schemas_get",
+    },
+    {
+        "path": "/api/v1/schemas",
+        "method": "post",
+        "operation_id": "create_schema_endpoint_api_v1_schemas_post",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}",
+        "method": "patch",
+        "operation_id": "update_schema_endpoint_api_v1_schemas__schema_id__patch",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "get",
+        "operation_id": "list_schema_versions_endpoint_api_v1_schemas__schema_id__versions_get",
+    },
+    {
+        "path": "/api/v1/schemas/{schema_id}/versions",
+        "method": "post",
+        "operation_id": "create_schema_version_endpoint_api_v1_schemas__schema_id__versions_post",
+    },
+    {
+        # FAR-3656 rejected SCIM writes. A live call needs a warning seeded by a
+        # failed SCIM request, so the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/rejected-writes",
+        "method": "get",
+        "operation_id": "list_scim_rejected_writes_api_v1_admin_scim_rejected_writes_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_writes_api_v1_admin_scim_rejected_writes_acknowledge_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge",
+        "method": "post",
+        "operation_id": "acknowledge_scim_rejected_write_api_v1_admin_scim_rejected_writes__write_id__acknowledge_post",
+    },
+    {
+        "path": "/api/v1/connectors",
+        "method": "post",
+        "operation_id": "create_connector_endpoint_api_v1_connectors_post",
+    },
+    {
+        # SCIM OAuth client management: SCIM is off by default, so the live
+        # tier cannot mint a client; the wire shapes are pinned deterministically.
+        "path": "/api/v1/admin/scim/clients",
+        "method": "get",
+        "operation_id": "list_clients_api_v1_admin_scim_clients_get",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients",
+        "method": "post",
+        "operation_id": "create_client_api_v1_admin_scim_clients_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}/rotate",
+        "method": "post",
+        "operation_id": "rotate_client_api_v1_admin_scim_clients__client_row_id__rotate_post",
+    },
+    {
+        "path": "/api/v1/admin/scim/clients/{client_row_id}",
+        "method": "delete",
+        "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
+    },
+    # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
+    # are gated on the org-scoped typed_judge flag (default off) and need
+    # seeded registry rows, so their wire shapes are pinned deterministically
+    # against the JudgeBackend* response models. The DELETE lifecycle is the
+    # live shaped case (SHAPED_SAMPLED_ROUTES) because a 204 carries no body.
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "get",
+        "operation_id": "list_judge_backends_endpoint_api_v1_judge_backends_get",
+    },
+    {
+        "path": "/api/v1/judge-backends",
+        "method": "post",
+        "operation_id": "create_judge_backend_endpoint_api_v1_judge_backends_post",
+        "status": "201",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "get",
+        "operation_id": "get_judge_backend_endpoint_api_v1_judge_backends__backend_id__get",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "method": "patch",
+        "operation_id": "update_judge_backend_endpoint_api_v1_judge_backends__backend_id__patch",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/probe",
+        "method": "post",
+        "operation_id": "probe_judge_backend_endpoint_api_v1_judge_backends__backend_id__probe_post",
+    },
+    {
+        "path": "/api/v1/judge-backends/{backend_id}/activate",
+        "method": "post",
+        "operation_id": "activate_judge_backend_endpoint_api_v1_judge_backends__backend_id__activate_post",
     },
 )
 
@@ -1560,7 +2116,189 @@ _UPDATE_CHECK_STATUS_SAMPLE: dict[str, Any] = {
     "advisories": [],
 }
 
+_CONNECTOR_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000d1",
+    "organisation_id": "00000000-0000-0000-0000-000000000001",
+    "name": "Contract Roundtrip Connector",
+    "connector_type_id": "github",
+    "has_credentials": True,
+    "config_json": {},
+    "allowed_operations": [],
+    "status": "active",
+    "visibility": "org",
+    "tier": "native",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+}
+
+_SCIM_REJECTED_WRITE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000051",
+    "resource_type": "Group",
+    "kind": "resource",
+    "resource_id": "00000000-0000-0000-0000-000000000052",
+    "resource_name": "Platform",
+    "user_name": None,
+    "external_id": None,
+    "display_name": None,
+    "method": "PATCH",
+    "status_code": 400,
+    "scim_type": "invalidValue",
+    "detail": "Invalid member value",
+    "failure_count": 1,
+    "revision": 1,
+    "first_failed_at": "2026-01-02T03:04:05Z",
+    "last_failed_at": "2026-01-02T03:04:05Z",
+    "acknowledged_at": None,
+}
+
+_SCIM_CLIENT_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-000000000061",
+    "client_id": "scim_000000000000000000000000",
+    "name": "Entra",
+    "created_at": "2026-01-02T03:04:05Z",
+    "secret_rotated_at": None,
+    "last_token_issued_at": None,
+    "revoked_at": None,
+    "minted_by_email": "admin@example.com",
+    "minted_by_authorised": True,
+}
+
+_SCIM_CLIENT_SECRET_SAMPLE: dict[str, Any] = {"client": _SCIM_CLIENT_SAMPLE, "client_secret": "example"}
+
+_JUDGE_BACKEND_RESPONSE_SAMPLE: dict[str, Any] = {
+    "id": "00000000-0000-0000-0000-0000000000f1",
+    "name": "contract-judge-backend",
+    "kind": "model_backend",
+    "vendor": None,
+    "model_class": None,
+    "model_backend_id": "00000000-0000-0000-0000-0000000000a1",
+    "credential_secret_key": None,
+    "base_url": None,
+    "cost_per_call_usd": None,
+    "status": "inactive",
+    "created_at": "2026-01-02T03:04:05Z",
+    "updated_at": "2026-01-02T03:04:05Z",
+}
+
 SAMPLE_PAYLOADS: dict[str, Any] = {
+    "get /api/v1/pipelines": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000030",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Pipeline",
+                "description": None,
+                "visibility": "private",
+                "max_concurrent_runs": 1,
+                "lock_wait_timeout_seconds": 30,
+                "node_timeout_seconds": 600,
+                "run_context_defaults": {},
+                "stale_run_timeout_minutes": 30,
+                "retry_policy": {},
+                "circuit_breaker_tripped": False,
+                "run_enabled": True,
+                "snapshot_count": 0,
+                "node_count": 0,
+                "connector_rebind_required": False,
+                "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/pipelines/{pipeline_id}/clone": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Clone",
+        "description": None,
+        "visibility": "org",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "workspace_id": "00000000-0000-0000-0000-0000000000c1",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Workspace",
+                "description": "Created by the contract round-trip",
+                "owner_team_id": None,
+                "visibility": "org",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            },
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": None,
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Created by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "patch /api/v1/workspaces/{workspace_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Workspace",
+        "description": "Updated by the contract round-trip",
+        "owner_team_id": None,
+        "visibility": "org",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/admin/scim/rejected-writes": {"items": [_SCIM_REJECTED_WRITE_SAMPLE], "total": 1, "open_count": 1, "acknowledged_count": 0},
+    "/api/v1/admin/scim/rejected-writes/acknowledge": {"acknowledged": 1, "skipped": 0},
+    "/api/v1/admin/scim/rejected-writes/{write_id}/acknowledge": _SCIM_REJECTED_WRITE_SAMPLE,
+    "/api/v1/admin/scim/clients": {
+        "scim_enabled": True,
+        "is_target_organisation": True,
+        "can_mint": True,
+        "token_endpoint": "https://farna.example.com/scim/oauth/token",
+        "scim_base_url": "https://farna.example.com/scim/v2",
+        "clients": [_SCIM_CLIENT_SAMPLE],
+    },
+    "post /api/v1/admin/scim/clients": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}/rotate": _SCIM_CLIENT_SECRET_SAMPLE,
+    "/api/v1/admin/scim/clients/{client_row_id}": _SCIM_CLIENT_SAMPLE,
     # FAR-3483 pinned ``readiness`` (GET /healthz/ready) deterministically;
     # the sample carries every required ``ReadinessResponse`` key.
     "/healthz/ready": {
@@ -1692,6 +2430,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "/api/v1/pipelines/{pipeline_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000030",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Pipeline",
+        "description": None,
+        "visibility": "private",
+        "max_concurrent_runs": 1,
+        "lock_wait_timeout_seconds": 30,
+        "node_timeout_seconds": 600,
+        "run_context_defaults": {},
+        "stale_run_timeout_minutes": 30,
+        "retry_policy": {},
+        "circuit_breaker_tripped": False,
+        "run_enabled": True,
+        "snapshot_count": 0,
+        "node_count": 0,
+        "connector_rebind_required": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/pipelines/{pipeline_id}/graph": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}": {"nodes": [], "edges": []},
     "/api/v1/pipelines/{pipeline_id}/save-as-composite": {
@@ -1740,6 +2499,26 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "/api/v1/composite-templates/{template_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Roundtrip Composite",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/composite-templates/{template_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000031",
+        "version": "1.0.0",
+        "published": True,
+    },
     "/api/v1/composite-templates/{template_id}/editor": {"nodes": [], "edges": []},
     # FAR-3283 ``get_first_run_readiness`` returns every required
     # ``FirstRunReadiness`` key: a fresh org with no Docker engine reads an
@@ -1759,8 +2538,251 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "dismissed": False,
         "should_show": True,
     },
+    "/api/v1/onboarding/reference-stack": {
+        "stack_tuple": "python-uv-pytest",
+        "stack_status": "not_yet_supported",
+        "packaging_shape": "Linux amd64, Docker Engine, Compose v2, one host, one runner",
+        "ready_to_run": False,
+        "steps": [
+            {
+                "key": "connections",
+                "label": "Connections",
+                "state": "needs_setup",
+                "summary": "No ticket tracker or source host is connected yet.",
+                "remedy": "Open Connections and add a ticket tracker and a source host connection, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "connections.tracker_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active ticket tracker connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.source_host_configured",
+                        "provenance_class": "unavailable",
+                        "reason": "No active source host connection is configured in this organisation.",
+                    },
+                    {
+                        "field": "connections.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.connections_state",
+                    },
+                ],
+            },
+            {
+                "key": "model_routing",
+                "label": "Model routing",
+                "state": "needs_setup",
+                "summary": "No model backend is configured yet.",
+                "remedy": "Open Model routing and add a model backend, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "model_routing.active_backend_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "model_routing.active_backend_names",
+                        "provenance_class": "unavailable",
+                        "reason": "No active model backend is configured in this organisation.",
+                    },
+                    {
+                        "field": "model_routing.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.model_routing_state",
+                    },
+                ],
+            },
+            {
+                "key": "workspace_rules",
+                "label": "Workspace rules",
+                "state": "needs_setup",
+                "summary": "No compiled rule artefact is recorded for this organisation.",
+                "remedy": "Open Workspace rules and compile the repository rule source into a read-only artefact, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "workspace_rules.repository_source_files",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "workspace_rules.compiled_artefact_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "No compiled rule artefact is recorded for this organisation.",
+                    },
+                    {
+                        "field": "workspace_rules.drift_state",
+                        "provenance_class": "derived",
+                        "value": "not_evaluated",
+                        "method": "rules_projection.detect_drift",
+                    },
+                ],
+            },
+            {
+                "key": "execution_environment",
+                "label": "Execution environment",
+                "state": "needs_setup",
+                "summary": "No runner environment profile is recorded in this organisation.",
+                "remedy": "Open Runners and create a runner environment profile, then run the wizard again.",
+                "provenance": [
+                    {
+                        "field": "execution_environment.profile",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.runner",
+                        "provenance_class": "unavailable",
+                        "reason": "No runner environment profile is recorded in this organisation.",
+                    },
+                    {
+                        "field": "execution_environment.readiness_state",
+                        "provenance_class": "derived",
+                        "value": "not_ready",
+                        "method": "first_run.resolve_runner_readiness",
+                    },
+                ],
+            },
+            {
+                "key": "components",
+                "label": "Components",
+                "state": "needs_setup",
+                "summary": "Components are pending and the Python with uv and pytest stack tuple is recorded as not yet supported.",
+                "remedy": "Review the pending components on the Components page.",
+                "provenance": [
+                    {
+                        "field": "components.present_count",
+                        "provenance_class": "observed",
+                        "value": "0",
+                    },
+                    {
+                        "field": "components.stack_tuple_status",
+                        "provenance_class": "reported",
+                        "value": "not_yet_supported",
+                        "author": "version-manifest",
+                    },
+                    {
+                        "field": "components.farna_router_digest",
+                        "provenance_class": "unavailable",
+                        "reason": "The bundled router component is not yet pinned by digest in the pinned version manifest.",
+                    },
+                    {
+                        "field": "components.state",
+                        "provenance_class": "derived",
+                        "value": "needs_setup",
+                        "method": "first_run.reference_stack.components_state",
+                    },
+                ],
+            },
+        ],
+    },
+    "/api/v1/onboarding/reference-stack/run": {
+        "outcome": "opened_pull_request",
+        "ticket_ref": "FAR-3397",
+        "repository": "farnalabs/farna-control",
+        "stack_tuple": "python-uv-pytest",
+        "snapshot_identity": {
+            "run_id": "00000000-0000-0000-0000-0000000000a1",
+            "minted_at": "2026-01-02T03:04:05Z",
+            "snapshot_digest": "sha256:" + "a" * 64,
+        },
+        "policy_decisions": [
+            {
+                "decision_id": "00000000-0000-0000-0000-0000000000b1",
+                "action": "open_pull_request",
+                "outcome": "allowed",
+                "reason": "All ticket-to-PR policy checks passed.",
+                "policy_bundle_id": "beta-reference-stack",
+                "policy_bundle_version": "1.0.0",
+                "policy_bundle_digest": "sha256:" + "b" * 64,
+            },
+        ],
+        "per_field_provenance": [
+            {
+                "field": "run_id",
+                "provenance_class": "observed",
+                "value": "00000000-0000-0000-0000-0000000000a1",
+            },
+            {
+                "field": "ticket_ref",
+                "provenance_class": "observed",
+                "value": "FAR-3397",
+            },
+            {
+                "field": "repository",
+                "provenance_class": "observed",
+                "value": "farnalabs/farna-control",
+            },
+            {
+                "field": "stack_tuple",
+                "provenance_class": "reported",
+                "value": "python-uv-pytest",
+                "author": "version-manifest",
+            },
+            {
+                "field": "pull_request_url",
+                "provenance_class": "observed",
+                "value": "https://github.com/farnalabs/farna-control/pull/1",
+            },
+            {
+                "field": "branch_name",
+                "provenance_class": "derived",
+                "value": "first-run/far-3397",
+                "method": "ticket_to_pr.branch_name",
+            },
+            {
+                "field": "outcome",
+                "provenance_class": "derived",
+                "value": "opened_pull_request",
+                "method": "ticket_to_pr.dedupe_lookup",
+            },
+            {
+                "field": "snapshot_identity.snapshot_digest",
+                "provenance_class": "derived",
+                "value": "sha256:" + "a" * 64,
+                "method": "snapshot.canonical_digest",
+            },
+            {
+                "field": "policy_decisions",
+                "provenance_class": "observed",
+                "value": "open_pull_request:allowed",
+            },
+            {
+                "field": "ticket_title",
+                "provenance_class": "reported",
+                "value": "First-run wizard over the Beta reference stack",
+                "author": "linear",
+            },
+            {
+                "field": "model_served_identity",
+                "provenance_class": "unavailable",
+                "reason": "This governed ticket-to-PR run makes no model call, so no served model identity is observed.",
+            },
+        ],
+    },
     # FAR-3284 ``dismiss_onboarding`` returns the caller's dismissal flag.
     "/api/v1/onboarding/dismiss": {"dismissed": True},
+    "/api/v1/onboarding/runner-preflight": {
+        "state": "ready",
+        "profile_id": "00000000-0000-0000-0000-000000000031",
+        "profile_name": "Local runner",
+        "provider_type": "local",
+        "runner": "Local runner",
+        "workspace": {
+            "selected": True,
+            "folder_id": "00000000-0000-0000-0000-000000000032",
+            "name": "Project",
+            "read_only": False,
+            "is_default": False,
+        },
+        "capabilities": ["workspace.exec"],
+        "missing_capabilities": [],
+        "source": {"ref": "main", "sha": "abc123", "state": "supplied_unverified"},
+        "model": {"id": "00000000-0000-0000-0000-000000000033", "status": "active", "provider": "openai"},
+        "error_code": None,
+        "detail": None,
+    },
     "/api/v1/onboarding/repository-probe": {
         "outcome": "decline",
         "stack_id": "python-uv-pytest",
@@ -1816,6 +2838,30 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "access_token": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c2VyIn0.c2lnbmF0dXJl",
         "token_type": "bearer",
     },
+    "/api/v1/auth/accept-invite": {
+        "detail": "Invitation accepted",
+        "existing_account": False,
+    },
+    "/api/v1/admin/runtime-config": {
+        "items": [
+            {
+                "key": "FARNA_CONTROL_SCIM_TOKEN",
+                "current_value": "••••••",
+                "default_value": "",
+                "env_value": "",
+                "override_value": "••••••",
+                "provenance": "override",
+                "hot_reloadable": True,
+            }
+        ],
+        "has_drift": False,
+    },
+    "/api/v1/admin/telemetry": {"enabled": False},
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock": {
+        "held": True,
+        "holders": [{"pid": 4242, "application_name": "farna", "state": "idle", "granted": True}],
+    },
+    "/api/v1/admin/pipelines/{pipeline_id}/snapshot-lock/release": {"released": 1, "pids": [4242]},
     # FAR-3325: the invite-token probe's VALID verdict is the only state that
     # carries identity, so it is the representative payload the deterministic
     # checks pin against ``AcceptInviteValidateResponse`` and the generated
@@ -1996,60 +3042,44 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
     },
-    "/api/v1/runs/{run_id}": {
-        "run_id": "00000000-0000-0000-0000-000000000010",
-        "status": "pending",
+    # FAR-3683: the runs LIST read answers a keyset-paginated envelope, distinct
+    # from the POST trigger response above on the same path.
+    "get /api/v1/runs": {
+        "items": [],
+        "total": 0,
+        "page": 1,
+        "page_size": 20,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "/api/v1/pipelines/{pipeline_id}/triggers": {
+        "id": "00000000-0000-0000-0000-000000000010",
         "pipeline_id": "00000000-0000-0000-0000-000000000011",
-        "langgraph_thread_id": "contract-roundtrip-thread",
-        "capability_deltas": [
-            {
-                "port": "tracker",
-                "contract_version": "1.0",
-                "adapter_identifier": "linear",
-                "adapter_version": "1",
-                "capability": "work_item.list",
-                "requirement": "optional",
-                "reason": "declared degraded mode",
-                "effect": "work-item listing is unavailable",
-                "reference": "binding_snapshot.tracker:linear",
-            },
-        ],
-        "child_runs_cost_usd": "0.000000",
-        "child_runs_count": 0,
-        "aggregate_cost_usd": "0.000000",
-        "gate_fired": False,
-        "binding_snapshot": {
-            "schema_version": "1",
-            "slots": [
-                {
-                    "slot": "model_endpoint",
-                    "contract_version": "1.0",
-                    "adapter_identifier": "model_endpoint/custom",
-                    "adapter_version": "1",
-                    "adapter_digest": "sha256:" + "a" * 64,
-                    "manifest_digest": "sha256:" + "b" * 64,
-                    "resolved_capabilities": ["completion.invoke"],
-                    "capability_deltas": [],
-                    "model_requested_classes": ["builder"],
-                    "model_requested_identities": ["snapshot-model"],
-                    "model_served_identities": [],
-                    "model_identity_origins": ["node_model_class"],
-                    "model_identity_provenance": {
-                        "model_requested_classes": {
-                            "provenance_class": "derived",
-                            "method": "run_snapshot.graph_json.nodes.model_class",
-                        },
-                    },
-                    "binding_config": {
-                        "model_backends": [
-                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
-                        ],
-                    },
-                },
-            ],
+        "name": "obs-alerts",
+        "trigger_type": "observability_alert",
+        "active": True,
+        "max_concurrent_runs": 1,
+        "daily_spend_limit": None,
+        "config_json": {},
+        "cron_expression": None,
+        "cron_timezone": None,
+        "last_fired_at": None,
+        "next_fire_at": None,
+        "in_flight": 0,
+        "streak_status": {
+            "enabled": False,
+            "streak": 0,
+            "threshold": 0,
+            "state": "unconfigured",
+            "deactivated_reason": None,
+            "last_outcomes": [],
         },
+        "input_template": None,
     },
+    "/api/v1/triggers/{trigger_id}/polling": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
+    "/api/v1/triggers/{trigger_id}/ongoing": {"id": "00000000-0000-0000-0000-000000000010", "active": True},
     "/api/v1/triggers/{trigger_id}/test": {
         "event_id": "00000000-0000-0000-0000-000000000010",
         "run_id": None,
@@ -2097,6 +3127,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "child_runs_count": 0,
         "aggregate_cost_usd": "0.000000",
         "gate_fired": False,
+        "execution_attempt_count": 0,
         "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/self-report": {
@@ -2158,6 +3189,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         },
         "verified": True,
         "integrity_ok": True,
+    },
+    "/api/v1/registry/publish": {
+        "slug": "example/example-primitive",
+        "version": "1.0",
+        "checksum_sha256": "a" * 64,
+        "ed25519_signature_hex": "b" * 128,
+        "signing_key_fingerprint": "c" * 16,
+        "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\n-----END PUBLIC KEY-----",
+        "trust_anchor_verified": False,
+        "verified": True,
+    },
+    "/api/v1/registry/verify/{slug}": {
+        "slug": "example/example-primitive",
+        "verified": True,
+        "signing_key_fingerprint": "c" * 16,
+        "publisher_status": "community",
+        "trust_tier": "green",
+        "publisher_name": "Example Publisher",
+        "trust_anchor_verified": False,
     },
     "/api/v1/api-keys/{key_id}": {
         "id": "00000000-0000-0000-0000-000000000021",
@@ -2269,6 +3319,24 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "check_gap": None,
         "correction_run_id": None,
     },
+    "/api/v1/feedback/inbox/{record_id}/review": {
+        "id": "00000000-0000-0000-0000-0000000000a1",
+        "feedback_status": "resolved",
+        "correction_run_id": None,
+    },
+    "/api/v1/variant-groups/{group_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000034",
+        "pipeline_id": "00000000-0000-0000-0000-000000000033",
+        "name": "baseline comparison",
+        "description": None,
+        "variants": [{"snapshot_id": "00000000-0000-0000-0000-000000000022", "name": "baseline"}],
+        "selection_strategy": "weighted",
+        "run_count": 0,
+        "max_concurrent_runs": 5,
+        "degraded_checks": False,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
     "/api/v1/variant-groups/{group_id}/run": {
         "run_id": "00000000-0000-0000-0000-000000000030",
         "variant_name": "baseline",
@@ -2353,6 +3421,180 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "updated_at": "2026-01-02T03:04:05Z",
         "action": None,
     },
+    "/api/v1/runs/{run_id}": {
+        "run_id": "00000000-0000-0000-0000-000000000004",
+        "status": "complete",
+        "pipeline_id": "00000000-0000-0000-0000-000000000010",
+        "run_number": 1,
+        "pipeline_name": "contract-roundtrip",
+        "langgraph_thread_id": "contract-roundtrip-thread",
+        "snapshot_id": "00000000-0000-0000-0000-000000000011",
+        "snapshot_version": 1,
+        "error_detail": None,
+        "error_code": None,
+        "cancel_reason": None,
+        "cancelled_by": None,
+        "known_fixes": [],
+        "total_cost_usd": "0.000000",
+        "token_consumption": None,
+        "trace_id": None,
+        "trace_url": None,
+        "node_token_usage": None,
+        "cost_breakdown": [],
+        "warnings": [],
+        "child_runs_cost_usd": "0.000000",
+        "child_runs_count": 0,
+        "aggregate_cost_usd": "0.000000",
+        "created_at": "2026-01-02T03:04:05Z",
+        "started_at": "2026-01-02T03:04:06Z",
+        "completed_at": "2026-01-02T03:05:05Z",
+        "run_classification": {"value": "no_delivery", "reason": "no_work"},
+        "gate_fired": False,
+        "blocked_partial_summary": None,
+        "guardrail_summary": None,
+        "seam_coverage": [],
+        "legacy_agent_verdict": None,
+        "trigger_type": "manual",
+        "execution_origin": None,
+        "provenance": None,
+        "field_provenance": None,
+        "agent_provenance": {
+            "schema_version": 1,
+            "pins": [
+                {
+                    "node_id": "00000000-0000-0000-0000-000000000020",
+                    "agent_id": "00000000-0000-0000-0000-0000000000a2",
+                    "agent_name": "PR Reviewer",
+                    "agent_version_id": "00000000-0000-0000-0000-0000000000a1",
+                    "agent_version_no": 3,
+                    "parent_version_id": "00000000-0000-0000-0000-0000000000a3",
+                    "kind": "harness",
+                    "harness": "opencodev1",
+                    "model_class": "builder",
+                    "model_id": "router/builder",
+                    "bootstrap_version_requirement": "farna-bootstrapper>=0.5.1",
+                    "bootstrap_target": "opencodev1",
+                    "resolved_digest": "a" * 64,
+                    "bundle_digest": "b" * 64,
+                    "capabilities": ["harness:opencodev1"],
+                    "snippets": [
+                        {
+                            "field": "role",
+                            "target_key": "role.review",
+                            "snippet_id": "snip-1",
+                            "snippet_version_id": "sv-1",
+                            "kind": "role",
+                            "slug": "reviewer",
+                            "body_sha256": "d" * 64,
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "files": [
+                        {
+                            "path": "skills/review/SKILL.md",
+                            "sha256": "e" * 64,
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "mcp_servers": [
+                        {
+                            "mcp_server_id": "mcp-1",
+                            "tools_hash": "f" * 64,
+                            "allowed_tools": ["read"],
+                            "transport": "stdio",
+                            "origin": "version",
+                            "version_id": "00000000-0000-0000-0000-0000000000a1",
+                        }
+                    ],
+                    "node_addendum_hash": "9" * 64,
+                    "environment_profile_id": "00000000-0000-0000-0000-0000000000a4",
+                    "environment_profile_scope_source": "node",
+                    "environment_profile_runtime_digest": "c" * 64,
+                    "provenance_class": "derived",
+                }
+            ],
+            "observed": {
+                "provenance_class": "observed",
+                "run_status": "failed",
+                "error_code": "bootstrap.digest_mismatch",
+                "bootstrap_outcome": "failed",
+                "bootstrap_failure": {"code": "bootstrap.digest_mismatch", "stage": "bootstrap"},
+                "exit_codes": [{"node_id": "00000000-0000-0000-0000-000000000020", "exit_code": 78}],
+            },
+            "reported": {
+                "provenance_class": "reported",
+                "author": "agent",
+                "outputs": [
+                    {
+                        "node_id": "00000000-0000-0000-0000-000000000020",
+                        "status": "complete",
+                        "summary": "Opened pull request",
+                        "pr_url": "https://github.com/farnalabs/farna-control/pull/1",
+                    }
+                ],
+            },
+        },
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "declared degraded mode",
+                "effect": "work-item listing is unavailable",
+                "reference": "binding_snapshot.tracker:linear",
+            },
+        ],
+        "binding_snapshot": {
+            "schema_version": "1",
+            "slots": [
+                {
+                    "slot": "model_endpoint",
+                    "contract_version": "1.0",
+                    "adapter_identifier": "model_endpoint/custom",
+                    "adapter_version": "1",
+                    "adapter_digest": "sha256:" + "a" * 64,
+                    "manifest_digest": "sha256:" + "b" * 64,
+                    "resolved_capabilities": ["completion.invoke"],
+                    "capability_deltas": [],
+                    "model_requested_classes": ["builder"],
+                    "model_requested_identities": ["snapshot-model"],
+                    "model_served_identities": [],
+                    "model_identity_origins": ["node_model_class"],
+                    "model_identity_provenance": {
+                        "model_requested_classes": {
+                            "provenance_class": "derived",
+                            "method": "run_snapshot.graph_json.nodes.model_class",
+                        },
+                    },
+                    "binding_config": {
+                        "model_backends": [
+                            {"model_backend_id": "backend-1", "model_id": "snapshot-model"},
+                        ],
+                    },
+                },
+            ],
+        },
+        "trigger_actor": "contract-roundtrip",
+        "trigger_id": None,
+        "heartbeat_at": None,
+        "dispatcher": None,
+        "dispatched_at": None,
+        "dispatch_phase": None,
+        "claim_count": None,
+        "enqueue_failed_at": None,
+        "execution_attempt_count": 1,
+        "work_item_refs": [],
+        "child_runs": [],
+        "capacity": None,
+        "input_payload": None,
+        "workspace_inputs": None,
+        "deadline_triage": None,
+    },
     "/api/v1/runs/{run_id}/attempts": {
         "items": [
             {
@@ -2365,6 +3607,72 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             }
         ],
         "total": 1,
+    },
+    "/api/v1/runs/{run_id}/authored-values": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "pipeline_id": "00000000-0000-0000-0000-0000000000a2",
+        "snapshot_id": "00000000-0000-0000-0000-0000000000a3",
+        "snapshot_version": 1,
+        "provenance": "run_snapshot",
+        "nodes": {
+            "00000000-0000-0000-0000-0000000000a4": {
+                "agent_id": "00000000-0000-0000-0000-0000000000a5",
+                "parameter_schema_id": "00000000-0000-0000-0000-0000000000a6",
+                "parameter_set_id": "00000000-0000-0000-0000-0000000000a7",
+                "resolved_values": {"allowed_files": ["README.md"]},
+            }
+        },
+    },
+    "/api/v1/runs/{run_id}/agent-activity": {
+        "run_id": "00000000-0000-0000-0000-0000000000a1",
+        "capture_scope": "metadata_and_configuration",
+        "scope_note": AGENT_ACTIVITY_SCOPE_NOTE,
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
+        "capability_deltas_unavailable": False,
+        "configuration_snapshots": [
+            {
+                "capture_class": "configuration_snapshot",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "observed",
+                "fields": {
+                    "snapshot_id": "00000000-0000-0000-0000-0000000000b1",
+                    "pipeline_id": "00000000-0000-0000-0000-0000000000a1",
+                    "provenance": "observed",
+                    "configuration": {"trigger_type": "manual"},
+                },
+            }
+        ],
+        "governance_events": [],
+        "tool_calls": [],
+        "model_calls": [],
+        "approvals": [
+            {
+                "capture_class": "approval",
+                "captured_at": "2026-12-19T12:00:00Z",
+                "schema_version": "1",
+                "capture_degraded": False,
+                "provenance": "attested",
+                "fields": {"approval_id": "approval-1", "decision": "approved", "provenance": "attested"},
+            }
+        ],
+        "policy_decisions": [],
+        "capability_deltas": [
+            {
+                "port": "tracker",
+                "contract_version": "1.0",
+                "adapter_identifier": "linear",
+                "adapter_version": "1",
+                "capability": "work_item.list",
+                "requirement": "optional",
+                "reason": "The tracker binding is bound by issue reference and does not list work items.",
+                "effect": "Ticket read, link and write remain available.",
+                "reference": "binding_snapshot.tracker:linear",
+            }
+        ],
     },
     "/api/v1/runs/{run_id}/checks": {
         "items": [
@@ -2451,9 +3759,23 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "name_conflicts": [],
         "available_teams": [],
     },
+    "/api/v1/libraries/import/confirm": {
+        "pipeline_id": "00000000-0000-0000-0000-000000000004",
+        "pipeline_name": "Imported pipeline",
+        "primitive_id": "00000000-0000-0000-0000-000000000005",
+        "agent_count": 0,
+        "edge_count": 0,
+        "schema_count": 0,
+        "agents": {},
+        "schemas": {},
+        "warnings": [],
+        "connector_bindings": [],
+    },
     "/api/v1/connectors/types": {
         "items": [{"id": "github", "display_name": "Github"}],
     },
+    "/api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
+    "post /api/v1/connectors": _CONNECTOR_RESPONSE_SAMPLE,
     "/api/v1/model-backends/presets": {
         "items": [
             {
@@ -2614,6 +3936,70 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "is_default": True,
             "preflight": {"state": "ok"},
         },
+    },
+    "/api/v1/runners/workspaces": {
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default run directory",
+                "path": "/home/runner/.farna-control/workspace",
+                "read_only": False,
+                "is_default": True,
+                "created_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "capability": {
+            "allowlist_enforced": True,
+            "local_runner_available": False,
+            "local_runner_state": "executor_missing",
+            "default_workspace_exists": True,
+            "local_supports_read_only": False,
+            "docker_supports_read_only": True,
+            "docker_engine_configured": False,
+            "workspace_selection_field": "config_json.workspace_folder_id",
+            "folders": [
+                {
+                    "id": "00000000-0000-0000-0000-0000000000e1",
+                    "name": "Default run directory",
+                    "read_only": False,
+                    "is_default": True,
+                }
+            ],
+        },
+    },
+    "post /api/v1/runners/workspaces": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runners/workspaces/capability": {
+        "allowlist_enforced": True,
+        "local_runner_available": False,
+        "local_runner_state": "executor_missing",
+        "default_workspace_exists": True,
+        "local_supports_read_only": False,
+        "docker_supports_read_only": True,
+        "docker_engine_configured": False,
+        "workspace_selection_field": "config_json.workspace_folder_id",
+        "folders": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "name": "Default run directory",
+                "read_only": False,
+                "is_default": True,
+            }
+        ],
+    },
+    "/api/v1/runners/workspaces/{folder_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e2",
+        "name": "Contract Roundtrip Workspace",
+        "path": "/home/runner/work/farna-control/farna-control",
+        "read_only": False,
+        "is_default": False,
+        "created_at": "2026-01-02T03:04:05Z",
     },
     "/api/v1/admin/air-gap/readiness": {
         "enabled": False,
@@ -2933,11 +4319,61 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "expires_at": "2027-01-02T03:04:05Z",
         "org_id": "00000000-0000-0000-0000-000000000001",
     },
-    "get /api/v1/agents": {
-        "items": [],
-        "total": 0,
+    "/api/v1/admin/orgs": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Org",
+                "slug": "contract-org",
+                "plan_id": "team",
+                "status": "active",
+                "created_at": "2026-01-01T00:00:00Z",
+                "member_count": 2,
+            }
+        ],
+        "total": 1,
         "page": 1,
         "page_size": 20,
+    },
+    "/api/v1/admin/orgs/{org_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Org Renamed",
+        "slug": "contract-org-renamed",
+        "plan_id": None,
+        "status": "active",
+        "created_at": "2026-01-01T00:00:00Z",
+        "member_count": 2,
+    },
+    "/api/v1/admin/orgs/{org_id}/members": {
+        "items": [
+            {
+                "account_id": "00000000-0000-0000-0000-000000000002",
+                "email": "member@example.com",
+                "display_name": "Contract Member",
+                "role": "runner",
+                "is_active": True,
+                "deactivated_at": None,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "operator",
+        "is_active": True,
+        "deactivated_at": None,
+    },
+    "/api/v1/admin/orgs/{org_id}/members/{account_id}/restore": {
+        "account_id": "00000000-0000-0000-0000-000000000002",
+        "email": "member@example.com",
+        "display_name": "Contract Member",
+        "role": "runner",
+        "is_active": True,
+        "deactivated_at": None,
     },
     # FAR-3056 changed ``create_agent_endpoint``; its 201 body is
     # ``AgentResponse``. Every required wire key is present; optional fields
@@ -2966,6 +4402,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": "00000000-0000-0000-0000-000000000055",
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "00000000-0000-0000-0000-000000000002",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -2985,8 +4422,25 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "agent_commands": None,
                 "required_environment_capabilities": [],
                 "connector_type_refs": [],
-                "target_stack_tuple": "python-uv-pytest",
+                "compatible_stack_tuples": ["python-uv-pytest"],
+                "compatible_stack_names": ["Python with uv and pytest"],
                 "required_capabilities": ["workspace.exec", "workspace.file.read", "pull_request.read"],
+                "deprecated": False,
+                "deprecation_notice": None,
+                "replaced_by_version": None,
+                "available_versions": [
+                    {
+                        "version": "1.0.0",
+                        "digest": "sha256:" + "a" * 64,
+                        "description": "Reviews a pull request.",
+                        "required_environment_capabilities": [],
+                        "compatible_stack_tuples": ["python-uv-pytest"],
+                        "compatible_stack_names": ["Python with uv and pytest"],
+                        "deprecated": False,
+                        "deprecation_notice": None,
+                        "replaced_by_version": None,
+                    }
+                ],
             }
         ],
         "total": 1,
@@ -3014,6 +4468,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "catalogue_source": {
             "identifier": "persona-pull-request-reviewer",
             "version": "1.0.0",
@@ -3052,6 +4507,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "catalogue_source": {
                 "identifier": "persona-specification-implementer",
                 "version": "1.0.0",
@@ -3429,6 +4885,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3466,6 +4923,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "required_environment_capabilities": [],
         "template_id": None,
         "agent_commands": None,
+        "kind": "inline_llm",
         "created_by": "contract-roundtrip",
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
@@ -3495,6 +4953,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "required_environment_capabilities": [],
             "template_id": None,
             "agent_commands": None,
+            "kind": "inline_llm",
             "created_by": "contract-roundtrip",
             "created_at": "2026-01-02T03:04:05Z",
             "updated_at": "2026-01-02T03:04:05Z",
@@ -3610,6 +5069,368 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "created_at": "2026-01-02T03:04:05Z",
         "updated_at": "2026-01-02T03:04:05Z",
     },
+    "get /api/v1/agents": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-000000000051",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Roundtrip Agent",
+                "description": None,
+                "is_executable": True,
+                "input_schema_id": "00000000-0000-0000-0000-000000000052",
+                "input_schema_version": "latest",
+                "output_schema_id": "00000000-0000-0000-0000-000000000053",
+                "output_schema_version": "latest",
+                "prompt_template": "You are a contract round-trip agent.",
+                "prompt_version_history": [],
+                "model_backend_id": "00000000-0000-0000-0000-000000000054",
+                "connector_type_refs": [],
+                "checks": None,
+                "retry_policy": {},
+                "token_budget": None,
+                "max_input_length": None,
+                "library_id": None,
+                "prompt_always_visible": False,
+                "required_environment_capabilities": [],
+                "template_id": None,
+                "agent_commands": None,
+                "kind": "inline_llm",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "diverged_from_source": False,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/agents/{agent_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/agents/{agent_id}/versions": {"items": [], "total": 0, "has_more": False},
+    "/api/v1/agents/{agent_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "draft",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/publish": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "published",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/archive": {
+        "id": "00000000-0000-0000-0000-000000000061",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "version_no": 1,
+        "status": "archived",
+        "kind": "harness",
+        "source": "authored",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/agents/{agent_id}/versions/{version_id}/preview": {
+        "resolved_json": {},
+        "resolved_digest": "a" * 64,
+        "bundle_digest": "b" * 64,
+        "provenance": {},
+    },
+    "/api/v1/agents/{agent_id}/export": {
+        "agent_id": "00000000-0000-0000-0000-000000000051",
+        "agent_version_id": "00000000-0000-0000-0000-000000000061",
+        "version_no": 1,
+        "format": "farna",
+        "bundle_digest": "b" * 64,
+        "files": [],
+        "provenance": {
+            "source": "authored",
+            "agent_version": {"id": "00000000-0000-0000-0000-000000000061", "version": 1},
+            "snippets": [{"id": "00000000-0000-0000-0000-000000000072", "version": 1}],
+        },
+        "snippets": [
+            {
+                "id": "00000000-0000-0000-0000-000000000072",
+                "slug": "review-guidance",
+                "kind": "guidance",
+                "version": 1,
+                "body": "Review changes carefully.\n",
+                "body_sha256": "c" * 64,
+                "config_json": {},
+            }
+        ],
+    },
+    "/api/v1/agent-versions/{version_id}/bundle": {
+        "schemaVersion": 1,
+        "agentId": "00000000-0000-0000-0000-000000000051",
+        "agentVersionId": "00000000-0000-0000-0000-000000000061",
+        "harness": "opencodev1",
+        "personaId": "builder",
+        "modelId": "gpt-4o-mini",
+        "files": [{"path": "personas/builder.yaml", "content": "name: builder\n"}],
+    },
+    "/api/v1/snippet-folders": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippet-folders": [
+        {
+            "id": "00000000-0000-0000-0000-000000000071",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "Review guidance",
+            "parent_id": None,
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    "/api/v1/snippet-folders/{folder_id}": {
+        "id": "00000000-0000-0000-0000-000000000071",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Review guidance",
+        "parent_id": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "/api/v1/snippets/{snippet_id}": {
+        "id": "00000000-0000-0000-0000-000000000081",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "folder_id": None,
+        "name": "House style",
+        "slug": "house-style",
+        "kind": "role",
+        "tags": [],
+        "latest_version": None,
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/tags": {
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "tags": [],
+    },
+    "/api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/snippets/{snippet_id}/versions": {
+        "items": [],
+        "total": 0,
+        "next_cursor": None,
+        "has_more": False,
+    },
+    "post /api/v1/snippets/{snippet_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/snippets/{snippet_id}/versions/{version}": {
+        "id": "00000000-0000-0000-0000-000000000082",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "snippet_id": "00000000-0000-0000-0000-000000000081",
+        "version_no": 1,
+        "body": "Review the diff first.\n",
+        "body_sha256": "a" * 64,
+        "config_json": {},
+        "created_by": None,
+        "created_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/tags": {
+        "id": "00000000-0000-0000-0000-000000000091",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "python",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/tags": [
+        {
+            "id": "00000000-0000-0000-0000-000000000091",
+            "organisation_id": "00000000-0000-0000-0000-000000000001",
+            "name": "python",
+            "created_at": "2026-01-02T03:04:05Z",
+            "updated_at": "2026-01-02T03:04:05Z",
+        }
+    ],
+    # FAR-3668 contract-only samples for the handlers it changed.
+    "get /api/v1/composite-templates": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000c1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Template",
+                "description": None,
+                "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+                "parameter_ports_json": [],
+                "input_schema_id": None,
+                "output_schema_id": None,
+                "parameter_schema_id": None,
+                "version": "1.0.0",
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "/api/v1/composite-templates/{template_id}": {
+        "id": "00000000-0000-0000-0000-0000000000c1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Template",
+        "description": None,
+        "sub_pipeline_graph_json": {"nodes": [], "edges": []},
+        "parameter_ports_json": [],
+        "input_schema_id": None,
+        "output_schema_id": None,
+        "parameter_schema_id": None,
+        "version": "1.0.0",
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
+    "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/schemas": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000d1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "name": "Contract Schema",
+                "description": None,
+                "abstract_name": None,
+                "folder_id": None,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+                "deprecated": False,
+                "deprecated_at": None,
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}": {
+        "id": "00000000-0000-0000-0000-0000000000d1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "Contract Schema",
+        "description": None,
+        "abstract_name": None,
+        "folder_id": None,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "deprecated": False,
+        "deprecated_at": None,
+    },
+    "/api/v1/schemas/{schema_id}/versions": {
+        "items": [
+            {
+                "id": "00000000-0000-0000-0000-0000000000e1",
+                "organisation_id": "00000000-0000-0000-0000-000000000001",
+                "schema_id": "00000000-0000-0000-0000-0000000000d1",
+                "version": "1.0.0",
+                "version_number": 1,
+                "definition_json": {"type": "object"},
+                "published": False,
+                "created_by": "00000000-0000-0000-0000-000000000002",
+                "created_at": "2026-01-02T03:04:05Z",
+                "updated_at": "2026-01-02T03:04:05Z",
+            }
+        ],
+        "total": 1,
+        "page": 1,
+        "page_size": 20,
+    },
+    "post /api/v1/schemas/{schema_id}/versions": {
+        "id": "00000000-0000-0000-0000-0000000000e1",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "schema_id": "00000000-0000-0000-0000-0000000000d1",
+        "version": "1.0.0",
+        "version_number": 1,
+        "definition_json": {"type": "object"},
+        "published": False,
+        "created_by": "00000000-0000-0000-0000-000000000002",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    # FAR-2042 judge-backend registry payloads. GET and POST share
+    # ``/api/v1/judge-backends`` with different response shapes, so each
+    # declares a qualified ``"<method> <path>"`` key; the bare path key carries
+    # the list shape for the path-keyed contract checks.
+    "/api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "get /api/v1/judge-backends": {"items": [_JUDGE_BACKEND_RESPONSE_SAMPLE], "total": 1},
+    "post /api/v1/judge-backends": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}": _JUDGE_BACKEND_RESPONSE_SAMPLE,
+    "/api/v1/judge-backends/{backend_id}/probe": {"ok": True, "detail": "linked model backend 'stub' is active"},
+    "/api/v1/judge-backends/{backend_id}/activate": _JUDGE_BACKEND_RESPONSE_SAMPLE,
 }
 
 
@@ -3696,11 +5517,12 @@ async def rerun_source_run(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -4176,7 +5998,8 @@ def api_inventory() -> list[ApiRoute]:
 #: routes are therefore a documented, structurally-guarded exemption rather than
 #: a silent gap: ``test_machine_only_routes_are_absent_from_the_frontend_schema``
 #: fails if any of them ever appears in ``schema.ts`` (forcing a real case) or
-#: if a non-SCIM route is added here.
+#: if a non-SCIM route is added here. The OAuth token endpoint that issues the
+#: SCIM access token is gated the same way.
 MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
     {
         "delete /scim/v2/Groups/{group_id}",
@@ -4193,6 +6016,7 @@ MACHINE_ONLY_ROUTES: frozenset[str] = frozenset(
         "patch /scim/v2/Groups/{group_id}",
         "patch /scim/v2/Users/{user_id}",
         "post /scim/v2/Groups",
+        "post /scim/oauth/token",
         "post /scim/v2/Users",
         "put /scim/v2/Groups/{group_id}",
         "put /scim/v2/Users/{user_id}",
@@ -4977,7 +6801,7 @@ def test_machine_only_routes_are_absent_from_the_frontend_schema() -> None:
     inventory = {route.route_id for route in api_inventory()}
     problems: list[str] = []
     for route_id in sorted(MACHINE_ONLY_ROUTES):
-        if " /scim/v2/" not in route_id:
+        if " /scim/v2/" not in route_id and route_id != "post /scim/oauth/token":
             problems.append(f"{route_id}: machine-only exemption is only for SCIM routes")
             continue
         if route_id not in inventory:
@@ -5119,11 +6943,49 @@ async def _seed_tier_backend_mapping_install(
     return url.replace("{primitive_id}", str(collection_id)).replace("{install_id}", str(install_id))
 
 
+_TRIGGER_CONFIG_SEEDS = {"polling_trigger": "polling", "ongoing_trigger": "ongoing"}
+
+
+async def _seed_minimal_pipeline(
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    *,
+    name_prefix: str,
+) -> uuid.UUID:
+    """Seed a runnable pipeline carrying the minimal manual node."""
+    pipeline_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        from tests.helpers.run_binding import insert_local_profile
+
+        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
+        await conn.execute(
+            text(
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
+            ),
+            {
+                "id": str(pipeline_id),
+                "oid": str(org_id),
+                "name": f"{name_prefix}-{pipeline_id.hex[:8]}",
+                "uid": str(account_id),
+                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
+                "profile": str(profile_id),
+            },
+        )
+    return pipeline_id
+
+
 async def _seed_webhook_trigger(
     url: str,
     db_engine: Any,
     org_id: uuid.UUID,
     account_id: uuid.UUID,
+    trigger_type: str = "webhook",
 ) -> str:
     """Seed a runnable pipeline + an HMAC-protected webhook trigger.
 
@@ -5131,43 +6993,61 @@ async def _seed_webhook_trigger(
     needs; the trigger stores the sample's HMAC secret so the signed delivery
     authenticates. Returns the sample URL with ``{trigger_id}`` filled in.
     """
-    pipeline_id = uuid.uuid4()
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-webhook")
     trigger_id = uuid.uuid4()
     async with db_engine.connect() as conn, conn.begin():
-        from tests.helpers.run_binding import insert_local_profile
-
-        profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
-            ),
-            {
-                "id": str(pipeline_id),
-                "oid": str(org_id),
-                "name": f"contract-webhook-{pipeline_id.hex[:8]}",
-                "uid": str(account_id),
-                "graph": json.dumps(_MINIMAL_GRAPH_NODES),
-                "profile": str(profile_id),
-            },
-        )
-        await conn.execute(
-            text(
-                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind) VALUES (:id, :oid, :pid, :name, 'webhook', true, 1, (:config)::jsonb, :uid, 'run')",
+                "INSERT INTO triggers (id, organisation_id, pipeline_id, name, trigger_type, active, max_concurrent_runs, config_json, account_id, run_kind, daily_spend_limit) VALUES (:id, :oid, :pid, :name, :trigger_type, true, 1, (:config)::jsonb, :uid, 'run', :spend_limit)",
             ),
             {
                 "id": str(trigger_id),
                 "oid": str(org_id),
                 "pid": str(pipeline_id),
                 "name": f"contract-webhook-{trigger_id.hex[:8]}",
+                "trigger_type": trigger_type,
+                "spend_limit": 5 if trigger_type == "ongoing" else None,
                 "config": json.dumps({"hmac_secret": _WEBHOOK_HMAC_SECRET}),
                 "uid": str(account_id),
             },
         )
-    return url.replace("{trigger_id}", str(trigger_id))
+    return url.replace("{trigger_id}", str(trigger_id)).replace("{pipeline_id}", str(pipeline_id))
+
+
+async def _seed_observability_alert_create(
+    url: str,
+    db_engine: Any,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+) -> tuple[str, str]:
+    """Seed a runnable pipeline + Sentry connector for the live trigger-create sample.
+
+    Returns the URL with ``{pipeline_id}`` filled and the connector's id string
+    (injected into the sample's ``config_json.connector_instance_id``).
+    """
+    pipeline_id = await _seed_minimal_pipeline(db_engine, org_id, account_id, name_prefix="contract-obs-alert")
+    connector_id = uuid.uuid4()
+    credentials = {
+        "token": "contract-sentry-token",
+        "webhook_signing_secret": "contract-sentry-client-secret",
+    }
+    ciphertext = Fernet(get_settings().fernet_key.encode()).encrypt(json.dumps(credentials).encode("utf-8"))
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO connector_instances (id, organisation_id, name, connector_type_id, account_id, credentials_ciphertext, config_json, allowed_operations, status, visibility) VALUES (:id, :oid, :name, :ctype, :aid, :cred, (:config)::json, '[]'::json, 'active', 'org')",
+            ),
+            {
+                "id": str(connector_id),
+                "oid": str(org_id),
+                "name": f"contract-obs-sentry-{connector_id.hex[:8]}",
+                "ctype": "sentry",
+                "aid": str(account_id),
+                "cred": ciphertext,
+                "config": json.dumps({"organization": "contract", "base_url": "https://sentry.io"}),
+            },
+        )
+    return url.replace("{pipeline_id}", str(pipeline_id)), str(connector_id)
 
 
 async def _seed_run_start(
@@ -5193,11 +7073,12 @@ async def _seed_run_start(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_profile_id) "
-                "VALUES (:id, :oid, :name, :uid, 50, 120, 300, "
-                "'{}'::json, (:graph)::json, 'manual_approval', 'org', :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, environment_"
+                    "profile_id, workspace_id) VALUES (:id, :oid, :name, :uid, 50, 120, 300, '{}'::json, (:graph)::json, 'manual_ap"
+                    "proval', 'org', :profile, test_default_workspace(:oid))"
+                ),
             ),
             {
                 "id": str(pipeline_id),
@@ -5212,7 +7093,7 @@ async def _seed_run_start(
     triggered = await client.post("/api/v1/runs", json={"pipeline_id": str(pipeline_id)}, headers=headers)
     assert triggered.status_code == 202, f"seed POST /api/v1/runs -> {triggered.status_code}: {triggered.text}"
     run_id = triggered.json()["run_id"]
-    if seed in {"run", "detection_only_run", "run_attempt"}:
+    if seed in {"run", "detection_only_run", "run_attempt", "agent_activity_run"}:
         if seed == "detection_only_run":
             from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -5227,6 +7108,35 @@ async def _seed_run_start(
                     output={"violations": 1},
                     author="harness-runner",
                     summary="Hook reported one finding.",
+                )
+        if seed == "agent_activity_run":
+            from sqlalchemy.ext.asyncio import async_sessionmaker
+
+            from farna.db.crud.observation_capture import capture_record
+
+            factory = async_sessionmaker(db_engine, expire_on_commit=False)
+            async with factory() as session, session.begin():
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="configuration_snapshot",
+                    payload={
+                        "snapshot_id": str(uuid.uuid4()),
+                        "pipeline_id": str(pipeline_id),
+                        "contract_version": "1",
+                        "provenance": "observed",
+                        "configuration": {"trigger_type": "manual"},
+                    },
+                )
+                capture_record(
+                    session,
+                    run_id=uuid.UUID(run_id),
+                    record_class="approval",
+                    payload={
+                        "approval_id": "approval-1",
+                        "decision": "approved",
+                        "provenance": "attested",
+                    },
                 )
         if seed == "run_attempt":
             from sqlalchemy.ext.asyncio import async_sessionmaker
@@ -5263,7 +7173,10 @@ async def _seed_run_start(
     )
     assert group.status_code == 201, f"seed POST /api/v1/variant-groups -> {group.status_code}: {group.text}"
     group_id = group.json()["id"]
-    if seed == "variant_group":
+    if seed == "deleted_variant_group":
+        deleted = await client.delete(f"/api/v1/variant-groups/{group_id}", headers=headers)
+        assert deleted.status_code == 204, f"seed DELETE variant group -> {deleted.status_code}: {deleted.text}"
+    if seed in {"variant_group", "deleted_variant_group"}:
         return url.replace("{group_id}", group_id)
 
     assert seed == "variant_batch", f"unknown seed {seed!r}"
@@ -5348,6 +7261,26 @@ async def test_live_response_matches_openapi_and_generated_type(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    if "{folder_id}" in url:
+        # The delete route targets one allowlisted workspace folder. Seed it
+        # through the real add route in the same fresh org (recording the
+        # existing repo root as a folder); the delete only removes that
+        # allowlist entry and never touches the directory.
+        seeded_folder = await integration_client.post(
+            "/api/v1/runners/workspaces",
+            json={"path": str(_REPO_ROOT), "name": f"contract-roundtrip-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_folder.status_code == 201, f"seed POST /api/v1/runners/workspaces -> {seeded_folder.status_code}: {seeded_folder.text}"
+        url = url.replace("{folder_id}", seeded_folder.json()["id"])
+    if "{workspace_id}" in url:
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        url = url.replace("{workspace_id}", seeded_workspace.json()["id"])
     request_json = sample.get("request_json")
     if sample["path"] == "/api/v1/libraries/{primitive_id}/onboarding-pipeline" and request_json is not None:
         request_json = {**request_json, "model_backend_id": str(_write_org_backend_id(org_id))}
@@ -5358,6 +7291,14 @@ async def test_live_response_matches_openapi_and_generated_type(
         url = await _seed_tier_backend_mapping_install(url, db_engine, org_id, account_id)
     elif sample.get("seed") == "webhook_trigger":
         url = await _seed_webhook_trigger(url, db_engine, org_id, account_id)
+    elif sample.get("seed") == "observability_alert_create":
+        url, connector_instance_id = await _seed_observability_alert_create(url, db_engine, org_id, account_id)
+        request_json = {
+            **(request_json or {}),
+            "config_json": {"connector_instance_id": connector_instance_id},
+        }
+    elif sample.get("seed") in _TRIGGER_CONFIG_SEEDS:
+        url = await _seed_webhook_trigger(url, db_engine, org_id, account_id, _TRIGGER_CONFIG_SEEDS[sample["seed"]])
     elif sample.get("seed") == "refresh_session":
         # The refresh credential is the httpOnly cookie a real password login
         # mints; log in through the same API so the client carries that cookie.
@@ -5367,6 +7308,21 @@ async def test_live_response_matches_openapi_and_generated_type(
         # fresh write_org account has a non-loggable placeholder, so stamp a
         # real password and target that account's actual email in the body.
         request_json = {**(request_json or {}), "email": await _seed_login_account(db_engine, account_id)}
+    elif sample.get("seed") == "clone_pipeline":
+        seeded_workspace = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_workspace.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded_workspace.status_code}: {seeded_workspace.text}"
+        seeded_pipeline = await integration_client.post(
+            "/api/v1/pipelines",
+            json={"workspace_id": seeded_workspace.json()["id"], "name": f"contract-source-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
+        url = url.replace("{pipeline_id}", seeded_pipeline.json()["id"])
+        request_json = {**(request_json or {}), "workspace_id": seeded_workspace.json()["id"]}
     elif "seed" in sample:
         url = await _seed_run_start(sample["seed"], url, integration_client, db_engine, org_id, account_id, headers)
     params = sample.get("params")
@@ -5423,6 +7379,9 @@ async def test_live_response_matches_openapi_and_generated_type(
         props = _ts_interface_props(text, type_name)
         assert props, f"{type_name} has no top-level properties in the generated frontend type"
         frontend_expr = f'components["schemas"]["{type_name}"]'
+        openapi_node = _openapi_response_schema(app_schema, sample["path"], sample["method"], str(expected_status))
+        if openapi_node.get("type") == "array":
+            frontend_expr += "[]"
     frontend_problems = frontend_wire_mismatches(text, frontend_expr, body)
     assert not frontend_problems, f"live body disagrees with generated frontend type {type_name}:\n  " + "\n  ".join(frontend_problems)
 
@@ -5497,6 +7456,12 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert body["items"][0]["terminal_reason"] == "stall"
         assert body["items"][0]["error_code"] == "agent.stall"
 
+    if sample["path"] == "/api/v1/runs/{run_id}/authored-values":
+        assert body["provenance"] == "run_snapshot"
+        assert body["snapshot_id"]
+        assert body["snapshot_version"] >= 1
+        assert isinstance(body["nodes"], dict)
+
     if sample["path"] == "/api/v1/runs/{run_id}/detection-only-outputs":
         # FLOOR-03 SEMANTIC round-trip: the live response labels detection-only
         # with reported provenance and attaches no prevention claim.
@@ -5511,6 +7476,18 @@ async def test_live_response_matches_openapi_and_generated_type(
         assert item["author"] == "harness-runner"
         assert item["source_kind"] == "in_harness_hook"
         assert not find_prevention_claims(json.dumps(body))
+
+    if sample["path"] == "/api/v1/runs/{run_id}/agent-activity":
+        assert body["capture_scope"] == "metadata_and_configuration"
+        assert body["capture_degraded"] is False
+        assert body["capability_deltas_unavailable"] is False
+        assert body["degraded_capture_count"] == 0
+        assert body["configuration_snapshots"]
+        assert body["configuration_snapshots"][0]["provenance"] == "observed"
+        assert body["approvals"]
+        assert body["approvals"][0]["fields"]["decision"] == "approved"
+        assert "raw_reasoning" not in json.dumps(body)
+        assert "See every internals" not in json.dumps(body)
 
 
 async def test_live_valid_invite_token_reports_the_invited_identity(
@@ -5565,6 +7542,84 @@ async def test_live_valid_invite_token_reports_the_invited_identity(
     assert unusable.json() == {"state": "not_found"}, "an unusable token must not disclose the invited identity"
 
 
+async def test_workspace_contract_refusals(
+    integration_client: AsyncClient,
+    db_engine: AsyncEngine,
+    write_org: tuple[uuid.UUID, uuid.UUID],
+) -> None:
+    """Pin the workspace contract's refusal arms through the real ASGI app."""
+    org_id, account_id = write_org
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    workspace = await integration_client.post(
+        "/api/v1/workspaces",
+        json={"name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert workspace.status_code == 201, workspace.text
+    workspace_id = workspace.json()["id"]
+    pipeline = await integration_client.post(
+        "/api/v1/pipelines",
+        json={"workspace_id": workspace_id, "name": f"contract-refusal-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert pipeline.status_code == 201, pipeline.text
+
+    missing_workspace = await integration_client.post(
+        f"/api/v1/pipelines/{pipeline.json()['id']}/clone",
+        json={"name": "Copy without a workspace"},
+        headers=headers,
+    )
+    assert missing_workspace.status_code == 422, missing_workspace.text
+    assert missing_workspace.json()["code"] == "workspace_required"
+
+    missing = await integration_client.get(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing.status_code == 404, missing.text
+    missing_delete = await integration_client.delete(f"/api/v1/workspaces/{uuid.uuid4()}", headers=headers)
+    assert missing_delete.status_code == 404, missing_delete.text
+
+    team = await integration_client.post(
+        "/api/v1/admin/teams",
+        json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+        headers=headers,
+    )
+    assert team.status_code == 201, team.text
+    private_workspace = uuid.uuid4()
+    operator_id = uuid.uuid4()
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO workspaces (id, organisation_id, name, visibility, owner_team_id) VALUES (:id, :oid, :name, 'team', :team)",
+            ),
+            {"id": str(private_workspace), "oid": str(org_id), "name": f"private-{private_workspace.hex[:8]}", "team": team.json()["id"]},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO accounts (id, email, display_name, password_hash, auth_provider, active) VALUES (:id, :email, :name, 'hash', 'local', true)",
+            ),
+            {"id": str(operator_id), "email": f"contract-operator-{operator_id.hex[:8]}@example.com", "name": "Contract Operator"},
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO org_memberships (id, account_id, organisation_id, role) VALUES (:mid, :aid, :oid, 'operator')",
+            ),
+            {"mid": str(uuid.uuid4()), "aid": str(operator_id), "oid": str(org_id)},
+        )
+    operator_token = create_access_token(
+        subject=f"user-{operator_id.hex[:8]}",
+        secret_key=_VALID_32,
+        organisation_id=str(org_id),
+        account_id=str(operator_id),
+        org_role="operator",
+        is_system_admin=False,
+        client_kind="browser",
+    )
+    forbidden = await integration_client.get(
+        f"/api/v1/workspaces/{private_workspace}",
+        headers={"Authorization": f"Bearer {operator_token}"},
+    )
+    assert forbidden.status_code == 404, forbidden.text
+
+
 async def test_verification_key_not_configured_is_a_rendered_problem_detail(
     integration_client: AsyncClient,
     test_org: uuid.UUID,
@@ -5596,10 +7651,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 
 
 # ---------------------------------------------------------------------------
-# Shaped responses: lists, empty 204 bodies and event streams (FAR-2923)
+# Shaped responses: lists, empty 204 bodies, event streams and binary downloads
+# (FAR-2923, FAR-2922)
 # ---------------------------------------------------------------------------
-# The cases above all describe a single JSON object. These three shapes need
-# their own rules:
+# The cases above all describe a single JSON object. These shapes need their
+# own rules:
 #
 # * ``list``: the generated frontend type keeps its array, the response is a
 #   non-empty JSON array (an empty one would check no item at all) and every
@@ -5610,6 +7666,11 @@ async def test_verification_key_not_configured_is_a_rendered_problem_detail(
 #   the live response carries that content type, and every frame is one declared
 #   ``event:`` line plus one ``data:`` JSON object with exactly the declared
 #   keys. The live case never calls a model: ``fake_stream_model`` replaces it.
+# * ``binary``: both contracts declare only the sample's ``media_type`` (for
+#   example ``application/zip``), OpenAPI types it as ``string``/``binary`` and
+#   the generated frontend type maps it to ``string``; the live response carries
+#   that content type and a non-empty body beginning with ``binary_magic_hex``
+#   when declared.
 #
 # A sample declares ``path``, ``method``, ``operation_id`` and
 # ``response_shape``; ``request_path`` and ``request_json`` as above (POST, PUT
@@ -5723,6 +7784,74 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "environment_profile",
     },
+    {
+        "path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "request_path": "/api/v1/admin/orgs/{org_id}/members/{account_id}",
+        "method": "delete",
+        "operation_id": "admin_delete_org_member_api_v1_admin_orgs__org_id__members__account_id__delete",
+        "response_shape": "empty",
+        "seed": "org_member",
+        "system_admin": True,
+    },
+    {
+        "path": "/api/v1/snippets/{snippet_id}",
+        "request_path": "/api/v1/snippets/{snippet_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_endpoint_api_v1_snippets__snippet_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet",
+    },
+    {
+        "path": "/api/v1/snippet-folders/{folder_id}",
+        "request_path": "/api/v1/snippet-folders/{folder_id}",
+        "method": "delete",
+        "operation_id": "delete_snippet_folder_endpoint_api_v1_snippet_folders__folder_id__delete",
+        "response_shape": "empty",
+        "seed": "snippet_folder",
+    },
+    {
+        "path": "/api/v1/tags/{tag_id}",
+        "request_path": "/api/v1/tags/{tag_id}",
+        "method": "delete",
+        "operation_id": "delete_tag_endpoint_api_v1_tags__tag_id__delete",
+        "response_shape": "empty",
+        "seed": "tag",
+    },
+    {
+        # FAR-2922 added the release-scoped signed evidence pack download. The
+        # success body is binary zip bytes rather than a JSON document, so it is
+        # a shaped ``binary`` case. The live case seeds a signed
+        # ``release_evidence_records`` row in the fresh write_org and downloads
+        # that row's stored pack.
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": "application/zip",
+        "binary_magic_hex": "504b0304",
+        "seed": "release_evidence_pack",
+    },
+    {
+        "path": "/api/v1/workspaces/{workspace_id}",
+        "request_path": "/api/v1/workspaces/{workspace_id}",
+        "method": "delete",
+        "operation_id": "delete_workspace_endpoint_api_v1_workspaces__workspace_id__delete",
+        "response_shape": "empty",
+        "seed": "workspace",
+    },
+    {
+        # FAR-2042 added the judge-backend registry DELETE (a provenance-
+        # preserving disable). It answers 204 with no body, so it is a shaped
+        # ``empty`` case; the live case enables the org-scoped typed_judge
+        # override for the fresh write_org and seeds the row through the same
+        # real API first.
+        "path": "/api/v1/judge-backends/{backend_id}",
+        "request_path": "/api/v1/judge-backends/{backend_id}",
+        "method": "delete",
+        "operation_id": "delete_judge_backend_endpoint_api_v1_judge_backends__backend_id__delete",
+        "response_shape": "empty",
+        "seed": "judge_backend",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -5805,10 +7934,27 @@ def _stream_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any]
     return problems
 
 
+def _binary_contract_mismatches(sample: dict[str, Any], declared: dict[str, Any], generated: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    media_type = sample.get("media_type")
+    if not isinstance(media_type, str) or not media_type:
+        return ["binary: the sample must declare its media_type"]
+    if set(declared) != {media_type}:
+        problems.append(f"binary: the OpenAPI success response must declare only {media_type}, it declares {sorted(declared)}")
+    node = declared.get(media_type, {}).get("schema", {})
+    if node.get("type") != "string" or node.get("format") != "binary":
+        problems.append(f"binary: the OpenAPI {media_type} schema must be a binary string (string/binary), it declares {node!r}")
+    if set(generated) != {media_type}:
+        problems.append(f"binary: the generated frontend type must declare only {media_type}, it declares {sorted(generated)}")
+    elif generated.get(media_type) != "string":
+        problems.append(f"binary: the generated frontend type for {media_type} must be string, it is {generated.get(media_type)!r}")
+    return problems
+
+
 def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way a shaped sample disagrees with what the two contracts declare."""
     shape = sample.get("response_shape")
-    if shape not in {"list", "empty", "stream"}:
+    if shape not in {"list", "empty", "stream", "binary"}:
         return [f"unknown response_shape {shape!r}"]
     method = sample["method"]
     operation = app_schema["paths"].get(sample["path"], {}).get(method)
@@ -5835,6 +7981,8 @@ def shaped_contract_mismatches(sample: dict[str, Any], app_schema: dict[str, Any
         problems.extend(_list_contract_mismatches(app_schema, declared, generated))
     elif shape == "stream":
         problems.extend(_stream_contract_mismatches(sample, declared, generated))
+    elif shape == "binary":
+        problems.extend(_binary_contract_mismatches(sample, declared, generated))
     else:
         if declared:
             problems.append(f"empty: the OpenAPI 204 response declares content {sorted(declared)}")
@@ -5883,6 +8031,18 @@ def sse_mismatches(sample: dict[str, Any], body: str) -> list[str]:
     return problems
 
 
+def _binary_response_mismatches(sample: dict[str, Any], response: Any) -> list[str]:
+    problems: list[str] = []
+    if not response.content:
+        problems.append("binary: the body is empty")
+    magic_hex = sample.get("binary_magic_hex")
+    if magic_hex:
+        magic = bytes.fromhex(magic_hex)
+        if not response.content.startswith(magic):
+            problems.append(f"binary: the body does not start with the declared magic {magic_hex}")
+    return problems
+
+
 def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema: dict[str, Any], ts_text: str) -> list[str]:
     """Every way an ``httpx.Response`` disagrees with a shaped sample's contract.
 
@@ -5896,11 +8056,18 @@ def shaped_response_mismatches(sample: dict[str, Any], response: Any, app_schema
         return [f"empty: the 204 response carried a body ({response.content!r})"] if response.content else []
 
     media_type = response.headers.get("content-type", "").split(";")[0].strip().lower()
-    expected_media_type = _EVENT_STREAM if shape == "stream" else _JSON
+    if shape == "binary":
+        expected_media_type = str(sample.get("media_type", ""))
+    elif shape == "stream":
+        expected_media_type = _EVENT_STREAM
+    else:
+        expected_media_type = _JSON
     if media_type != expected_media_type:
         return [f"{shape}: expected content type {expected_media_type}, got {media_type!r}"]
     if shape == "stream":
         return sse_mismatches(sample, response.text)
+    if shape == "binary":
+        return _binary_response_mismatches(sample, response)
 
     try:
         body = response.json()
@@ -5925,6 +8092,9 @@ def _representative_response(sample: dict[str, Any]) -> Any:
         return Response(status_code, json=sample["sample_response"])
     if sample["response_shape"] == "stream":
         return Response(status_code, content=sample["sample_response"].encode(), headers={"content-type": f"{_EVENT_STREAM}; charset=utf-8"})
+    if sample["response_shape"] == "binary":
+        magic = bytes.fromhex(sample.get("binary_magic_hex", ""))
+        return Response(status_code, content=magic + b"contract-roundtrip", headers={"content-type": sample["media_type"]})
     return Response(status_code)
 
 
@@ -5995,10 +8165,30 @@ export interface operations {
             };
         };
     };
+    download_pack: {
+        responses: {
+            /** @description Successful Response */
+            200: {
+                content: {
+                    "application/zip": string;
+                };
+            };
+        };
+    };
 }
 """
 
 _ITEM_REF = {"$ref": "#/components/schemas/Item"}
+_BINARY_MEDIA_TYPE = "application/zip"
+_BINARY_MAGIC_HEX = "504b0304"
+_BINARY_SHAPE: dict[str, Any] = {
+    "path": "/items/pack",
+    "method": "get",
+    "operation_id": "download_pack",
+    "response_shape": "binary",
+    "media_type": _BINARY_MEDIA_TYPE,
+    "binary_magic_hex": _BINARY_MAGIC_HEX,
+}
 
 
 def _shape_app_schema() -> dict[str, Any]:
@@ -6007,6 +8197,7 @@ def _shape_app_schema() -> dict[str, Any]:
             "/items": {"get": {"operationId": "list_items", "responses": {"200": {"content": {_JSON: {"schema": {"type": "array", "items": _ITEM_REF}}}}}}},
             "/items/{item_id}": {"delete": {"operationId": "delete_item", "responses": {"204": {"description": "Successful Response"}}}},
             "/items/stream": {"post": {"operationId": "stream_items", "responses": {"200": {"content": {_EVENT_STREAM: {"schema": {"type": "string"}}}}}}},
+            "/items/pack": {"get": {"operationId": "download_pack", "responses": {"200": {"content": {"application/zip": {"schema": {"type": "string", "format": "binary"}}}}}}},
         },
         "components": {"schemas": {"Item": {"type": "object", "required": ["id", "count"], "properties": {"id": {"type": "string"}, "count": {"type": "integer"}}}}},
     }
@@ -6029,7 +8220,7 @@ _STREAM_SHAPE: dict[str, Any] = {
 }
 
 
-@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE], ids=["list", "empty", "stream"])
+@pytest.mark.parametrize("sample", [_LIST_SHAPE, _EMPTY_SHAPE, _STREAM_SHAPE, _BINARY_SHAPE], ids=["list", "empty", "stream", "binary"])
 def test_shape_rules_accept_a_right_response(sample: dict[str, Any]) -> None:
     schema = _shape_app_schema()
     assert not shaped_contract_mismatches(sample, schema, _SHAPE_TS)
@@ -6095,13 +8286,32 @@ def test_stream_rule_rejects_a_wrong_response(content_type: str, body: str, expe
 
 
 @pytest.mark.parametrize(
+    ("content_type", "body", "expected"),
+    [
+        ("application/json", b"{}", "expected content type application/zip"),
+        (_BINARY_MEDIA_TYPE, b"", "binary: the body is empty"),
+        (_BINARY_MEDIA_TYPE, b"not-a-zip", "does not start with the declared magic"),
+    ],
+    ids=["content-type", "empty-body", "wrong-magic"],
+)
+def test_binary_rule_rejects_a_wrong_response(content_type: str, body: bytes, expected: str) -> None:
+    from httpx import Response
+
+    response = Response(200, content=body, headers={"content-type": content_type})
+    problems = shaped_response_mismatches(_BINARY_SHAPE, response, _shape_app_schema(), _SHAPE_TS)
+    assert any(expected in problem for problem in problems), problems
+
+
+@pytest.mark.parametrize(
     ("sample", "old", "new", "expected"),
     [
         (_LIST_SHAPE, '["Item"][];', '["Item"];', "not an array of a named schema"),
         (_EMPTY_SHAPE, "content?: never;", 'content: {\n                    "application/json": unknown;\n                };', "frontend type declares content"),
         (_STREAM_SHAPE, '"text/event-stream": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/json": unknown;', "frontend type must declare only"),
+        (_BINARY_SHAPE, '"application/zip": string;', '"application/zip": number;', "must be string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-wrong-type"],
 )
 def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: str, new: str, expected: str) -> None:
     problems = shaped_contract_mismatches(sample, _shape_app_schema(), _SHAPE_TS.replace(old, new))
@@ -6114,8 +8324,10 @@ def test_shape_rules_reject_a_wrong_generated_type(sample: dict[str, Any], old: 
         (_LIST_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "not a JSON array"),
         (_EMPTY_SHAPE, "204", {_JSON: {"schema": _ITEM_REF}}, "204 response declares content"),
         (_STREAM_SHAPE, "200", {_JSON: {"schema": {}}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_JSON: {"schema": _ITEM_REF}}, "OpenAPI success response must declare only"),
+        (_BINARY_SHAPE, "200", {_BINARY_MEDIA_TYPE: {"schema": {"type": "string"}}}, "must be a binary string"),
     ],
-    ids=["list", "empty", "stream"],
+    ids=["list", "empty", "stream", "binary-wrong-media-type", "binary-not-binary-schema"],
 )
 def test_shape_rules_reject_a_wrong_openapi_declaration(sample: dict[str, Any], status_code: str, content: dict[str, Any], expected: str) -> None:
     schema = _shape_app_schema()
@@ -6132,10 +8344,20 @@ def test_shape_rules_read_the_real_generated_contract() -> None:
     ts_text = _frontend_schema_text()
     listing = {"path": "/api/v1/me/assistant/skills", "method": "get", "operation_id": "list_user_skills_api_v1_me_assistant_skills_get", "response_shape": "list"}
     deletion = {"path": "/api/v1/me/assistant/skills/{skill_id}", "method": "delete", "operation_id": "delete_user_skill_api_v1_me_assistant_skills__skill_id__delete", "response_shape": "empty"}
+    pack = {
+        "path": "/api/v1/compliance/release-evidence/{release_id}/pack",
+        "method": "get",
+        "operation_id": "get_release_evidence_pack_endpoint_api_v1_compliance_release_evidence__release_id__pack_get",
+        "response_shape": "binary",
+        "media_type": _BINARY_MEDIA_TYPE,
+        "binary_magic_hex": _BINARY_MAGIC_HEX,
+    }
 
     assert not shaped_contract_mismatches(listing, app_schema, ts_text)
     assert not shaped_contract_mismatches(deletion, app_schema, ts_text)
+    assert not shaped_contract_mismatches(pack, app_schema, ts_text)
     assert _ts_response_content(ts_text, listing["operation_id"], 200) == {_JSON: 'components["schemas"]["SkillResponse"][]'}
+    assert _ts_response_content(ts_text, pack["operation_id"], 200) == {_BINARY_MEDIA_TYPE: "string"}
 
 
 class _FakeStreamModel:
@@ -6158,10 +8380,28 @@ def fake_stream_model(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(assistant, "_build_backend", lambda *_args, **_kwargs: _FakeStreamModel())
 
 
+async def _seed_release_evidence_pack(db_engine: Any, org_id: uuid.UUID) -> uuid.UUID:
+    """Insert one signed release-evidence record carrying a stored zip pack."""
+    record_id = uuid.uuid4()
+    pack = bytes.fromhex(_BINARY_MAGIC_HEX) + b"contract-roundtrip-release-pack"
+    async with db_engine.connect() as conn, conn.begin():
+        await conn.execute(
+            text(
+                "INSERT INTO release_evidence_records (id, organisation_id, from_ref, to_ref, head_sha, outcome, "
+                "detail, policy, signer_identity, commit_shas, tickets, run_count, pack_size, pack_zip) "
+                "VALUES (:id, :oid, 'v0.1.0', 'v0.2.0', :head, 'signed', 'contract round-trip', 'refuse_author', "
+                "'integration-test@example.com', '[]'::jsonb, '[]'::jsonb, 0, :size, :pack)",
+            ),
+            {"id": str(record_id), "oid": str(org_id), "head": "a" * 40, "size": len(pack), "pack": pack},
+        )
+    return record_id
+
+
 @pytest.mark.parametrize("sample", SHAPED_SAMPLED_ROUTES, ids=[route["operation_id"] for route in SHAPED_SAMPLED_ROUTES])
 async def test_live_shaped_response_matches_its_contract(
     sample: dict[str, Any],
     integration_client: AsyncClient,
+    db_engine: AsyncEngine,
     write_org: tuple[uuid.UUID, uuid.UUID],
     fake_stream_model: None,
 ) -> None:
@@ -6169,7 +8409,7 @@ async def test_live_shaped_response_matches_its_contract(
     from farna.api.main import app
 
     org_id, account_id = write_org
-    headers = {"Authorization": f"Bearer {_token(org_id, account_id)}"}
+    headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     url = sample.get("request_path", sample["path"])
     if sample.get("seed") == "user_skill":
         # A 204 delete needs the row it deletes. Create it through the same real
@@ -6224,7 +8464,7 @@ async def test_live_shaped_response_matches_its_contract(
     elif sample.get("seed") in {"check_definition", "check_policy_gate"}:
         seeded_pipeline = await integration_client.post(
             "/api/v1/pipelines",
-            json={"name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
+            json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": f"contract-pipeline-{uuid.uuid4().hex[:8]}"},
             headers=headers,
         )
         assert seeded_pipeline.status_code == 201, f"seed POST /api/v1/pipelines -> {seeded_pipeline.status_code}: {seeded_pipeline.text}"
@@ -6262,6 +8502,74 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/environment-profiles -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{profile_id}", seeded.json()["id"])
+    elif sample.get("seed") == "workspace":
+        seeded = await integration_client.post(
+            "/api/v1/workspaces",
+            json={"name": f"contract-workspace-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/workspaces -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{workspace_id}", seeded.json()["id"])
+    elif sample.get("seed") == "org_member":
+        seeded = await integration_client.post(
+            f"/api/v1/admin/orgs/{org_id}/users",
+            json={
+                "email": f"contract-member-{uuid.uuid4().hex[:8]}@example.com",
+                "display_name": "Contract Member",
+                "password": f"Contract-{uuid.uuid4().hex}!Aa1",
+                "org_role": "runner",
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/admin/orgs/{{org_id}}/users -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{org_id}", str(org_id)).replace("{account_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet":
+        seeded = await integration_client.post(
+            "/api/v1/snippets",
+            json={"name": f"contract-snippet-{uuid.uuid4().hex[:8]}", "slug": f"contract-snippet-{uuid.uuid4().hex[:8]}", "kind": "role"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippets -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{snippet_id}", seeded.json()["id"])
+    elif sample.get("seed") == "snippet_folder":
+        seeded = await integration_client.post(
+            "/api/v1/snippet-folders",
+            json={"name": f"contract-folder-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/snippet-folders -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{folder_id}", seeded.json()["id"])
+    elif sample.get("seed") == "tag":
+        seeded = await integration_client.post(
+            "/api/v1/tags",
+            json={"name": f"contract-tag-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/tags -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{tag_id}", seeded.json()["id"])
+    elif sample.get("seed") == "release_evidence_pack":
+        record_id = await _seed_release_evidence_pack(db_engine, org_id)
+        url = url.replace("{release_id}", str(record_id))
+    elif sample.get("seed") == "judge_backend":
+        # The registry routes are gated on the org-scoped ``typed_judge`` flag
+        # (default off), so enable it on this test's fresh org only. The row is
+        # seeded inactive (the create default), so no probe or network runs.
+        async with db_engine.connect() as conn, conn.begin():
+            await conn.execute(
+                text("UPDATE organisations SET settings_json = CAST(:settings AS jsonb) WHERE id = :id"),
+                {"id": str(org_id), "settings": json.dumps({"feature_overrides": {"typed_judge": True}})},
+            )
+        seeded = await integration_client.post(
+            "/api/v1/judge-backends",
+            json={
+                "name": f"contract-judge-backend-{uuid.uuid4().hex[:8]}",
+                "kind": "model_backend",
+                "model_backend_id": str(_write_org_backend_id(org_id)),
+            },
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/judge-backends -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{backend_id}", seeded.json()["id"])
     body = {"json": sample["request_json"]} if "request_json" in sample else {}
     response = await integration_client.request(sample["method"].upper(), url, headers=headers, **body)
 

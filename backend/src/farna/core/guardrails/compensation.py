@@ -24,7 +24,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import uuid
-from typing import Any
+from collections.abc import Callable
+from typing import Any, cast
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +38,11 @@ from farna.connectors.base import (
 )
 from farna.core.audit_logger import append_audit_event
 from farna.core.audit_logger.labels import SYSTEM_ACTOR, short_id
+from farna.core.pipeline_engine.node_credential_lifecycle import (
+    issued_node_connector,
+    node_capability_scope,
+)
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 
@@ -50,6 +56,7 @@ EVENT_BLOCKED_PARTIAL_WRITTEN = "guardrail.blocked_partial_written"
 # Summary-only caps — audit/log payloads never carry raw node output.
 _SUMMARY_MESSAGE_CAP = 2000
 _SUMMARY_REASON_CAP = 500
+_NOT_COMPENSATED = "not-compensated"
 
 
 def _parse_uuid(value: Any) -> uuid.UUID | None:
@@ -183,6 +190,35 @@ async def _append_summary_audit(
         _log.exception("guardrails.compensation.summary_audit_failed run=%s", run_id)
 
 
+async def _invoke_compensating_callback(
+    *,
+    connector: Any,
+    node_id: str,
+    node_def: dict[str, Any],
+    binding: dict[str, Any],
+    resource: str,
+    data: Any,
+    operation: CompensationOperation,
+    context: CompensationContext,
+    guardrail_block: str,
+    run_id: uuid.UUID,
+    session_factory: Callable[..., Any] | None,
+) -> CompensationResult:
+    binding_filters = binding.get("filters")
+    async with issued_node_connector(
+        connector=connector,
+        node_id=node_id,
+        capability_scope=node_capability_scope(node_def),
+        operation="write",
+        resources=(resource,),
+        filters=dict(binding_filters) if isinstance(binding_filters, dict) else {},
+        data=dict(data) if isinstance(data, dict) else {},
+        state={"_run_id": str(run_id)},
+        session_factory=session_factory,
+    ) as active_connector:
+        return cast(CompensationResult, await active_connector.compensate(operation, context=context, error=guardrail_block))
+
+
 async def _compensate_one_node(
     session: AsyncSession,
     *,
@@ -193,6 +229,7 @@ async def _compensate_one_node(
     node_def: dict[str, Any],
     connector_hub: Any,
     guardrail_block: str,
+    session_factory: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Compensate one executed node's connector side effect (failure-isolated).
 
@@ -250,13 +287,25 @@ async def _compensate_one_node(
         )
         return {
             "node_id": node_id,
-            "publish_status": "not-compensated",
+            "publish_status": _NOT_COMPENSATED,
             "output_ref": {"run_id": str(run_id), "node_id": node_id},
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
 
     try:
-        result = await connector.compensate(operation, context=context, error=guardrail_block)
+        result = await _invoke_compensating_callback(
+            connector=connector,
+            node_id=node_id,
+            node_def=node_def,
+            binding=binding,
+            resource=resource,
+            data=data,
+            operation=operation,
+            context=context,
+            guardrail_block=guardrail_block,
+            run_id=run_id,
+            session_factory=session_factory,
+        )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
@@ -273,7 +322,7 @@ async def _compensate_one_node(
         )
         return {
             "node_id": node_id,
-            "publish_status": "not-compensated",
+            "publish_status": _NOT_COMPENSATED,
             "output_ref": {"run_id": str(run_id), "node_id": node_id},
             "compensation": {"outcome": CompensationOutcome.FAILED.value, "reason": reason[:_SUMMARY_REASON_CAP]},
         }
@@ -289,7 +338,7 @@ async def _compensate_one_node(
         outcome=result.outcome,
         detail=result.detail,
     )
-    publish_status = "compensated" if result.outcome == CompensationOutcome.COMPENSATED else "not-compensated"
+    publish_status = "compensated" if result.outcome == CompensationOutcome.COMPENSATED else _NOT_COMPENSATED
     return {
         "node_id": node_id,
         "publish_status": publish_status,
@@ -328,6 +377,7 @@ async def compensate_blocked_run(
     executed_nodes: dict[str, Any] | None = None,
     *,
     blocking_check_name: str = "",
+    session_factory: Callable[..., Any] | None = None,
 ) -> dict[str, Any]:
     """Compensate a guardrail-blocked run's external side effects (FAR-213).
 
@@ -365,10 +415,17 @@ async def compensate_blocked_run(
                     node_def=node_defs.get(node_id, {}),
                     connector_hub=connector_hub,
                     guardrail_block=guardrail_block,
+                    session_factory=session_factory,
                 )
             )
 
     summary = _build_summary(run, guardrail_block, blocking_check_name, executed, per_node)
+    # OBS-02: the guardrail block message can echo an evaluated output/reason;
+    # scrub credentials before the summary JSONB column is persisted.
+    scrubbed_summary = cast(
+        dict[str, Any],
+        scrub_credentials(summary, sentinel=REDACTED_VALUE, scrub_keys=True)[0],
+    )
     try:
         # SAVEPOINT-scoped write (guard-the-guard): a failed summary flush rolls
         # back only the summary write and leaves the terminalization
@@ -378,7 +435,7 @@ async def compensate_blocked_run(
         # was caught here — defeating the "never crashes terminalization"
         # contract.
         async with session.begin_nested():
-            run.blocked_partial_summary = summary
+            run.blocked_partial_summary = scrubbed_summary
             await session.flush()
     except asyncio.CancelledError:
         raise
@@ -392,4 +449,4 @@ async def compensate_blocked_run(
         blocking_check_name=blocking_check_name,
         executed=executed,
     )
-    return summary
+    return scrubbed_summary

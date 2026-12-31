@@ -21,7 +21,13 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 from farna.core.node_output_split import (
     DEFAULT_NODE_TYPE,
     SPLITTABLE_NODE_TYPES,
@@ -32,11 +38,18 @@ from farna.core.run_admission import (
     count_trigger_slot_occupancy,
 )
 from farna.core.trigger_engine import is_guardrail_blocked_run, record_dependent_suppressed
+from farna.core.trigger_validation import snapshot_exists
+from farna.core.wire_keys import AGENT_SIGNAL
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_SKIP_REASON,
+    BudgetReservationExceededError,
+)
 from farna.db.crud.run import create_run
 from farna.db.models.run import Run
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.settings_resolver import PAUSE_SKIP_REASON, org_is_paused
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _log = logging.getLogger(__name__)
@@ -139,7 +152,7 @@ async def fire_agent_signal(
     results: list[dict[str, Any]] = []
 
     stmt = select(Trigger).where(
-        Trigger.trigger_type == "agent_signal",
+        Trigger.stored_trigger_type == AGENT_SIGNAL,
         Trigger.active.is_(True),
         Trigger.organisation_id == org_id,
     )
@@ -306,55 +319,30 @@ async def _process_trigger(
             snapshot_id=snapshot_id,
             source_run_id=source_run_id,
         )
-    except TriggersPausedError:
-        # Org-wide pause (kill-switch). Exactly ONE paused event per blocked
-        # signal, written in the outer transaction (the savepoint already
-        # rolled back the failed child-run insert). No _log.exception spam —
-        # a paused org is an expected condition, not an error.
+    except (TriggersPausedError, PipelineNotRunnableError, SnapshotPipelineMismatchError) as exc:
+        return await _refusal_skip_result(session, trigger, org_id, str_trigger_id, exc)
+    except BudgetReservationExceededError as exc:
         await _log_signal_event(
             session,
             trigger,
             org_id,
-            result="paused",
-            error_detail="Org triggers paused",
+            result="spend_limit_reached",
+            error_detail=exc.event_detail(),
         )
         return [
             {
                 "trigger_id": str_trigger_id,
                 "status": "skipped",
-                "reason": PAUSE_SKIP_REASON,
-            }
-        ]
-
-    except PipelineNotRunnableError as exc:
-        # FAR-1528: the child run's target pipeline is archived/soft-deleted.
-        # Quiet typed skip — exactly how the SAQ cron/polling/ongoing fire jobs
-        # treat the refusal — with NO TriggerEvent (there is no
-        # validation_result value for a lifecycle refusal and adding one would
-        # widen the vocabulary + migration), so it is neither a
-        # ``validation_failed`` event nor an unhandled job failure.
-        _log.info(
-            "agent_signal.pipeline_not_runnable trigger=%s pipeline=%s state=%s",
-            str_trigger_id,
-            exc.pipeline_id,
-            exc.state,
-        )
-        return [
-            {
-                "trigger_id": str_trigger_id,
-                "status": "skipped",
-                "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+                "reason": BUDGET_RESERVATION_SKIP_REASON,
+                "detail": dict(exc.detail),
             }
         ]
 
     if create_skip is not None:
         return [create_skip]
     if child_run is None:
-        # Invariant: _create_child_run_in_savepoint returns (None, skip) together.
-        # Raising instead of asserting keeps the guard live under `python -O`.
         raise RuntimeError(f"agent_signal trigger {trigger.id}: child run creation failed with no skip result")
 
-    # Log TriggerEvent.
     await _log_signal_event(
         session,
         trigger,
@@ -380,6 +368,63 @@ async def _process_trigger(
     ]
 
 
+async def _refusal_skip_result(
+    session: AsyncSession,
+    trigger: Trigger,
+    org_id: uuid.UUID,
+    str_trigger_id: str,
+    exc: TriggersPausedError | PipelineNotRunnableError | SnapshotPipelineMismatchError,
+) -> list[dict[str, Any]]:
+    if isinstance(exc, TriggersPausedError):
+        # Org-wide pause (kill-switch). Exactly ONE paused event per blocked
+        # signal, written in the outer transaction (the savepoint already
+        # rolled back the failed child-run insert). No _log.exception spam —
+        # a paused org is an expected condition, not an error.
+        await _log_signal_event(
+            session,
+            trigger,
+            org_id,
+            result="paused",
+            error_detail="Org triggers paused",
+        )
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": PAUSE_SKIP_REASON,
+            }
+        ]
+    if isinstance(exc, PipelineNotRunnableError):
+        # FAR-1528: the child run's target pipeline is archived/soft-deleted.
+        # Quiet typed skip — exactly how the SAQ cron/polling/ongoing fire jobs
+        # treat the refusal — with NO TriggerEvent (there is no
+        # validation_result value for a lifecycle refusal and adding one would
+        # widen the vocabulary + migration), so it is neither a
+        # ``validation_failed`` event nor an unhandled job failure.
+        _log.info(
+            "agent_signal.pipeline_not_runnable trigger=%s pipeline=%s state=%s",
+            str_trigger_id,
+            exc.pipeline_id,
+            exc.state,
+        )
+        return [
+            {
+                "trigger_id": str_trigger_id,
+                "status": "skipped",
+                "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+            }
+        ]
+    _log.warning("agent_signal trigger %s refused — %s", str_trigger_id, exc)
+    await _log_signal_event(session, trigger, org_id, result="validation_failed", error_detail=str(exc))
+    return [
+        {
+            "trigger_id": str_trigger_id,
+            "status": "skipped",
+            "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+        }
+    ]
+
+
 async def _resolve_snapshot_id(
     session: AsyncSession,
     trigger: Trigger,
@@ -395,7 +440,7 @@ async def _resolve_snapshot_id(
     snapshot_id_str = config.get("snapshot_id")
     if snapshot_id_str:
         try:
-            return uuid.UUID(snapshot_id_str), None
+            pinned_id = uuid.UUID(str(snapshot_id_str))
         except (ValueError, TypeError):
             _log.warning(
                 "Agent signal trigger %s has invalid snapshot_id: %s — skipping",
@@ -414,6 +459,20 @@ async def _resolve_snapshot_id(
                 "status": "skipped",
                 "reason": "invalid_snapshot_id",
             }
+        if await snapshot_exists(session, pinned_id):
+            return pinned_id, None
+        await _log_signal_event(
+            session,
+            trigger,
+            org_id,
+            result="no_pipeline",
+            error_detail=f"Pinned snapshot_id not found: {pinned_id}",
+        )
+        return None, {
+            "trigger_id": str(trigger.id),
+            "status": "skipped",
+            "reason": "pinned_snapshot_missing",
+        }
 
     # No snapshot pinned in config — fall back to the target pipeline's latest
     # EXISTING snapshot: the newest row already in pipeline_snapshots, never a
@@ -482,7 +541,16 @@ async def _create_child_run_in_savepoint(
                 input_payload=input_payload,
                 parent_run_id=source_run_id,
             )
-    except (TriggersPausedError, PipelineNotRunnableError, UnboundSlotError, BindingRefusedError, asyncio.CancelledError):
+    except (
+        TriggersPausedError,
+        PipelineNotRunnableError,
+        SnapshotPipelineMismatchError,
+        UnboundSlotError,
+        BindingRefusedError,
+        BudgetReservationExceededError,
+        FloorComponentAbsentError,
+        asyncio.CancelledError,
+    ):
         raise
     except Exception as exc:
         _log.exception("Failed to create child run for agent signal trigger %s", str_trigger_id)

@@ -24,8 +24,10 @@ import uuid
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy.ext.asyncio import AsyncEngine
 
 from farna.auth.jwt import create_access_token
+from tests.integration._workspace import default_workspace_id
 
 os.environ.setdefault("FARNA_CONTROL_AUTH_RATE_LIMIT_ENABLED", "false")
 os.environ.setdefault("REDIS_URL", "")
@@ -49,6 +51,7 @@ def _auth_headers(org_id: uuid.UUID, user_id: uuid.UUID) -> dict[str, str]:
 
 async def test_archive_unarchive_roundtrip_on_real_row(
     integration_client: AsyncClient,
+    db_engine: AsyncEngine,
     test_org: uuid.UUID,
     test_user: uuid.UUID,
 ) -> None:
@@ -62,7 +65,7 @@ async def test_archive_unarchive_roundtrip_on_real_row(
     create = await integration_client.post(
         "/api/v1/pipelines",
         headers=headers,
-        json={"name": f"archive-roundtrip-{uuid.uuid4().hex[:8]}"},
+        json={"workspace_id": str(await default_workspace_id(db_engine, test_org)), "name": f"archive-roundtrip-{uuid.uuid4().hex[:8]}"},
     )
     assert create.status_code == 201, create.text
     pipeline_id = create.json()["id"]

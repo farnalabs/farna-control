@@ -301,7 +301,7 @@
   data-testid="settings-triggers-form-type"
   id="settingstriggersview-trigger-type"
   class="input-base"
-  :options="[{ value: 'webhook', label: $t('views.SettingsTriggersView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggersView.cron') }, { value: 'polling', label: $t('views.SettingsTriggersView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggersView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggersView.ongoing') }]"
+  :options="[{ value: 'webhook', label: $t('views.SettingsTriggersView.webhook') }, { value: 'cron', label: $t('views.SettingsTriggersView.cron') }, { value: 'polling', label: $t('views.SettingsTriggersView.polling') }, { value: 'agent_signal', label: $t('views.SettingsTriggersView.agent_signal') }, { value: 'ongoing', label: $t('views.SettingsTriggersView.ongoing') }, { value: 'observability_alert', label: $t('views.SettingsTriggersView.observability_alert') }]"
   option-label="label"
   option-value="value"
 >
@@ -430,6 +430,18 @@
           </Field>
         </template>
 
+        <template v-if="form.trigger_type === 'observability_alert'">
+          <Field id="settingstriggersview-observability-connector" :label="$t('views.SettingsTriggersView.connector_instance_id')">
+            <Input
+              v-model="form.connector_instance_id"
+              type="text"
+              class="input-base font-mono"
+              :placeholder="$t('views.SettingsTriggersView.connector_instance_id_placeholder')"
+              data-testid="settings-triggers-form-observability-connector"
+            />
+          </Field>
+        </template>
+
         <!-- Agent Signal config -->
         <template v-if="form.trigger_type === 'agent_signal'">
           <div>
@@ -510,16 +522,17 @@
               data-testid="settings-triggers-form-ongoing-spend"
             />
           </Field>
-          <Field id="settingstriggersview-ongoing-snapshot" :label="$t('views.SettingsTriggersView.snapshot_id')">
-            <Input
-              v-model="form.snapshot_id"
-              type="text"
-              class="input-base font-mono"
-              :placeholder="$t('views.SettingsTriggersView.snapshot_id_placeholder')"
-              data-testid="settings-triggers-form-ongoing-snapshot"
-            />
-          </Field>
         </template>
+
+        <Field v-if="pinCapable" id="settingstriggersview-snapshot" :label="$t('views.SettingsTriggersView.snapshot_id')">
+          <Input
+            v-model="form.snapshot_id"
+            type="text"
+            class="input-base font-mono"
+            :placeholder="$t('views.SettingsTriggersView.snapshot_id_placeholder')"
+            data-testid="settings-triggers-form-snapshot"
+          />
+        </Field>
 
         <div class="flex items-center gap-2">
           <Checkbox
@@ -569,7 +582,7 @@ import Dialog from 'primevue/dialog'
 import { api } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { formatApiError } from '../lib/api/formatError'
-import { useTriggerForm } from '../composables/useTriggerForm'
+import { useTriggerForm, SNAPSHOT_PIN_TRIGGER_TYPES } from '../composables/useTriggerForm'
 import type { components } from '../lib/api/client'
 import PageHeader from '../components/shared/PageHeader.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
@@ -756,6 +769,8 @@ const {
   saveTrigger,
 } = useTriggerForm({ reload: loadTriggers })
 
+const pinCapable = computed(() => SNAPSHOT_PIN_TRIGGER_TYPES.has(form.value.trigger_type))
+
 // `defaultForm` is the canonical empty form the create dialog is seeded from
 // (it lives with the form logic in `useTriggerForm`, and `resetForm` is the only
 // reader inside the composable). It stays on this component's expose surface so
@@ -782,6 +797,7 @@ function typeLabel(type: string): string {
     polling: t('views.SettingsTriggersView.polling'),
     agent_signal: t('views.SettingsTriggersView.agent_signal'),
     ongoing: t('views.SettingsTriggersView.ongoing'),
+    observability_alert: t('views.SettingsTriggersView.observability_alert'),
   }
   return labels[type] || type
 }

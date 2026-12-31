@@ -15,10 +15,11 @@
 # `gh attestation verify oci://<image>@<digest> --repo farnalabs/farna-control
 # --signer-workflow farnalabs/farna-control/.github/workflows/verifier-container.yml`.
 #
-# Image contents: the Dockerfile is a standalone digest-pinned
-# `python:3.12-slim` image with no `COPY`; it installs the immutable published
-# `farna-verifier==<TOOL_VERSION>` distribution from PyPI (the same version
-# verifier-release.yml publishes to PyPI from the verified release commit).
+# Image contents: the Dockerfile is a standalone image on the digest-pinned
+# Python slim base image its own `FROM` line names, with no `COPY`; it installs
+# the immutable published `farna-verifier==<TOOL_VERSION>` distribution from
+# PyPI (the same version verifier-release.yml publishes to PyPI from the
+# verified release commit).
 # The verified release checkout below is used only to assert that checkout's
 # own `scripts/verify_evidence_pack.py` TOOL_VERSION matches the requested
 # version; it does not supply image content.

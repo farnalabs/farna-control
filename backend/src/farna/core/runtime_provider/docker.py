@@ -6,6 +6,7 @@ import asyncio
 import inspect
 import logging
 import os
+import re
 import socket
 import time
 import uuid
@@ -15,18 +16,45 @@ from typing import Any
 import aiodocker
 
 from farna.core.egress_broker import assert_no_provider_credentials_in_container
+from farna.core.egress_mediation import (
+    EgressMediationMisconfiguredError,
+    EgressUnmediatedPathError,
+    MediatedEgress,
+    assert_container_only_on_mediated_network,
+    assert_mediator_available,
+    mediated_egress_for_workspace,
+)
 from farna.core.runtime_provider import (
     WORKSPACE_DIR_PREFIX,
     ExecProcess,
     ExecResult,
     ExecStreamChunk,
     RuntimeProvider,
+    RuntimeProviderError,
     WorkspaceSpec,
 )
 from farna.core.runtime_provider.endpoint_tls import (
     validate_docker_endpoint_tls as _validate_docker_endpoint_tls,
 )
+from farna.core.runtime_provider.workspace_layout import (
+    CONTROL_HOME,
+    TMPFS_TMP_PATH,
+    WORKSPACE_DIR_ENV,
+    WORKSPACE_MOUNT,
+    InvalidManagedInputDestError,
+    canonicalise_managed_input_dest,
+    is_managed_input_root,
+)
+from farna.core.runtime_provider.workspace_path_mapping import (
+    map_logical_paths_in_plain_text,
+    map_logical_value,
+    mapped_path,
+    normalise_logical_path,
+    rewrite_logical_references,
+    select_logical_root,
+)
 from farna.core.workspace_labels import CREATED_AT, MACHINE_ID, stamp
+from farna.core.workspace_paths import WorkspacePathValidationError, validate_docker_host_workspace_path, validate_host_workspace_path
 
 _log = logging.getLogger(__name__)
 
@@ -49,10 +77,22 @@ _DEFAULT_HARDENING_MEMORY_MB = 1024
 # Read-only rootfs + tmpfs workdir. The bundled runner image's agent HOME
 # (config/session/cache dirs) and /tmp are tmpfs-backed with sizing adequate
 # for an opencode session (verified by the GA opencode scenario).
-_TMPFS_WORKDIR = "/home/user"
+_TMPFS_WORKDIR = CONTROL_HOME
 _TMPFS_WORKDIR_SIZE = "size=512m,mode=1777"
-_TMPFS_TMP = "/tmp"  # noqa: S108 # nosec B108  # NOSONAR - container-side tmpfs mount path (mode=1777 sticky-bit, dropped caps)
+_TMPFS_WORKDIR_PRIVATE_SIZE = "size=512m,mode=0700,uid=1001,gid=1001"
+_TMPFS_WORKDIR_PRIVATE_ROOT_SIZE = "size=512m,mode=0700,uid=0,gid=0"
 _TMPFS_TMP_SIZE = "size=128m,mode=1777"
+# Container-side mount point for an allowlisted host workspace folder.
+# The selected folder is bound here (rw or ro) and ONLY it; /home/user stays a
+# writable tmpfs for runner control files (prompt/input/output), so a read-only
+# mount still lets the runner operate.
+_HOST_WORKSPACE_MOUNT = WORKSPACE_MOUNT
+_WORKSPACE_DIR_ENV = WORKSPACE_DIR_ENV
+_WORKSPACE_OUTPUT_PATH = f"{WORKSPACE_MOUNT}/output.json"
+_CONTROL_OUTPUT_PATH = f"{CONTROL_HOME}/output.json"
+_OUTPUT_PREEXISTS_SCRIPT = f"if [ -e {_WORKSPACE_OUTPUT_PATH} ]; then printf 1; fi"
+_OUTPUT_HARVEST_SCRIPT = f"if [ -e {_CONTROL_OUTPUT_PATH} ]; then exit 0; fi; if [ -L {_WORKSPACE_OUTPUT_PATH} ]; then exit 0; fi; if [ -f {_WORKSPACE_OUTPUT_PATH} ]; then mv {_WORKSPACE_OUTPUT_PATH} {_CONTROL_OUTPUT_PATH}; fi"
+_OUTPUT_HARVEST_TIMEOUT_S = 30
 # Dropped capabilities + no-new-privileges (no cap_add is granted).
 _CAP_DROP = ["ALL"]
 # FAR-1037: explicit confinement profiles.  Every workspace container gets
@@ -77,6 +117,7 @@ _SECURITY_OPT = [
 _RUNNER_USER = "1001:1001"
 # Dedicated workspace bridge network default (compose overlay-declared).
 _DEFAULT_WORKSPACE_NETWORK = "modulo-runner-workspace"
+_EGRESS_ALLOWLIST_KEY = "egress_allowlist"
 # Deployment-identity label (reconciler machine scoping, ADR 029): sourced
 # from this env var with a hostname fallback — two Farna Control deployments
 # sharing one engine must not destroy each other's workspaces.
@@ -203,6 +244,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         self._client: aiodocker.Docker | None = None
         self._client_lock = asyncio.Lock()
         self._workspaces: dict[str, str] = {}
+        self._host_workspaces: set[str] = set()
+        self._workspace_input_roots: dict[str, dict[str, str]] = {}
 
     # ------------------------------------------------------------------
     # Hub integration
@@ -310,9 +353,11 @@ class DockerRuntimeProvider(RuntimeProvider):
     def _resolve_network_mode(self, spec: WorkspaceSpec) -> str:
         """Resolve the container network mode from the spec's egress policy.
 
-        ``none`` is opt-in per profile; the default (outbound permitted —
-        the tier's purpose) attaches the dedicated workspace bridge, never
-        the compose/backend network that hosts the Docker endpoint.
+        Mediated Docker jobs attach the internal mediated job network, while
+        an explicit unmediated or broker-less Docker job attaches the
+        dedicated workspace bridge. ``none`` is opt-in per profile; outbound
+        permitted jobs use mediation when it applies and the bridge otherwise;
+        never the compose/backend network that hosts the Docker endpoint.
 
         Defense-in-depth (FAR-1020): the network name is validated here
         even though CRUD and dispatch already validate it — a value written
@@ -327,6 +372,41 @@ class DockerRuntimeProvider(RuntimeProvider):
         validate_workspace_network(resolved)
         return resolved
 
+    def _mediated_egress(self, spec: WorkspaceSpec) -> MediatedEgress | None:
+        return mediated_egress_for_workspace(
+            broker_enabled=spec.egress_broker_enabled,
+            egress_policy=spec.egress_policy,
+            allowlist_json=(spec.workspace_metadata or {}).get(_EGRESS_ALLOWLIST_KEY),
+            workspace_network=spec.workspace_network or self._workspace_network,
+            default_workspace_network=_DEFAULT_WORKSPACE_NETWORK,
+        )
+
+    async def _verify_mediated_attachment(self, ref: str, container: Any, mediated: MediatedEgress) -> None:
+        try:
+            inspected = await asyncio.wait_for(container.show(), timeout=self._start_timeout)
+            assert_container_only_on_mediated_network(inspected, mediated)
+        except (EgressUnmediatedPathError, asyncio.CancelledError):
+            await self.destroy_workspace(ref)
+            raise
+        except Exception as exc:
+            await self.destroy_workspace(ref)
+            raise EgressUnmediatedPathError("the job container's network could not be verified") from exc
+
+    @staticmethod
+    def _docker_bind_source(path: str) -> str:
+        """Normalise a host path for a Docker ``HostConfig.Binds`` spec.
+
+        Docker accepts POSIX paths and Windows drive paths; forward slashes
+        avoid the ``\\\\`` separator ambiguity in the colon-delimited bind spec
+        (Docker Desktop accepts ``C:/Users/...`` on Windows and the Linux daemon
+        accepts it unchanged). Platform notes documented in
+        docs/operations/runner-workspace-allowlist.md: Docker Desktop file
+        sharing must include the folder; WSL2 engines need the ``/mnt/c/...``
+        form; SELinux hosts may require an ``:z`` relabel (not applied by
+        default because it mutates host labels).
+        """
+        return path.replace("\\", "/")
+
     @staticmethod
     def _build_container_config(
         image: str,
@@ -337,8 +417,13 @@ class DockerRuntimeProvider(RuntimeProvider):
         *,
         allow_root_user: bool = False,
         egress_broker_enabled: bool = False,
+        host_workspace_path: str = "",
+        host_workspace_read_only: bool = False,
+        host_workspace_daemon_mapped: bool = False,
     ) -> dict[str, Any]:
         """Build the container create config (D4 hardening defaults, ADR 029)."""
+        private_workdir_tmpfs = _TMPFS_WORKDIR_PRIVATE_ROOT_SIZE if allow_root_user else _TMPFS_WORKDIR_PRIVATE_SIZE
+        workdir_tmpfs = private_workdir_tmpfs if host_workspace_path else _TMPFS_WORKDIR_SIZE
         host_config: dict[str, Any] = {
             "AutoRemove": True,
             "Memory": memory_mb * 1024 * 1024,
@@ -347,25 +432,44 @@ class DockerRuntimeProvider(RuntimeProvider):
             "NanoCpus": int(_DEFAULT_HARDENING_CPU * 1_000_000_000),
             "ReadonlyRootfs": True,
             "Tmpfs": {
-                _TMPFS_WORKDIR: _TMPFS_WORKDIR_SIZE,
-                _TMPFS_TMP: _TMPFS_TMP_SIZE,
+                _TMPFS_WORKDIR: workdir_tmpfs,
+                TMPFS_TMP_PATH: _TMPFS_TMP_SIZE,
             },
             "CapDrop": list(_CAP_DROP),
             "SecurityOpt": list(_SECURITY_OPT),
             "NetworkMode": network_mode,
         }
         if egress_broker_enabled:
-            # Broker-enabled dispatches may route model calls to the
-            # control-plane egress broker on the host, so map its gateway name.
-            # Requires Docker 20.10+ (host-gateway ExtraHosts support).
             host_config["ExtraHosts"] = ["host.docker.internal:host-gateway"]
+        config_env = list(env)
         config: dict[str, Any] = {
             "Image": image,
             "Cmd": ["sleep", "infinity"],
-            "Env": env,
+            "Env": config_env,
             "Labels": workspace_labels,
             "HostConfig": host_config,
         }
+        if host_workspace_path:
+            # Bind-mount ONLY the selected allowlisted host folder.
+            # Re-validate at the provider boundary (defence in depth): a path
+            # that is not an existing non-root directory is refused closed.
+            # A daemon-mapped path (Compose container-to-host default) exists
+            # on the Docker host, not in this app process, so only its syntax
+            # is checked here and the daemon verifies existence at create.
+            try:
+                canonical_source = validate_docker_host_workspace_path(host_workspace_path) if host_workspace_daemon_mapped else str(validate_host_workspace_path(host_workspace_path))
+            except WorkspacePathValidationError as exc:
+                raise RuntimeProviderError(f"Refused host run directory for the Docker runner: {exc.code}") from None
+            mode = "ro" if host_workspace_read_only else "rw"
+            host_config["Binds"] = [f"{DockerRuntimeProvider._docker_bind_source(canonical_source)}:{_HOST_WORKSPACE_MOUNT}:{mode}"]
+            # FAR-3546: the shared host workspace folder is group-writable
+            # (setgid group 1001, mode 2770) for the app user and this runner
+            # user. umask 0002 makes files this container creates group-writable
+            # (0664) so the app user can edit them too; Docker's default 0022
+            # would leave them 0644 and app-write fails.
+            host_config["Umask"] = 0o0002
+            config["WorkingDir"] = _HOST_WORKSPACE_MOUNT
+            config_env.append(f"{_WORKSPACE_DIR_ENV}={_HOST_WORKSPACE_MOUNT}")
         # FAR-1036: non-root user at provision for ALL images by default.
         # Only skipped when the profile explicitly opts in to root via
         # ``allow_root_user=True`` (images that genuinely cannot run as an
@@ -434,10 +538,14 @@ class DockerRuntimeProvider(RuntimeProvider):
         ``spec.allow_root_user`` is set), read-only rootfs + tmpfs workdir/tmp
         with adequate sizing, dropped caps + no-new-privileges + explicit
         seccomp and AppArmor profiles (FAR-1037), 1.0 CPU / 1 GiB resources,
-        dedicated workspace bridge network (``none`` opt-in per profile),
-        structured labels from ``spec.workspace_metadata`` + the machine
-        deployment-identity label.
+        the internal mediated job network by default (or the dedicated
+        workspace bridge for unmediated/broker-less jobs; ``none`` opt-in per
+        profile), structured labels from ``spec.workspace_metadata`` + the
+        machine deployment-identity label.
         """
+        mediated = self._mediated_egress(spec)
+        if mediated is not None:
+            await assert_mediator_available(mediated)
         client = await self._get_client()
         image = spec.image_ref.strip() if spec.image_ref else self._default_image
         ref = uuid.uuid4().hex[:_UUID_TRUNC_LEN]
@@ -446,7 +554,7 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         env = self._build_container_env(spec.labels)
         workspace_labels = self._build_workspace_labels(spec)
-        network_mode = self._resolve_network_mode(spec)
+        network_mode = self._resolve_network_mode(spec) if mediated is None else mediated.network
         assert_no_provider_credentials_in_container(
             environment=spec.labels,
             configuration={"labels": workspace_labels, "image": image, "network_mode": network_mode},
@@ -467,23 +575,47 @@ class DockerRuntimeProvider(RuntimeProvider):
             network_mode,
             workspace_labels,
             allow_root_user=spec.allow_root_user,
-            egress_broker_enabled=spec.egress_broker_enabled,
+            egress_broker_enabled=spec.egress_broker_enabled and mediated is None,
+            host_workspace_path=spec.host_workspace_path,
+            host_workspace_read_only=spec.host_workspace_read_only,
+            host_workspace_daemon_mapped=spec.host_workspace_daemon_mapped,
         )
 
+        container = await self._launch_workspace_container(client, config, container_name, ref, mediated)
+        self._workspaces[ref] = container.id
+        if spec.host_workspace_path:
+            self._host_workspaces.add(ref)
+        if mediated is not None:
+            await self._verify_mediated_attachment(ref, container, mediated)
+        return ref
+
+    async def _launch_workspace_container(self, client: aiodocker.Docker, config: dict[str, Any], container_name: str, ref: str, mediated: MediatedEgress | None) -> Any:
         try:
-            await self._ensure_image_best_effort(client, image)
-            container = await self._create_and_start_container(client, config, container_name)
+            await self._ensure_image_best_effort(client, config["Image"])
+            return await self._create_and_start_container(client, config, container_name)
         except asyncio.CancelledError:
             raise
         except OSError as exc:
             _log.exception("Failed to reach Docker daemon for workspace %s", ref)
             raise RuntimeError(f"Unable to reach the Docker daemon (is it running?): {exc}") from exc
-        except Exception:
+        except Exception as exc:
+            if mediated is not None and self._is_missing_mediated_network_error(exc, mediated.network):
+                _log.error(
+                    "Mediated network %s is missing for workspace %s - refusing the dispatch",
+                    mediated.network,
+                    ref,
+                )
+                raise EgressMediationMisconfiguredError(f"the internal mediated network '{mediated.network}' is missing; create it before dispatching (farna-control doctor checks the mediated network)") from exc
             _log.exception("Failed to create container for workspace %s", ref)
             raise
 
-        self._workspaces[ref] = container.id
-        return ref
+    @staticmethod
+    def _is_missing_mediated_network_error(exc: Exception, network: str) -> bool:
+        if not isinstance(exc, aiodocker.exceptions.DockerError) or getattr(exc, "status", None) != 404:
+            return False
+        message = str(getattr(exc, "message", "") or exc).lower()
+        name = re.escape(network.lower())
+        return bool(re.search(rf"\bnetwork\b[^\n]*{name}[^\n]*(?:not found|does not exist|no such)", message))
 
     @staticmethod
     def _deployment_identity() -> str:
@@ -498,6 +630,20 @@ class DockerRuntimeProvider(RuntimeProvider):
         cmd_timeout: int | None = None,
     ) -> ExecResult:
         """Run a command inside the workspace container."""
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
+        result = await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+        if host_backed:
+            await self._harvest_workspace_output(provider_ref, preexisting_output)
+        return result
+
+    async def _run_container_command(
+        self,
+        provider_ref: str,
+        command: list[str],
+        *,
+        cmd_timeout: int | None = None,
+    ) -> ExecResult:
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -528,6 +674,35 @@ class DockerRuntimeProvider(RuntimeProvider):
             stderr=stderr_bytes.decode("utf-8", errors="replace"),
             duration_ms=duration,
         )
+
+    async def _run_file_io_command(self, provider_ref: str, command: list[str], *, cmd_timeout: int) -> ExecResult:
+        return await self._run_container_command(provider_ref, command, cmd_timeout=cmd_timeout)
+
+    async def _workspace_output_preexists(self, provider_ref: str) -> bool:
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_PREEXISTS_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_preexist_check_failed", exc_info=True)
+            return True
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_preexist_check_failed exit=%s", result.exit_code)
+            return True
+        return result.stdout.strip() == "1"
+
+    async def _harvest_workspace_output(self, provider_ref: str, preexisting_output: bool) -> None:
+        if preexisting_output:
+            return
+        try:
+            result = await self._run_container_command(provider_ref, ["sh", "-c", _OUTPUT_HARVEST_SCRIPT], cmd_timeout=_OUTPUT_HARVEST_TIMEOUT_S)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.warning("docker.host_workspace_output_harvest_failed", exc_info=True)
+            return
+        if result.exit_code != 0:
+            _log.warning("docker.host_workspace_output_harvest_failed exit=%s stderr=%s", result.exit_code, (result.stderr or "")[:200])
 
     async def _run_exec_with_timeout(
         self,
@@ -653,6 +828,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         zero exit code) — the dispatch layer routes that to a retryable
         failure.
         """
+        host_backed = provider_ref in self._host_workspaces
+        preexisting_output = await self._workspace_output_preexists(provider_ref) if host_backed else False
         container_id = self._get_container_id(provider_ref)
         client = await self._get_client()
         container = await client.containers.get(container_id)
@@ -663,21 +840,23 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         async def _chunks() -> AsyncIterator[ExecStreamChunk]:
             exit_code: int | None = None
+            stream_finished = False
             try:
                 async for stream_name, data in self._read_stream_frames(stream, process):
                     yield ExecStreamChunk(stream=stream_name, data=data)
+                stream_finished = True
                 # Only a healthy stream end inspects the exec; a stream
                 # ERROR must never be followed by an exit-code fabrication.
                 if process.error is None:
                     exit_code = await self._inspect_exit_code(exec_instance, process)
             finally:
                 process.exit_code = exit_code
-                process.done.set()
-                # Release the hijacked exec stream on EVERY exit path - natural
-                # end, stream error, or the consumer breaking out early. Only
-                # ``process.kill()`` used to close it, so a normally-completed
-                # stream leaked until GC (``Unclosed ExecStream``).
-                await self._close_stream(stream)
+                try:
+                    if host_backed and stream_finished and process.error is None:
+                        await self._harvest_workspace_output(provider_ref, preexisting_output)
+                finally:
+                    process.done.set()
+                    await self._close_stream(stream)
 
         process.chunks = _chunks()
 
@@ -686,6 +865,65 @@ class DockerRuntimeProvider(RuntimeProvider):
 
         process._kill = _kill
         return process
+
+    def _workspace_input_roots_for(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return tuple((logical_root, target_root) for logical_root, target_root in self._workspace_input_roots.get(provider_ref, {}).items() if is_managed_input_root(logical_root))
+
+    def _host_mapping_roots(self, provider_ref: str) -> tuple[tuple[str, str], ...]:
+        if provider_ref not in self._host_workspaces:
+            return ()
+        return ((CONTROL_HOME, CONTROL_HOME), *self._workspace_input_roots_for(provider_ref))
+
+    def map_workspace_input_dest(self, provider_ref: str, dest: str) -> str:
+        self._get_container_id(provider_ref)
+        try:
+            canonical = canonicalise_managed_input_dest(dest)
+        except InvalidManagedInputDestError as exc:
+            raise RuntimeProviderError(f"Managed workspace input destination {dest!r} is not a safe run directory subdirectory: {exc.detail}") from None
+        if provider_ref not in self._host_workspaces:
+            return canonical
+        relative = canonical[len(CONTROL_HOME) + 1 :]
+        target = f"{WORKSPACE_MOUNT}/{relative}"
+        self._workspace_input_roots.setdefault(provider_ref, {})[canonical] = target
+        return target
+
+    def map_agent_text(self, provider_ref: str, text: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return text
+        return map_logical_paths_in_plain_text(text, roots, "linux")
+
+    def map_agent_command(self, provider_ref: str, text: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return text
+        return rewrite_logical_references(text, roots, "linux")
+
+    def map_agent_path(self, provider_ref: str, path: str) -> str:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return path
+        normalized = normalise_logical_path(path)
+        matched = select_logical_root(normalized, roots)
+        if matched is None:
+            return path
+        logical_root, target_root = matched
+        return mapped_path(target_root, normalized[len(logical_root) :], "linux")
+
+    def map_sandbox_env(self, provider_ref: str, env: dict[str, str]) -> dict[str, str]:
+        roots = self._host_mapping_roots(provider_ref)
+        if not roots:
+            return dict(env)
+        mapped: dict[str, str] = {}
+        for key, value in env.items():
+            if isinstance(value, str):
+                target = map_logical_value(value, roots, "linux")
+                mapped[key] = target if target is not None else value
+            else:
+                mapped[key] = value
+        return mapped
 
     async def destroy_workspace(self, provider_ref: str) -> None:
         """Stop and remove the workspace container.
@@ -700,6 +938,8 @@ class DockerRuntimeProvider(RuntimeProvider):
         Best-effort: if the container is already gone (e.g. due to
         ``AutoRemove``) the error is logged and swallowed.
         """
+        self._host_workspaces.discard(provider_ref)
+        self._workspace_input_roots.pop(provider_ref, None)
         container_id = self._workspaces.pop(provider_ref, None)
         if container_id is None:
             return

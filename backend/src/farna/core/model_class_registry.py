@@ -263,6 +263,25 @@ def _resolve_model_class_for_node(
         raise ModelClassNotServedError(detail) from exc
 
 
+def _model_for_class(registry: dict[str, Any], class_name: str, node_id: Any) -> str:
+    """Resolve a registry class to its concrete served model id.
+
+    Adapter over :func:`_resolve_model_class_for_node` for callers that only
+    need the served identity (the agent-version publish seam). Served classes,
+    declared fallbacks, and fail-closed unknown/incomplete entries share one
+    resolution path.
+    """
+    gateway = gateway_declaration_from_registry(registry)
+    resolution = _resolve_model_class_for_node(
+        gateway,
+        registry,
+        class_name,
+        node_id,
+        endpoint=gateway.identifier,
+    )
+    return resolution.served_identity
+
+
 def _clean_class_name(value: Any, error_detail: str) -> str:
     """Return a stripped, non-empty class name, or fail closed (D3).
 

@@ -595,36 +595,46 @@ def _response_detail_explains_permission(ctx: dict[str, Any]) -> None:
 # ============================================================================
 
 
+class _PrimitiveResponseDict(dict[str, Any]):
+    """Dict response payload that also exposes the ORM attribute the route reads."""
+
+    @property
+    def id(self) -> str:
+        return str(self["id"])
+
+
 def _make_primitive_dict(*, name: str, slug: str, tier: str) -> dict[str, Any]:
     """Build a dict matching LibraryPrimitiveResponse for a freshly created primitive."""
     now = datetime(2025, 1, 1, tzinfo=UTC).isoformat()
-    return {
-        "id": str(uuid.uuid4()),
-        "organisation_id": str(uuid.UUID("00000000-0000-0000-0000-000000000001")),
-        "name": name,
-        "slug": slug,
-        "description": None,
-        "primitive_type": "schema",
-        "source": "local",
-        "version": "1.0",
-        "author": "testuser",
-        "tags": [],
-        "content_json": {},
-        "source_url": None,
-        "forked_from": None,
-        "checksum": None,
-        "ed25519_signature": None,
-        "verified": None,
-        "tier": tier,
-        "download_count": None,
-        "average_rating": None,
-        "review_count": None,
-        "owner_team_id": None,
-        "visibility": "org",
-        "created_by": str(uuid.UUID("00000000-0000-0000-0000-000000000002")),
-        "created_at": now,
-        "updated_at": now,
-    }
+    return _PrimitiveResponseDict(
+        {
+            "id": str(uuid.uuid4()),
+            "organisation_id": str(uuid.UUID("00000000-0000-0000-0000-000000000001")),
+            "name": name,
+            "slug": slug,
+            "description": None,
+            "primitive_type": "schema",
+            "source": "local",
+            "version": "1.0",
+            "author": "testuser",
+            "tags": [],
+            "content_json": {},
+            "source_url": None,
+            "forked_from": None,
+            "checksum": None,
+            "ed25519_signature": None,
+            "verified": None,
+            "tier": tier,
+            "download_count": None,
+            "average_rating": None,
+            "review_count": None,
+            "owner_team_id": None,
+            "visibility": "org",
+            "created_by": str(uuid.UUID("00000000-0000-0000-0000-000000000002")),
+            "created_at": now,
+            "updated_at": now,
+        }
+    )
 
 
 @when("the user creates a library primitive with body")

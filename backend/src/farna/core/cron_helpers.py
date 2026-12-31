@@ -41,7 +41,7 @@ import sqlalchemy as sa
 from croniter import croniter
 from redis.asyncio import Redis as AsyncRedis
 from saq.queue.redis import RedisQueue
-from sqlalchemy import or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.exc import TimeoutError as SATimeoutError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
@@ -60,7 +60,13 @@ from farna.core.agent_event_evidence import heartbeat_liveness_seconds as _share
 from farna.core.dispatch import SAQ_QUEUED_JOB_TTL, SAQ_RUN_TIMEOUT, _apply_queued_ttl
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
-from farna.core.exceptions import PIPELINE_NOT_RUNNABLE_SKIP_REASON, PipelineNotRunnableError, TriggersPausedError
+from farna.core.exceptions import (
+    PIPELINE_NOT_RUNNABLE_SKIP_REASON,
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
+    PipelineNotRunnableError,
+    SnapshotPipelineMismatchError,
+    TriggersPausedError,
+)
 
 # FAR-1854: the gate-level record of an EXPIRED-UNANSWERED HITL review. The
 # module is deliberately import-safe (no cron_helpers import), so this edge
@@ -93,7 +99,13 @@ from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
 from farna.core.trigger_streak import (
     enforce_no_delivery_streaks,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import apply_background_grant
+from farna.db.crud.daily_run_count import (
+    BUDGET_RESERVATION_SKIP_REASON,
+    BudgetReservationExceededError,
+    release_abandoned_budget_reservations,
+)
 from farna.db.crud.run import CAPACITY_MARKERS
 from farna.db.models.organisation import SYSTEM_ORG_ID
 from farna.db.models.run import (
@@ -134,6 +146,7 @@ FIRE_JOB_TTL = 300
 # Advisory-lock SQL and paused-trigger skip log message (S1192). Pure aliases.
 _SQL_TRY_ADVISORY_LOCK = "SELECT pg_try_advisory_xact_lock(:key1, :key2)"
 _LOG_TRIGGERS_PAUSED_SKIP = "triggers.paused.skip trigger=%s org=%s"
+_SNAPSHOT_PIPELINE_MISSING_DETAIL = "Pipeline not found when trying to auto-create snapshot"
 # FAR-1528 companion: the pipeline-state gate refusal (archived / soft-deleted
 # pipeline) seen by a per-item fire job. Same quiet, typed-skip treatment as
 # the pause race backstop above — logged, never raised out of the job.
@@ -1283,8 +1296,9 @@ async def _set_rls_org(session: AsyncSession, org_id: uuid.UUID) -> None:
 #: time went (the FAR-1621 prod alert class). It is far above any legitimate
 #: reconcile statement: the batch terminalizers are capped at
 #: ``dispatcher_reconcile_terminalize_max_per_tick`` rows (25) per UPDATE and
-#: the row select is ``LIMIT``ed to ``row_budget + 1`` (<= 501) over indexed
-#: predicates. No wait in this transaction MUST complete (see
+#: the row select is ``LIMIT``ed to ``row_budget + 1`` (<= 501) candidates
+#: ordered over the partial index ``ix_runs_reconcile_candidate_page``. No wait
+#: in this transaction MUST complete (see
 #: ``_reconcile_org``'s docstring): the sweep is idempotent and re-selects the
 #: same rows by predicate on the next 60s tick, so bounding statement
 #: execution loses nothing.
@@ -1713,7 +1727,7 @@ async def _auto_create_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         # Finding 2 (review PR #982): record the attempt (skip-not-defer)
         # so the catch-up scan does not re-fire a pipeline-missing epoch
@@ -2022,10 +2036,59 @@ async def _validate_cron_trigger(session: AsyncSession, trigger_id: uuid.UUID, o
     backpressured, bp_reason = await evaluate_backpressure(session, pipeline_id=pipeline_id)
     if backpressured:
         return trigger, await _backpressure_skip(session, trigger, org_id, bp_reason)
-    skip = await _cron_spend_gate_skip(session, trigger, org_id)
+    skip = await _cron_snapshot_pin_skip(session, trigger, org_id) or await _cron_spend_gate_skip(session, trigger, org_id)
     if skip is not None:
         return trigger, skip
     return trigger, None
+
+
+async def _snapshot_pin_refusal(session: AsyncSession, trigger: Any, kind: str) -> tuple[str, str] | None:
+    from farna.core.trigger_validation import snapshot_exists
+
+    pinned = (trigger.config_json or {}).get("snapshot_id")
+    if not pinned:
+        return None
+    candidate = _resolve_snapshot_id(trigger, {})
+    if candidate is None:
+        return "invalid_pinned_snapshot", f"Invalid snapshot_id pinned in {kind} trigger config: {pinned!r}"
+    if not await snapshot_exists(session, candidate):
+        return "pinned_snapshot_missing", f"Pinned snapshot_id not found: {candidate}"
+    return None
+
+
+async def _cron_environment_or_budget_refusal(
+    session: AsyncSession,
+    *,
+    trigger: Any,
+    org_id: uuid.UUID,
+    trigger_id: uuid.UUID,
+    cron_expression: str,
+    advance_next_fire_at: bool,
+    exc: EnvironmentProfileBindingError | BudgetReservationExceededError,
+) -> dict[str, Any]:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.info("cron trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
+    _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+    await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+    await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+    return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+
+
+async def _cron_snapshot_pin_skip(session: AsyncSession, trigger: Any, org_id: uuid.UUID) -> dict[str, Any] | None:
+    from sqlalchemy import update
+
+    from farna.db.models.trigger import Trigger
+
+    refusal = await _snapshot_pin_refusal(session, trigger, "cron")
+    if refusal is None:
+        return None
+    reason, detail = refusal
+    await _log_event(session, trigger=trigger, org_id=org_id, result="no_pipeline", error_detail=detail)
+    await session.execute(update(Trigger).where(Trigger.id == trigger.id).values(last_fired_at=datetime.now(UTC)))
+    return {"status": "skipped", "reason": reason}
 
 
 async def _fire_cron_trigger_in_session(
@@ -2104,14 +2167,24 @@ async def _fire_cron_trigger_in_session(
     except PipelineNotRunnableError as exc:
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
-    except EnvironmentProfileBindingError as exc:
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("cron trigger %s refused — %s", trigger_id, exc)
+        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+        return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
+    except (EnvironmentProfileBindingError, BudgetReservationExceededError) as exc:
         # FAR-3512: a mint-time node environment-profile refusal is a typed,
         # audited skip (never a raw job failure); the nested savepoint rolled back
         # the snapshot so no snapshot/run row persists.
-        _log.warning("cron trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
-        await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
-        await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
-        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+        return await _cron_environment_or_budget_refusal(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            trigger_id=trigger_id,
+            cron_expression=cron_expression,
+            advance_next_fire_at=advance_next_fire_at,
+            exc=exc,
+        )
 
     event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=run.id)
     values: dict[str, Any] = {"last_fired_at": datetime.now(UTC)}
@@ -2267,11 +2340,21 @@ async def _fire_cron_work_selector(
         except PipelineNotRunnableError as exc:
             _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger.id, org_id, exc.state)
             return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+        except SnapshotPipelineMismatchError as exc:
+            _log.warning("cron work-selector trigger %s refused — %s", trigger.id, exc)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
         except EnvironmentProfileBindingError as exc:
             _log.warning("cron work-selector trigger %s refused — environment profile binding invalid: %s", trigger.id, exc.error_code)
             await _log_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
             await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
             return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
+        except BudgetReservationExceededError as exc:
+            _log.info("cron work-selector trigger %s refused — budget reservation exceeded (%s)", trigger.id, exc.scope)
+            await _log_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
+            await _advance_cron_next_fire_at(session, trigger, cron_expression=cron_expression, advance_next_fire_at=advance_next_fire_at)
+            return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
 
         first_run_id = uuid.UUID(run_ids[0]) if run_ids else None
         event = await _log_event(session, trigger=trigger, org_id=org_id, result="accepted", run_id=first_run_id)
@@ -2385,6 +2468,27 @@ async def _polling_pre_fire_gate(
     return trigger, None
 
 
+async def _snapshot_live_graph_for_poll(
+    session: AsyncSession,
+    trigger: Any,
+    org_id: uuid.UUID,
+    pipeline_id: uuid.UUID,
+) -> uuid.UUID | None:
+    from farna.db.crud.pipeline_snapshot import create_snapshot_from_live_graph
+
+    new_snapshot = await create_snapshot_from_live_graph(session, pipeline_id=pipeline_id, account_id=None)
+    if new_snapshot is None:
+        await _log_poll_event(
+            session,
+            trigger=trigger,
+            org_id=org_id,
+            result="no_pipeline",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
+        )
+        return None
+    return new_snapshot.id
+
+
 async def _run_poll_fire(
     session: AsyncSession,
     *,
@@ -2425,12 +2529,12 @@ async def _run_poll_fire(
         )
         return {"status": "no_match"}
 
-    config = trigger.config_json or {}
-    snapshot_id_str = config.get("snapshot_id")
-    try:
-        snapshot_id = uuid.UUID(str(snapshot_id_str)) if snapshot_id_str else uuid.UUID(int=0)
-    except (ValueError, TypeError):
-        snapshot_id = uuid.UUID(int=0)
+    refusal = await _snapshot_pin_refusal(session, trigger, "polling")
+    if refusal is not None:
+        reason, detail = refusal
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="no_pipeline", error_detail=detail)
+        return {"status": "skipped", "reason": reason}
+    snapshot_id = _resolve_snapshot_id(trigger, {})
 
     input_payload: dict[str, Any] = {
         "records": query_result.records,
@@ -2439,15 +2543,20 @@ async def _run_poll_fire(
     }
 
     try:
-        run = await create_run(
-            session,
-            org_id=org_id,
-            pipeline_id=pipeline_id,
-            snapshot_id=snapshot_id,
-            trigger_type="polling",
-            trigger_id=trigger_id,
-            input_payload=input_payload,
-        )
+        async with session.begin_nested():
+            if snapshot_id is None:
+                snapshot_id = await _snapshot_live_graph_for_poll(session, trigger, org_id, pipeline_id)
+                if snapshot_id is None:
+                    return {"status": "skipped", "reason": "pipeline_not_found"}
+            run = await create_run(
+                session,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+                snapshot_id=snapshot_id,
+                trigger_type="polling",
+                trigger_id=trigger_id,
+                input_payload=input_payload,
+            )
     except TriggersPausedError:
         _log.info(_LOG_TRIGGERS_PAUSED_SKIP, trigger_id, org_id)
         return {"status": "skipped", "reason": PAUSE_SKIP_REASON}
@@ -2457,6 +2566,18 @@ async def _run_poll_fire(
         # the refusal never escapes as an SAQ job failure every poll cycle.
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         return {"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON}
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("polling trigger %s refused — %s", trigger_id, exc)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        return {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON}
+    except BudgetReservationExceededError as exc:
+        _log.info("polling trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
+        return {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)}
+    except EnvironmentProfileBindingError as exc:
+        _log.warning("polling trigger %s refused — environment profile binding invalid: %s", trigger_id, exc.error_code)
+        await _log_poll_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        return {"status": "skipped", "reason": "environment_profile_binding_invalid", "error_code": exc.error_code}
 
     event = await _log_poll_event(
         session,
@@ -2984,6 +3105,15 @@ async def _create_ongoing_runs(
         _log.info(_LOG_PIPELINE_NOT_RUNNABLE_SKIP, trigger_id, org_id, exc.state)
         if outcome is not None:
             outcome.update({"status": "skipped", "reason": PIPELINE_NOT_RUNNABLE_SKIP_REASON})
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("ongoing trigger %s refused — %s", trigger_id, exc)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="validation_failed", error_detail=str(exc))
+        await _bump_ongoing_failure(session, redis_client, trigger_id, org_id=org_id)
+        _ongoing_outcome_update(outcome, {"status": "skipped", "reason": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON})
+    except BudgetReservationExceededError as exc:
+        _log.info("ongoing trigger %s refused — budget reservation exceeded (%s)", trigger_id, exc.scope)
+        await _log_ongoing_event(session, trigger=trigger, org_id=org_id, result="spend_limit_reached", error_detail=exc.event_detail())
+        _ongoing_outcome_update(outcome, {"status": "skipped", "reason": BUDGET_RESERVATION_SKIP_REASON, "detail": dict(exc.detail)})
 
     if created:
         await session.execute(update(Trigger).where(Trigger.id == trigger_id).values(last_fired_at=now))
@@ -3069,10 +3199,9 @@ async def _resolve_ongoing_snapshot(
             )
             await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
             return None, {"status": "skipped", "reason": "invalid_pinned_snapshot"}
-        from farna.db.models.pipeline_snapshot import PipelineSnapshot
+        from farna.core.trigger_validation import snapshot_exists
 
-        snap_result = await session.execute(select(PipelineSnapshot.id).where(PipelineSnapshot.id == candidate))
-        if snap_result.scalar_one_or_none() is None:
+        if not await snapshot_exists(session, candidate):
             await _log_ongoing_event(
                 session,
                 trigger=trigger,
@@ -3096,7 +3225,7 @@ async def _resolve_ongoing_snapshot(
             trigger=trigger,
             org_id=org_id,
             result="no_pipeline",
-            error_detail="Pipeline not found when trying to auto-create snapshot",
+            error_detail=_SNAPSHOT_PIPELINE_MISSING_DETAIL,
         )
         await _bump_ongoing_failure(session, redis_client, trigger.id, org_id=org_id)
         return None, {"status": "skipped", "reason": "pipeline_not_found"}
@@ -4033,7 +4162,7 @@ async def _fire_missed_cron_epochs(
                     Trigger.last_fired_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "cron",
+                    Trigger.stored_trigger_type == "cron",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4339,7 +4468,7 @@ async def _process_due_cron_scan(
                     Trigger.run_kind,
                     Trigger.check_suite_id,
                 ).where(
-                    Trigger.trigger_type == "cron",
+                    Trigger.stored_trigger_type == "cron",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4400,7 +4529,7 @@ async def _process_due_polling_scan(
                     Trigger.next_fire_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "polling",
+                    Trigger.stored_trigger_type == "polling",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     Trigger.next_fire_at.isnot(None),
@@ -4465,7 +4594,7 @@ async def _process_due_ongoing_scan(
                     Trigger.next_fire_at,
                     Trigger.run_kind,
                 ).where(
-                    Trigger.trigger_type == "ongoing",
+                    Trigger.stored_trigger_type == "ongoing",
                     Trigger.active.is_(True),
                     Trigger.deleted_at.is_(None),
                     or_(
@@ -6014,6 +6143,30 @@ def _nodeless_early_detect_predicate(
     return and_(base, fresh_heartbeat)
 
 
+def _class_attempt_cap(code: str | None) -> int | None:
+    """The registry's per-class execution cap for *code*, legacy aliases resolved."""
+    from farna.core.pipeline_engine.executor import _failure_class_attempt_cap  # type: ignore[attr-defined]
+
+    return _failure_class_attempt_cap(code)
+
+
+def _spent_class_attempt_cap(code: str | None, execution_attempt_count: int) -> int | None:
+    """The registry execution cap *code* has spent, or ``None`` when within cap.
+
+    The ONE per-class cap rule for the paths that grant a re-execution outside
+    the executor's retry policy: the cap is read from the error-code registry
+    through the shared retry-policy helpers, and ``execution_attempt_count``
+    counts executions STARTED, so a two-attempt cap is spent at two and refuses
+    a third execution.
+    """
+    from farna.core.pipeline_engine.executor import _attempt_cap_reached  # type: ignore[attr-defined]
+
+    cap = _class_attempt_cap(code)
+    if _attempt_cap_reached(cap, execution_attempt_count):
+        return cap
+    return None
+
+
 def _should_redispatch_nodeless(row: Any) -> bool:
     """Decide whether a nodeless zombie's retry BUDGET allows a re-dispatch.
 
@@ -6353,7 +6506,7 @@ async def _fail_nodeless_run(
     completed_at = datetime.now(UTC)
     run.status = "failed"
     run.error_code = _NODELESS_ZOMBIE_ERROR_CODE
-    run.error_detail = _build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count)
+    run.error_detail = scrub_text_credentials(_build_zombie_error_detail(detail_lead, phase_text, pipeline_id, trigger_id, claim_count))
     run.completed_at = completed_at
 
     if node_started:
@@ -6453,7 +6606,7 @@ async def _terminalize_node_deadline_run(
     run.status = "failed"
     run.error_code = _NODE_DEADLINE_EXCEEDED_ERROR_CODE
     run.node_deadline_watchdog_fired_count = int(run.node_deadline_watchdog_fired_count or 0) + 1
-    run.error_detail = _build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text)
+    run.error_detail = scrub_text_credentials(_build_node_deadline_error_detail(run, node_budget_seconds, deadline, phase_text))
     run.completed_at = now
     await session.flush()
 
@@ -8481,11 +8634,14 @@ async def _fail_retry_budget_exhausted_run(
     claim_count: int | None,
     node_attempt_count: int | None,
     pipeline_id: uuid.UUID | None,
+    error_class: str | None = None,
 ) -> bool:
     """FAR-2076: terminal-fail a pending run the backstop found beyond budget.
 
     Called from ``_reconcile_one_row`` for a non-terminal ``execute_run`` row
-    whose pipeline retry policy no longer permits another execution. The
+    whose pipeline retry policy no longer permits another execution — or whose
+    recorded ``error_class`` has spent its registry execution cap, in which
+    case ``ceiling`` is that cap and ``error_class`` names the class. The
     alternative — silently skipping — would leave the row pending until the
     ~135-minute age backstop collected it as ``no_progress``, hiding the real
     cause; the alternative the defect consisted of — re-dispatching — executed
@@ -8525,13 +8681,22 @@ async def _fail_retry_budget_exhausted_run(
 
     Returns ``True`` when the row was terminalised by this call.
     """
-    detail = (
-        "Run not re-dispatched: its retry_policy budget is exhausted "
-        f"(execution_attempt_count={execution_attempts} >= ceiling {ceiling}); "
-        "dispatcher_reconcile found it pending with no SAQ job. "
-        f"claim_count={claim_count if claim_count is not None else 'unknown'} "
-        f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
-    )
+    if error_class is None:
+        detail = (
+            "Run not re-dispatched: its retry_policy budget is exhausted "
+            f"(execution_attempt_count={execution_attempts} >= ceiling {ceiling}); "
+            "dispatcher_reconcile found it pending with no SAQ job. "
+            f"claim_count={claim_count if claim_count is not None else 'unknown'} "
+            f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
+        )
+    else:
+        detail = (
+            "Run not re-dispatched: its error class attempt cap is exhausted "
+            f"(error_class={error_class}, execution_attempt_count={execution_attempts} >= cap {ceiling}); "
+            "dispatcher_reconcile found it pending with no SAQ job. "
+            f"claim_count={claim_count if claim_count is not None else 'unknown'} "
+            f"node_attempt_count={node_attempt_count if node_attempt_count is not None else 'unknown'}"
+        )
     result = await session.execute(
         text("UPDATE runs SET status='failed', error_code=:code, error_detail=:detail, completed_at=now() WHERE id=:rid AND organisation_id=:oid AND status='pending' AND COALESCE(execution_attempt_count, 0) >= :ceiling"),
         {
@@ -8546,7 +8711,7 @@ async def _fail_retry_budget_exhausted_run(
         return False
 
     _log.error(
-        "dispatcher_reconcile.retry_budget_exhausted run=%s org=%s pipeline=%s execution_attempts=%s ceiling=%s claim_count=%s node_attempt_count=%s — pending run beyond its retry_policy budget; terminal-failed instead of re-dispatched",
+        "dispatcher_reconcile.retry_budget_exhausted run=%s org=%s pipeline=%s execution_attempts=%s ceiling=%s claim_count=%s node_attempt_count=%s error_class=%s — pending run beyond its %s; terminal-failed instead of re-dispatched",
         run_id,
         org_id,
         pipeline_id,
@@ -8554,6 +8719,8 @@ async def _fail_retry_budget_exhausted_run(
         ceiling,
         claim_count,
         node_attempt_count,
+        error_class,
+        "error-class attempt cap" if error_class is not None else "retry_policy budget",
     )
     # FAR-1886 B1: a reconcile terminalisation has no in-process attempt marker
     # to project, so persist the synthetic run-level entry (best-effort).
@@ -8578,6 +8745,7 @@ async def _fail_retry_budget_exhausted_run(
             "ceiling": ceiling,
             "claim_count": claim_count,
             "node_attempt_count": node_attempt_count,
+            "error_class": error_class,
         },
     )
     return True
@@ -9556,6 +9724,13 @@ class _ReconcileContext:
     org_budget_seconds: int
 
 
+@dataclass
+class _ReconcileCursorState:
+    prior: _ReconcileRowCursor | None = None
+    next_cursor: _ReconcileRowCursor | None = None
+    committed: bool = False
+
+
 @dataclass(frozen=True)
 class _ReconcileOrgLimits:
     """The optional per-org work bounds for one ``_reconcile_org`` pass.
@@ -9574,6 +9749,7 @@ class _ReconcileOrgLimits:
     org_deadline_monotonic: float | None = None
     row_defer_margin_seconds: float = _RECONCILE_ROW_DEFER_MARGIN_SECONDS
     org_slice_seconds: float | None = None
+    cursor_state: _ReconcileCursorState | None = None
 
 
 async def _dispatcher_reconcile_body(
@@ -9830,7 +10006,7 @@ async def _attempt_reconcile_org(
     ctx: _ReconcileContext,
     org_id: uuid.UUID,
     enqueue_failed_redispatched: int,
-    row_budget: int,
+    row_budget: int | None,
     stage: dict[str, str] | None,
     org_slice_seconds: float,
 ) -> int | None:
@@ -9853,6 +10029,7 @@ async def _attempt_reconcile_org(
     summary_before = dict(ctx.summary)
     terminalized_len_before = len(ctx.terminalized_run_ids)
     age_gate_len_before = len(ctx.age_gate_run_ids)
+    cursor_state = await _begin_reconcile_cursor_state(ctx.redis_client, org_id, row_budget)
     org_pass_started = time.monotonic()
     # FAR-1643: the same slice expressed as an absolute deadline so the row
     # loop can stop STARTING rows with margin to spare. The ``asyncio.timeout``
@@ -9871,7 +10048,7 @@ async def _attempt_reconcile_org(
     )
     try:
         async with asyncio.timeout(org_slice_seconds):
-            return await _reconcile_org(
+            outcome = await _reconcile_org(
                 factory=ctx.factory,
                 q=ctx.q,
                 redis_client=ctx.redis_client,
@@ -9889,6 +10066,7 @@ async def _attempt_reconcile_org(
                     org_deadline_monotonic=org_deadline_monotonic,
                     row_defer_margin_seconds=row_defer_margin_seconds,
                     org_slice_seconds=org_slice_seconds,
+                    cursor_state=cursor_state,
                 ),
                 stage=stage,
             )
@@ -10078,6 +10256,8 @@ async def _attempt_reconcile_org(
             )
             return None
         raise
+    await _commit_reconcile_cursor_state(ctx.redis_client, org_id, cursor_state)
+    return outcome
 
 
 async def _terminalize_run_facts(
@@ -10367,6 +10547,163 @@ async def _execute_reconcile_batch_terminalizers(
             age_gate_run_ids.extend((run_id, org_id) for run_id in terminalized)
 
 
+RECONCILE_ROW_CURSOR_KEY_PREFIX = "saq:cron:reconcile:row_cursor:"
+RECONCILE_ROW_CURSOR_TTL_SECONDS = 7 * 24 * 60 * 60
+
+
+@dataclass(frozen=True)
+class _ReconcileRowCursor:
+    created_at: datetime
+    run_id: uuid.UUID
+
+
+@dataclass(frozen=True)
+class _ReconcileRowPage:
+    rows: Sequence[Any]
+    next_cursor: _ReconcileRowCursor | None
+    capped: bool
+
+
+def _reconcile_row_cursor_key(org_id: uuid.UUID) -> str:
+    return f"{RECONCILE_ROW_CURSOR_KEY_PREFIX}{org_id}"
+
+
+async def _read_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID) -> _ReconcileRowCursor | None:
+    try:
+        raw = await redis_client.get(_reconcile_row_cursor_key(org_id))
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.reconcile_row_cursor_read_failed", extra={"org_id": str(org_id)}, exc_info=True)
+        return None
+    if isinstance(raw, bytes):
+        try:
+            raw = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(raw, str):
+        return None
+    try:
+        payload = json.loads(raw)
+        created_at = datetime.fromisoformat(payload["created_at"])
+        if created_at.tzinfo is None:
+            return None
+        return _ReconcileRowCursor(
+            created_at=created_at,
+            run_id=uuid.UUID(payload["id"]),
+        )
+    except (AttributeError, KeyError, TypeError, ValueError):
+        return None
+
+
+async def _write_reconcile_row_cursor(redis_client: Any, org_id: uuid.UUID, cursor: _ReconcileRowCursor | None) -> None:
+    key = _reconcile_row_cursor_key(org_id)
+    try:
+        if cursor is None:
+            await redis_client.delete(key)
+            return
+        created_at = cursor.created_at if cursor.created_at.tzinfo is not None else cursor.created_at.replace(tzinfo=UTC)
+        await redis_client.set(
+            key,
+            json.dumps({"created_at": created_at.isoformat(), "id": str(cursor.run_id)}),
+            ex=RECONCILE_ROW_CURSOR_TTL_SECONDS,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning("cron_helpers.reconcile_row_cursor_write_failed", extra={"org_id": str(org_id)}, exc_info=True)
+
+
+def _reconcile_row_candidate_page(
+    org_id: uuid.UUID,
+    row_budget: int,
+    cursor: _ReconcileRowCursor | None,
+) -> Any:
+    from farna.db.models.run import Run
+
+    statement = select(
+        Run.id.label("candidate_run_id"),
+        Run.created_at.label("candidate_created_at"),
+    ).where(
+        Run.organisation_id == org_id,
+        Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
+    )
+    if cursor is not None:
+        statement = statement.where(
+            or_(
+                Run.created_at > cursor.created_at,
+                and_(Run.created_at == cursor.created_at, Run.id > cursor.run_id),
+            )
+        )
+    return statement.order_by(Run.created_at, Run.id).limit(row_budget + 1).subquery("reconcile_candidate_page")
+
+
+def _reconcile_row_page(fetched: Sequence[Any], row_budget: int) -> _ReconcileRowPage:
+    page_rows = list(fetched[:row_budget])
+    capped = len(fetched) > row_budget
+    admitted = [row for row in page_rows if row.reconcile_admitted]
+    if not capped or not page_rows:
+        return _ReconcileRowPage(rows=admitted, next_cursor=None, capped=capped)
+    tail = page_rows[-1]
+    return _ReconcileRowPage(
+        rows=admitted,
+        next_cursor=_ReconcileRowCursor(created_at=tail.created_at, run_id=tail.id),
+        capped=True,
+    )
+
+
+def _reconcile_committed_cursor(
+    page: _ReconcileRowPage,
+    processed: int,
+    prior_cursor: _ReconcileRowCursor | None,
+) -> _ReconcileRowCursor | None:
+    if not page.capped:
+        return None
+    if processed >= len(page.rows):
+        return page.next_cursor
+    if processed <= 0:
+        return prior_cursor
+    last_processed = page.rows[processed - 1]
+    return _ReconcileRowCursor(created_at=last_processed.created_at, run_id=last_processed.id)
+
+
+async def _begin_reconcile_cursor_state(
+    redis_client: Any,
+    org_id: uuid.UUID,
+    row_budget: int | None,
+) -> _ReconcileCursorState | None:
+    if row_budget is None:
+        return None
+    prior = await _read_reconcile_row_cursor(redis_client, org_id)
+    return _ReconcileCursorState(prior=prior)
+
+
+async def _commit_reconcile_cursor_state(
+    redis_client: Any,
+    org_id: uuid.UUID,
+    cursor_state: _ReconcileCursorState | None,
+) -> None:
+    if cursor_state is None or not cursor_state.committed:
+        return
+    await _write_reconcile_row_cursor(redis_client, org_id, cursor_state.next_cursor)
+
+
+def _reconcile_prior_cursor(limits: _ReconcileOrgLimits) -> _ReconcileRowCursor | None:
+    if limits.row_budget is None or limits.cursor_state is None:
+        return None
+    return limits.cursor_state.prior
+
+
+def _mark_reconcile_cursor_committed(
+    limits: _ReconcileOrgLimits,
+    next_cursor: _ReconcileRowCursor | None,
+) -> None:
+    if limits.row_budget is None or limits.cursor_state is None:
+        return
+    limits.cursor_state.next_cursor = next_cursor
+    limits.cursor_state.committed = True
+
+
 async def _fetch_reconcile_org_rows(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -10374,14 +10711,15 @@ async def _fetch_reconcile_org_rows(
     tuning: ReconcileTuning,
     row_budget: int | None,
     mark_stage: Callable[[str], None],
-) -> Sequence[Any]:
+    cursor: _ReconcileRowCursor | None = None,
+) -> _ReconcileRowPage:
     """Execute the SELECT query fetching reconcilable run rows for one org."""
     from farna.db.models.pipeline import Pipeline
     from farna.db.models.pipeline_snapshot import PipelineSnapshot
     from farna.db.models.run import Run
     from farna.db.soft_delete import include_soft_deleted
 
-    row_select = select(
+    row_columns = [
         Run.id,
         Run.pipeline_id,
         Run.status,
@@ -10393,6 +10731,7 @@ async def _fetch_reconcile_org_rows(
         Run.started_at,
         Run.claim_count,
         Run.execution_attempt_count,
+        Run.error_code,
         Run.node_attempt_count,
         Run.dispatcher,
         Run.dispatch_phase,
@@ -10408,20 +10747,44 @@ async def _fetch_reconcile_org_rows(
         PipelineSnapshot.graph_json.label("snapshot_graph_json"),
         Pipeline.graph_nodes_json.label("pipeline_graph_json"),
         Pipeline.node_timeout_seconds.label("pipeline_node_timeout_seconds"),
+    ]
+    capacity_admissible = _reconcile_capacity_marker_exclusion(tuning.capacity_redispatch_seconds)
+    if row_budget is None:
+        row_select = include_soft_deleted(
+            cast(
+                Any,
+                select(*row_columns)
+                .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+                .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
+                .where(
+                    Run.organisation_id == org_id,
+                    Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
+                    re_dispatch_predicate,
+                    capacity_admissible,
+                ),
+            )
+        )
+        mark_stage("row_select")
+        return _ReconcileRowPage(rows=(await session.execute(row_select)).all(), next_cursor=None, capped=False)
+    candidate_page = _reconcile_row_candidate_page(org_id, row_budget, cursor)
+    row_select = include_soft_deleted(
+        cast(
+            Any,
+            select(
+                *row_columns,
+                Run.created_at,
+                and_(re_dispatch_predicate, capacity_admissible).label("reconcile_admitted"),
+            )
+            .select_from(candidate_page)
+            .join(Run, Run.id == candidate_page.c.candidate_run_id)
+            .join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
+            .order_by(candidate_page.c.candidate_created_at, candidate_page.c.candidate_run_id),
+        )
     )
-    row_select = row_select.join(Pipeline, Pipeline.id == Run.pipeline_id, isouter=True)
-    row_select = include_soft_deleted(cast(Any, row_select))
-    row_select = row_select.join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id, isouter=True)
-    row_select = row_select.where(
-        Run.organisation_id == org_id,
-        Run.status.in_(sorted(REDISPATCHABLE_STATUSES)),
-        re_dispatch_predicate,
-        _reconcile_capacity_marker_exclusion(tuning.capacity_redispatch_seconds),
-    )
-    if row_budget is not None:
-        row_select = row_select.limit(row_budget + 1)
     mark_stage("row_select")
-    return (await session.execute(row_select)).all()
+    fetched = (await session.execute(row_select)).all()
+    return _reconcile_row_page(fetched, row_budget)
 
 
 def _row_is_capacity_defer_candidate(row: Any) -> bool:
@@ -10597,6 +10960,27 @@ async def _reconcile_org(
     exercising one specific branch) means unbounded, exactly as before
     FAR-1425.
 
+    PER-ORG KEYSET CURSOR: when ``limits.row_budget`` is set, the row select is
+    a keyset page over this org's ``REDISPATCHABLE_STATUSES`` rows ordered by
+    ``(created_at, id)`` (``_reconcile_row_candidate_page``), backed by the
+    partial index ``ix_runs_reconcile_candidate_page``. The cursor is persisted
+    per org in Redis at ``saq:cron:reconcile:row_cursor:<org_id>`` with a 7-day
+    TTL, and only the caller ``_attempt_reconcile_org`` reads and writes it:
+    the read runs before the per-org timed slice and the write runs after this
+    pass returns normally (so the transaction has committed and the Redis call
+    is outside the per-org time bound). The cursor advances to the page tail
+    when the whole capped page was processed, to the last processed row when
+    the row loop was time-deferred mid-page, and is deleted when the page
+    reaches the end so the next tick wraps to the beginning. When each tick
+    processes its full page, every candidate is revisited within
+    ``ceil(N / row_budget)`` ticks; a mid-page time deferral advances the cursor
+    only to the last processed admitted row, and a tick that processes no
+    admitted row keeps the prior cursor, so either case can lengthen the cycle.
+    An unbudgeted pass (``limits.row_budget is None``) neither reads nor writes
+    the cursor. A Redis read or write failure is fail-open with a WARNING: the
+    read falls back to the beginning and a failed write leaves the previous
+    cursor in place, so no row is skipped.
+
     TIME: this pass is still bounded by the CALLER (FAR-1525) — the reconcile
     body wraps the call in ``asyncio.timeout`` at
     ``dispatcher_reconcile_org_budget_seconds``. On expiry the transaction
@@ -10715,6 +11099,8 @@ async def _reconcile_org(
     if age_gate_run_ids is None:
         age_gate_run_ids = []
     age_gate_len_before = len(age_gate_run_ids)
+    cursor = _reconcile_prior_cursor(limits)
+    next_cursor: _ReconcileRowCursor | None = None
 
     async with factory() as session, session.begin():
         _mark("session-acquired")
@@ -10737,13 +11123,14 @@ async def _reconcile_org(
                 age_gate_run_ids,
                 _mark,
             )
-            rows = await _fetch_reconcile_org_rows(
+            rows_page = await _fetch_reconcile_org_rows(
                 session,
                 org_id,
                 re_dispatch_predicate,
                 tuning,
                 limits.row_budget,
                 _mark,
+                cursor,
             )
         except asyncio.CancelledError:
             raise
@@ -10762,12 +11149,13 @@ async def _reconcile_org(
             )
             return enqueue_failed_redispatched
 
+        scanned_before = summary["scanned"]
         enqueue_failed_redispatched = await _execute_reconcile_org_row_loop(
             session,
             q,
             redis_client,
             org_id,
-            rows,
+            rows_page.rows,
             tuning,
             enqueue_failed_redispatched,
             summary,
@@ -10775,8 +11163,10 @@ async def _reconcile_org(
             limits,
             _mark,
         )
-        if limits.row_budget is not None and len(rows) > limits.row_budget:
+        if rows_page.capped:
             summary["rows_deferred"] = summary.get("rows_deferred", 0) + 1
+        next_cursor = _reconcile_committed_cursor(rows_page, summary["scanned"] - scanned_before, cursor)
+    _mark_reconcile_cursor_committed(limits, next_cursor)
     return enqueue_failed_redispatched
 
 
@@ -11090,6 +11480,33 @@ async def _sweep_run_api_keys(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.run_api_key_sweep_failed", exc_info=True)
 
 
+async def _sweep_agent_bundle_grants(summary: dict[str, Any]) -> None:
+    """Best-effort compensating revocation sweep for agent bundle grants."""
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grant_sweep
+
+        result = await revoke_agent_bundle_grant_sweep(_open_system_factory())
+        summary["agent_bundle_grants_scanned"] = result.get("scanned", 0)
+        summary["agent_bundle_grants_revoked"] = result.get("revoked", 0)
+        summary["agent_bundle_grants_errors"] = result.get("errors", 0)
+        if result.get("revoked") or result.get("errors"):
+            _log.info(
+                "dispatcher_reconcile.agent_bundle_grant_sweep",
+                extra={
+                    "scanned": result.get("scanned", 0),
+                    "revoked": result.get("revoked", 0),
+                    "errors": result.get("errors", 0),
+                },
+            )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["agent_bundle_grants_scanned"] = 0
+        summary["agent_bundle_grants_revoked"] = 0
+        summary["agent_bundle_grants_errors"] = 0
+        _log.warning("dispatcher_reconcile.agent_bundle_grant_sweep_failed", exc_info=True)
+
+
 async def _sweep_rollback_thresholds(summary: dict[str, Any]) -> None:
     """Best-effort rollback-threshold evaluation sweep.
 
@@ -11195,17 +11612,33 @@ async def _sweep_schema_enforcement_facts(summary: dict[str, Any]) -> None:
         _log.warning("dispatcher_reconcile.enforcement_sweep_failed", exc_info=True)
 
 
+async def _sweep_budget_reservations(summary: dict[str, Any]) -> None:
+    try:
+        async with _open_system_factory()() as session, session.begin():
+            released = await release_abandoned_budget_reservations(session)
+        summary["budget_reservations_released"] = released
+        if released:
+            _log.info("dispatcher_reconcile.budget_reservations_released", extra={"released": released})
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        summary["budget_reservations_released"] = 0
+        _log.warning("dispatcher_reconcile.budget_reservation_sweep_failed", exc_info=True)
+
+
 async def _run_reconcile_sweeps(  # NOSONAR S3776 - sweep orchestrator delegates each arm
     redis_client: AsyncRedis, summary: dict[str, Any]
 ) -> None:
     """FAR-189/FAR-190 compensating sweeps + the healthz stats write (best-effort)."""
     await _sweep_classification_counts(summary)
+    await _sweep_budget_reservations(summary)
     await _sweep_workspace_input_drift(summary)
     await _sweep_delivery_streaks(redis_client, summary)
     await _sweep_capacity_alerts(redis_client, summary)
     await _sweep_pipeline_decay_alerts(redis_client, summary)
     await _sweep_audit_chain_continuity(redis_client, summary)
     await _sweep_run_api_keys(summary)
+    await _sweep_agent_bundle_grants(summary)
     await _sweep_rollback_thresholds(summary)
     await _sweep_runner_dispatch_markers(summary)
     await _sweep_schema_enforcement_facts(summary)
@@ -12171,6 +12604,23 @@ def _reconcile_node_started_running_belt(
     return None
 
 
+def _reconcile_refusal_bound(row: Any, policy: Any, consumed: int) -> tuple[int, str | None] | None:
+    """The ceiling refusing a reconcile re-dispatch, and the class for a class cap.
+
+    Returns ``(ceiling, None)`` when the pipeline retry-policy budget is spent,
+    ``(attempt_cap, error_code)`` when the row's recorded error class has spent
+    its registry execution cap, or ``None`` when another execution is allowed.
+    """
+    ceiling = retry_max_executions(policy)
+    if ceiling is not None and retry_budget_exhausted(policy, execution_attempt_count=consumed):
+        return ceiling, None
+    error_code = getattr(row, "error_code", None)
+    attempt_cap = _spent_class_attempt_cap(error_code, consumed)
+    if attempt_cap is not None:
+        return attempt_cap, error_code
+    return None
+
+
 async def _reconcile_retry_budget_gate(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -12180,7 +12630,7 @@ async def _reconcile_retry_budget_gate(
     terminalized_run_ids: list[tuple[uuid.UUID, uuid.UUID]],
     enqueue_failed_redispatched: int,
 ) -> int | None:
-    """FAR-2076 — the retry-budget gate on the re-enqueue backstop.
+    """FAR-2076 — the retry-budget and class-cap gate on the re-enqueue backstop.
 
     Every ``execute_run`` re-dispatch grants one more execution, for ANY
     non-terminal row — not just ``pending``. A ``running`` PRE-NODE row (phase
@@ -12197,11 +12647,14 @@ async def _reconcile_retry_budget_gate(
     (policy / transient retry / watchdog), the FAR-1627 worker-shutdown
     handback and the enqueue-failed leg.
 
-    A row ALREADY beyond budget is terminal-failed with the distinct
-    ``retry_budget_exhausted`` code instead of re-dispatched — and instead of
-    being silently skipped, which would strand it until the age backstop and
-    misreport it as ``no_progress``. A within-budget row keeps the exact
-    recovery behaviour this leg exists for (durability preserved).
+    The gate refuses a re-dispatch on either spent ceiling: the pipeline
+    ``retry_policy`` budget (``1 + max_retries``) or the recorded error class's
+    registry execution cap (:func:`_reconcile_refusal_bound`). A refused row is
+    terminal-failed with the distinct ``retry_budget_exhausted`` code instead
+    of re-dispatched — and instead of being silently skipped, which would
+    strand it until the age backstop and misreport it as ``no_progress``. A row
+    within both ceilings keeps the exact recovery behaviour this leg exists for
+    (durability preserved).
 
     Capacity-marked pending rows are NOT excluded. The old exclusion existed
     only because the previous measure counted a capacity claim as an execution;
@@ -12216,11 +12669,11 @@ async def _reconcile_retry_budget_gate(
     terminal-failed them with budget to spare — the whole-point defect of the
     first attempt at this fix.
 
-    A budget-exhausted ``pending`` row is terminal-failed below. A
-    budget-exhausted ``running`` row is NOT: the guarded UPDATE only matches
-    ``status='pending'`` (deliberately — a running row is owned by the
-    nodeless/age backstop, and the UPDATE must never race a live executor), so
-    it is skipped this tick and left to that backstop.
+    A refused ``pending`` row is terminal-failed below. A refused ``running``
+    row is NOT: the guarded UPDATE only matches ``status='pending'``
+    (deliberately — a running row is owned by the nodeless/age backstop, and
+    the UPDATE must never race a live executor), so it is skipped this tick and
+    left to that backstop.
 
     Returns the (unchanged) enqueue-failed counter when the gate handled the
     row, ``None`` when the caller must continue to the re-dispatch. Extracted
@@ -12244,28 +12697,22 @@ async def _reconcile_retry_budget_gate(
                 org_id,
                 getattr(row, "pipeline_id", None),
             )
-        ceiling = retry_max_executions(policy)
         consumed = retry_executions_consumed(
             execution_attempt_count=getattr(row, "execution_attempt_count", 0),
         )
-        # The authority is the shared predicate — it can never disagree with
-        # the bound the other granting paths enforce. ``ceiling`` is only
-        # needed for the terminal detail, and is non-None whenever the
-        # predicate is True (a policy with no ceiling yields None and keeps
-        # today's behaviour).
-        if ceiling is not None and retry_budget_exhausted(
-            policy,
-            execution_attempt_count=consumed,
-        ):
+        refusal = _reconcile_refusal_bound(row, policy, consumed)
+        if refusal is not None:
+            bound, error_class = refusal
             terminalized = await _fail_retry_budget_exhausted_run(
                 session,
                 row.id,
                 org_id,
-                ceiling=ceiling,
+                ceiling=bound,
                 execution_attempts=consumed,
                 claim_count=getattr(row, "claim_count", None),
                 node_attempt_count=getattr(row, "node_attempt_count", None),
                 pipeline_id=getattr(row, "pipeline_id", None),
+                error_class=error_class,
             )
             if terminalized:
                 summary["retry_budget_exhausted"] = summary.get("retry_budget_exhausted", 0) + 1

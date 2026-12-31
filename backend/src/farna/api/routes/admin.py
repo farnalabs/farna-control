@@ -51,7 +51,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.auth.passwords import hash_password, validate_password_strength
 from farna.auth.permissions import PermissionDenied, assert_org_role
 from farna.core.audit_coverage import audited
-from farna.core.audit_logger import append_audit_event
+from farna.core.audit_logger import append_audit_event, append_audit_event_isolated
 from farna.core.check_engine.okr import track_okr_progress
 from farna.core.check_engine.regression import VALID_TRENDS, detect_regressions
 from farna.core.feature_flags import PlanContext, resolve_plan_context
@@ -64,6 +64,7 @@ from farna.core.runtime_config import (
     set_org_flag,
 )
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import get_account_by_email, get_account_by_id, is_demo_account
 from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.hitl_review_config import ORG_HITL_REVIEW_WINDOW_KEY
@@ -80,7 +81,15 @@ from farna.db.crud.last_admin_guard import (
     assert_not_last_admin,
     assert_not_last_system_admin,
 )
-from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
+from farna.db.crud.org_membership import (
+    clear_org_membership_tombstone,
+    create_membership,
+    deactivate_org_membership,
+    get_membership_by_account_and_org,
+    has_membership_outside_org,
+    list_members_for_org_page,
+    set_org_membership_role,
+)
 from farna.db.crud.organisation import get_organisation, update_org_settings_patch, update_organisation
 from farna.db.crud.pipeline_snapshot import (
     SnapshotLockTerminateDeniedError,
@@ -120,8 +129,7 @@ from farna.db.crud.team import (
 from farna.db.crud.team import update_team as crud_update_team
 from farna.db.crud.team_membership import list_team_memberships_for_account, remove_team_member
 from farna.db.crud.token_family import blacklist_family, list_families_for_account
-from farna.db.models.account import KIND_HUMAN, Account
-from farna.db.models.api_key import OrgApiKey
+from farna.db.models.account import Account
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.connector_instance import ConnectorInstance
@@ -135,7 +143,6 @@ from farna.db.models.publisher import Publisher
 from farna.db.models.run import TERMINAL_STATUSES, Run
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
-from farna.db.models.token_family import TokenFamily
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.settings import Settings, get_settings
@@ -312,6 +319,42 @@ def _require_org_operator(current_user: TenantPrincipal) -> None:
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Insufficient permissions",
         ) from None
+
+
+def _is_protected_from(account: Any, current_user: TenantPrincipal) -> bool:
+    """True when ``account`` is a system admin and the caller is not one."""
+    return getattr(account, "is_system_admin", False) is True and not current_user.is_system_admin
+
+
+def _reject_system_admin_target(account: Any, current_user: TenantPrincipal) -> None:
+    """Raise 403 when a non-system-admin targets a system admin account."""
+    if _is_protected_from(account, current_user):
+        logger.warning(
+            "admin.system_admin_target_refused",
+            extra={"actor_id": str(current_user.account_id), "target_id": str(account.id)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a system admin can modify a system admin account",
+        )
+
+
+def _reject_shared_account_reset(shared_account: bool, current_user: TenantPrincipal, user_id: uuid.UUID) -> None:
+    """Raise 403 when an org admin resets an account that other organisations also use.
+
+    A password belongs to the account, not to one membership, so only a system
+    admin may replace it once the account has a membership elsewhere (removed
+    memberships count: they can be restored).
+    """
+    if shared_account and not current_user.is_system_admin:
+        logger.warning(
+            "admin.shared_account_reset_refused",
+            extra={"actor_id": str(current_user.account_id), "target_id": str(user_id)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only a system admin can reset the password of this account",
+        )
 
 
 def _reject_active_org_deletion(
@@ -921,7 +964,13 @@ async def _create_or_adopt_account(
             account = existing
             # SECURITY (#1185): only allow password hash overwrite for
             # accounts that have NO existing password (SSO/SCIM JIT).
-            if account.password_hash is not None:
+            # The account belongs to someone else (it is not a member of this
+            # org), so only a system admin may set a password on it.
+            if account.password_hash is not None or not current_user.is_system_admin:
+                logger.warning(
+                    "admin.account_adoption_refused",
+                    extra={"actor_id": str(current_user.account_id), "target_id": str(account.id)},
+                )
                 raise HTTPException(
                     status_code=status.HTTP_409_CONFLICT,
                     detail=("EMAIL_ACCOUNT_EXISTS: An account with this email exists in another organisation. Password-based adoption is not allowed."),
@@ -1272,7 +1321,7 @@ async def admin_regenerate_api_key(
             # Rotation, not just an extra key: revoke every live default org key
             # in the same transaction that mints the replacement, so the previous
             # key stops working immediately.
-            _, raw_key = await rotate_api_key(
+            key, raw_key = await rotate_api_key(
                 session,
                 org_id=current_user.organisation_id,
                 account_id=current_user.account_id,
@@ -1296,7 +1345,26 @@ async def admin_regenerate_api_key(
         )
         _raise_db_unavailable("Database error while regenerating API key.")
 
-    return {"api_key": raw_key, "lookup_prefix": raw_key[3:11]}
+    lookup_prefix = raw_key[3:11]
+    key_scope = key.scope if isinstance(getattr(key, "scope", None), str) else "org"
+    await append_audit_event_isolated(
+        session,
+        current_user,
+        resource_type="api_key",
+        resource_id=getattr(key, "id", None),
+        event_type="api_key_created",
+        payload={
+            "name": "Default Org API Key",
+            "role": "operator",
+            "team_id": None,
+            "auth_type": "jwt",
+            "key_scope": key_scope,
+            "lookup_prefix": f"mk_{lookup_prefix}****",
+            "secret_use_granted": key_grant_has_secret_use("operator", None),
+        },
+        log_key="admin.regenerate_api_key_audit_failed",
+    )
+    return {"api_key": raw_key, "lookup_prefix": lookup_prefix}
 
 
 # ── User Management ──────────────────────────────────────────
@@ -1371,20 +1439,16 @@ async def _list_org_accounts(
     role_filter: str | None = None,
     include_deactivated: bool = False,
 ) -> tuple[list[tuple[Account, OrgMembership]], int]:
-    conditions = [OrgMembership.organisation_id == org_id, Account.kind == KIND_HUMAN]
-    if search:
-        conditions.append(Account.email.ilike(f"%{search}%"))
-    if role_filter:
-        conditions.append(OrgMembership.role == role_filter)
-    if not include_deactivated:
-        conditions.append(OrgMembership.deactivated_at.is_(None))
-
-    count_q = select(func.count()).select_from(OrgMembership).join(Account, Account.id == OrgMembership.account_id).where(*conditions)
-    total = (await session.execute(count_q)).scalar() or 0
-
-    query = select(Account, OrgMembership).join(OrgMembership, Account.id == OrgMembership.account_id).where(*conditions).order_by(Account.created_at).offset((page - 1) * page_size).limit(page_size)
-    result = await session.execute(query)
-    return [(row[0], row[1]) for row in result.all()], total
+    rows, total = await list_members_for_org_page(
+        session,
+        org_id,
+        limit=page_size,
+        offset=(page - 1) * page_size,
+        search=search,
+        role=role_filter,
+        include_deactivated=include_deactivated,
+    )
+    return [(account, membership) for membership, account in rows], total
 
 
 class UpdateUserRequest(BaseModel):
@@ -1414,37 +1478,17 @@ async def _tombstone_org_membership(
     transaction means a revocation failure rolls the deactivation back with it.
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-            OrgMembership.deactivated_at.is_(None),
-        )
-        .values(deactivated_at=func.now())
-    )
     # Keep the response object usable after commit without a post-commit lazy
     # load under autobegin=False.
-    membership.deactivated_at = datetime.now(UTC)
-    revoked_at = datetime.now(UTC)
-    await session.execute(
-        sa_update(TokenFamily)
-        .where(
-            TokenFamily.account_id == user_id,
-            TokenFamily.organisation_id == org_id,
-            TokenFamily.is_blacklisted.is_(False),
-        )
-        .values(is_blacklisted=True, blacklisted_at=revoked_at)
+    now = datetime.now(UTC)
+    await deactivate_org_membership(
+        session,
+        org_id=org_id,
+        account_id=user_id,
+        now=now,
+        revocation_reason=REVOCATION_REASON_OPERATOR,
     )
-    await session.execute(
-        sa_update(OrgApiKey)
-        .where(
-            OrgApiKey.account_id == user_id,
-            OrgApiKey.organisation_id == org_id,
-            OrgApiKey.revoked_at.is_(None),
-        )
-        .values(revoked_at=revoked_at, revocation_reason=REVOCATION_REASON_OPERATOR)
-    )
+    membership.deactivated_at = now
 
 
 async def _clear_org_membership_tombstone(
@@ -1459,14 +1503,7 @@ async def _clear_org_membership_tombstone(
     families/keys are re-minted by re-login (FAR-533/FAR-537).
     """
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(deactivated_at=None)
-    )
+    await clear_org_membership_tombstone(session, org_id=org_id, account_id=user_id)
     membership.deactivated_at = None
 
 
@@ -1478,14 +1515,7 @@ async def _set_org_membership_role(
 ) -> None:
     """Write the target's role in the caller's org."""
 
-    await session.execute(
-        sa_update(OrgMembership)
-        .where(
-            OrgMembership.account_id == user_id,
-            OrgMembership.organisation_id == org_id,
-        )
-        .values(role=role)
-    )
+    await set_org_membership_role(session, org_id=org_id, account_id=user_id, role=role)
 
 
 @router.put("/users/{user_id}", dependencies=[Depends(audited("user_updated", "user", principal_dep=get_current_tenant_user))])
@@ -1552,6 +1582,7 @@ async def admin_update_user(
                     detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
                 )
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): is_active is PER-ORG. Each branch below is a
             # no-op when its flag is not requested.
@@ -1835,6 +1866,7 @@ async def admin_deactivate_user(
             # account in ANOTHER org must surface as 404, not as a 422 that
             # discloses its existence and kind.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             await assert_not_last_admin(
                 session,
@@ -1938,6 +1970,7 @@ async def admin_reactivate_user(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
 
             # FAR-533 (gh-1794): reactivation is PER-ORG — clear the
             # deactivated_at tombstone on the CALLER'S-ORG membership only and
@@ -2027,6 +2060,8 @@ async def admin_reset_password(
 
     try:
         async with session.begin():
+            # Read BEFORE the org scope is bound: it spans every organisation.
+            shared_account = await has_membership_outside_org(session, user_id, current_user.organisation_id)
             await set_rls_org(session, current_user.organisation_id)
             account = await get_account_by_id(session, user_id)
             if account is None:
@@ -2050,6 +2085,8 @@ async def admin_reset_password(
             # (matching admin_update_user): a service account in ANOTHER org
             # surfaces as 404, never a kind-disclosing 422.
             _reject_service_account_target(account)
+            _reject_system_admin_target(account, current_user)
+            _reject_shared_account_reset(shared_account, current_user, user_id)
 
             temporary_password = secrets.token_urlsafe(18)[:24]
             account.password_hash = hash_password(temporary_password)
@@ -4844,7 +4881,7 @@ class TelemetryStatusResponse(BaseModel):
 @router.get("/telemetry")
 @handle_db_errors("admin.get_telemetry_status")
 async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Return the current telemetry opt-in status."""
     from farna.core.runtime_config.telemetry_bridge import is_telemetry_enabled
@@ -4859,7 +4896,7 @@ async def get_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
 @handle_db_errors("admin.set_telemetry_status")
 async def set_telemetry_status(  # NOSONAR S7503 - FastAPI decorator seam
     req: TelemetryToggleRequest,
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> TelemetryStatusResponse:
     """Enable or disable OTel telemetry (opt-in only, no dark patterns).
 
@@ -4937,7 +4974,7 @@ class SnapshotLockReleaseResponse(BaseModel):
 async def get_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    _current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockStatusResponse:
     """Report whether this pipeline's snapshot advisory lock is held, and by whom.
 
@@ -4955,7 +4992,7 @@ async def get_pipeline_snapshot_lock(
 async def release_pipeline_snapshot_lock(
     pipeline_id: uuid.UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    current_user: Annotated[AuthenticatedPrincipal, require_system_permission("system.config.manage")],
+    current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
 ) -> SnapshotLockReleaseResponse:
     """Terminate the backend(s) holding this pipeline's snapshot advisory lock.
 

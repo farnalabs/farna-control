@@ -2,6 +2,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, type VueWrapper } from '@vue/test-utils'
 import { nextTick } from 'vue'
 
+import type { components } from '../lib/api/schema'
+import type { CanvasCommand } from '../views/pipelineEditorCanvasKeyboard'
+import type { CanvasNodeClickEvent, EditorEdge, EditorNode } from '../views/pipelineEditorTypes'
+import type { defaultEdgeForm } from '../views/pipelineEditorConstants'
+
 // FAR-2464: canvas-scoped keyboard operation. These cover the command palette
 // (Cmd/Ctrl+K, search, run), node navigation and nudging, keyboard edge
 // creation and the polite live region that announces each mutation. All
@@ -20,12 +25,90 @@ vi.mock('../lib/api/client', async () =>
   (await import('./helpers/pipelineEditorViewApi')).apiClientMock(),
 )
 
+import {
+  makeEditorVmGuard,
+  requireEditorVm,
+  type FlowEdgeFixture,
+  type FlowNodeFixture,
+  type RawEdgeFixture,
+} from './helpers/pipelineEditorFixtures'
 import { mountPipelineEditor, setPipelineEditorRoute } from './helpers/pipelineEditorViewHarness'
+
+type SnapshotDetailFixture = Partial<components['schemas']['SnapshotDetailResponse']> & {
+  id: string
+  snapshot_version: number
+}
+
+interface KeyboardEditorVm {
+  rawNodes: EditorNode[]
+  rawEdges: EditorEdge[]
+  flowNodes: FlowNodeFixture[]
+  flowEdges: FlowEdgeFixture[]
+  selectedNodeData: EditorNode | null
+  selectedEdgeData: RawEdgeFixture | null
+  edgeForm: typeof defaultEdgeForm
+  viewSnapshot: SnapshotDetailFixture | null
+  viewSnapshotId: string | null
+  isViewing: boolean
+  showVersionTimeline: boolean
+  canvasPaletteOpen: boolean
+  canvasPaletteIndex: number
+  canvasCommands: CanvasCommand[]
+  filteredCanvasCommands: CanvasCommand[]
+  keyboardConnectSourceId: string | null
+  canvasRef: HTMLElement | null
+  runCanvasCommand: (commandId: string) => void
+  startKeyboardConnect: () => void
+  connectNodes: (sourceId: string, targetId: string) => void
+  toggleSelectedEdgeHitl: () => void
+  nudgeFocusedNode: (key: string) => void
+  onNodeClick: (event: CanvasNodeClickEvent) => void
+  isTypingTarget: (target: EventTarget | null) => boolean
+  canvasNodeElement: (id: string) => HTMLElement | null
+  nodeIdInDirection: (fromId: string, key: string) => string | null
+}
+
+const isKeyboardEditorVm = makeEditorVmGuard<KeyboardEditorVm>({
+  keys: [
+    'rawNodes',
+    'rawEdges',
+    'flowNodes',
+    'flowEdges',
+    'selectedNodeData',
+    'selectedEdgeData',
+    'edgeForm',
+    'viewSnapshot',
+    'viewSnapshotId',
+    'isViewing',
+    'showVersionTimeline',
+    'canvasPaletteOpen',
+    'canvasPaletteIndex',
+    'canvasCommands',
+    'filteredCanvasCommands',
+    'keyboardConnectSourceId',
+    'canvasRef',
+  ],
+  functions: [
+    'runCanvasCommand',
+    'startKeyboardConnect',
+    'connectNodes',
+    'toggleSelectedEdgeHitl',
+    'nudgeFocusedNode',
+    'onNodeClick',
+    'isTypingTarget',
+    'canvasNodeElement',
+    'nodeIdInDirection',
+  ],
+})
+
+function editorVm(wrapper: { vm: unknown }): KeyboardEditorVm {
+  return requireEditorVm(wrapper, isKeyboardEditorVm)
+}
 
 const originalMatchMedia = window.matchMedia
 
 function setMatchMedia(matches: boolean) {
-  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+  window.matchMedia = vi.fn<typeof window.matchMedia>().mockImplementation((query: string) => ({
     matches,
     media: query,
     onchange: null,
@@ -34,7 +117,7 @@ function setMatchMedia(matches: boolean) {
     addEventListener: vi.fn(),
     removeEventListener: vi.fn(),
     dispatchEvent: vi.fn(),
-  })) as unknown as typeof window.matchMedia
+  }))
 }
 
 async function mountEditor() {
@@ -48,7 +131,7 @@ async function mountEditor() {
 }
 
 function canvasOf(wrapper: VueWrapper): HTMLElement {
-  return wrapper.find('[data-testid="pipeline-editor-canvas"]').element as HTMLElement
+  return wrapper.find<HTMLElement>('[data-testid="pipeline-editor-canvas"]').element
 }
 
 function keydown(target: Element, key: string, init: KeyboardEventInit = {}) {
@@ -114,7 +197,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     keydown(canvas, 'k', { metaKey: true })
     await nextTick()
 
-    const search = wrapper.find('[data-testid="pipeline-editor-command-palette-input"]').element as HTMLInputElement
+    const search = wrapper.find<HTMLInputElement>('[data-testid="pipeline-editor-command-palette-input"]').element
     keydown(search, 'Escape')
     await nextTick()
 
@@ -127,8 +210,8 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    const option = wrapper.findAll('[data-testid="pipeline-editor-command-palette-list"] [data-testid^="pipeline-editor-command-option-"]')[0]
-    ;(option.element as HTMLElement).focus()
+    const option = wrapper.findAll<HTMLElement>('[data-testid="pipeline-editor-command-palette-list"] [data-testid^="pipeline-editor-command-option-"]')[0]
+    option.element.focus()
     keydown(option.element, 'Escape')
     await nextTick()
 
@@ -150,7 +233,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     keydown(canvas, 'k', { ctrlKey: true })
     await nextTick()
 
-    const search = wrapper.find('[data-testid="pipeline-editor-command-palette-input"]').element as HTMLInputElement
+    const search = wrapper.find<HTMLInputElement>('[data-testid="pipeline-editor-command-palette-input"]').element
     search.value = 'fit'
     search.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -168,11 +251,11 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('resets the selection index when a query filters the list, so Enter runs the highlighted command', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    const search = wrapper.find('[data-testid="pipeline-editor-command-palette-input"]').element as HTMLInputElement
+    const search = wrapper.find<HTMLInputElement>('[data-testid="pipeline-editor-command-palette-input"]').element
 
     // Move the selection down before typing, so a stale index would point past
     // the shrunken result set (or at a different command).
@@ -202,7 +285,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    const search = wrapper.find('[data-testid="pipeline-editor-command-palette-input"]').element as HTMLInputElement
+    const search = wrapper.find<HTMLInputElement>('[data-testid="pipeline-editor-command-palette-input"]').element
     search.value = 'no-such-command'
     search.dispatchEvent(new Event('input', { bubbles: true }))
     await nextTick()
@@ -213,7 +296,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('adds an agent node from the palette and announces it', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.runCanvasCommand('add-node')
     await nextTick()
@@ -224,10 +307,10 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('moves focus between nodes with the arrow keys', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     await nextTick()
 
@@ -251,10 +334,10 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('nudges the focused node with Shift+Arrow and announces the move', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = { id: 'a', node_type: 'agent' }
     vm.rawNodes = [{ id: 'a', node_type: 'agent', position: { x: 0, y: 0 } }]
-    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 } }]
+    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 }, data: {} }]
     await nextTick()
 
     keydown(canvasOf(wrapper), 'ArrowDown', { shiftKey: true })
@@ -266,7 +349,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('starts a keyboard connection from the selected node and cancels with Escape', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = { id: 'a', node_type: 'agent' }
     await nextTick()
 
@@ -285,7 +368,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('explains that a connection needs a selected node', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     vm.flowNodes = []
 
@@ -298,14 +381,14 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('creates an edge between two nodes and refuses a duplicate', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'a', node_type: 'agent', position: { x: 0, y: 0 } },
       { id: 'b', node_type: 'agent', position: { x: 200, y: 0 } },
     ]
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     vm.rawEdges = []
     vm.flowEdges = []
@@ -327,7 +410,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 
   it('opens the edge inspector when an edge is selected and reports a missing edge', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.selectedEdgeData = null
     vm.toggleSelectedEdgeHitl()
@@ -349,7 +432,7 @@ describe('PipelineEditorView canvas keyboard (FAR-2464)', () => {
 describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', () => {
   it('runs a palette command from a pointer click on its option', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
@@ -363,9 +446,9 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('runs every palette command, including the unknown-command default', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [{ id: 'a', node_type: 'agent', position: { x: 0, y: 0 } }]
-    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 } }]
+    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 }, data: {} }]
     vm.rawEdges = []
     vm.flowEdges = []
     vm.selectedNodeData = null
@@ -392,11 +475,11 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('navigates the palette with the arrow keys and tolerates an empty result set', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     keydown(canvasOf(wrapper), 'k', { ctrlKey: true })
     await nextTick()
 
-    const search = wrapper.find('[data-testid="pipeline-editor-command-palette-input"]').element as HTMLInputElement
+    const search = wrapper.find<HTMLInputElement>('[data-testid="pipeline-editor-command-palette-input"]').element
     const count = vm.filteredCanvasCommands.length
 
     keydown(search, 'ArrowDown')
@@ -421,7 +504,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('ignores canvas keys while the palette is open and clears a selected node on Escape', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const canvas = canvasOf(wrapper)
 
     vm.canvasPaletteOpen = true
@@ -453,7 +536,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('ignores unrelated keys that are not canvas shortcuts', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const canvas = canvasOf(wrapper)
     vm.canvasPaletteOpen = false
     vm.selectedNodeData = null
@@ -467,7 +550,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('adds an agent node with the advertised A shortcut', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.flowNodes = []
     vm.rawNodes = []
     await nextTick()
@@ -481,7 +564,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('leaves modified letter presses to the browser', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = { id: 'a', node_type: 'agent' }
     vm.flowNodes = []
     vm.rawNodes = []
@@ -499,14 +582,14 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('completes a pending keyboard connection when Enter hits a focused node', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'a', node_type: 'agent', position: { x: 0, y: 0 } },
       { id: 'b', node_type: 'agent', position: { x: 200, y: 0 } },
     ]
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     vm.rawEdges = []
     vm.flowEdges = []
@@ -530,10 +613,10 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('focuses the first node when an arrow is pressed with nothing focused', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     vm.selectedEdgeData = null
-    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 } }]
+    vm.flowNodes = [{ id: 'a', position: { x: 0, y: 0 }, data: {} }]
 
     const canvas = canvasOf(wrapper)
     const node = document.createElement('div')
@@ -550,7 +633,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('does nothing on an arrow when there is no node to focus at all', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedNodeData = null
     vm.selectedEdgeData = null
     vm.flowNodes = []
@@ -561,10 +644,10 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('moves focus from the selected node and stops when no neighbour lies that way', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     vm.selectedNodeData = { id: 'a', node_type: 'agent' }
 
@@ -591,13 +674,13 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('picks the nearest node per direction and handles missing positions', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
-      { id: 'c', position: { x: 0, y: 200 } },
-      { id: 'd', position: { x: -200, y: 0 } },
-      { id: 'no-position' },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
+      { id: 'c', position: { x: 0, y: 200 }, data: {} },
+      { id: 'd', position: { x: -200, y: 0 }, data: {} },
+      { id: 'no-position', data: {} },
     ]
 
     expect(vm.nodeIdInDirection('missing', 'ArrowRight')).toBeNull()
@@ -608,26 +691,26 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
     // b's only horizontal neighbour sits behind it — no forward progress.
     expect(vm.nodeIdInDirection('b', 'ArrowRight')).toBeNull()
 
-    vm.flowNodes.push({ id: 'closer', position: { x: 100, y: 0 } })
+    vm.flowNodes.push({ id: 'closer', position: { x: 100, y: 0 }, data: {} })
     expect(vm.nodeIdInDirection('a', 'ArrowRight')).toBe('closer')
     // A farther candidate after the best one does not replace it.
-    vm.flowNodes.push({ id: 'farther', position: { x: 400, y: 0 } })
+    vm.flowNodes.push({ id: 'farther', position: { x: 400, y: 0 }, data: {} })
     expect(vm.nodeIdInDirection('a', 'ArrowRight')).toBe('closer')
   })
 
   it('refuses self-connections and keeps an existing flow edge', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'a', node_type: 'agent', position: { x: 0, y: 0 } },
       { id: 'b', node_type: 'agent', position: { x: 200, y: 0 } },
     ]
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     vm.rawEdges = []
-    vm.flowEdges = [{ id: 'f1', source: 'a', target: 'b' }]
+    vm.flowEdges = [{ id: 'f1', source: 'a', target: 'b', data: {} }]
 
     vm.connectNodes('a', 'a')
     expect(vm.rawEdges).toHaveLength(0)
@@ -639,14 +722,14 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('nudges horizontally and vertically, and ignores unknown or missing nodes', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'a', node_type: 'agent', position: { x: 100, y: 100 } },
       { id: 'no-position' },
     ]
     vm.flowNodes = [
-      { id: 'a', position: { x: 100, y: 100 } },
-      { id: 'no-position' },
+      { id: 'a', position: { x: 100, y: 100 }, data: {} },
+      { id: 'no-position', data: {} },
     ]
 
     const canvas = canvasOf(wrapper)
@@ -678,7 +761,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('disables a HITL gate that was already enabled', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.selectedEdgeData = { id: 'e1' }
     vm.edgeForm.hitl_enabled = true
 
@@ -691,7 +774,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('classifies editable targets so shortcuts never fire while typing', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     expect(vm.isTypingTarget(null)).toBe(false)
     expect(vm.isTypingTarget(document.createTextNode('x'))).toBe(false)
@@ -708,7 +791,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('returns null when the canvas ref is not bound', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const canvas = vm.canvasRef
     vm.canvasRef = null
     expect(vm.canvasNodeElement('a')).toBeNull()
@@ -717,14 +800,14 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
 
   it('completes or ignores a pending keyboard connection from a node click', async () => {
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     vm.rawNodes = [
       { id: 'a', node_type: 'agent', position: { x: 0, y: 0 } },
       { id: 'b', node_type: 'agent', position: { x: 200, y: 0 } },
     ]
     vm.flowNodes = [
-      { id: 'a', position: { x: 0, y: 0 } },
-      { id: 'b', position: { x: 200, y: 0 } },
+      { id: 'a', position: { x: 0, y: 0 }, data: {} },
+      { id: 'b', position: { x: 200, y: 0 }, data: {} },
     ]
     vm.rawEdges = []
     vm.flowEdges = []
@@ -744,18 +827,16 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
   })
 
   it('offers only read commands and refuses every canvas write in the historic view', async () => {
-    const { useRoute } = await import('vue-router')
-    const route = useRoute() as unknown as { query: Record<string, string> }
-    route.query = { snapshot: 'v1' }
+    setPipelineEditorRoute({ query: { snapshot: 'v1' } })
     try {
       const wrapper = await mountedEditor()
-      const vm = wrapper.vm as any
+      const vm = editorVm(wrapper)
       vm.viewSnapshot = { id: 'v1', snapshot_version: 1 }
       vm.viewSnapshotId = 'v1'
       await nextTick()
 
       expect(vm.isViewing).toBe(true)
-      expect(vm.canvasCommands.map((command: any) => command.id)).toEqual(['fit', 'timeline'])
+      expect(vm.canvasCommands.map((command) => command.id)).toEqual(['fit', 'timeline'])
 
       vm.startKeyboardConnect()
       expect(vm.keyboardConnectSourceId).toBeNull()
@@ -777,7 +858,7 @@ describe('PipelineEditorView canvas keyboard — branch coverage (FAR-2464)', ()
       vm.onNodeClick({ node: { id: 'b' } })
       expect(vm.keyboardConnectSourceId).toBe('a')
     } finally {
-      route.query = {}
+      setPipelineEditorRoute({ query: {} })
     }
   })
 })
@@ -786,7 +867,7 @@ describe('PipelineEditorView mobile sheet focus return (FAR-2464)', () => {
   it('returns focus to the originating graph node, or the canvas when it is gone', async () => {
     setMatchMedia(false)
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
     const canvas = canvasOf(wrapper)
     const node = document.createElement('div')
     node.className = 'vue-flow__node'
@@ -814,12 +895,12 @@ describe('PipelineEditorView mobile sheet focus return (FAR-2464)', () => {
   it('focuses the panel itself when it has no focusable control', async () => {
     setMatchMedia(false)
     const wrapper = await mountedEditor()
-    const vm = wrapper.vm as any
+    const vm = editorVm(wrapper)
 
     vm.selectedNodeData = { id: 'n1', node_type: 'agent', agent_id: 'agent-1' }
     await nextTick()
 
-    const panel = wrapper.find('aside').element as HTMLElement
+    const panel = wrapper.find('aside').element
     vi.spyOn(panel, 'querySelector').mockReturnValue(null)
     ;(document.activeElement as HTMLElement | null)?.blur?.()
 

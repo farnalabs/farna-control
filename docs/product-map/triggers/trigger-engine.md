@@ -11,6 +11,9 @@ code:
   - backend/src/farna/core/trigger_engine/polling.py
   - backend/src/farna/core/trigger_engine/agent_signal.py
   - backend/src/farna/core/trigger_engine/slack_app_mention.py
+  - backend/src/farna/core/trigger_engine/observability_alert.py
+  - backend/src/farna/connectors/sentry/__init__.py
+  - backend/src/farna/connectors/datadog/__init__.py
   - backend/src/farna/core/trigger_streak.py
   - backend/src/farna/core/cron_helpers.py
   - backend/src/farna/api/team_scope.py
@@ -28,6 +31,11 @@ unit-tests:
   - backend/tests/unit/trigger_engine/test_polling_shared_redis.py
   - backend/tests/unit/trigger_engine/test_agent_signal.py
   - backend/tests/unit/trigger_engine/test_slack_app_mention.py
+  - backend/tests/unit/trigger_engine/test_observability_alert.py
+  - backend/tests/unit/connectors/test_observability_webhook_signatures.py
+  - backend/tests/unit/api/test_observability_alert_route.py
+  - backend/tests/unit/api/test_observability_trigger_config.py
+  - backend/tests/unit/db/test_migration_0405_observability_alert_trigger.py
   - backend/tests/unit/core/test_trigger_streak_engine.py
   - backend/tests/unit/cron_scheduler/test_cron_validation.py
   - backend/tests/unit/api/test_triggers_endpoint.py
@@ -64,9 +72,10 @@ status: partial
 
 # Triggers
 
-Manual, webhook, cron, polling, ongoing, and agent-signal triggers that start
-pipeline runs on demand or on a schedule, plus the org-wide pause kill-switch
-and the immutable per-trigger event log. Configured via `/settings/triggers`;
+Manual, webhook, cron, polling, ongoing, agent-signal, Slack app-mention and
+observability-alert triggers that start pipeline runs on demand or on a
+schedule, plus the org-wide pause kill-switch and the immutable per-trigger
+event log. Configured via `/settings/triggers`;
 webhook delivery is HMAC-authenticated, timestamp-bounded, deduplicated, and
 rate-limited by the `TriggerEngine`.
 
@@ -177,9 +186,10 @@ rate-limited by the `TriggerEngine`.
 - [x] Flood protection: a duplicate payload hash → 400 and rapid duplicates are
       rate-limited → 429
       <!-- behaviour: trigger-engine-10 | tests: backend/tests/bdd/features/triggers/flood_protection.feature, backend/tests/unit/api/test_webhooks_endpoint.py::test_receive_webhook_duplicate_returns_400, backend/tests/unit/api/test_webhooks_endpoint.py::test_receive_webhook_rate_limited_persists_event_and_returns_429 -->
-- [x] Webhook payload mapping: event filters and field mappings are applied to
-      build the run context before dispatch
-      <!-- behaviour: trigger-engine-11 | tests: backend/tests/bdd/features/triggers/webhook_payload_mapping.feature -->
+- [x] Webhook payload mapping: event filters (`event_filters` allowlist and
+      `event_exclude_filters` exclusion list, including list-projected dotted
+      paths) and field mappings are applied to build the run context before dispatch
+      <!-- behaviour: trigger-engine-11 | tests: backend/tests/bdd/features/triggers/webhook_payload_mapping.feature, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_matches_event_filters_helper, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_handle_webhook_event_value_filter_rejects, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_passes_event_exclude_filters_helper, backend/tests/unit/trigger_engine/test_trigger_engine.py::test_handle_webhook_event_exclude_filter_rejects_excluded_label -->
 - [x] Cron triggers: cron expression + IANA timezone are validated (invalid
       → 422), `next_fire_at` is computed and advanced after a fire, and the
       scheduler creates runs with `trigger_type cron`
@@ -325,6 +335,34 @@ rate-limited by the `TriggerEngine`.
       `unit-tests: test_polling_acl.py, test_triggers_routes_coverage.py,
       test_trigger_crud_tools.py, test_trigger_mgmt_tools.py`)
       <!-- behaviour: trigger-engine-25 | tests: backend/tests/unit/trigger_engine/test_polling_acl.py, backend/tests/unit/api/test_triggers_routes_coverage.py, backend/tests/unit/mcp/test_trigger_crud_tools.py, backend/tests/unit/mcp/test_trigger_mgmt_tools.py -->
+
+- [x] Observability alert triggers (FAR-59): the first-class
+      `observability_alert` trigger type (stored as `webhook` + `alert_provider`
+      inside the frozen CHECK vocabulary, migration 0405) is created through
+      POST `/api/v1/pipelines/{pipeline_id}/triggers`, which refuses an unknown
+      or cross-team connector binding with 409 (`connector_team_mismatch`) and a
+      non-Sentry/Datadog connector with 422. Migration 0405 also adds a nullable
+      `alert_provider` column to `runs`, `trigger_events` and
+      `run_daily_facts`, so accepted and refused runs, trigger events and
+      analytics facts persist the alert provider and the API projects the
+      logical `observability_alert` trigger type on trigger, run,
+      trigger-event and analytics lists and filters
+      (`?trigger_type=observability_alert`).
+      Sentry and Datadog
+      alert webhooks on the trigger's webhook URL authenticate the raw body with
+      a dedicated connector `webhook_signing_secret` credential on the same
+      connector credential path (no second credential path): the Sentry Internal
+      Integration Client Secret for `Sentry-Hook-Signature`, or a dedicated
+      Datadog signing secret for `X-Datadog-Webhook-Signature` (separate from the
+      REST auth token / `DD-API-KEY`, which are never used). Datadog's webhook
+      integration can send that secret as a custom header via a hidden custom
+      variable (constant-time match), or a signing relay can send an HMAC-SHA256
+      digest of the body with the same secret. Verification runs through the real
+      SentryConnector / DatadogConnector `verify_webhook_signature` helpers,
+      rejects a missing or invalid signature with 401 and no run, and maps alert fields
+      (`error_group`, `severity`, `stack_trace_ref`, plus
+      alert_id/title/url/action) into the run input
+      <!-- behaviour: trigger-engine-26 | tests: backend/tests/unit/trigger_engine/test_observability_alert.py::test_handle_sentry_alert_starts_run_with_mapped_fields, backend/tests/unit/api/test_observability_alert_route.py::test_observability_invalid_signature_returns_401_and_no_run -->
 
 ## Known Gaps
 

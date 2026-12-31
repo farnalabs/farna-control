@@ -1,0 +1,84 @@
+{
+  "provenance": "observed",
+  "captured_at": "2026-12-28T07:55:31.886418Z",
+  "base_url": "https://scim.example.com",
+  "deployment_url_path": "/api/v1/deployment",
+  "deployment": {
+    "version": "0.4.10",
+    "git_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+    "git_commit_timestamp": "2026-12-28T02:36:22Z",
+    "build_timestamp": "2026-12-28T04:40:51Z",
+    "started_at": "2026-12-28T04:44:26.193413+00:00",
+    "environment": "production"
+  },
+  "health_url_path": "/healthz/ready",
+  "health": {
+    "status": "ok",
+    "version": "0.4.10",
+    "uptime_seconds": 11463.907605,
+    "checks": {
+      "database": {
+        "status": "ok",
+        "detail": "database reachable"
+      },
+      "redis": {
+        "status": "ok"
+      },
+      "checkpointer": {
+        "status": "ok"
+      },
+      "migrations": {
+        "status": "ok",
+        "detail": "migrations up to date"
+      },
+      "db_hygiene": {
+        "status": "ok"
+      },
+      "saq_workers": {
+        "status": "ok"
+      },
+      "system_crons": {
+        "status": "ok"
+      },
+      "break_glass": {
+        "status": "ok",
+        "detail": "break-glass boot config assertions passed"
+      },
+      "event_loop_lag": {
+        "status": "ok"
+      },
+      "dispatcher_reconcile": {
+        "status": "ok"
+      },
+      "stale_run_recovery": {
+        "status": "ok"
+      },
+      "slot_reconciliation": {
+        "status": "ok"
+      },
+      "hitl_park_sweep": {
+        "status": "ok"
+      },
+      "runner_workspace_reconcile": {
+        "status": "ok"
+      },
+      "runner_marker_sweep": {
+        "status": "ok"
+      },
+      "runner_health_probe": {
+        "status": "ok"
+      },
+      "decision_record_reconcile": {
+        "status": "ok"
+      },
+      "legacy_agent_return_sweep": {
+        "status": "ok"
+      },
+      "schema_alignment": {
+        "status": "ok",
+        "detail": "database release 0.4.10 aligned with image release 0.4.10"
+      }
+    }
+  },
+  "health_note": "per-check details other than database, migrations, schema_alignment and break_glass are omitted (internal host identifiers and counters)"
+}

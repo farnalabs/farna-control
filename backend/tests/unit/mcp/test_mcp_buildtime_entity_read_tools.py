@@ -506,8 +506,17 @@ class TestListConnectorTypes(AuthContext):
         assert github["capabilities"]
         # Definition-backed types carry credential FIELD metadata (never values).
         (sentry,) = (item for item in items if item["id"] == "sentry")
-        assert sentry["credential_fields"] == {"token": {"required": True}}
+        assert sentry["credential_fields"] == {
+            "token": {"required": True},
+            "webhook_signing_secret": {"required": False},
+        }
         assert "organization_slug" in sentry["config_fields"]
+        (datadog,) = (item for item in items if item["id"] == "datadog")
+        assert datadog["credential_fields"] == {
+            "api_key": {"required": True},
+            "application_key": {"required": True},
+            "webhook_signing_secret": {"required": False},
+        }
         # No metadata key leaks an actual credential value.
         assert "sk-" not in str(items)
 

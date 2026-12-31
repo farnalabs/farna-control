@@ -43,8 +43,10 @@ The matrix contains:
   implemented alternate adapter;
 - a generated pairwise covering array for the ports that share a run path,
   covering every interacting port pair without enumerating the full cross-product;
-- live parity checks for the runtime and gateway seams; low-risk ports use
-  (synthetic) reference wire fixtures and never claim live parity;
+- live parity checks for the runtime and gateway seams, with one real second
+  binding per seam and recorded live parity execution results; low-risk ports use
+  (synthetic) reference wire fixtures, record their deterministic replay results
+  and never claim live parity;
 - negative-control checks for mutation runs, the import contract and redaction.
 
 A meta-check rejects a matrix with a missing base cell, a missing swap cell for a
@@ -56,10 +58,21 @@ from the base cell, whose binding swap moves no binding or moves a non-swapped
 port, or whose cell is missing from the execution records.
 
 The base and single-seam-swap cell executions are proved against the reference
-and reference-derived alternate contract-reference fixtures. The pairwise
-covering array cells, the live parity checks (the real second runtime and
-gateway bindings) and the negative-control execution cells remain separate
-deliveries; this page does not claim them.
+and reference-derived alternate contract-reference fixtures. The live parity
+checks record one real second binding for the runtime seam (the local-process
+agent-runtime adapter executing each task in a real local subprocess) and one
+for the gateway seam (the HTTP model-endpoint adapter issuing real HTTP requests
+to an in-process loopback OpenAI-compatible model-endpoint target), each
+exercised live for a canonical workload and compared with the contract-reference
+canonical workload output, with a passing conformance-kit result. These live
+targets are local (a local subprocess runtime and an in-process loopback HTTP
+gateway); no external sandbox, model provider, network or credential is
+exercised. The low-risk rules-projection, tracker and
+source-host bindings record captured-wire fixture replay results using the
+committed synthetic reference fixtures replayed through the real adapters and
+connectors; no live provider call and no live parity is claimed for them. The
+pairwise covering array cells and the negative-control execution cells remain
+separate deliveries; this page does not claim them.
 
 ## Regenerate and check
 
@@ -69,19 +82,24 @@ Run the drift check from the repository root:
 uv run --project backend python scripts/generate_ci_cell_matrix.py
 ```
 
-The check exits 0 only when the generated matrix passes the meta-check, the cell
-execution proof passes, and the committed generated block equals a fresh render
-of the definition. A hand-edited cell, a missing marker, a malformed definition
-or manifest, a meta-check failure or a cell execution proof failure fails with
-exit 1. Regenerate the committed cells with:
+The check exits 0 only when the generated matrix passes the meta-check with the
+recorded live parity and captured-wire evidence, the cell execution proof
+passes, and both the committed generated block and the committed live parity and
+captured-wire evidence block equal fresh renders of the definition and executed
+evidence. A hand-edited cell or evidence block, a missing marker, a malformed
+definition or manifest, a meta-check or evidence failure, a cell execution proof
+failure or a live parity claim for a low-risk port fails with exit 1. Regenerate
+both committed blocks with:
 
 ```bash
 uv run --project backend python scripts/generate_ci_cell_matrix.py --write
 ```
 
-The same drift check, meta-check and cell execution proof run in CI through the
-backend architecture suite in `backend/tests/architecture/test_ci_cell_matrix.py`
-when backend files change.
+The same drift check, meta-check, live parity and captured-wire evidence check
+and cell execution proof run in CI through the backend architecture suite in
+`backend/tests/architecture/test_ci_cell_matrix.py` when backend files change,
+and through the backend lint job's dedicated matrix check step on every pull
+request.
 
 ## Generated cells
 
@@ -149,3 +167,33 @@ when backend files change.
 | negative-control-redaction | redaction | Redaction negative controls proving seeded credentials fail the redaction checks. |
 
 <!-- ci-cell-matrix:end -->
+
+## Live parity and captured-wire evidence
+
+<!-- ci-cell-matrix-live-parity:begin -->
+
+### Live parity execution results
+
+| Seam | Port | Reference binding | Second binding | Live target | Parity | Canonical diff | Response digest | Conformance kit |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| runtime | agent_runtime | contract-reference:agent_runtime (sha256:1c3ff8df48fc03f54562e64e52f3a6fc6ad6af1f38031c32f970d1a09e035a39) | local-process-runtime (sha256:b75393c48761ed50fe02cb68f437dfe8a0d3e07b69e2a3b291f00766528d30b3) | local_process_runtime | matched | empty | sha256:1935d4c1f88ff8be169ac34dfdd5ee2cc199d1764ae1c9d73453be7f6b83e1b7 | passed (sha256:2b405cee2d4b034c6e8fa29e199b08ec722bb60297441fa21de3c9c4bd51494b) |
+| gateway | model_endpoint | contract-reference:model_endpoint (sha256:e14384f4c286d861bdcef1603aab7346e388d22b2594e18826bde7aadcae9495) | loopback-http-model-endpoint (sha256:bf20e47e1900b64eae2032a51cff844ce2f87f577915f95af3562979c46d288a) | loopback_http_model_endpoint | matched | empty | sha256:794b3f1cd4f69dab3e9c1cf57e7f3ae5134a8cae64ab52095b210378c217c524 | passed (sha256:611204a924762174f798eb02d003f2c6707c2e014b4b46264c4f86b09a1bff18) |
+
+Limitations:
+
+- runtime: The live target is the local-process runtime binding executing a real subprocess on the local host; no external sandbox, container or external network is exercised.
+- gateway: The live target is a loopback HTTP model-endpoint service started in-process on 127.0.0.1 with an ephemeral port; no external model provider, external network or credential is exercised.
+
+### Low-risk captured-wire fixture replay results
+
+| Port | Binding | Fixtures | Replayed | Deterministic | Live parity claimed | Provenance | Results digest |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| rules_projection | python-workspace-rules | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:e63e39662a508e71d0f305b572b0f599d251e265e693b49a11a2518e2fa5447e |
+| tracker | linear | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:2851bb8d953fdbeb1be7470b5377bf7dd5cf9aecbdc74842e25bb44443e7a6b8 |
+| tracker | jira | 5 | 5 | true | false | synthetic_reference_wire_fixture | sha256:9052148fb51ebedff53080d2a562273196a6ef3966bb48ecee8767e19fb4c320 |
+| source_host | github | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:b7ab367e28d65f7684952a920fe98dc3cf6c5aed98b9e3d98bcdbcfbfb34111d |
+| source_host | gitlab | 9 | 9 | true | false | synthetic_reference_wire_fixture | sha256:dd7ac945fdb013a2a0ade5c6315a15ebf99148e946a2df164259e2d6033fe5e7 |
+
+The low-risk replays use explicitly synthetic reference wire fixtures replayed through the real adapters and connectors; no live provider call is made and no live parity is claimed.
+
+<!-- ci-cell-matrix-live-parity:end -->

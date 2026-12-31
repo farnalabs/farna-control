@@ -1,8 +1,11 @@
-"""Unit tests for farna.core.secret_patterns — the canonical secret-VALUE
-redaction patterns and the ReDoS-bounded masking helper.
+"""Unit tests for farna.core.secret_patterns — the secret-VALUE redaction
+patterns (re-exported from the canonical :mod:`farna.credential_redaction` leaf)
+and the ReDoS-bounded masking helper.
 
-The module is the single source of truth for gitleaks-style secret-VALUE
-masking (AWS keys, GitHub tokens, private keys, connection strings, ...) and
+The canonical pattern definitions and scrubbers live in
+``farna.credential_redaction`` (a dependency-free leaf); this module re-exports
+the historical names for ``farna.core`` and API callers and owns the
+corrupted-mask detection and trigger-config key vocabulary. The masking helper
 carries two safety-critical properties this file locks in:
 
 * non-secret content is NEVER truncated (the earlier 5000-char cap silently
@@ -16,6 +19,10 @@ Indirect callers (runs masking, error-code sanitisation, the API-layer
 ``sensitive_mask`` middleware) import these names directly, so regressions here
 would silently leak secrets on every read surface.
 """
+
+import time
+
+import pytest
 
 from farna.core.secret_patterns import (
     CONNECTION_STRING_PATTERN,
@@ -32,6 +39,7 @@ from farna.core.secret_patterns import (
     mask_config_json,
     mask_secret_values_in_text,
 )
+from farna.credential_redaction import _resolve_overlaps
 
 MASK = SENSITIVE_VALUE_MASK
 
@@ -78,6 +86,75 @@ class TestFlatPatternFamilies:
         # The fine-grained pattern requires 50+ chars after the prefix.
         assert mask_secret_values_in_text("github_pat_11ABC") == "github_pat_11ABC"
 
+    def test_masks_github_fine_grained_pat_after_filler_text(self) -> None:
+        # FAR-3421: a token adjacent to filler alphanumerics -- including in a
+        # long string past the 5000-char bounded-window threshold -- must still
+        # be masked (the flat patterns run over the whole text, no truncation).
+        secret = "github_pat_" + ("A" * 60)
+        for text in (("x" * 10) + secret, ("x" * 4990) + secret):
+            masked = mask_secret_values_in_text(text)
+            assert secret not in masked
+            assert MASK in masked
+
+    @pytest.mark.parametrize(
+        "secret",
+        [
+            "AKIAIOSFODNN7EXAMPLE",
+            "AIza" + ("B" * 35),
+            "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.signature",
+            "glpat-" + ("c" * 20),
+            "lin_api_" + ("d" * 24),
+            "npm_" + ("e" * 24),
+            "secret_" + ("f" * 20),
+            "xapp-" + ("g" * 14),
+            "xoxb-1234567890-abcdefghij",
+            "sk_live_" + ("a" * 24),
+            "rk_live_" + ("a" * 24),
+            "u+" + ("1" * 24),
+        ],
+        ids=[
+            "aws",
+            "google",
+            "jwt",
+            "glpat",
+            "lin-api",
+            "npm",
+            "secret",
+            "xapp",
+            "slack",
+            "sk-live",
+            "rk-live",
+            "u-plus",
+        ],
+    )
+    def test_masks_non_sk_prefixes_after_filler_text(self, secret: str) -> None:
+        text = ("x" * 4990) + secret
+        masked = mask_secret_values_in_text(text)
+        assert secret not in masked
+        assert MASK in masked
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "risk_live_assessment failed",
+            "desk_live_configuration missing",
+            "risk_live_dashboardsettings",
+            "AttributeError: monkeyJson.value.items missing",
+            "failed while reading apiKeyJson.field.name",
+            "surveyJson.data.items unavailable",
+        ],
+        ids=[
+            "risk-live-snake",
+            "desk-live-snake",
+            "risk-live-long-snake",
+            "monkey-json-dotted",
+            "api-key-json-dotted",
+            "survey-json-dotted",
+        ],
+    )
+    def test_does_not_mask_clean_snake_case_and_camel_case_identifiers(self, text: str) -> None:
+        assert mask_secret_values_in_text(text) == text
+
     def test_masks_slack_tokens(self) -> None:
         for prefix in ("xoxb", "xoxa", "xoxp", "xoxr", "xoxs"):
             secret = f"{prefix}-1234567890-abcdefghij"
@@ -108,6 +185,22 @@ class TestFlatPatternFamilies:
         secret = "sk-ant-" + ("A" * 24)
         masked = mask_secret_values_in_text(secret)
         assert secret not in masked
+        assert MASK in masked
+
+    def test_masks_anthropic_key_with_underscore_body_in_full(self) -> None:
+        # The generic ``sk-`` pattern used to run first with a body class that
+        # excluded ``_``, leaving the tail after the first underscore exposed.
+        secret = "sk-ant-api03-" + ("a" * 30) + "_SECRETTAIL"
+        masked = mask_secret_values_in_text(secret)
+        assert "_SECRETTAIL" not in masked
+        assert "sk-ant-api03" not in masked
+        assert MASK in masked
+
+    def test_masks_openai_style_key_with_underscore_body_in_full(self) -> None:
+        secret = "sk-proj-" + ("a" * 24) + "_tailvalue"
+        masked = mask_secret_values_in_text(secret)
+        assert "_tailvalue" not in masked
+        assert "sk-proj" not in masked
         assert MASK in masked
 
     def test_masks_jwt(self) -> None:
@@ -173,6 +266,51 @@ class TestPrivateKeys:
             masked = mask_secret_values_in_text(block)
             assert "PRIVATE KEY-----" not in masked
             assert MASK in masked
+
+    def test_masks_encrypted_private_key_and_real_pgp_armor(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD"
+        for label in ("ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            block = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            masked = mask_secret_values_in_text(f"key: {block} tail")
+            assert body not in masked, label
+            assert f"-----END {label}-----" not in masked, label
+            assert MASK in masked, label
+
+    def test_masks_long_encrypted_and_pgp_private_key_blocks(self) -> None:
+        long_body = "MIIBOgIBAAJBAKj34GkxFhD" * 300
+        for label in ("ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            block = f"-----BEGIN {label}-----\n{long_body}\n-----END {label}-----"
+            masked = mask_secret_values_in_text(f"prefix {block} suffix")
+            assert "MIIBOgIBAAJBAKj34GkxFhD" not in masked, label
+            assert f"-----END {label}-----" not in masked, label
+            assert masked.endswith("suffix"), label
+
+    def test_masks_truncated_private_key_fragments(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD"
+        for label in (
+            "PRIVATE KEY",
+            "RSA PRIVATE KEY",
+            "EC PRIVATE KEY",
+            "OPENSSH PRIVATE KEY",
+            "DSA PRIVATE KEY",
+            "ENCRYPTED PRIVATE KEY",
+            "PGP PRIVATE KEY BLOCK",
+        ):
+            truncated = f"-----BEGIN {label}-----\n{body}"
+            masked = mask_secret_values_in_text(truncated)
+            assert body not in masked, label
+            assert "-----BEGIN" not in masked, label
+            long_truncated = f"-----BEGIN {label}-----\n" + (body * 300)
+            assert body not in mask_secret_values_in_text(long_truncated), label
+
+    def test_masks_malformed_private_key_end_without_swallowing_trailing_prose(self) -> None:
+        body = "MIIBOgIBAAJBAKj34GkxFhD" * 300
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            text = f"-----BEGIN {label}-----\n{body}\n-----END {label}\n" + "legitimate audit note line. " * 220 + "\n-----\n" + "final line " * 30
+            masked = mask_secret_values_in_text(text)
+            assert "MIIBOgIBAAJBAKj34GkxFhD" not in masked, label
+            assert "legitimate audit note line." in masked, label
+            assert "final line" in masked, label
 
     def test_does_not_mask_plain_text_mentioning_key(self) -> None:
         text = "the private key is stored in a vault, not inline"
@@ -299,18 +437,69 @@ class TestReDoSBoundedMasking:
         text = "https://host/path" + ("y" * 6000)
         assert mask_secret_values_in_text(text) == text
 
-    def test_conn_close_beyond_bounded_region_masks_whole_span(self) -> None:
-        # When the only ``@`` lies beyond the bounded region, the scan falls
-        # back to the first ``@`` after the anchor; the span then exceeds the
-        # ReDoS cap and is masked wholesale — fail-closed (over-masking), never
-        # a leak of the URL it swallowed.
+    def test_conn_anchor_without_close_at_in_over_cap_token_is_skipped(self) -> None:
+        # A userinfo colon with no closing ``@`` inside the contiguous token is
+        # not a connection string either; the bounded scan must skip it.
+        text = "postgres://user:pass/path" + ("y" * 6000)
+        assert mask_secret_values_in_text(text) == text
+
+    def test_conn_close_beyond_bounded_region_leaves_benign_text_intact(self) -> None:
+        # A ``://`` URL whose token has no userinfo colon before the path is
+        # not a connection string. A distant ``@`` in the same token must not
+        # pull the fail-closed span across the intervening benign text.
         text = "https://host/path" + ("y" * 6000) + "@elsewhere"
+        assert mask_secret_values_in_text(text) == text
+
+    def test_conn_anchor_does_not_swallow_prose_to_a_later_email(self) -> None:
+        # Regression: a long text with a plain URL, prose and an email
+        # collapsed to ``<mask>example.com`` because the fail-closed span ran
+        # from the URL through the email's ``@``. Only contiguous credential
+        # tokens may be masked.
+        text = "https://example.com " + ("prose " * 900) + "user@example.com"
+        assert mask_secret_values_in_text(text) == text
+
+    def test_masks_over_cap_connection_string_credential_token(self) -> None:
+        # A genuine connection-string token whose password exceeds the ReDoS
+        # cap is still masked, bounded to that contiguous credential token.
+        password = "p" * (SECRET_VALUE_REDACT_CHAR_CAP + 200)
+        text = f"postgres://user:{password}@host:5432/db"
         masked = mask_secret_values_in_text(text)
-        assert masked == f"{MASK}elsewhere"
-        assert "host" not in masked
+        assert password not in masked
+        assert masked.endswith("host:5432/db")
+        assert MASK in masked
+
+    def test_masks_connection_string_without_path_in_over_cap_text(self) -> None:
+        text = ("x" * 6000) + " postgres://user:secretpass@host"
+        masked = mask_secret_values_in_text(text)
+        assert "secretpass" not in masked
+        assert masked.endswith("postgres://user:" + MASK + "@host")
+
+    def test_masks_connection_string_after_invalid_anchor_in_same_token(self) -> None:
+        text = ("x" * 6000) + " https://host/path,postgres://u:secretpass@h"
+        masked = mask_secret_values_in_text(text)
+        assert "secretpass" not in masked
+        assert MASK in masked
+
+    def test_repeated_anchor_token_is_linear(self) -> None:
+        text = "a://" * 8000
+        started = time.perf_counter()
+        masked = mask_secret_values_in_text(text)
+        elapsed = time.perf_counter() - started
+        assert masked == text
+        assert elapsed < 1.0, f"repeated-anchor masking took {elapsed:.2f}s"
+
+    def test_repeated_anchors_then_credential_still_masks_secret(self) -> None:
+        text = ("a://" * 3_000) + " postgres://user:supersecret@host:5432/db"
+        masked = mask_secret_values_in_text(text)
+        assert "supersecret" not in masked
+        assert MASK in masked
 
 
 class TestWindowHelpers:
+    def test_resolve_overlaps_skips_already_covered_match(self) -> None:
+        text = "abcdefgh"
+        assert _resolve_overlaps(text, [(0, 5, "X"), (3, 8, "Y")]) == "Xfgh"
+
     def test_close_marker_end_connection_string_is_single_char(self) -> None:
         # Connection strings close on ``@`` (one character) — no extension.
         assert _close_marker_end("xx@yy", CONNECTION_STRING_PATTERN, 2, "@") == 3
@@ -322,6 +511,20 @@ class TestWindowHelpers:
         text = "z" + tail
         off = text.find("-----END ", 1)
         assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == len(text)
+
+    def test_close_marker_end_private_key_extends_past_block_suffix(self) -> None:
+        tail = "-----END PGP PRIVATE KEY BLOCK-----"
+        text = "z" + tail
+        off = text.find("-----END ", 1)
+        assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == len(text)
+
+    def test_close_marker_end_malformed_private_key_stops_at_label(self) -> None:
+        # Missing trailing dashes: stop after the label rather than scanning to
+        # an unrelated later ``-----`` (e.g. a markdown rule).
+        tail = "-----END RSA PRIVATE KEY"
+        text = "z" + tail + "\nprose ----- more prose"
+        off = text.find("-----END ", 1)
+        assert _close_marker_end(text, PRIVATE_KEY_PATTERN, off, "-----END ") == 1 + len(tail)
 
     def test_close_marker_end_private_key_without_tail_uses_anchor(self) -> None:
         text = "z-----END "

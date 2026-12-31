@@ -11,6 +11,7 @@ so callers can downgrade a bad value to "unset" instead of crashing.
 from __future__ import annotations
 
 import uuid
+from collections.abc import Collection
 from typing import Any
 
 
@@ -37,6 +38,18 @@ def coerce_uuid(value: Any) -> uuid.UUID | None:
         return None
 
 
+def uuid_or_none(value: Any) -> uuid.UUID | None:
+    """Return a UUID for *value* or ``None`` for unset/invalid input."""
+    if value is None:
+        return None
+    if isinstance(value, uuid.UUID):
+        return value
+    try:
+        return uuid.UUID(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
 def canonical_uuid_text(value: Any) -> str | None:
     """Return the canonical UUID text for *value*; preserve unknown text.
 
@@ -57,3 +70,24 @@ def canonical_uuid_text(value: Any) -> str | None:
         return str(uuid.UUID(text))
     except (AttributeError, TypeError, ValueError):
         return text
+
+
+def try_parse_uuid(raw: object) -> uuid.UUID | None:
+    """Parse a UUID from an arbitrary value, returning None on failure."""
+    try:
+        return uuid.UUID(str(raw))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def try_parse_uuids(raw_values: Collection[object]) -> tuple[set[uuid.UUID], list[object]]:
+    """Parse UUIDs from a collection, returning (valid_uuids, invalid_values)."""
+    valid: set[uuid.UUID] = set()
+    invalid: list[object] = []
+    for v in raw_values:
+        parsed = try_parse_uuid(v)
+        if parsed is None:
+            invalid.append(v)
+        else:
+            valid.add(parsed)
+    return valid, invalid

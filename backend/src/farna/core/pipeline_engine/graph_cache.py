@@ -31,6 +31,7 @@ import jmespath
 from langgraph.graph import END, StateGraph
 
 from farna.connectors.base import node_routes_binding_to_connector
+from farna.core.check_engine.policy_gate_escalation import POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY
 from farna.core.environment_profile_pinning import (
     RESOLVED_ENVIRONMENT_PROFILE_FIELD,
     NodeProfileBindingContext,
@@ -118,7 +119,7 @@ def _reject_unknown_graph_fields(graph_json: dict[str, Any]) -> None:
     unknown_top = set(graph_json) - _GRAPH_TOP_LEVEL_FIELDS
     if unknown_top:
         raise ValueError(f"graph_json contains unknown fields: {sorted(unknown_top)}")
-    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id"}
+    node_fields = _GRAPH_NODE_FIELDS | {"environment_profile_id", "agent_version_id"}
     for kind, entries, allowed in (
         ("node", graph_json.get("nodes", []), node_fields),
         ("edge", graph_json.get("edges", []), _GRAPH_EDGE_FIELDS),
@@ -722,6 +723,7 @@ _CONCAT_KEYS: frozenset[str] = frozenset(
         "_hitl_gates",  # _hitl_gates: transition shim
         "_run_context_write_log",
         "_iteration_counts",
+        POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
     }
 )
 

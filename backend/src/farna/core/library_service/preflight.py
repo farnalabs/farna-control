@@ -34,8 +34,16 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from farna.auth.permissions import grants_permit, resolve_required
+from farna.auth.permissions import (
+    SECRET_USE_PERMISSION,
+    PermissionDenied,
+    grants_permit,
+    has_effective_permission,
+    resolve_required,
+)
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
+from farna.core.agent_version_transfer import plan_agent_version_import, validate_agent_entry_content_pins
+from farna.core.environment_profile_pinning import EnvironmentProfileBindingError, validate_node_environment_profile_bindings
 from farna.core.feature_flags import get_registry
 from farna.core.library_service import get_primitive_by_slug
 from farna.core.library_service.install import (
@@ -49,7 +57,7 @@ from farna.core.library_service.install import (
     _resolve_visible_primitive,
     connector_binding_type_id,
 )
-from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend
+from farna.core.library_service.runnability import _graph_uses_model, _org_has_model_backend, _pipeline_config_uses_model
 from farna.core.team_visibility import install_visible_to_viewer
 from farna.core.workflow_import_export import (
     get_existing_agent_names,
@@ -294,6 +302,28 @@ async def _slug_collisions(
     return collisions
 
 
+def _published_connector_requirements(bundle: dict[str, Any]) -> list[dict[str, Any]]:
+    grouped: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+    requirements: list[dict[str, Any]] = []
+    for entry in _build_connector_checklist(bundle):
+        group_key = "requirement_group" if entry.get("requirement_group") else "alternative_group"
+        group = entry.get(group_key)
+        if isinstance(group, str) and group:
+            bucket = grouped.setdefault(group, (group_key, []))
+            bucket[1].append(entry)
+        else:
+            requirements.append(entry)
+    for group, (group_key, members) in grouped.items():
+        requirements.append(
+            {
+                "connector_type_id": " | ".join(str(member.get("connector_type_id") or "") for member in members),
+                "status": "pending",
+                group_key: group,
+            }
+        )
+    return requirements
+
+
 async def _build_preflight_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -327,6 +357,106 @@ async def _build_preflight_bundle(
     return bundle, []
 
 
+async def _agent_definition_issues(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    bundle: dict[str, Any],
+    *,
+    secret_use_allowed: bool = False,
+) -> list[PreflightIssue]:
+    """Validate every versioned agent definition the bundle would materialise.
+
+    Runs the same planner the importer uses (snippet definitions and pinned
+    refs, file paths/content, schema_profile/kind/harness, MCP references and
+    vault-backed secret references) without writing anything, so preflight and
+    install cannot disagree about a malformed or unresolvable definition.
+    Schema references are passed as resolved-empty here: unresolved refs are
+    omitted with warnings by install (or resolved from bundle-provided schemas),
+    so preflight matches that outcome rather than rejecting the bundle's source
+    schema UUIDs before those schemas exist.
+    """
+    issues: list[PreflightIssue] = []
+    agents = bundle.get("agents")
+    if not isinstance(agents, list):
+        return issues
+    for agent in agents:
+        if not isinstance(agent, dict):
+            continue
+        agent_name = str(agent.get("name") or "Imported Agent")
+        try:
+            validate_agent_entry_content_pins(agent_name, agent)
+            await plan_agent_version_import(
+                session,
+                org_id,
+                agent_name,
+                agent,
+                created_by=uuid.uuid4(),
+                resolved_agent_fields={},
+                secret_use_allowed=secret_use_allowed,
+            )
+        except PermissionDenied as exc:
+            issues.append(PreflightIssue(code="secret_use_required", detail=str(exc)))
+        except ValueError as exc:
+            issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
+    return issues
+
+
+def _declares_environment_profile_bindings(nodes: list[dict[str, Any]]) -> bool:
+    return any(node.get("environment_profile_id") is not None or node.get("composite_ref") is not None or node.get("composite_template_id") is not None for node in nodes)
+
+
+async def _analyze_preflight_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    bundle: dict[str, Any],
+    *,
+    secret_use_allowed: bool,
+) -> tuple[list[PreflightIssue], list[SlugCollision], list[str], list[dict[str, Any]], ModelBackendRequirement | None]:
+    issues: list[PreflightIssue] = []
+    nodes = _graph_nodes(bundle)
+    connector_gaps = await _connector_binding_gaps(session, org_id, nodes)
+    unresolvable_connector_types = connector_gaps.unresolvable_connector_types
+    issues.extend(
+        PreflightIssue(
+            code="connector_unresolved",
+            detail=f"Connector type '{connector_type_id}' has no active instance in this organisation",
+        )
+        for connector_type_id in unresolvable_connector_types
+    )
+    issues.extend(
+        PreflightIssue(
+            code="connector_binding_untyped",
+            detail=f"Node '{node_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind",
+        )
+        for node_name in connector_gaps.untyped_node_names
+    )
+    pending_connector_requirements = _published_connector_requirements(bundle)
+    slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
+    issues.extend(
+        await _agent_definition_issues(
+            session,
+            org_id,
+            bundle,
+            secret_use_allowed=secret_use_allowed,
+        )
+    )
+    if _declares_environment_profile_bindings(nodes):
+        try:
+            await validate_node_environment_profile_bindings(session, nodes, org_id, primitive.owner_team_id)
+        except EnvironmentProfileBindingError as exc:
+            issues.append(PreflightIssue(code="environment_profile_unresolved", detail=str(exc)))
+    pipeline_info = bundle.get("pipeline")
+    pipeline_config = pipeline_info.get("config_json") if isinstance(pipeline_info, dict) else None
+    model_backend: ModelBackendRequirement | None = None
+    if _graph_uses_model(nodes) or _pipeline_config_uses_model(pipeline_config):
+        model_backend = ModelBackendRequirement(
+            needs_model_backend=True,
+            present=await _org_has_model_backend(session, org_id),
+        )
+    return issues, slug_collisions, unresolvable_connector_types, pending_connector_requirements, model_backend
+
+
 async def preflight_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -335,6 +465,7 @@ async def preflight_bundle(
     viewer_team_id: uuid.UUID | None,
     role: str | None,
     grants: frozenset[str] | None,
+    secret_use_allowed: bool | None = None,
 ) -> BundlePreflightReport:
     """Report whether *primitive* is installable, and the gaps around it.
 
@@ -369,6 +500,13 @@ async def preflight_bundle(
         )
 
     permission_shortfall = _permission_shortfall(role, grants)
+    if secret_use_allowed is None:
+        secret_use_allowed = has_effective_permission(
+            role,
+            grants,
+            SECRET_USE_PERMISSION,
+            kill_switch_eligible=False,
+        )
     # Only the permission the install surfaces ENFORCE blocks: the REST
     # onboarding/batch routes and the ``install_bundle`` tool all gate on
     # ``pipeline.create``. The rest of the union stays informational (surfaced
@@ -395,30 +533,20 @@ async def preflight_bundle(
     pending_connector_requirements: list[dict[str, Any]] = []
     model_backend: ModelBackendRequirement | None = None
     if bundle is not None:
-        nodes = _graph_nodes(bundle)
-        connector_gaps = await _connector_binding_gaps(session, org_id, nodes)
-        unresolvable_connector_types = connector_gaps.unresolvable_connector_types
-        issues.extend(
-            PreflightIssue(
-                code="connector_unresolved",
-                detail=f"Connector type '{connector_type_id}' has no active instance in this organisation",
-            )
-            for connector_type_id in unresolvable_connector_types
+        (
+            bundle_issues,
+            slug_collisions,
+            unresolvable_connector_types,
+            pending_connector_requirements,
+            model_backend,
+        ) = await _analyze_preflight_bundle(
+            session,
+            org_id,
+            primitive,
+            bundle,
+            secret_use_allowed=secret_use_allowed,
         )
-        issues.extend(
-            PreflightIssue(
-                code="connector_binding_untyped",
-                detail=f"Node '{node_name}' declares a connector binding with no connector type; add a 'connector_type_id' (or 'type') naming the connector to bind",
-            )
-            for node_name in connector_gaps.untyped_node_names
-        )
-        pending_connector_requirements = _build_connector_checklist(bundle)
-        slug_collisions = await _slug_collisions(session, org_id, primitive, bundle)
-        if _graph_uses_model(nodes):
-            model_backend = ModelBackendRequirement(
-                needs_model_backend=True,
-                present=await _org_has_model_backend(session, org_id),
-            )
+        issues.extend(bundle_issues)
 
     already_installed = await _find_live_install_for_slug(session, org_id, primitive) is not None
 

@@ -123,6 +123,14 @@ primitives, so the catalogue is reachable through `/api/v1/libraries` as well.
       download counts and the `/api/v1/registry/publishers` registration list are
       process-local in-memory state
       <!-- behaviour: primitive-registry-14 | tests: none -->
+- [x] The v2 publish payload, the stored entry checksum and the pull/verify
+      payload are the same canonical bytes: `POST /api/v1/registry/publish`
+      accepts a `version` (default `1.0`) that is part of the signed payload
+      (`entry_payload`), stores the checksum it returns, and
+      `GET /api/v1/registry/verify/{slug}` reproduces the same bytes for both the
+      PEM and hex key paths, so a signed publish round-trips through pull (same
+      checksum and signature) and verify (`verified=true`)
+      <!-- behaviour: primitive-registry-15 | tests: backend/tests/unit/api/test_registry_protocol_endpoints.py::test_publish_pull_verify_round_trip_with_signed_versioned_payload, backend/tests/unit/api/test_registry_protocol_endpoints.py::test_verify_by_hex_uses_versioned_canonical_payload, backend/tests/unit/api/test_registry_protocol_endpoints.py::test_signature_over_payload_without_version_is_rejected -->
 
 ## Known Gaps
 
@@ -147,12 +155,6 @@ primitives, so the catalogue is reachable through `/api/v1/libraries` as well.
   call `verify_primitive_signature` without a public key, which falls back to the
   built-in registry key and returns `false` for every fingerprint that is not the
   built-in one. Only `GET /verify` accepts a caller-supplied key.
-- **The v2 publish payload and the pull/verify payload are not the same bytes.**
-  `POST /api/v1/registry/publish` signs and checksums a payload that omits
-  `version`, while `GET /pull/{slug}` and `GET /verify/{slug}` rebuild the payload
-  WITH `version`. A client that signs the documented publish payload therefore
-  produces a signature/checksum that the pull/verify path cannot reproduce; the
-  route tests mock the verification, so no end-to-end test catches it.
 - **The legacy publish route still takes the raw private key.**
   `POST /api/v1/registry/primitives` requires `signing_key_hex` (the caller's
   Ed25519 private key) in the request body, while the v2 route accepts a signature
@@ -182,6 +184,17 @@ primitives, so the catalogue is reachable through `/api/v1/libraries` as well.
 
 ## QA History
 
+- 2026-12-27: **Improve Architecture product-map walk** - closed the v2
+  payload/version mismatch: `POST /api/v1/registry/publish` now accepts a
+  `version` (default `1.0`) covered by the Ed25519 signature, builds the
+  signature/checksum bytes from the shared `entry_payload` helper (exported with
+  `canonical_json` from `core/registry`), stores the checksum it returns, and
+  `GET /api/v1/registry/verify/{slug}` rebuilds the same canonical bytes for both
+  the PEM and hex key paths. Added an end-to-end real-crypto round-trip test
+  (publish, pull checksum/signature, verify), a hex-verify real-crypto test and a
+  negative test proving the pre-fix unversioned payload is rejected. Pinned the
+  changed handlers in the contract round-trip samples and regenerated
+  `schema.ts` for the new `PublishRequestV2.version` field.
 - 2026-11-25: **Improve Architecture product-map walk** - entry added for a
   shipped but untracked backend surface. The public catalogue reads, filtering,
   ranking, built-in signing/checksums, legacy and v2 publish, verify by PEM and

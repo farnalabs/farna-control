@@ -33,6 +33,7 @@ from farna.connectors.base import (
     HealthResult,
     health_check_failure,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, basic_auth_wire_secrets, credential_values, redacting
 from farna.core.ssrf import pinned_async_client_sync
 
@@ -211,9 +212,11 @@ class JiraConnector(ConnectorBase):
         *,
         base_url: str | None = None,
         api_version: int | str = 3,
+        transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         creds = creds or {}
         self._instance = instance.rstrip("/")
+        self._transport = transport
         if base_url:
             normalized = base_url.rstrip("/")
             if "/rest/api/" not in normalized:
@@ -260,6 +263,14 @@ class JiraConnector(ConnectorBase):
         return headers
 
     def _client(self) -> httpx.AsyncClient:
+        if self._transport is not None:
+            return injected_transport_client(
+                self._transport,
+                base_url=self._base_url,
+                headers=self._headers(),
+                auth=self._auth,
+                timeout=30,
+            )
         # PINNED TRANSPORT (FAR-512): validate + resolve the base_url's host and
         # pin the validated IP onto the transport so the connection never
         # re-resolves at connect time (closes DNS-rebind). ``trust_env=False``

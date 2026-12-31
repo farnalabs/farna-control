@@ -45,6 +45,7 @@ from farna.connectors.base import (
     HealthResult,
     health_check_failure,
 )
+from farna.connectors.rest.injected_transport import injected_transport_client
 from farna.connectors.security import CredentialRedactor, redacting
 from farna.connectors.ticket_tracker.base import Ticket, TicketTrackerBase
 from farna.core.ssrf import pinned_async_client_sync
@@ -141,10 +142,11 @@ def _retry_delay(attempt: int) -> float:
 class LinearConnector(TicketTrackerBase):
     """Thin Linear GraphQL adapter for resolve / read / scoped status+comment writes."""
 
-    def __init__(self, token: str | None = None) -> None:
+    def __init__(self, token: str | None = None, *, transport: httpx.AsyncBaseTransport | None = None) -> None:
         if not token:
             raise ValueError("LinearConnector requires a 'token' credential (Linear API key)")
         self._token = token
+        self._transport = transport
         self._redactor = CredentialRedactor([token])
 
     def _credential_values(self) -> Sequence[str]:
@@ -161,6 +163,13 @@ class LinearConnector(TicketTrackerBase):
         }
 
     def _client(self) -> httpx.AsyncClient:
+        if self._transport is not None:
+            return injected_transport_client(
+                self._transport,
+                base_url=_LINEAR_GRAPHQL_URL,
+                headers=self._headers(),
+                timeout=30,
+            )
         # PINNED TRANSPORT (FAR-512): validate + resolve the GraphQL endpoint's
         # host and pin the validated IP onto the transport so the connection
         # never re-resolves at connect time (closes DNS-rebind).

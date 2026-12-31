@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.feedback_record import FeedbackRecord
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -56,13 +57,16 @@ async def get_or_create_feedback_record(
         return record
     if account_id is None:
         return None
+    # OBS-02: rejected_output is node input captured in a durable JSONB column;
+    # scrub credentials before persistence (the rejection reason too).
+    scrubbed_output, _changed = scrub_credentials(rejected_output, sentinel=REDACTED_VALUE, scrub_keys=True)
     record = FeedbackRecord(
         organisation_id=org_id,
         run_id=run_id,
         review_id=review_id,
         account_id=account_id,
-        rejection_reason=rejection_reason,
-        rejected_output=rejected_output,
+        rejection_reason=scrub_text_credentials(rejection_reason) or "",
+        rejected_output=scrubbed_output,
         producing_node_id=coerce_uuid(node_id),
         feedback_status="correcting",
         feedback_handler_type="human",

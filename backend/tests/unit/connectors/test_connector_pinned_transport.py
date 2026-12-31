@@ -18,8 +18,10 @@ flipped host.
 from __future__ import annotations
 
 import asyncio
+import base64
 from collections.abc import Callable
 
+import httpx
 import pytest
 
 from farna.connectors.asana import AsanaConnector
@@ -37,6 +39,7 @@ from farna.connectors.confluence import ConfluenceConnector
 from farna.connectors.datadog import DatadogConnector
 from farna.connectors.discord import DiscordConnector
 from farna.connectors.dropbox_paper import DropboxPaperConnector
+from farna.connectors.forgejo import ForgejoConnector
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
@@ -263,9 +266,9 @@ def test_ci_runner_github_actions_pins_api_github(monkeypatch: pytest.MonkeyPatc
 # mandatory, not optional — leaving a connector out turns the contract red).
 #
 # The roster spans all three construction paths:
-#   * tenant ``base_url`` built in ``_client()`` (gitea, gitlab, jira, youtrack,
-#     sonarqube, teamcity, onepassword, sentry, azure_key_vault, jenkins,
-#     n8n, grafana, confluence, gitlab_ci);
+#   * tenant ``base_url`` built in ``_client()`` (forgejo, gitea, gitlab,
+#     jira, youtrack, sonarqube, teamcity, onepassword, sentry,
+#     azure_key_vault, jenkins, n8n, grafana, confluence, gitlab_ci);
 #   * a fixed vendor host pinned (azure_repos -> dev.azure.com,
 #     azure_pipelines -> dev.azure.com, ci_runner.github_actions -> api.github.com,
 #     ticket_tracker.github -> api.github.com, ticket_tracker.trello ->
@@ -279,6 +282,10 @@ def test_ci_runner_github_actions_pins_api_github(monkeypatch: pytest.MonkeyPatc
 # proves the pin captured the VALIDATED address and never the rebound one.
 _PIN_ROSTER: dict[str, tuple[Callable[[], ConnectorBase], str]] = {
     # (connector factory -> connector, expected pinned host)
+    "forgejo": (
+        lambda: ForgejoConnector(token=TOKEN, base_url="https://forgejo-egress.example.com"),
+        "forgejo-egress.example.com",
+    ),
     "gitea": (
         lambda: GiteaConnector(token=TOKEN, base_url="https://gitea-egress.example.com"),
         "gitea-egress.example.com",
@@ -469,6 +476,45 @@ def test_pin_roster_covers_every_egress_connector(name: str, monkeypatch: pytest
         assert _pinned_hosts(client) == {expected_host: (_VALIDATED_PUBLIC,)}
     finally:
         _aclose(client)
+
+
+def test_injected_transport_seam_forwards_connector_auth_headers() -> None:
+    captured: list[httpx.Request] = []
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        captured.append(request)
+        return httpx.Response(200, json={}, request=request)
+
+    def _transport() -> httpx.MockTransport:
+        return httpx.MockTransport(_handler)
+
+    basic_token = base64.b64encode(b"user@example.test:jira_basic_token").decode()
+    cases = [
+        (LinearConnector("lin_fixture_token", transport=_transport()), "lin_fixture_token"),
+        (GitHubConnector("ghp_fixture_token", transport=_transport()), "Bearer ghp_fixture_token"),
+        (GitLabConnector("glpat_fixture_token", transport=_transport()), "Bearer glpat_fixture_token"),
+        (
+            JiraConnector(instance="fixture.atlassian.net", creds={"token": "jira_fixture_token"}, transport=_transport()),
+            "Bearer jira_fixture_token",
+        ),
+        (
+            JiraConnector(
+                instance="fixture.atlassian.net",
+                creds={"email": "user@example.test", "api_token": "jira_basic_token"},
+                transport=_transport(),
+            ),
+            f"Basic {basic_token}",
+        ),
+    ]
+
+    async def _exercise() -> None:
+        for connector, expected_authorization in cases:
+            captured.clear()
+            async with connector._client() as client:
+                await client.get("/")
+            assert captured[0].headers["Authorization"] == expected_authorization
+
+    asyncio.run(_exercise())
 
 
 def test_pin_roster_accounts_for_rest_and_sync_helpers() -> None:

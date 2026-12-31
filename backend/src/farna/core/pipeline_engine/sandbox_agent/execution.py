@@ -42,7 +42,12 @@ from farna.core.agent_event_evidence import _event_part
 from farna.core.check_engine import CheckEngine
 from farna.core.credential_issuer import RUN_CREDENTIAL_PROVENANCE_ENV, assert_run_broker_token_mintable
 from farna.core.egress_broker import EgressTokenMintDeniedError, assert_no_provider_credentials_in_container
-from farna.core.guardrails.loop_intercept import LoopInterceptConfig
+from farna.core.guardrails.loop_intercept import (
+    EscalationExemption,
+    HostEscalation,
+    LoopEscalationRequiredError,
+    LoopInterceptConfig,
+)
 from farna.core.pipeline_engine import node_provider_seams as _provider_seams
 from farna.core.pipeline_engine.event_broker import RunEventBroker, get_registry
 from farna.core.pipeline_engine.node_cost import (
@@ -72,6 +77,7 @@ from farna.core.pipeline_engine.node_sandbox_commands import (
     _build_no_output_message,
     _build_sandbox_envs,
     _emit_script_span_event,
+    _exec_issue_agent_bundle_bootstrap,
     _exec_issue_run_credential_for_sandbox,
     _exec_store_script_lease,
     _SandboxExecContext,
@@ -173,12 +179,6 @@ def _wrap_sandbox_command_with_log_redirect(wrapped_cmd: str, log_path: str) -> 
 
 
 def _sandbox_map_exec_environment(provider: Any, provider_ref: str, environment: dict[str, str]) -> dict[str, str]:
-    """Let a provider map its logical workspace paths in the command environment.
-
-    Providers that declare ``map_sandbox_env`` (the OS-sandboxed local runner)
-    rewrite ``/home/user/...`` env VALUES to real host workspace paths; all
-    other providers receive the environment unchanged.
-    """
     mapper = getattr(provider, "map_sandbox_env", None)
     if callable(mapper):
         mapped: dict[str, str] = mapper(provider_ref, environment)
@@ -194,18 +194,12 @@ def _sandbox_command_argv_for_provider(
     raw_command: str,
     log_path: str,
 ) -> list[str]:
-    """Build the exec argv for the dispatch provider.
-
-    A provider that declares ``sandbox_shell_argv`` (the OS-sandboxed local
-    runner) owns both the host shell choice (Windows ``cmd.exe`` vs POSIX
-    ``bash``) and the log redirect into its mapped workspace; every other
-    provider keeps the historical container-shaped ``bash -c`` wrap.
-    """
     builder = getattr(provider, "sandbox_shell_argv", None)
     if callable(builder):
         argv: list[str] = builder(provider_ref, raw_command, log_path=log_path)
         return argv
-    return ["bash", "-c", wrapped_command]
+    mapped = _provider_seams._map_agent_command_for_provider(provider, provider_ref, wrapped_command)
+    return ["bash", "-c", mapped]
 
 
 # FAR-296 Phase 3b-3: platform-side resource-cap killer cadence. The killer
@@ -1387,6 +1381,7 @@ class _SandboxDispatchState:
     bridge_server: Any = None
     gh_guard_install_status: str | None = None
     script_lease_claimed: bool = False
+    agent_bundle_bootstrap: Any = None
     stall_reason: str | None = None
     drain_fn: Any = None
     drift_results: list[Any] = field(default_factory=list)
@@ -1404,6 +1399,9 @@ class _SandboxDispatchState:
     output_json: Any = None
     pr_url: str = ""
     cost_estimate_usd: float = 0.0
+    # FAR-1694 S4: the one-shot escalation exemption resolved on resume (None
+    # on a first execution); stamped into the node envelope as evidence.
+    escalation_exemption: EscalationExemption | None = None
 
 
 class _SandboxMaterialisation(NamedTuple):
@@ -1857,6 +1855,7 @@ async def _sandbox_prepare_exec_environment(
     start_time: float,
     watchdog: _SandboxWatchdog,
     wallclock_budget_seconds: int | None,
+    agent_version_id: str | None = None,
 ) -> dict[str, str]:
     """Build the command environment, claim the script lease, issue a credential.
 
@@ -1901,6 +1900,7 @@ async def _sandbox_prepare_exec_environment(
             runner_bindings=_runner_bindings,
             sandbox_timeout=_exec_ctx.sandbox_timeout,
             provider_type=_exec_ctx.provider,
+            node_id=node_id,
         )
         sandbox_envs = {**_schema_dir_for_sandbox, **sandbox_envs}
         # FAR-296 Phase 4a: wall-clock spend budget — non-tick path. A very
@@ -1946,6 +1946,17 @@ async def _sandbox_prepare_exec_environment(
         if _issued_credential is not None:
             sandbox_envs["FARNA_CONTROL_API_KEY"] = _issued_credential.secret
             sandbox_envs[RUN_CREDENTIAL_PROVENANCE_ENV] = _issued_credential.provenance
+        bootstrap = await _exec_issue_agent_bundle_bootstrap(
+            _exec_ctx,
+            agent_version_id=agent_version_id,
+        )
+        _state.agent_bundle_bootstrap = bootstrap
+        if bootstrap is not None:
+            from farna.core.agent_bundle_grants import AGENT_BUNDLE_PATH_ENV
+            from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
+
+            sandbox_envs[AGENT_BUNDLE_PATH_ENV] = bootstrap.bundle_path
+            sandbox_envs["FARNA_BOOTSTRAP_ERROR_PATH"] = ERROR_FILE
         assert_no_provider_credentials_in_container(environment=sandbox_envs)
     finally:
         _state.script_lease_claimed = _script_lease_claimed
@@ -1964,6 +1975,7 @@ async def _sandbox_wrap_command_with_bridge(
     loop_intercept_config: LoopInterceptConfig | None,
     sandbox_envs: dict[str, str],
     _resolved_provider: str,
+    escalation_exemption: EscalationExemption | None = None,
 ) -> str:
     """FAR-211: start the loop-interception bridge and wrap the command.
 
@@ -2017,6 +2029,8 @@ async def _sandbox_wrap_command_with_bridge(
                             run_id=run_id,
                             node_id=node_id,
                         ),
+                        exemptions=(escalation_exemption,) if escalation_exemption is not None else (),
+                        run_id=run_id,
                     )
                     _bridge_port = await _bridge_server.start()
                     await asyncio.wait_for(
@@ -2053,11 +2067,16 @@ async def _sandbox_wrap_command_with_bridge(
                     # post-``--`` argv and runs it as a shell command, so
                     # interception semantics are unchanged. Uniform for
                     # single-line and multi-line commands (one code path).
+                    mapped_bridge_command = _provider_seams._map_agent_command_for_provider(
+                        _dispatch_provider,
+                        _sandbox_id or "",
+                        rendered_agent_command,
+                    )
                     await asyncio.wait_for(
                         _provider_seams._write_file_via_provider(
                             _sandbox_id,
                             "/home/user/.modulo_bridge_cmd.sh",
-                            rendered_agent_command,
+                            mapped_bridge_command,
                             provider_type=_resolved_provider,
                             borrowed_provider=_dispatch_provider,
                         ),
@@ -2075,6 +2094,86 @@ async def _sandbox_wrap_command_with_bridge(
     finally:
         _state.bridge_server = _bridge_server
     return _bridge_wrapped_command
+
+
+async def _maybe_wrap_agent_bundle_command(
+    _state: _SandboxDispatchState,
+    rendered_command: str,
+    *,
+    _resolved_provider: str,
+) -> str:
+    """Wrap a pinned agent bundle node through the runner wrapper contract."""
+    if _state.agent_bundle_bootstrap is None:
+        return rendered_command
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import (
+        RUNNER_COMMAND_PATH,
+        RUNNER_MANIFEST_PATH,
+        RUNNER_RUNTIME_PREFLIGHT_SCRIPT,
+        build_manifest_payload,
+        runner_wrapper_command,
+    )
+
+    try:
+        preflight = await asyncio.wait_for(
+            _provider_seams._exec_command_via_provider(
+                _state.sandbox_id,
+                ["bash", "-c", RUNNER_RUNTIME_PREFLIGHT_SCRIPT],
+                provider_type=_resolved_provider,
+                borrowed_provider=_state.dispatch_provider,
+                cmd_timeout=30,
+            ),
+            timeout=_SANDBOX_IO_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            f"runner runtime preflight failed: {type(exc).__name__}",
+        ) from exc
+    if getattr(preflight, "exit_code", None) != 0:
+        raise AgentBundleGrantError(
+            "bootstrap.runtime_missing",
+            "runner image lacks farna-runner-wrapper, farna-bootstrapper, node or python3 (or wrapper preflight failed); use a first-party runner image or build one with the required runtime",
+        )
+
+    _bootstrap_grant = _state.agent_bundle_bootstrap.grant
+    manifest = build_manifest_payload(
+        agent_version_id=str(_bootstrap_grant.agent_version_id),
+        expected_bundle_digest=_bootstrap_grant.bundle_digest,
+        harness=_bootstrap_grant.agent_harness or "opencodev1",
+        persona=_bootstrap_grant.agent_persona or "default",
+        model=_bootstrap_grant.model_id or "default",
+        prompt_path=_provider_seams._map_agent_path_for_provider(_state.dispatch_provider, _state.sandbox_id or "", "/home/user/prompt.md"),
+        source="farna-control",
+    )
+    await asyncio.wait_for(
+        _provider_seams._write_file_via_provider(
+            _state.sandbox_id,
+            RUNNER_MANIFEST_PATH,
+            json.dumps(manifest, sort_keys=True),
+            provider_type=_resolved_provider,
+            borrowed_provider=_state.dispatch_provider,
+        ),
+        timeout=_SANDBOX_IO_TIMEOUT,
+    )
+    mapped_command = _provider_seams._map_agent_command_for_provider(
+        _state.dispatch_provider,
+        _state.sandbox_id or "",
+        rendered_command,
+    )
+    await asyncio.wait_for(
+        _provider_seams._write_file_via_provider(
+            _state.sandbox_id,
+            RUNNER_COMMAND_PATH,
+            mapped_command,
+            provider_type=_resolved_provider,
+            borrowed_provider=_state.dispatch_provider,
+        ),
+        timeout=_SANDBOX_IO_TIMEOUT,
+    )
+    return runner_wrapper_command(RUNNER_MANIFEST_PATH, RUNNER_COMMAND_PATH)
 
 
 async def _sandbox_final_drain_and_drift(
@@ -2193,6 +2292,8 @@ class _SandboxPrepareCommandRequest:
     wallclock_budget_seconds: int | None
     loop_intercept_config: LoopInterceptConfig | None
     _resolved_provider: str
+    node_def: dict[str, Any] = field(default_factory=dict)
+    escalation_exemption: EscalationExemption | None = None
 
 
 async def _sandbox_prepare_command(
@@ -2225,6 +2326,7 @@ async def _sandbox_prepare_command(
     start_time = request.start_time
     wallclock_budget_seconds = request.wallclock_budget_seconds
     loop_intercept_config = request.loop_intercept_config
+    escalation_exemption = request.escalation_exemption
     _resolved_provider = request._resolved_provider
     sandbox_envs = await _sandbox_prepare_exec_environment(
         _state,
@@ -2237,6 +2339,7 @@ async def _sandbox_prepare_command(
         start_time=start_time,
         watchdog=_runtime.watchdog,
         wallclock_budget_seconds=wallclock_budget_seconds,
+        agent_version_id=request.node_def.get("_resolved_agent_version_id"),
     )
     _bridge_wrapped_command = await _sandbox_wrap_command_with_bridge(
         _state,
@@ -2249,6 +2352,7 @@ async def _sandbox_prepare_command(
         loop_intercept_config=loop_intercept_config,
         sandbox_envs=sandbox_envs,
         _resolved_provider=_resolved_provider,
+        escalation_exemption=escalation_exemption,
     )
     # FAR-296 Phase 4a: wall-clock spend budget — non-tick path (final
     # check immediately before the command starts). A very slow bridge /
@@ -2269,6 +2373,11 @@ async def _sandbox_prepare_command(
         _state.dispatch_provider,
         _state.sandbox_id or "",
         sandbox_envs,
+    )
+    _bridge_wrapped_command = await _maybe_wrap_agent_bundle_command(
+        _state,
+        _bridge_wrapped_command,
+        _resolved_provider=_resolved_provider,
     )
     wrapped_command = _wrap_sandbox_command_with_log_redirect(_bridge_wrapped_command, _SANDBOX_LOG_PATH)
     return _SandboxPreparedCommand(
@@ -2300,6 +2409,16 @@ async def _sandbox_exec_command(
     _cmd_start_bound = min(sandbox_timeout, 120)
     _exec_process: Any = None
     _dispatch_provider = _provider_seams._require_dispatch_provider(_state.dispatch_provider)
+    _bundle_bootstrap = getattr(_state, "agent_bundle_bootstrap", None)
+    if _bundle_bootstrap is not None:
+        from farna.core.agent_bundle_grants import run_agent_bundle_bootstrap_fetch
+
+        await run_agent_bundle_bootstrap_fetch(
+            _dispatch_provider,
+            _state.sandbox_id or "",
+            _bundle_bootstrap,
+            timeout_seconds=min(120.0, float(sandbox_timeout)),
+        )
     # FAR-1470: E2B/Docker/Kubernetes use bash, not sh — ``sh`` on the sandbox
     # image is dash, which has no ``pipefail`` and aborted any
     # ``set -euo pipefail`` agent command. bash -c (NOT -lc) matches today's env
@@ -2383,6 +2502,7 @@ class _SandboxApplyPolicyExecRequest:
     loop_intercept_config: LoopInterceptConfig | None
     drained_chunks: list[str]
     _resolved_provider: str
+    escalation_exemption: EscalationExemption | None = None
 
 
 async def _sandbox_apply_policy_and_exec(
@@ -2437,6 +2557,7 @@ async def _sandbox_apply_policy_and_exec(
     stall_timeout_override = request.stall_timeout_override
     loop_intercept_config = request.loop_intercept_config
     drained_chunks = request.drained_chunks
+    escalation_exemption = request.escalation_exemption
     _resolved_provider = request._resolved_provider
     stall_reason: str | None = _state.stall_reason
     # The watchdog is constructed by ``_sandbox_build_exec_runtime`` — i.e.
@@ -2511,6 +2632,8 @@ async def _sandbox_apply_policy_and_exec(
                     wallclock_budget_seconds=wallclock_budget_seconds,
                     loop_intercept_config=loop_intercept_config,
                     _resolved_provider=_resolved_provider,
+                    node_def=node_def,
+                    escalation_exemption=escalation_exemption,
                 ),
             )
             cmd_result, stall_reason = await _sandbox_exec_command(
@@ -2550,6 +2673,10 @@ async def _sandbox_apply_policy_and_exec(
             # ``sandbox.no_output_json``.
             raise
         except Exception as _cee:
+            from farna.core.agent_bundle_grants import AgentBundleGrantError
+
+            if isinstance(_cee, AgentBundleGrantError):
+                raise
             _log.exception(
                 "sandbox_agent.command_failed",
                 extra={
@@ -2666,6 +2793,22 @@ def _sandbox_capture_output_streams(
         _state.agent_stderr_raw = agent_stderr_raw
 
 
+def _host_recorded_escalation(_state: _SandboxDispatchState) -> HostEscalation | None:
+    """The callback server's host-recorded escalation decision, or None.
+
+    The server instance is created per node execution; only a guardrail
+    actually evaluated by THIS server can have produced this record, so it is
+    the authenticated suspension signal. Defensive against a
+    non-server / mock ``bridge_server``: only a genuine :class:`HostEscalation`
+    returned by a callable ``recorded_escalation`` is trusted.
+    """
+    recorded = getattr(_state.bridge_server, "recorded_escalation", None)
+    if not callable(recorded):
+        return None
+    escalation = recorded()
+    return escalation if isinstance(escalation, HostEscalation) else None
+
+
 async def _sandbox_derive_command_error(
     _state: _SandboxDispatchState,
     *,
@@ -2681,13 +2824,14 @@ async def _sandbox_derive_command_error(
     stdout_cap: int,
     _resolved_provider: str,
 ) -> str:
-    """Bridge-escalation detection, delegating the stall/timeout terminal path.
+    """Host-recorded escalation detection + stall/timeout terminal path.
 
     Extracted from ``_sandbox_interpret_result`` FAR-310 hardening wave 3).
-    Returns the derived ``command_error`` for the success path; when the
-    command produced no result at all it delegates to
-    ``_sandbox_stall_or_timeout``, which retains the raw evidence and raises
-    the same terminal error the pre-split body raised.
+    Raises :class:`LoopEscalationRequiredError` when the callback server recorded an
+    in-loop escalation verdict; otherwise returns the derived
+    ``command_error`` for the success path; when the command produced no result
+    at all it delegates to ``_sandbox_stall_or_timeout``, which retains the raw
+    evidence and raises the same terminal error the pre-split body raised.
 
     Mutates no dispatch state: every branch either returns the derived
     ``command_error`` or raises.
@@ -2702,9 +2846,13 @@ async def _sandbox_derive_command_error(
     # watchdog fired, FAR-98) carries a distinct stall_reason so the
     # two failure modes are distinguishable.
     command_error: str = ""
-    # FAR-1694 S2 (bridge protocol): detect an in-loop escalation marker and
-    # surface its typed context. No control-flow change — a non-zero exit
-    # still fails the node (fail-closed) until the suspension slice lands.
+    # FAR-1694 S3: suspend ONLY on the host-recorded escalation decision the
+    # callback server made itself. The stdout marker is agent-controlled and
+    # never drives control flow — a forged marker without a host record falls
+    # through to the ordinary failure explanation below.
+    host_escalation = _host_recorded_escalation(_state)
+    if host_escalation is not None:
+        raise LoopEscalationRequiredError(host_escalation)
     _bridge_escalation_error = _bridge_escalation_failure_detail(exit_code, agent_stdout_raw)
     if _bridge_escalation_error is not None:
         command_error = _bridge_escalation_error
@@ -2954,6 +3102,48 @@ async def _sandbox_retain_stall_evidence(  # NOSONAR S3776 - one contiguous stal
         ),
     )
     return command_error, _stall_source
+
+
+async def _raise_on_runner_wrapper_error(
+    _state: _SandboxDispatchState,
+    *,
+    provider_type: str,
+) -> None:
+    """Consume the typed wrapper error envelope before output.json handling."""
+    if _state.agent_bundle_bootstrap is None:
+        return
+    from farna.core.agent_bundle_grants import AgentBundleGrantError
+    from farna.core.bundled_runner.runner_wrapper import ERROR_FILE
+
+    raw = ""
+    try:
+        raw = await asyncio.wait_for(
+            _provider_seams._read_file_via_provider(
+                _state.sandbox_id,
+                ERROR_FILE,
+                provider_type=provider_type,
+                borrowed_provider=_state.dispatch_provider,
+            ),
+            timeout=_SANDBOX_IO_TIMEOUT,
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        raw = ""
+    payload: dict[str, Any] | None = None
+    if raw.strip():
+        try:
+            parsed = json.loads(raw)
+        except json.JSONDecodeError:
+            parsed = None
+        if isinstance(parsed, dict) and isinstance(parsed.get("error_code"), str) and parsed["error_code"]:
+            payload = parsed
+    if payload is not None:
+        code = str(payload["error_code"])
+        detail = str(payload.get("detail") or code)[:500]
+        raise AgentBundleGrantError(code, detail)
+    if _state.exit_code == 78:
+        raise AgentBundleGrantError("bootstrap.wrapper_failed", "runner wrapper exited without a typed error envelope")
 
 
 async def _sandbox_read_output_json(

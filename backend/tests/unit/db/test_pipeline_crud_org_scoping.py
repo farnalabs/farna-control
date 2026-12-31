@@ -58,7 +58,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
         for org in (_ORG_A, _ORG_B):
             s.add(Organisation(id=org, name=f"org {org}", slug=f"org-{org}"))
         await s.flush()
-        s.add(Pipeline(id=_PIPE_B, organisation_id=_ORG_B, name="b", account_id=_ORG_B, visibility="org"))
+        s.add(Pipeline(id=_PIPE_B, organisation_id=_ORG_B, name="b", account_id=_ORG_B, visibility="org", workspace_id=uuid.uuid4()))
         await s.flush()
         s.add(
             PipelineEdge(

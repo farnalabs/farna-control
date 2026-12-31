@@ -51,6 +51,8 @@ TLS_KEY_FILE = "key.pem"
 PEER_DOCKER_HOST_ENV = "HELM_RUNNER_PEER_DOCKER_HOST"
 PEER_ORPHAN_EVIDENCE_PREFIX = "HELM_RUNNER_PEER_ORPHAN_EVIDENCE "
 ENGINE_PROBE_EVIDENCE_PREFIX = "HELM_RUNNER_ENGINE_PROBE_EVIDENCE "
+_SUBCOMMAND_PEER_OBSERVE = "peer-observe"
+_SUBCOMMAND_ENGINE_PROBE = "engine-probe"
 DISTINCT_ENDPOINT_MODE = "distinct_engines_socket_proxy"
 
 
@@ -382,7 +384,7 @@ async def seed_topology(
     await conn.execute(
         "INSERT INTO organisations (id, name, slug, settings_json) VALUES ($1, $2, $3, $4::json)",
         org_id,
-        "Helm Runner Replica Proof Org",
+        "Helm Runner Replica Rehearsal Org",
         slug,
         json.dumps({"sandbox_concurrency_limit": cap}),
     )
@@ -402,7 +404,7 @@ async def seed_topology(
         "INSERT INTO environment_profiles (id, organisation_id, name, provider_type, image_ref, capabilities_json, max_node_seconds, config_json, network_policy, initialisation_strategy, secret_refs_json, persistence_policy, status, account_id, visibility) VALUES ($1, $2, $3, 'runner_docker', $4, '[]'::json, 300, $5::json, 'outbound', 'managed_inputs', '[]'::json, 'ephemeral', 'active', $6, 'org')",
         profile_id,
         org_id,
-        "Helm Runner Proof Docker",
+        "Helm Runner Rehearsal Docker",
         SANDBOX_IMAGE,
         json.dumps({"workspace_network": workspace_network}),
         account_id,
@@ -411,7 +413,7 @@ async def seed_topology(
         "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) VALUES ($1, $2, $3, $4, $5, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org')",
         pipeline_id,
         org_id,
-        "Helm Runner Replica Proof",
+        "Helm Runner Replica Rehearsal",
         account_id,
         profile_id,
     )
@@ -485,10 +487,11 @@ async def seed_policy_decisions(database_url: str, topology: SeededTopology) -> 
         await engine.dispose()
 
 
-async def enqueue_runs(client: Any, topology: SeededTopology) -> None:
+async def enqueue_runs(client: Any, topology: SeededTopology, *, retain_finished_jobs: bool = False) -> None:
     from saq.queue.redis import RedisQueue
 
     queue = RedisQueue(client, name=RUNS_QUEUE)
+    ttl = 0 if retain_finished_jobs else -1
     for run_id in topology.run_ids:
         job = await queue.enqueue(
             "farna.core.saq_worker.execute_run",
@@ -498,7 +501,7 @@ async def enqueue_runs(client: Any, topology: SeededTopology) -> None:
             retries=20,
             retry_delay=2,
             retry_backoff=False,
-            ttl=-1,
+            ttl=ttl,
             run_id=str(run_id),
             org_id=str(topology.org_id),
         )
@@ -581,13 +584,19 @@ class AttributionObservation:
     samples: int = 0
 
 
-async def capture_job_attribution(client: Any, run_ids: tuple[uuid.UUID, ...], stop_event: asyncio.Event) -> AttributionObservation:
+async def capture_job_attribution(
+    client: Any,
+    run_ids: tuple[uuid.UUID, ...],
+    stop_event: asyncio.Event,
+    *,
+    final_read: bool = False,
+) -> AttributionObservation:
     from saq.queue.redis import RedisQueue
 
     queue = RedisQueue(client, name=RUNS_QUEUE)
     observation = AttributionObservation()
-    while not stop_event.is_set():
-        observation.samples += 1
+
+    async def sample() -> None:
         for run_id in run_ids:
             job = await queue.job(f"run:{run_id}")
             if job is None:
@@ -596,7 +605,20 @@ async def capture_job_attribution(client: Any, run_ids: tuple[uuid.UUID, ...], s
             if worker_id:
                 observation.job_worker_ids.add(str(worker_id))
                 observation.runs_attributed.add(str(run_id))
+
+    while not stop_event.is_set():
+        observation.samples += 1
+        await sample()
         await asyncio.sleep(0.05)
+    if final_read:
+        observation.samples += 1
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline:
+            await sample()
+            if len(observation.runs_attributed) == len(run_ids):
+                break
+            observation.samples += 1
+            await asyncio.sleep(0.1)
     return observation
 
 
@@ -1614,10 +1636,10 @@ async def run_distinct_engines_proof() -> dict[str, Any]:
         sampler_stop = asyncio.Event()
         attribution_stop = asyncio.Event()
         marker_task = asyncio.create_task(sample_peak_live_markers(dsn, topology.run_ids, sampler_stop))
-        attribution_task = asyncio.create_task(capture_job_attribution(redis_client, topology.run_ids, attribution_stop))
+        attribution_task = asyncio.create_task(capture_job_attribution(redis_client, topology.run_ids, attribution_stop, final_read=True))
         concurrency_task = asyncio.create_task(sample_combined_workspace_concurrency({"a": docker_a, "b": docker_b}, topology.run_ids, sampler_stop))
         try:
-            await enqueue_runs(redis_client, topology)
+            await enqueue_runs(redis_client, topology, retain_finished_jobs=True)
             statuses = await wait_for_terminal(conn, topology.run_ids, deadline_seconds=300)
         finally:
             sampler_stop.set()
@@ -1859,21 +1881,21 @@ def _engine_probe_main(payload: dict[str, Any]) -> int:
     return 0
 
 
-_SUBCOMMANDS = ("orphan-inject", "orphan-observe", "peer-observe", "engine-probe", "crash-begin", "crash-terminalize", "crash-observe")
+_SUBCOMMANDS = ("orphan-inject", "orphan-observe", _SUBCOMMAND_PEER_OBSERVE, _SUBCOMMAND_ENGINE_PROBE, "crash-begin", "crash-terminalize", "crash-observe")
 _SUBCOMMAND_HANDLERS = {
     "orphan-inject": _orphan_inject_main,
     "orphan-observe": _orphan_observe_main,
-    "peer-observe": _peer_observe_main,
-    "engine-probe": _engine_probe_main,
+    _SUBCOMMAND_PEER_OBSERVE: _peer_observe_main,
+    _SUBCOMMAND_ENGINE_PROBE: _engine_probe_main,
 }
 
 
 def _subcommand_evidence_prefix(subcommand: str) -> str:
     if subcommand.startswith("crash-"):
         return CRASH_EVIDENCE_PREFIX
-    if subcommand == "peer-observe":
+    if subcommand == _SUBCOMMAND_PEER_OBSERVE:
         return PEER_ORPHAN_EVIDENCE_PREFIX
-    if subcommand == "engine-probe":
+    if subcommand == _SUBCOMMAND_ENGINE_PROBE:
         return ENGINE_PROBE_EVIDENCE_PREFIX
     return ORPHAN_EVIDENCE_PREFIX
 
@@ -1911,7 +1933,7 @@ def main() -> int:
     try:
         evidence = asyncio.run(run_distinct_engines_proof()) if command == "distinct-engines" else asyncio.run(run_proof(tls_mode=command == "proof-tls"))
     except EvidenceError as exc:
-        print(f"Helm runner replica proof failed: {exc}", file=sys.stderr)
+        print(f"Helm runner replica rehearsal failed: {exc}", file=sys.stderr)
         return 1
     print(f"{EVIDENCE_PREFIX}{json.dumps(evidence, sort_keys=True, default=list)}", flush=True)
     return 0

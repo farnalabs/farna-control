@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
 from farna.db.crud.organisation_cost_state import get_org_cost_state, increment_org_cumulative_spend
@@ -125,6 +126,7 @@ from farna.db.lifecycle_refs import (
     canonical_work_item_id,
     canonicalise_kind,
     canonicalise_ref,
+    normalise_ref_entry,
     notify_refs_event,
 )
 from farna.db.models.agent import Agent
@@ -2063,7 +2065,7 @@ async def _apply_spend_ceiling_gate(
     locked.ledger_refused_at = datetime.now(UTC)
     locked.status = "cost_ceiling_exceeded"
     locked.error_code = decision.reason
-    locked.error_detail = decision.message
+    locked.error_detail = scrub_text_credentials(decision.message)
     _log.info(
         "cost_ledger.ceiling_exceeded",
         extra={
@@ -2453,9 +2455,10 @@ def _merge_effective_refs(
     """
     union: list[dict[str, Any]] = []
     index_by_id: dict[str, int] = {}
-    for entry in (stamped or []) + confirmed:
-        if not (isinstance(entry, dict) and entry.get("kind") and entry.get("ref")):
+    for raw_entry in (stamped or []) + confirmed:
+        if not (isinstance(raw_entry, dict) and raw_entry.get("kind") and raw_entry.get("ref")):
             continue
+        entry = normalise_ref_entry(raw_entry)
         ckind = canonicalise_kind(entry["kind"])
         cref = str(entry["ref"])
         cid = str(canonical_work_item_id(org_id, ckind, cref))
@@ -2653,8 +2656,8 @@ async def _resolve_effective_refs(
     rank-ascending drop order). The engine then stamps ``source_node_id`` on
     the confirmed agent refs whose emitting node is identifiable. The
     effective list the run persists carries only ``caller``/``derived``/
-    ``agent`` sources — the legacy ``reported`` value was dropped in
-    FAR-795: a payload entry claiming it is rejected by the validator.
+    ``agent`` sources — the legacy ``reported`` value is normalised to
+    ``agent`` at this merge boundary.
     """
     raw = parse_self_report_refs(merged_outputs)
     reported, counters = validate_and_normalise_reported_refs(raw)

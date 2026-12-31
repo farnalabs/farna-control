@@ -165,9 +165,20 @@ command:
 | Container (compose) | the image entrypoint, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<TAG>-<ts>/` in the `snapshot_data` volume |
 | Native bundle | `farna-control upgrade` / the installer, before the binary swap and only when a migration is pending against the new bundle | `<data-dir>/pre-upgrade-dump-<version>-<ts>/`, a sibling of `pgdata/` |
 | Helm (Kubernetes) | the single pre-install/pre-upgrade migration Job, as the owner role, immediately before `alembic upgrade heads` and only when a migration is pending | `/backups/pre-upgrade-dump-<version>-<ts>/` on the separate `migration.snapshot.*` PVC; the Job skips ahead/pristine/already-at-head states |
-| Fly.io | nobody - the `[release]` command migrates before any machine boots, so the boot cannot see a pending migration; take an out-of-band backup before a schema-changing deploy | n/a |
+| Fly.io | no automatic snapshot; the `[release]` command migrates before any machine boots and gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` (`backup=<ref>;release=<version>;head=<head>`) | out-of-band (take one before a schema-changing deploy) or a Fly Managed Postgres backup |
+| Railway | no automatic snapshot; the boot entrypoint (`backend/entrypoint.sh` on the backend image; `deploy/supervisor/entrypoint.sh` on the all-in-one image) with `FARNA_CONTROL_SNAPSHOT_DIR` unset gates a pending migration on `FARNA_CONTROL_UPGRADE_BACKUP_ACK` before `alembic upgrade heads` | out-of-band or a Railway Postgres backup |
 
-Every path calls the same helper and shares the same guarantees:
+The snapshot-taking paths call the same helper and share the same guarantees.
+Fly and Railway have no durable snapshot directory, so they instead enforce the
+out-of-band backup through the shared acknowledgement gate
+(`farna.launcher.backup_gate`): a pending migration fails before `alembic
+upgrade heads` unless `FARNA_CONTROL_UPGRADE_BACKUP_ACK` names the backup
+reference and the target release/head; a fresh, at-head or ahead database needs
+no acknowledgement, and a stale acknowledgement from another release is
+rejected. A Fly Managed Postgres or Railway Postgres provider backup is also a
+valid recovery point; record its backup id or timestamp as the reference. The
+all-in-one image's `deploy/supervisor/entrypoint.sh` applies the same gate when
+`FARNA_CONTROL_SNAPSHOT_DIR` is unset.
 
 - **Only when a migration is pending.** A database already at the code's
   migration head cannot be changed by the boot, so no snapshot is taken (one

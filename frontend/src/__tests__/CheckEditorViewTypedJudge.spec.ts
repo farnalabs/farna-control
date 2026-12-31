@@ -30,6 +30,7 @@ import {
   createQuestion,
 } from '../components/check/typedJudge'
 import { usePlanStore } from '../stores/planStore'
+import fixtures from './fixtures/typed-judge-payload.json'
 
 const apiGET = api.GET as ReturnType<typeof vi.fn>
 const apiPOST = api.POST as ReturnType<typeof vi.fn>
@@ -228,6 +229,109 @@ describe('CheckEditorView — typed question builder', () => {
     expect(wrapper.find('[data-testid="check-editor-backing-preview"]').text()).toBe(
       'Typed questions — Jev (System One model)',
     )
+  })
+
+  it('shows the hosted-egress disclosure and opt-in checkbox for a decision-model backing', async () => {
+    const wrapper = mountView()
+    await flush()
+    expect(wrapper.find('[data-testid="check-editor-backing-hosted-egress"]').exists()).toBe(false)
+
+    await chooseOption(wrapper, 'check-editor-backing-kind', 'decision_model')
+
+    expect(wrapper.find('[data-testid="check-editor-backing-hosted-egress"]').exists()).toBe(true)
+    const disclosure = wrapper.find('[data-testid="check-editor-backing-hosted-egress-disclosure"]')
+    expect(disclosure.exists()).toBe(true)
+    expect(disclosure.text()).toContain('hosted')
+    expect(disclosure.text()).toContain('off the deployment')
+    expect(typedDraft(wrapper).hostedEgressOptIn).toBe(false)
+  })
+
+  it('blocks saving a decision-model judge until the hosted-egress opt-in is ticked, then emits allow_hosted_egress', async () => {
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await wrapper.find('[data-testid="check-editor-name"]').setValue('Hosted judge')
+    await chooseOption(wrapper, 'check-editor-backing-kind', 'decision_model')
+    await wrapper.find('[data-testid="check-editor-backing-vendor"]').setValue('Jev')
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="check-editor-client-errors"]').text()).toContain(
+      'hosted and sends evaluated content off the deployment',
+    )
+    expect(wrapper.find('[data-testid="check-editor-save"]').attributes('disabled')).toBeDefined()
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
+    await flush()
+    expect(callTo('/api/v1/checks')).toBeUndefined()
+
+    await wrapper.find('[data-testid="check-editor-backing-hosted-egress"]').setValue(true)
+    await nextTick()
+    expect(typedDraft(wrapper).hostedEgressOptIn).toBe(true)
+    expect(wrapper.find('[data-testid="check-editor-client-errors"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-backing-hosted-egress-disclosure"]').text()).toContain(
+      'off the deployment',
+    )
+    const built = buildTypedJudgeConfig(typedDraft(wrapper))
+    expect(built.backing).toEqual({
+      kind: 'decision_model',
+      vendor: 'Jev',
+      allow_hosted_egress: true,
+    })
+    expect(wrapper.find('[data-testid="check-editor-save"]').attributes('disabled')).toBeUndefined()
+    await wrapper.find('[data-testid="check-editor-save"]').trigger('click')
+    await flush()
+
+    const post = callTo('/api/v1/checks')
+    expect(post?.[1].body.config_json.backing).toEqual({
+      kind: 'decision_model',
+      vendor: 'Jev',
+      allow_hosted_egress: true,
+    })
+  })
+
+  it('restores an opted-in decision-model fixture into the editor and re-emits it', async () => {
+    checksList = [
+      checkItem({
+        id: 'check-decision',
+        check_type: 'model_judge',
+        config_json: fixtures.decisionModelJudge,
+      }),
+    ]
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-decision')
+
+    expect(typedDraft(wrapper).backingKind).toBe('decision_model')
+    expect(typedDraft(wrapper).hostedEgressOptIn).toBe(true)
+    expect(
+      (wrapper.find('[data-testid="check-editor-backing-hosted-egress"]').element as HTMLInputElement)
+        .checked,
+    ).toBe(true)
+    expect(buildTypedJudgeConfig(typedDraft(wrapper))).toEqual(fixtures.decisionModelJudge)
+  })
+
+  it('restores a stored decision-model config without the opt-in unchecked and blocks saving', async () => {
+    const legacy = structuredClone(fixtures.decisionModelJudge) as Record<string, unknown>
+    delete (legacy.backing as Record<string, unknown>).allow_hosted_egress
+    checksList = [
+      checkItem({
+        id: 'check-legacy-decision',
+        check_type: 'model_judge',
+        config_json: legacy,
+      }),
+    ]
+    const wrapper = mountView()
+    await flush()
+    await selectPipeline(wrapper)
+    await flush()
+    await openEditor(wrapper, 'check-legacy-decision')
+
+    expect(typedDraft(wrapper).hostedEgressOptIn).toBe(false)
+    expect(wrapper.find('[data-testid="check-editor-client-errors"]').text()).toContain(
+      'hosted and sends evaluated content off the deployment',
+    )
+    expect(wrapper.find('[data-testid="check-editor-save"]').attributes('disabled')).toBeDefined()
   })
 
   it('blocks a derivation verdict and explains why typed judges are the wrong instrument', async () => {

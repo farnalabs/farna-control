@@ -5,9 +5,6 @@ set -e
 #   * FLY_PROCESS_GROUP=app (or unset): nginx + uvicorn only
 #   * FLY_PROCESS_GROUP=worker: SAQ workers only
 #
-# Common: bootstraps the database in BOTH groups so the first machine to boot
-# applies migrations regardless of group.
-#
 # PR C (plan F1/F8): SAQ workers ALWAYS run (runs + system) — the system worker
 # owns the scheduler (fire_due_triggers) + reconcile + system crons.
 #   * Scheduler: SAQ fire_due_triggers is the ONLY scheduler.
@@ -182,42 +179,13 @@ echo "=== Bootstrapping farna_control_app role ==="
 python3 -m farna.db.bootstrap_role || echo "  WARNING: role bootstrap failed (non-fatal)"
 
 echo "=== Running DB migrations ==="
-# ADR 072: the shared alignment reporter never refuses on skew. Its default
-# mode logs the direction, release distance and recovery guidance and exits 0;
-# report mode below prints the verdict token this entrypoint branches on to
-# SKIP the migration when the database is ahead of this image. Passing the
-# check is not enough on its own: the fallback loop must skip `alembic upgrade
-# heads` when the token is "ahead", or an N-1 pod fails with "Can't locate
-# revision identified by <N>".
 if ! ALIGNMENT_STATE="$(python3 -m farna.db.alignment --report)"; then
     echo "  WARNING: alignment reporter failed; treating the database as not ahead and proceeding to the at-head probe" >&2
     ALIGNMENT_STATE="ok"
 fi
 
-# FAR-2667: this boot takes NO pre-upgrade snapshot, deliberately. The Fly
-# [release] command (deploy/fly/release.sh) is the NORMAL migrator and runs
-# BEFORE any machine boots, so in the normal path this entrypoint finds the
-# schema at head and skips the migration work below. That is NOT the same as
-# "this file never migrates": the fallback loop below runs
-# `alembic upgrade heads` when the at-head probe says the database is behind -
-# and, because that probe is fail-safe, on ANY probe error - and that migration
-# path is NOT snapshot-protected. It stays a KNOWN GAP (see
-# docs/product-map/infra/backup-restore.md), so Fly is the documented exception
-# to "every upgrade path keeps a recovery point": take an out-of-band backup
-# (farna-control backup, or pg_dump) before a schema-changing deploy. Do not
-# re-add an opt-in here without moving the snapshot into release.sh, where the
-# normal migration happens.
-
-# The Fly [release] command (release.sh) now owns migrations (ONCE per deploy BEFORE machines
-# roll out). This boot path is a FAST-PATH SKIP + FALLBACK: when the DB is already at head,
-# skip the advisory-lock migration loop entirely (no lock, no alembic run) — machines previously
-# queued on the lock for up to 240s before FATALing even when the schema was current.
-# The check is fail-safe: any error falls through to the 10-attempt loop below. The worker group
-# has no app lifespan to retry later, so it FAILS CLOSED rather than start SAQ workers on a half-migrated schema.
-MIGRATIONS_OK=0
 if [[ "$ALIGNMENT_STATE" = "ahead" ]]; then
     echo "  Migrations skipped: database is AHEAD of this image (ADR 072 Decision 3) -- serving the existing schema"
-    MIGRATIONS_OK=1
 elif python3 - <<'PY'
 import os
 
@@ -246,26 +214,10 @@ except Exception:
 raise SystemExit(0 if versions == {head} else 1)
 PY
 then
-    echo "  Migrations already at head (release command handled) -- skipping migration loop"
-    MIGRATIONS_OK=1
+    echo "  Migrations already at head (release command handled) -- skipping migration at boot"
 else
-    echo "  Migrations NOT at head (or check failed) -- running migration loop"
-    for attempt in $(seq 1 10); do
-        if alembic upgrade heads; then
-            echo "  Migrations complete (attempt $attempt)"
-            MIGRATIONS_OK=1
-            break
-        fi
-        echo "  WARNING: migrations failed (attempt $attempt/10) -- retrying in 5s"
-        sleep 5
-    done
-fi
-if [[ "$MIGRATIONS_OK" -ne 1 ]]; then
-    if [[ "$FLY_PROCESS_GROUP" = "worker" ]]; then
-        echo "FATAL: DB migrations failed after 10 attempts -- not starting SAQ workers." >&2
-        exit 1
-    fi
-    echo "  WARNING: migrations failed (will retry in lifespan)"
+    echo "FATAL: the database is NOT at this image's migration head, and this Fly machine does not migrate at boot. The Fly [release] command (/release.sh) is the single migration owner (ADR 072 Decision 3): deploy through it (flyctl deploy) so the migrations run before machines roll out. This machine refuses to start against a half-migrated schema; no migration was applied." >&2
+    exit 1
 fi
 
 # ============================================================================

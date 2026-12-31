@@ -292,3 +292,48 @@ async def test_human_only_flag_recorded(monkeypatch: pytest.MonkeyPatch) -> None
 
     _, kwargs = append.call_args
     assert kwargs["payload_json"]["human_only"] is True
+
+
+async def test_reason_is_recorded_in_payload_and_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.core.audit_logger as al
+
+    append = AsyncMock()
+    monkeypatch.setattr(al, "append_audit_event", append)
+    monkeypatch.setattr("farna.db.rls.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.db.rls.set_rls_execution_context", AsyncMock())
+
+    await at.emit_autonomy_telemetry(
+        _session_factory,
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        review_id="g1",
+        autonomy_level="manual_approval",
+        gate_outcome="fired",
+        reason="earned_autonomy_unreadable",
+    )
+
+    payload = append.await_args.kwargs["payload_json"]
+    assert payload["reason"] == "earned_autonomy_unreadable"
+    assert payload["summary"].endswith(": earned_autonomy_unreadable")
+
+
+@pytest.mark.parametrize("capped", [True, False])
+async def test_payload_marks_capped_at_earned_only_when_capped(monkeypatch: pytest.MonkeyPatch, capped: bool) -> None:
+    import farna.core.audit_logger as al
+
+    append = AsyncMock()
+    monkeypatch.setattr(al, "append_audit_event", append)
+    monkeypatch.setattr("farna.db.rls.set_rls_org", AsyncMock())
+    monkeypatch.setattr("farna.db.rls.set_rls_execution_context", AsyncMock())
+
+    await at.emit_autonomy_telemetry(
+        _session_factory,
+        org_id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        review_id="g1",
+        autonomy_level="manual_approval",
+        gate_outcome="fired",
+        capped_at_earned=capped,
+    )
+
+    assert append.call_args.kwargs["payload_json"].get("capped_at_earned", False) is capped

@@ -1,0 +1,414 @@
+{
+  "schema": "scim-conformance/fixture/v1",
+  "provenance": {
+    "scenario": "entra-idle-probes",
+    "tool_version": "1.0.0",
+    "recorded_at": "2026-12-27T21:45:21+00:00",
+    "base_url": "https://scim.example.com",
+    "build_sha": "198f7635c305137000cd4fae7845eb162061fb38",
+    "tenant": "entra-dev",
+    "source": "logging relay, anonymised",
+    "note": "Traffic passed through a logging relay in front of the install."
+  },
+  "transactions": [
+    {
+      "name": "entra.get.Users#31",
+      "recorded_at": "2026-12-27T21:45:21+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-b9640ea46cc5%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#32",
+      "recorded_at": "2026-12-27T21:46:31+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-19688e21c259%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#33",
+      "recorded_at": "2026-12-27T22:26:32+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-b0ce2c3b7f56%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#34",
+      "recorded_at": "2026-12-27T22:39:22+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-d88a4e5d5cb0%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#35",
+      "recorded_at": "2026-12-27T23:06:33+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-ce263cc6c07c%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#36",
+      "recorded_at": "2026-12-27T23:32:30+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-55e814d77af3%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#37",
+      "recorded_at": "2026-12-27T23:46:33+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-5d2d05990fcf%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#38",
+      "recorded_at": "2026-12-28T00:25:39+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-e7efb3f2e602%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#39",
+      "recorded_at": "2026-12-28T00:26:34+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-b19367b013e3%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#40",
+      "recorded_at": "2026-12-28T01:06:34+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-760e275f527d%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#41",
+      "recorded_at": "2026-12-28T01:19:42+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-5058395b014d%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#42",
+      "recorded_at": "2026-12-28T01:46:34+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-a0f0fa1e51df%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#43",
+      "recorded_at": "2026-12-28T02:14:40+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-b8b4685b1f15%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#44",
+      "recorded_at": "2026-12-28T02:26:34+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-96483c283225%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#45",
+      "recorded_at": "2026-12-28T03:06:35+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-374e65b769b9%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#46",
+      "recorded_at": "2026-12-28T03:09:21+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-d2d14d8c1c16%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#47",
+      "recorded_at": "2026-12-28T03:46:36+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-c65fc399b3bd%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#48",
+      "recorded_at": "2026-12-28T04:03:59+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-3ca4950f45e1%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "entra.get.Users#49",
+      "recorded_at": "2026-12-28T04:26:36+00:00",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%2200000000-0000-4000-8000-dd3059407703%22",
+        "headers": {
+          "Adscimversion": "6.0",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "content-type": "application/scim+json"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    }
+  ]
+}

@@ -30,14 +30,18 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy import Table, func, select
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.core.exceptions import PipelineNotRunnableError
+from farna.core.cron_helpers import _snapshot_pin_refusal
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
+from farna.core.trigger_validation import is_valid_snapshot_pin
 from farna.db.crud.run import _enforce_pipeline_state_gate, _pipeline_not_runnable_state, create_run
 from farna.db.models.base import Base
 from farna.db.models.check import Check
@@ -141,6 +145,7 @@ async def _seed_pipeline(
             run_enabled=run_enabled,
             run_disabled_reason=None if run_enabled else "operator",
             run_disabled_at=None if run_enabled else datetime.now(UTC),
+            workspace_id=uuid.uuid4(),
         )
     )
     await session.flush()
@@ -247,6 +252,7 @@ class TestCreateRunRefusesNonRunnablePipelines:
             run_enabled=True,
             run_disabled_reason="operator",
             run_disabled_at=datetime.now(UTC),
+            workspace_id=uuid.uuid4(),
         )
         session.add(pipeline)
         await session.flush()
@@ -355,6 +361,7 @@ class TestPipelineNotRunnableStateHelper:
 
 async def test_create_run_rejects_a_capability_ineligible_bound_profile(session: AsyncSession, monkeypatch: pytest.MonkeyPatch) -> None:
     """The shared create_run mint gate runs capability validation, not only provider lookup."""
+    from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
     from farna.core.runtime_provider.hub import RuntimeProviderHub
     from farna.ports import REFUSAL_PROBE_FAILED, BindingRefusedError
 
@@ -364,6 +371,7 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
     hub = RuntimeProviderHub()
     hub.register("local", _NoCapabilityProvider())
     monkeypatch.setattr("farna.core.runtime_provider.build_hub", lambda max_local_concurrency=2: hub)
+    monkeypatch.setattr("farna.core.audit_logger.background.append_background_audit_event", AsyncMock(return_value=True))
     await _seed_org(session)
     await _seed_pipeline(session)
 
@@ -371,4 +379,57 @@ async def test_create_run_rejects_a_capability_ineligible_bound_profile(session:
         await _create(session)
 
     assert exc_info.value.code == REFUSAL_PROBE_FAILED
+    await session.rollback()
+    await drain_pending_capability_refusal_audits(session)
     assert await _run_count(session) == 0
+
+
+class TestCreateRunRefusesForeignSnapshot:
+    async def test_snapshot_of_another_pipeline_is_refused(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        await _seed_pipeline(session)
+
+        with pytest.raises(SnapshotPipelineMismatchError) as excinfo:
+            await create_run(
+                session,
+                org_id=_ORG,
+                pipeline_id=uuid.uuid4(),
+                snapshot_id=_SNAPSHOT,
+                trigger_type="manual",
+                input_payload={},
+            )
+
+        assert str(_PIPELINE) not in str(excinfo.value)
+        assert await _run_count(session) == 0
+
+
+@pytest.mark.parametrize(
+    ("value", "pipeline_id", "org_id", "expected"),
+    [
+        (None, _PIPELINE, _ORG, True),
+        ("", _PIPELINE, _ORG, True),
+        (str(_SNAPSHOT), _PIPELINE, _ORG, True),
+        ("not-a-uuid", _PIPELINE, _ORG, False),
+        (str(uuid.UUID(int=7)), _PIPELINE, _ORG, False),
+        (str(_SNAPSHOT), uuid.UUID(int=8), _ORG, False),
+        (str(_SNAPSHOT), _PIPELINE, uuid.UUID(int=9), False),
+    ],
+)
+async def test_snapshot_pin_is_valid_only_for_the_owning_pipeline(session: AsyncSession, value: str | None, pipeline_id: uuid.UUID, org_id: uuid.UUID, expected: bool) -> None:
+    await _seed_org(session)
+
+    assert await is_valid_snapshot_pin(session, value, pipeline_id=pipeline_id, org_id=org_id) is expected
+
+
+@pytest.mark.parametrize(
+    ("pinned", "reason"),
+    [(str(_SNAPSHOT), None), (str(uuid.UUID(int=7)), "pinned_snapshot_missing")],
+    ids=["existing", "missing"],
+)
+async def test_fire_time_pin_check_reads_the_snapshot_table(session: AsyncSession, pinned: str, reason: str | None) -> None:
+    await _seed_org(session)
+    await _seed_pipeline(session)
+
+    refusal = await _snapshot_pin_refusal(session, SimpleNamespace(config_json={"snapshot_id": pinned}, pipeline_id=_PIPELINE), "cron")
+
+    assert (refusal[0] if refusal else None) == reason

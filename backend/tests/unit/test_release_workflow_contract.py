@@ -1843,7 +1843,8 @@ _SCHEMA_GREEN_JOBS = {"11": [{"name": "Schema freshness", "status": "completed",
 
 
 def _schema_proof_script(job_id: str) -> str:
-    return _step(_release_workflow(), job_id, _SCHEMA_PROOF_STEPS[job_id])["run"]
+    job = "release-prepare" if job_id == "release" else job_id
+    return _step(_release_workflow(), job, _SCHEMA_PROOF_STEPS[job_id])["run"]
 
 
 def _schema_proof_python(job_id: str) -> str:
@@ -1979,9 +1980,9 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     release_script = _schema_proof_script("release")
 
     # The exact-commit proof is a real, executable step in both the dedicated
-    # schema-gate job and the release job, and both carry the SAME logic - a fix
-    # applied to one cannot silently skip the other (the preflight gate and the
-    # tagging gate).
+    # schema-gate job and the release-prepare job, and both carry the SAME logic
+    # - a fix applied to one cannot silently skip the other (the preflight gate
+    # and the tagging gate).
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in discovery_script
     assert "python3 - \"$TARGET_SHA\" <<'PY'" in release_script
     assert _schema_proof_python("schema-gate") == _schema_proof_python("release")
@@ -2004,19 +2005,19 @@ def test_release_schema_freshness_proof_is_wired_into_both_jobs() -> None:
     preflight_checkout = workflow["jobs"]["preflight"]["steps"][0]
     assert preflight_checkout["with"]["persist-credentials"] is False
 
-    # The release job tags releases, so it already holds both.
-    release_permissions = workflow["jobs"]["release"]["permissions"]
+    # The release-prepare job tags releases, so it already holds both.
+    release_permissions = workflow["jobs"]["release-prepare"]["permissions"]
     assert release_permissions["actions"] == "write"
     assert release_permissions["contents"] == "write"
 
     step = _step(workflow, "schema-gate", _SCHEMA_PROOF_STEPS["schema-gate"])
     assert step["if"] == "inputs.mode != 'dry-run'"
     # FAR-2752: the proof consumes the ONE resolved release target rather than
-    # github.sha, and the release job's proof consumes the same output.
+    # github.sha, and the release-prepare job's proof consumes the same output.
     assert workflow["jobs"]["schema-gate"]["needs"] == ["resolve-target"]
     assert step["env"]["TARGET_SHA"] == "${{ needs.resolve-target.outputs.target_sha }}"
 
-    release_step = _step(workflow, "release", _SCHEMA_PROOF_STEPS["release"])
+    release_step = _step(workflow, "release-prepare", _SCHEMA_PROOF_STEPS["release"])
     assert release_step["id"] == "schema-freshness"
     assert release_step["env"]["MODE"] == "${{ inputs.mode }}"
     assert release_step["env"]["CUT_SHA"] == "${{ steps.cut-commit.outputs.cut_sha }}"
@@ -3096,9 +3097,9 @@ def test_resume_guard_refuses_every_non_genuine_cut_or_recut_resume() -> None:
     # version" silently breaks every resume after a recut.
     assert "a resume requires exactly one" not in script
 
-    # The release job re-proves the same predicate against its own checkout, so
-    # the two guards cannot drift.
-    proof = _step(workflow, "release", _RESUME_PROOF_STEP)["run"]
+    # The release-prepare job re-proves the same predicate against its own
+    # checkout, so the two guards cannot drift.
+    proof = _step(workflow, "release-prepare", _RESUME_PROOF_STEP)["run"]
     assert "RC_AT_TARGET_COUNT" in proof
     assert "awk -v sha=\"$TARGET_SHA\" 'NF == 2 && $2 == sha { print $1 }'" in proof
     assert "a resume requires exactly one" not in proof
@@ -3220,13 +3221,13 @@ def test_resume_refuses_rc_tags_that_only_point_at_other_commits(tmp_path: Path)
     ],
 )
 def test_release_job_skips_bump_and_tag_steps_on_resume(step_name: str) -> None:
-    condition = str(_step(_release_workflow(), "release", step_name).get("if", ""))
+    condition = str(_step(_release_workflow(), "release-prepare", step_name).get("if", ""))
     assert "inputs.resume != true" in condition
     assert "inputs.mode == 'cut'" in condition or "inputs.mode == 'recut'" in condition
 
 
 def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
-    step = _step(_release_workflow(), "release", _RESUME_PROOF_STEP)
+    step = _step(_release_workflow(), "release-prepare", _RESUME_PROOF_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3253,13 +3254,14 @@ def test_release_job_proves_the_existing_rc_tag_on_resume() -> None:
 
 def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     workflow = _release_workflow()
-    publish = _step(workflow, "release", "Publish container images to GHCR")
+    publish = _step(workflow, "release", "Verify assembled container image manifests and export digests")
     assert "inputs.resume != true" in str(publish.get("if", ""))
-    # FAR-2853 publishes the runner image in its own earlier step. A resume must
-    # skip that too: the cut/recut steps that mint RC_TAG are themselves skipped
-    # on a resume, so an unguarded rebuild would push new bytes under an empty
-    # tag and replace the very image the reuse step below has to prove.
-    publish_runner = _step(workflow, "release", "Publish runner image and bake its digest")
+    # The runner-opencode manifest is assembled first and verified in its own
+    # release step. A resume must skip both verification/export steps too: the
+    # release-prepare job supplies the proven existing RC tag, so these steps
+    # skip on resume rather than re-verifying or re-publishing over the images
+    # the reuse step has to prove.
+    publish_runner = _step(workflow, "release", "Verify assembled runner-opencode manifest and export digest")
     assert "inputs.resume != true" in str(publish_runner.get("if", ""))
 
     reuse = _step(workflow, "release", _RESUME_IMAGES_STEP)
@@ -3292,7 +3294,7 @@ def test_release_job_reuses_proven_rc_images_on_resume() -> None:
     assert 'reference="ghcr.io/$image_name:$TAG"' in script
     assert 'case "$TAG" in' in script
     assert 'v"${VERSION}"-rc[0-9]*' in script
-    assert reuse["env"]["RC_TAG"] == "${{ steps.resume-proof.outputs.rc_tag }}"
+    assert reuse["env"]["RC_TAG"] == "${{ needs.release-prepare.outputs.rc_tag }}"
     # Nothing in this step may bind to the cut commit any more.
     assert "CUT_SHA" not in reuse.get("env", {})
     assert "CUT_SHA" not in script
@@ -3306,11 +3308,11 @@ def test_release_job_image_digest_outputs_survive_resume() -> None:
     assert outputs["rc_tag"] == "${{ steps.rc-output.outputs.rc_tag }}"
     assert outputs["target_sha"] == "${{ steps.rc-output.outputs.target_sha }}"
     assert outputs["target_pinned"] == "${{ steps.rc-output.outputs.target_pinned }}"
-    # FAR-2853 publishes the runner image in its own step so its digest can be
-    # baked into the Bundled Runner template before the remaining images are
-    # built, so that one digest comes from publish_runner_image; every other
-    # digest still comes from publish_images. A resume supplies all four from
-    # the proven existing RC tag.
+    # The runner-opencode manifest is assembled first (build-runner-image then
+    # assemble-runner-image) so its digest can be baked into the Bundled Runner
+    # template before the application images are built, so its verified digest
+    # comes from publish_runner_image; every other image digest comes from
+    # publish_images. A resume supplies all four from the proven existing RC tag.
     producing_step = {
         "all_in_one_digest": "steps.publish_images.outputs",
         "backend_digest": "steps.publish_images.outputs",
@@ -3733,7 +3735,7 @@ _REFUSE_RESUME_STEP = "Refuse a resume of a release that is not resumable"
 
 def test_refuse_resume_step_is_wired_and_fails_closed() -> None:
     """FAR-2745 (M6): the resume-resumable gate checks both hazards, fail-closed."""
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     condition = str(step.get("if", ""))
     assert "inputs.resume == true" in condition
     assert "inputs.mode == 'cut'" in condition
@@ -3802,7 +3804,7 @@ def _resume_resumable_stub_bin(tmp_path: Path, *, release_exists: bool, runs_pat
 
 
 def _run_refuse_resume_step(tmp_path: Path, *, release_exists: bool, runs_json: str) -> subprocess.CompletedProcess[str]:
-    step = _step(_release_workflow(), "release", _REFUSE_RESUME_STEP)
+    step = _step(_release_workflow(), "release-prepare", _REFUSE_RESUME_STEP)
     script_path = tmp_path / "refuse.sh"
     script_path.write_text(step["run"], encoding="utf-8", newline="\n")
     runs_path = tmp_path / "runs.json"
@@ -4147,9 +4149,12 @@ def test_recreate_release_instance_bad_inputs_report_dispatched_false(tmp_path: 
 # ---------------------------------------------------------------------------
 # FAR-3105 / FAR-3108: the bundle workflow is a dispatch target for an
 # already-promoted version. The promote-publishes-bundle wiring added by
-# FAR-3105 (#4102) was reverted under FAR-3108 because it stopped
-# release-unified.yml from starting, so promote no longer publishes the bundle
-# and the publish is performed by scripts/publish_bundle_release.py instead.
+# FAR-3105 (#4102) as a reusable-workflow call was reverted under FAR-3108
+# after release-unified.yml failed to start (startup_failure, zero jobs); the
+# restore makes the promote path DISPATCH bundle-release.yml as its own run
+# instead, and
+# scripts/publish_bundle_release.py stays as the recovery for an
+# already-promoted version whose bundle is missing.
 # ---------------------------------------------------------------------------
 BUNDLE_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "bundle-release.yml"
 BUNDLE_PUBLISH_SCRIPT = REPO_ROOT / "scripts" / "publish_bundle_release.py"
@@ -4164,40 +4169,140 @@ def _triggers(workflow: dict[str, Any]) -> dict[str, Any]:
     return workflow["on"] if "on" in workflow else workflow[True]
 
 
-def test_release_unified_does_not_publish_the_bundle_on_promote() -> None:
-    # FAR-3108: #4102 added a `promote-bundle` reusable-workflow job (and the
-    # `promote_rc_tag`/`promote_sha` release outputs) that made
-    # release-unified.yml fail to start with a startup_failure. It was reverted
-    # to the last known-good version so releases can resume; the wiring is being
-    # restored separately. Until then, promote publishes no bundle, the reusable
-    # bundle callers stay cut/recut build-only, and the post-promote publish is
-    # the scripted path.
-    workflow = yaml.safe_load(RELEASE_WORKFLOW.read_text(encoding="utf-8"))
+def test_release_unified_publishes_the_bundle_on_promote() -> None:
+    # FAR-3108: the promote path dispatches bundle-release.yml instead of
+    # calling it as a reusable `workflow_call`. The promote-bundle reusable
+    # wiring added by #4102 was reverted after release-unified.yml failed to
+    # start (startup_failure, zero jobs). The restore keeps promote
+    # dispatch-only: this job must be a plain job that dispatches the bundle
+    # run and awaits it.
+    workflow = _release_workflow()
     jobs = workflow["jobs"]
 
-    # No reusable promotion job, and none of the release-job outputs for one.
-    assert "promote-bundle" not in jobs
+    assert "promote-bundle" in jobs
+    job = jobs["promote-bundle"]
+    assert "uses" not in job, "promote-bundle must dispatch bundle-release.yml as its own run; it must not call a reusable workflow"
+    assert job["needs"] == ["release"]
+    condition = " ".join(str(job["if"]).split())
+    assert "inputs.mode == 'promote'" in condition
+    assert "needs.release.result == 'success'" in condition
+    assert "needs.release.outputs.promote_rc_tag != ''" in condition
+    assert job["runs-on"] == "ubicloud-standard-2"
+    assert job["timeout-minutes"] == 75
+
+    # The release job must export the validated RC tag the promote step
+    # resolved; without it the dispatch gate and rc_tag input are empty. The
+    # step that writes it must declare `id: promote`, or the output resolves to
+    # an empty value and the bundle publish is silently skipped on every promote.
     release_outputs = jobs["release"]["outputs"]
-    assert "promote_rc_tag" not in release_outputs
-    assert "promote_sha" not in release_outputs
+    assert release_outputs["promote_rc_tag"] == "${{ steps.promote.outputs.rc_tag }}"
+    promote_steps = [step for step in jobs["release"]["steps"] if step.get("id") == "promote"]
+    assert len(promote_steps) == 1, "the release output resolves steps.promote, so its step must declare `id: promote`"
+    promote_script = str(promote_steps[0].get("run", ""))
+    assert re.search(
+        r'echo "rc_tag=\$LATEST_RC"\s*\n\s*echo "promote_sha=\$METADATA_SHA"\s*\n\s*\} >> "\$GITHUB_OUTPUT"',
+        promote_script,
+    )
+    assert re.search(
+        r'echo "rc_tag=\$RC_TAG"\s*\n\s*echo "promote_sha=\$GA_SHA"\s*\n\s*\} >> "\$GITHUB_OUTPUT"',
+        promote_script,
+    )
 
-    # The remaining reusable bundle calls are the cut/dry-run build callers; none
-    # publishes the bundle (they leave `publish_release` at its workflow_call
-    # default of false, so they neither rebuild nor republish a release).
-    for job_id, job in jobs.items():
-        uses = str(job.get("uses", ""))
-        if uses.endswith("bundle-release.yml"):
-            publish = (job.get("with") or {}).get("publish_release")
-            assert publish is not True, f"{job_id} must not publish the bundle on this reverted workflow"
+    # Dispatch only: read the repository, write actions (dispatch + read the
+    # run). The dispatched run publishes with its own permissions and its own
+    # secrets (including the `release` environment), so this job must never
+    # carry the signing key.
+    assert job["permissions"] == {"contents": "read", "actions": "write"}
+    assert "secrets" not in job
 
-    # The direct-dispatch publish path stays available on bundle-release.yml...
-    dispatch = _triggers(_bundle_workflow())["workflow_dispatch"]["inputs"]
+    steps = job["steps"]
+    assert len(steps) == 1
+    dispatch_step = steps[0]
+    env = dispatch_step["env"]
+    assert env["VERSION"] == "${{ inputs.version }}"
+    assert env["RC_TAG"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert env["BUILD_REF"] == "${{ needs.release.outputs.promote_rc_tag }}"
+    assert env["RUNNER_IMAGE_REF"] == "${{ needs.release.outputs.runner_image_ref }}"
+
+    scripts = str(dispatch_step["run"])
+    # It dispatches the bundle workflow with the SAME inputs the reusable call
+    # used to pass, mapped through env (never interpolated inline).
+    assert "gh workflow run bundle-release.yml" in scripts
+    assert '-f "version=${VERSION}"' in scripts
+    assert '-f "rc_tag=${RC_TAG}"' in scripts
+    assert '-f "ref=${BUILD_REF}"' in scripts
+    assert '-f "runner_image_ref=${RUNNER_IMAGE_REF}"' in scripts
+    # A real release must never ship the all-zero runner placeholder.
+    assert '-f "require_runner_image_pin=true"' in scripts
+    assert '-f "publish_release=true"' in scripts
+    assert "BUNDLE_MANIFEST_SIGNING_KEY" not in scripts
+
+    # Every dispatched input must be declared by the target workflow's
+    # workflow_dispatch contract, so a renamed input fails here rather than at
+    # dispatch time (FAR-3108's class guard).
+    dispatch_inputs = _triggers(_bundle_workflow())["workflow_dispatch"]["inputs"]
+    dispatched_names = set(re.findall(r'-f\s+"?([A-Za-z0-9_]+)=', scripts))
+    undeclared = dispatched_names - set(dispatch_inputs)
+    assert not undeclared, f"promote-bundle dispatches inputs bundle-release.yml does not declare: {sorted(undeclared)}"
     for name in ("version", "rc_tag", "ref", "runner_image_ref", "require_runner_image_pin", "publish_release"):
-        assert name in dispatch
+        assert name in dispatched_names
 
-    # ...and that post-promote publish is performed by the recovery script.
-    assert BUNDLE_PUBLISH_SCRIPT.is_file(), "the post-promote bundle publish script must exist"
+    # It resolves the run it just created (a set-difference over `gh run list`,
+    # never a clock comparison) and awaits its conclusion, bounded to an hour.
+    # A failed baseline snapshot must fail the step, never fall back to an
+    # empty baseline that would match an older run.
+    assert "set -euo pipefail" in scripts
+    assert "gh run list" in scripts
+    assert "gh run view" in scripts
+    assert 'if [ "$status" = "completed" ]; then' in scripts
+    assert 'if [ "$conclusion" != "success" ]; then' in scripts
+    assert "deadline=$(( $(date -u +%s) + 3600 ))" in scripts
+    baseline = re.search(r'before_ids="\$\(gh run list[^)]*\)"', scripts)
+    assert baseline is not None, "the pre-dispatch baseline snapshot must be present"
+    assert "|| true" not in baseline.group(0), "a failed baseline snapshot must fail the step, never fall back to an empty baseline"
+
+    # The direct-dispatch publish path stays available on bundle-release.yml
+    # and the script stays as the recovery for an already-promoted version.
+    assert BUNDLE_PUBLISH_SCRIPT.is_file(), "the post-promote bundle recovery script must exist"
     assert "bundle-release.yml" in BUNDLE_PUBLISH_SCRIPT.read_text(encoding="utf-8")
+
+
+def test_release_unified_reusable_bundle_callers_are_cut_and_dry_run_only() -> None:
+    """Keep promote dispatch-only after the reusable wiring was reverted.
+
+    FAR-3108: the nested reusable-workflow promote wiring was added by #4102
+    and release-unified.yml failed to start (startup_failure, zero jobs), so it
+    was reverted. A blanket "no reusable call anywhere" guard cannot hold
+    because the cut/recut (`bundle`) and rehearsal (`dry-run-bundle`) paths are
+    legitimate pre-existing reusable calls. So pin the precise release-unified
+    invariant instead: its reusable `bundle-release.yml` callers are exactly
+    those two paths, they stay build-only, and both pass only declared inputs
+    and required secrets. The promote path is NOT among them. Other workflows
+    also call bundle-release.yml; the sibling test_workflow_call_inputs.py owns
+    the repo-wide `with:` input contract.
+    """
+    workflow = _release_workflow()
+    jobs = workflow["jobs"]
+
+    bundle_reusable_callers = {name for name, job in jobs.items() if isinstance(job, dict) and str(job.get("uses", "")).endswith("bundle-release.yml")}
+    assert bundle_reusable_callers == {"bundle", "dry-run-bundle"}
+
+    bundle_call = _triggers(_bundle_workflow())["workflow_call"]
+    declared_secrets = bundle_call["secrets"]
+    required_secrets = {name for name, spec in declared_secrets.items() if isinstance(spec, dict) and spec.get("required") is True}
+
+    for job_id in bundle_reusable_callers:
+        job = jobs[job_id]
+        overridden = dict(job.get("with") or {})
+        publish = overridden.get("publish_release")
+        assert publish is not True, f"{job_id} must stay build-only; publish_release belongs to the promote-bundle dispatch"
+        secrets_block = job.get("secrets")
+        assert isinstance(secrets_block, dict), f"{job_id} must pass bundle-release.yml secrets as an explicit mapping"
+        supplied_secrets = dict(secrets_block)
+        undeclared_secrets = set(supplied_secrets) - set(declared_secrets)
+        assert not undeclared_secrets, f"{job_id} passes undeclared bundle-release.yml secrets: {sorted(undeclared_secrets)}"
+        missing_secrets = required_secrets - set(supplied_secrets)
+        assert not missing_secrets, f"{job_id} omits required bundle-release.yml secrets: {sorted(missing_secrets)}"
 
 
 def test_bundle_release_is_dispatchable_and_verifies_an_existing_release() -> None:

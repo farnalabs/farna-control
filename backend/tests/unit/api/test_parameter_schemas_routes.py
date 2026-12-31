@@ -142,6 +142,21 @@ def test_list_schemas_returns_paged_items(client: TestClient) -> None:
     assert body["items"][0]["name"] == "Test Parameter Schema"
 
 
+def test_list_schemas_forwards_page_and_returns_page(client: TestClient) -> None:
+    page = PageResult(items=[_make_schema(name="Second page")], total=150, page=2, page_size=100)
+    with (
+        patch("farna.api.routes.parameter_schemas.list_schemas", new_callable=AsyncMock, return_value=page) as list_mock,
+        patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.parameter_schemas.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.get("/api/v1/parameter-schemas", params={"page": 2, "page_size": 100})
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["page"] == 2
+    assert body["total"] == 150
+    assert list_mock.await_args.kwargs == {"org_id": _ORG_ID, "page": 2, "limit": 100}
+
+
 def test_list_schemas_missing_table_returns_501(client: TestClient) -> None:
     err = ProgrammingError("SELECT 1", {}, Exception("relation does not exist"))
     with patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock, side_effect=err):

@@ -15,7 +15,9 @@ vi.mock('../../lib/api/client', () => ({
 }))
 
 import FirstRunWizardModal from '../../components/onboarding/FirstRunWizardModal.vue'
+import FirstRunWizardResultScreen from '../../components/onboarding/FirstRunWizardResultScreen.vue'
 import { useFirstRunOnboardingStore } from '../../stores/onboardingFirstRun'
+import { usePlanStore } from '../../stores/planStore'
 import { setDemoSession } from '../../lib/api/auth'
 
 const RouterLinkStub = {
@@ -184,8 +186,12 @@ function mockApis(over: {
   dismiss?: () => Promise<unknown>
   materialised?: Record<string, unknown>
   runRecord?: Record<string, unknown>
+  permissions?: string[]
 } = {}) {
   getMock.mockImplementation(async (url: string) => {
+    if (url === '/api/v1/auth/permissions' && over.permissions) {
+      return { data: { permissions: over.permissions }, error: undefined }
+    }
     if (url === '/api/v1/onboarding/first-run') {
       return { data: over.readiness ?? readyReadiness(), error: undefined }
     }
@@ -430,7 +436,7 @@ describe('FirstRunWizardModal - lifecycle', () => {
     expect(el('[data-testid="first-run-wizard-status"]').textContent).toContain('complete')
     expect(el('[data-testid="first-run-wizard-status-announcer"]').textContent).toContain('complete')
 
-    await click('first-run-wizard-next-connector')
+    await click('first-run-wizard-next-pipeline')
     await settle(4)
     expect(maybeEl('[role="dialog"]')).toBeNull()
     wrapper.unmount()
@@ -635,6 +641,284 @@ describe('FirstRunWizardModal - lifecycle', () => {
     const wrapper = mountShell()
     await settle(5)
     expect(maybeEl('[role="dialog"]')).toBeNull()
+    wrapper.unmount()
+  })
+})
+
+describe('FirstRunWizardModal - result next steps wiring', () => {
+  it('returns to the action screen when change setup is chosen on a failed result', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      runRecord: { ...completedRun, status: 'failed', error_detail: 'boom' },
+    })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
+    await click('first-run-wizard-change-setup')
+    await settle(4)
+
+    expect(maybeEl('[data-testid="first-run-wizard-result-screen"]')).toBeNull()
+    expect(el('[data-testid="first-run-wizard-action-screen"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('starts an available onboarding job from next steps and reports the chosen goal', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      props: { runnableGoals: ['find_bug'] },
+      global: { plugins: [createPinia()], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    await click('first-run-wizard-next-job-find-bug')
+    await settle(4)
+
+    expect(wrapper.emitted('goal-continue')).toEqual([['find_bug']])
+    expect(maybeEl('[data-testid="first-run-wizard-action-screen"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('emits a distinct review-fix request carrying the review evidence', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const review = { id: 'review-1', url: 'https://github.com/acme/repo/pull/9#review', status: 'approved' }
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('fix-review', review)
+    await settle(4)
+
+    expect(wrapper.emitted('fix-review')).toEqual([[
+      { intent: 'fix_review', goal: 'deliver_ticket', review },
+    ]])
+    expect(wrapper.emitted('goal-continue')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('emits a null review in a review-fix request when no review is supplied', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('fix-review', null)
+    await settle(4)
+
+    expect(wrapper.emitted('fix-review')).toEqual([[
+      { intent: 'fix_review', goal: 'deliver_ticket', review: null },
+    ]])
+    wrapper.unmount()
+  })
+
+  it('keeps a fresh deliver-ticket choice distinct from a review-fix request', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    const result = wrapper.findComponent(FirstRunWizardResultScreen)
+    result.vm.$emit('start-job', 'deliver_ticket')
+    await settle(4)
+
+    expect(wrapper.emitted('goal-continue')).toEqual([['deliver_ticket']])
+    expect(wrapper.emitted('fix-review')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('offers System Maps only when the feature and route are available and refreshes permissions once', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.loaded = true
+    planStore.devMode = true
+    planStore.userPermissions = ['system_maps.read']
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+    const fetchPermissions = vi.spyOn(planStore, 'fetchPermissions').mockResolvedValue(undefined)
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    expect(fetchPermissions).toHaveBeenCalledTimes(1)
+
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(el('[data-testid="first-run-wizard-next-system-maps"]')).toBeTruthy()
+    wrapper.unmount()
+  })
+
+  it('fetches permissions once when the nav resolved them before the first plan load', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      permissions: ['system_maps.read'],
+    })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.devMode = true
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+
+    // SidebarNav mounts first via useNavVisibilityContext and settles the list.
+    const fetchPermissions = vi.spyOn(planStore, 'fetchPermissions')
+    await fetchPermissions()
+    expect(planStore.permissionsSource).toBe('server')
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(3)
+
+    // The first plan load turns the default-enabled system_maps_read flag on.
+    planStore.loaded = true
+    await settle(3)
+
+    expect(fetchPermissions).toHaveBeenCalledTimes(1)
+    const permissionGets = getMock.mock.calls.filter(([url]) => url === '/api/v1/auth/permissions')
+    expect(permissionGets).toHaveLength(1)
+    wrapper.unmount()
+  })
+
+  it('hides System Maps when the shared release rule is closed even if the feature is enabled', async () => {
+    mockApis({ readiness: readyReadiness({ model_backend_configured: true }) })
+    const pinia = createPinia()
+    const planStore = usePlanStore(pinia)
+    planStore.loaded = true
+    planStore.devMode = false
+    planStore.userPermissions = ['system_maps.read']
+    vi.spyOn(planStore, 'featureEnabled').mockImplementation((name: string) => name === 'system_maps_read')
+    vi.spyOn(planStore, 'fetchPermissions').mockResolvedValue(undefined)
+
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    expect(maybeEl('[data-testid="first-run-wizard-next-system-maps"]')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('shows the dismissal error on the result surface when leave me to explore fails', async () => {
+    mockApis({
+      readiness: readyReadiness({ model_backend_configured: true }),
+      dismiss: async () => ({ data: undefined, error: { detail: 'dismiss failed' } }),
+    })
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(8)
+
+    await click('first-run-wizard-next-explore')
+    await settle(4)
+
+    expect(el('[data-testid="first-run-wizard-dismiss-error"]').textContent).toContain('dismiss failed')
+    expect(maybeEl('[role="dialog"]')).not.toBeNull()
+    wrapper.unmount()
+  })
+})
+
+describe('FirstRunWizardModal - onboarding source wiring', () => {
+  const folderCapability = {
+    allowlist_enforced: true,
+    local_runner_available: true,
+    local_runner_state: 'available',
+    default_workspace_exists: true,
+    local_supports_read_only: false,
+    docker_supports_read_only: true,
+    docker_engine_configured: true,
+    workspace_selection_field: 'config_json.workspace_folder_id',
+    folders: [
+      {
+        id: '11111111-1111-1111-1111-111111111111',
+        name: 'App code',
+        read_only: false,
+        is_default: true,
+        exists_on_disk: true,
+      },
+    ],
+  }
+
+  function mockSourceApis() {
+    getMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/first-run') return { data: readyReadiness({ model_backend_configured: true }), error: undefined }
+      if (url === '/api/v1/model-backends/presets') return { data: presetsResponse, error: undefined }
+      if (url === '/api/v1/model-backends') return { data: { total: 1, items: [existingBackend] }, error: undefined }
+      if (url === '/api/v1/connectors') return { data: { items: [], total: 0, page: 1, page_size: 100 }, error: undefined }
+      if (url === '/api/v1/runners/workspaces/capability') return { data: folderCapability, error: undefined }
+      return { data: null, error: undefined }
+    })
+    postMock.mockImplementation(async (url: string) => {
+      if (url === '/api/v1/onboarding/dismiss') return { data: { dismissed: true }, error: undefined }
+      return { data: null, error: undefined }
+    })
+  }
+
+  async function selectLocalFolder(): Promise<void> {
+    const localRadio = el('[data-testid="first-run-wizard-source-kind-local"]') as HTMLInputElement
+    localRadio.checked = true
+    localRadio.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(3)
+    const folderRadio = el('[data-testid="workspace-folder-option"]') as HTMLInputElement
+    folderRadio.checked = true
+    folderRadio.dispatchEvent(new Event('change', { bubbles: true }))
+    await settle(3)
+  }
+
+  it('captures the source selection in the store and clears it on close', async () => {
+    mockSourceApis()
+    const pinia = createPinia()
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    const store = useFirstRunOnboardingStore(pinia)
+    expect(store.selectedSource).toBeNull()
+
+    await selectLocalFolder()
+    expect(store.selectedSource).toEqual({
+      kind: 'local',
+      workspaceFolderId: '11111111-1111-1111-1111-111111111111',
+      readOnly: false,
+      folderName: 'App code',
+    })
+
+    await click('first-run-wizard-close')
+    await settle(2)
+    expect(store.selectedSource).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('clears the captured source selection when the wizard is skipped', async () => {
+    mockSourceApis()
+    const pinia = createPinia()
+    const wrapper = mount(FirstRunWizardModal, {
+      attachTo: document.body,
+      global: { plugins: [pinia], stubs: { RouterLink: RouterLinkStub } },
+    })
+    await settle(5)
+    const store = useFirstRunOnboardingStore(pinia)
+    await selectLocalFolder()
+    expect(store.selectedSource).not.toBeNull()
+
+    await click('first-run-wizard-skip')
+    await settle(3)
+    expect(store.selectedSource).toBeNull()
     wrapper.unmount()
   })
 })

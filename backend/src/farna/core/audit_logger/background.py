@@ -45,7 +45,7 @@ import uuid
 from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.audit_logger import append_audit_event
@@ -107,12 +107,16 @@ async def append_background_audit_event(
     actor_source: str,
     payload_json: Mapping[str, Any] | None = None,
     log_key: str,
+    lock_timeout_ms: int | None = None,
 ) -> bool:
     """Append one SYSTEM-actor audit event in its own session and transaction.
 
     Opens a fresh session (never a caller's session) so the append can neither
     roll back nor be rolled back by the mutation it records, sets the RLS org
-    context inside that transaction, and appends.
+    context inside that transaction, and appends. When *lock_timeout_ms* is
+    supplied, Postgres bounds the transaction's row-lock waits so a caller
+    transaction still holding the organisation's audit-chain row lock makes the
+    append fail and log instead of blocking the refusal indefinitely.
 
     Returns:
         ``True`` when the event was recorded, ``False`` when the append failed
@@ -123,9 +127,19 @@ async def append_background_audit_event(
         raise ValueError("append_background_audit_event requires a non-empty event_type")
     if not actor_source.strip():
         raise ValueError("append_background_audit_event requires a non-empty actor_source")
+    if lock_timeout_ms is not None and lock_timeout_ms <= 0:
+        raise ValueError("append_background_audit_event lock_timeout_ms must be positive")
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
+            if lock_timeout_ms is not None:
+                bind = session.get_bind()
+                dialect = getattr(bind, "dialect", None)
+                if getattr(dialect, "name", None) == "postgresql":
+                    await session.execute(
+                        text("SELECT set_config('lock_timeout', :val, true)"),
+                        {"val": f"{lock_timeout_ms}ms"},
+                    )
             await append_audit_event(
                 session,
                 org_id=org_id,

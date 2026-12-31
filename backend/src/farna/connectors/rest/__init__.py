@@ -240,9 +240,10 @@ _CONTROL_CHARS = frozenset({chr(c) for c in range(0x20) if c != 0x09} | {"\x7f"}
 # FAR-504: the sensitive-mask sentinel a redacted secret value is masked to.
 # Defined LOCALLY rather than imported because the ``Connectors don't reach into
 # core`` import-linter contract forbids ``farna.connectors`` depending on
-# ``farna.core``; the value mirrors ``farna.core.secret_patterns
-# .SENSITIVE_VALUE_MASK`` (re-exported by ``farna.api.middleware.sensitive_mask``
-# and compared verbatim by the PATCH credential overlay). A masked placeholder is
+# ``farna.core``; the value mirrors ``farna.credential_redaction.SENSITIVE_VALUE_MASK``
+# (re-exported by ``farna.core.secret_patterns`` and
+# ``farna.api.middleware.sensitive_mask`` and compared verbatim by the PATCH
+# credential overlay). A masked placeholder is
 # NOT a real secret and must be rejected on create — see ``validate_credentials``.
 _SENSITIVE_VALUE_MASK = "\u2022\u2022\u2022\u2022\u2022\u2022"
 

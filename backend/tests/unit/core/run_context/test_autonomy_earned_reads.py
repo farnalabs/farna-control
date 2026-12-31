@@ -1,20 +1,3 @@
-"""Unit tests for the FAR-1175 live-read seams (no DB).
-
-The HITL gate resolves earned autonomy at gate time by calling two helpers:
-
-* ``read_live_earned_autonomy`` — reads the pipeline's live
-  ``earned_autonomy_level`` (fail-open; any failure degrades to ``None``), and
-* ``is_autonomy_gating_enabled`` — resolves the ``autonomy_gating`` feature
-  flag (fail-open; default OFF).
-
-Both are fail-open by design: a telemetry/state read must never break a run,
-and a flag-read failure must degrade to "today's behaviour", never to an
-accidental widening of autonomy. These tests pin that contract with a fake
-session factory and patched crud/flag seams — the gate-time wiring that calls
-these helpers is exercised in
-``tests/unit/pipeline_engine/test_node_runner_hitl.py``.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -68,19 +51,20 @@ def _patch_rls(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestReadLiveEarnedAutonomy:
-    """``read_live_earned_autonomy`` reads the live pipeline row, fail-open."""
+    async def test_missing_session_factory_is_unreadable(self) -> None:
+        with pytest.raises(at.AutonomyStateUnavailableError) as exc_info:
+            await at.read_live_earned_autonomy(None, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
+        assert exc_info.value.reason == at.EARNED_AUTONOMY_UNREADABLE
 
-    async def test_returns_none_without_session_factory(self) -> None:
-        result = await at.read_live_earned_autonomy(None, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
-        assert result is None
-
-    async def test_returns_none_without_ids(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_missing_ids_are_unreadable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_rls(monkeypatch)
         get_pipeline = AsyncMock(return_value=_pipeline("fully_autonomous"))
         monkeypatch.setattr("farna.db.crud.pipeline.get_pipeline", get_pipeline)
 
-        assert await at.read_live_earned_autonomy(_session_factory, org_id=None, pipeline_id=uuid.uuid4()) is None
-        assert await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=None) is None
+        with pytest.raises(at.AutonomyStateUnavailableError):
+            await at.read_live_earned_autonomy(_session_factory, org_id=None, pipeline_id=uuid.uuid4())
+        with pytest.raises(at.AutonomyStateUnavailableError):
+            await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=None)
         get_pipeline.assert_not_awaited()
 
     async def test_reads_the_live_level(self, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,11 +82,11 @@ class TestReadLiveEarnedAutonomy:
         assert get_pipeline.await_args.kwargs["organisation_id"] == org_id
         assert get_pipeline.await_args.args[1] == pipeline_id
 
-    async def test_missing_pipeline_returns_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_missing_pipeline_is_unreadable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_rls(monkeypatch)
         monkeypatch.setattr("farna.db.crud.pipeline.get_pipeline", AsyncMock(return_value=None))
-        result = await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
-        assert result is None
+        with pytest.raises(at.AutonomyStateUnavailableError):
+            await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
 
     @pytest.mark.parametrize("earned", [None, "", 42, ["fully_autonomous"]])
     async def test_non_string_or_empty_level_returns_none(self, monkeypatch: pytest.MonkeyPatch, earned: Any) -> None:
@@ -111,14 +95,15 @@ class TestReadLiveEarnedAutonomy:
         result = await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
         assert result is None
 
-    async def test_db_error_fails_open_to_none(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_db_error_is_unreadable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_rls(monkeypatch)
         monkeypatch.setattr(
             "farna.db.crud.pipeline.get_pipeline",
             AsyncMock(side_effect=RuntimeError("db down")),
         )
-        result = await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
-        assert result is None
+        with pytest.raises(at.AutonomyStateUnavailableError) as exc_info:
+            await at.read_live_earned_autonomy(_session_factory, org_id=uuid.uuid4(), pipeline_id=uuid.uuid4())
+        assert exc_info.value.reason == at.EARNED_AUTONOMY_UNREADABLE
 
     async def test_cancellation_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _patch_rls(monkeypatch)
@@ -135,34 +120,34 @@ class _FlagRegistry:
 
     def __init__(self, value: bool) -> None:
         self.value = value
-        self.calls: list[tuple[str, Any]] = []
+        self.calls: list[tuple[str, Any, bool]] = []
 
-    async def resolve_flag(self, flag_name: str, org_id: Any = None, **_kwargs: Any) -> bool:
-        self.calls.append((flag_name, org_id))
+    async def resolve_flag(self, flag_name: str, org_id: Any = None, *, raise_on_error: bool = False) -> bool:
+        self.calls.append((flag_name, org_id, raise_on_error))
         return self.value
 
 
 class TestIsAutonomyGatingEnabled:
-    """``is_autonomy_gating_enabled`` resolves the flag, defaulting OFF."""
-
     async def test_resolves_the_flag(self, monkeypatch: pytest.MonkeyPatch) -> None:
         registry = _FlagRegistry(True)
         monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)
         org_id = uuid.uuid4()
 
         assert await at.is_autonomy_gating_enabled(org_id=org_id) is True
-        assert registry.calls == [(at.AUTONOMY_GATING_FLAG, org_id)]
+        assert registry.calls == [(at.AUTONOMY_GATING_FLAG, org_id, True)]
 
     async def test_flag_off_returns_false(self, monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: _FlagRegistry(False))
         assert await at.is_autonomy_gating_enabled(org_id=uuid.uuid4()) is False
 
-    async def test_registry_error_defaults_off(self, monkeypatch: pytest.MonkeyPatch) -> None:
+    async def test_registry_error_is_unreadable(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom() -> Any:
             raise RuntimeError("registry unavailable")
 
         monkeypatch.setattr("farna.core.feature_flags.get_registry", _boom)
-        assert await at.is_autonomy_gating_enabled(org_id=uuid.uuid4()) is False
+        with pytest.raises(at.AutonomyStateUnavailableError) as exc_info:
+            await at.is_autonomy_gating_enabled(org_id=uuid.uuid4())
+        assert exc_info.value.reason == at.AUTONOMY_FLAG_UNREADABLE
 
     async def test_cancellation_propagates(self, monkeypatch: pytest.MonkeyPatch) -> None:
         def _boom() -> Any:

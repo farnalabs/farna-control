@@ -10,6 +10,7 @@ whose ``run_record_file`` pointer disagrees with its file list.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import uuid
 from datetime import UTC, datetime
@@ -17,6 +18,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock
+
+import pytest
 
 from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
@@ -26,7 +29,10 @@ from farna.core.evidence_pack import (
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import PACK_REDACTION_CLASSES, redact_run_record
 from farna.core.evidence_pack.run_record import build_run_record, encode_run_record
+from farna.core.evidence_redaction import REDACTED_SENTINEL
+from farna.core.run_field_provenance import serialize_run_agent_provenance
 
 ORG = "00000000-0000-0000-0000-0000000000aa"
 RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
@@ -160,6 +166,31 @@ class TestBuildRunRecord:
 
         assert build_run_record(run)["total_cost_usd"] is None
 
+    def test_pinless_legacy_error_code_record_omits_agent_provenance_and_is_canonical(self) -> None:
+        run = _fake_run()
+        run.error_code = "executor_stalled"
+
+        record = build_run_record(run)
+        encoded = encode_run_record(run)
+
+        assert record["error_code"] == "executor_stalled"
+        assert "agent_provenance" not in record
+        assert len(encoded) == 3231
+        assert hashlib.sha256(encoded).hexdigest() == "ce2797edff0a02e64af904b1f45257da54968efb9be1c98c185fdd50347d946b"
+
+    @pytest.mark.parametrize("raw_code", ["executor_stalled", "unmapped-raw-code", "   "])
+    def test_pinless_non_bootstrap_error_code_is_kept_verbatim(self, raw_code: str) -> None:
+        run = _fake_run()
+        run.error_code = raw_code
+
+        assert build_run_record(run)["error_code"] == raw_code
+
+    def test_bootstrap_error_code_is_canonicalised_in_record(self) -> None:
+        run = _fake_run()
+        run.error_code = "digest_mismatch"
+
+        assert build_run_record(run)["error_code"] == "bootstrap.digest_mismatch"
+
 
 class TestPackCarriesSignedRunRecord:
     def test_manifest_names_the_record_and_offline_verification_passes(self) -> None:
@@ -288,6 +319,197 @@ class TestRunRecordFieldProvenance:
         assert entry["author"] == "agent"
         assert entry["method"] is None
         assert entry["reason"] is None
+
+
+def _agent_pin_snapshot() -> SimpleNamespace:
+    node_id = "44444444-4444-4444-8444-444444444444"
+    return SimpleNamespace(
+        agent_pins_json={
+            "schemaVersion": 1,
+            "nodes": {
+                node_id: {
+                    "node_id": node_id,
+                    "agent_id": "11111111-1111-4111-8111-111111111111",
+                    "agent_name": "PR Reviewer",
+                    "agent_version_id": "22222222-2222-4222-8222-222222222222",
+                    "agent_version_no": 3,
+                    "kind": "harness",
+                    "harness": "opencodev1",
+                    "model_class": "builder",
+                    "model_id": "router/builder",
+                    "bootstrap_version_requirement": "farna-bootstrapper>=0.5.1",
+                    "resolved_digest": "a" * 64,
+                    "bundle_digest": "b" * 64,
+                    "capabilities": ["harness:opencodev1"],
+                    "snippets": [],
+                    "files": [],
+                    "mcp_servers": [],
+                }
+            },
+        },
+        environment_profile_pins_json={
+            "schemaVersion": 1,
+            "leaves": {
+                node_id: {
+                    "effective_profile_id": "55555555-5555-4555-8555-555555555555",
+                    "scope_source": "node",
+                    "profile_runtime_digest": "c" * 64,
+                }
+            },
+        },
+    )
+
+
+def _agent_provenance(snapshot: SimpleNamespace, run: SimpleNamespace) -> dict[str, Any]:
+    provenance = serialize_run_agent_provenance(snapshot, run=run)
+    assert provenance is not None
+    return provenance
+
+
+class TestRunRecordGovernancePosture:
+    def test_signed_record_carries_governance_posture_from_frozen_inputs(self) -> None:
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        binding_snapshot = {
+            "schema_version": "1",
+            "snapshot_identity": {
+                "run_id": str(run.id),
+                "minted_at": "2026-12-21T10:00:00+00:00",
+                "snapshot_digest": "sha256:" + "c" * 64,
+            },
+            "slots": [
+                {
+                    "slot": "execution_environment",
+                    "binding_config": {
+                        "environment_profile": {"provider_type": "e2b", "network_policy": "none"},
+                        "egress_mediation": {"mode": "required", "mediated": False, "network": None, "error": None},
+                        "conformance_agents": [
+                            {
+                                "agent_id": "11111111-1111-4111-8111-111111111111",
+                                "present": True,
+                                "registry_gated": False,
+                                "connector_type_refs": ["github"],
+                            }
+                        ],
+                        "conformance_connectors": [],
+                    },
+                }
+            ],
+        }
+
+        record = build_run_record(run, agent_provenance=provenance, binding_snapshot=binding_snapshot)
+
+        posture = record["governance_posture"]
+        assert posture["schema_version"] == "1"
+        assert posture["run_id"] == str(run.id)
+        assert posture["requested_target"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["provenance_class"] == "derived"
+        assert posture["credential_scope"]["value"]["runtime_tier"] == "e2b"
+        assert posture["run_scope"]["value"]["granted_connector_types"] == ["github"]
+        assert posture["launched_config_verification"]["value"]["verification_state"] == "consistent"
+        assert posture["egress_posture"]["value"]["posture"] == "enforced_by_substrate"
+        assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
+
+    def test_signed_record_governance_posture_matches_the_shared_composer(self) -> None:
+        from farna.core.governance_posture import serialize_governance_posture
+
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        binding_snapshot = {
+            "schema_version": "1",
+            "snapshot_identity": {"run_id": str(run.id), "minted_at": None, "snapshot_digest": None},
+            "slots": [],
+        }
+
+        record = build_run_record(run, agent_provenance=provenance, binding_snapshot=binding_snapshot)
+
+        assert record["governance_posture"] == serialize_governance_posture(
+            run,
+            agent_provenance=provenance,
+            binding_snapshot=binding_snapshot,
+        )
+
+    def test_signed_record_governance_posture_is_unavailable_without_frozen_inputs(self) -> None:
+        record = build_run_record(_fake_run())
+
+        posture = record["governance_posture"]
+        assert posture["requested_target"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["provenance_class"] == "unavailable"
+        assert posture["credential_scope"]["reason"] == "No minted binding snapshot records the run's frozen credential scope."
+        assert posture["launched_config_verification"]["provenance_class"] == "unavailable"
+        assert posture["egress_posture"]["reason"] == "No minted binding snapshot records the run's frozen environment profile for an egress posture."
+
+
+class TestRunRecordAgentProvenance:
+    def test_record_omits_agent_provenance_when_absent_for_historical_bytes(self) -> None:
+        record = build_run_record(_fake_run())
+
+        assert "agent_provenance" not in record
+        assert build_run_record(_fake_run(), agent_provenance=None) == record
+
+    def test_record_carries_pin_metadata_and_digests_without_collapsing_classes(self) -> None:
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+
+        record = build_run_record(run, agent_provenance=provenance)
+
+        assert record["agent_provenance"] == provenance
+        pin = record["agent_provenance"]["pins"][0]
+        assert pin["provenance_class"] == "derived"
+        assert pin["agent_name"] == "PR Reviewer"
+        assert pin["resolved_digest"] == "a" * 64
+        assert pin["bundle_digest"] == "b" * 64
+        assert pin["bootstrap_version_requirement"] == "farna-bootstrapper>=0.5.1"
+        assert pin["environment_profile_runtime_digest"] == "c" * 64
+        assert record["agent_provenance"]["observed"]["provenance_class"] == "observed"
+        assert record["agent_provenance"]["reported"]["provenance_class"] == "reported"
+        assert record["agent_provenance"]["reported"]["author"] == "agent"
+
+    def test_signed_pack_with_agent_provenance_verifies_offline(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        record_bytes = encode_run_record(run, agent_provenance=provenance)
+
+        pack = _build_pack(private_pem, {RUN_RECORD_FILE: record_bytes})
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+        assert result.valid is True
+        assert result.files_ok is True
+        assert not result.errors
+        decoded = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]).decode("utf-8"))
+        assert decoded["agent_provenance"]["pins"][0]["bundle_digest"] == "b" * 64
+
+    def test_tampered_agent_provenance_record_fails_offline_verification(self) -> None:
+        private_pem, public_pem = generate_keypair()
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        pack = _build_pack(private_pem, {RUN_RECORD_FILE: encode_run_record(run, agent_provenance=provenance)})
+        assert verify_evidence_pack(pack, public_key_pem=public_pem).valid is True
+
+        tampered = encode_run_record(run, agent_provenance={**provenance, "pins": []})
+        pack["files"][RUN_RECORD_FILE]["content_b64"] = base64.b64encode(tampered).decode("ascii")
+
+        result = verify_evidence_pack(pack, public_key_pem=public_pem)
+        assert result.valid is False
+        assert result.files_ok is False
+        assert any(RUN_RECORD_FILE in error for error in result.errors)
+
+    def test_redacted_record_redacts_node_id_but_preserves_pin_digests_and_classes(self) -> None:
+        run = _fake_run()
+        provenance = _agent_provenance(_agent_pin_snapshot(), run)
+        record = build_run_record(run, agent_provenance=provenance)
+
+        redacted, fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
+
+        pin = redacted["agent_provenance"]["pins"][0]
+        assert pin["node_id"] == REDACTED_SENTINEL
+        assert pin["resolved_digest"] == "a" * 64
+        assert pin["bundle_digest"] == "b" * 64
+        assert pin["provenance_class"] == "derived"
+        assert redacted["agent_provenance"]["observed"]["provenance_class"] == "observed"
+        assert redacted["agent_provenance"]["reported"]["author"] == "agent"
+        assert "node_id" in fields
 
 
 class TestRunRecordNotProven:

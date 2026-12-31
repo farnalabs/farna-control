@@ -17,6 +17,8 @@ unit-tests:
   - backend/tests/unit/api/test_auth_rate_limiter.py
   - backend/tests/unit/rate_limiter/test_auth_rate_limiter.py
   - backend/tests/unit/auth/test_login_lockout.py
+  - backend/tests/unit/auth/test_key_lifecycle.py
+  - backend/tests/integration/test_key_lifecycle_automation.py
   - backend/tests/unit/api/test_login_lockout_route.py
 bdd:
   - backend/tests/bdd/features/auth/login.feature
@@ -85,8 +87,9 @@ clients.
       flag for forced password change on first login
       <!-- behaviour: auth-07 | tests: backend/tests/unit/auth/test_login_endpoint.py::test_me_reports_must_change_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_me_happy_path_returns_live_role -->
 - [x] Invitation enrollment handles four account-resolution branches: new account,
-      SSO rejection (409), local account without password adopts password, local
-      account with password reports existing_account=true
+      SSO rejection (409), local account without password adopts password (only
+      when signed in as it), local account with password reports
+      existing_account=true (only with its current password or a session of it)
       <!-- behaviour: auth-08 | tests: backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_new_account_creates_membership, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_non_local_account_returns_409, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_passwordless_account_adopts_password, backend/tests/unit/api/test_auth_routes_coverage.py::test_accept_invite_existing_local_account_keeps_password -->
 - [x] Password change clears `must_change_password`, invalidates refresh-token
       families, and records an audit event
@@ -128,6 +131,8 @@ clients.
       allows a recovered run to rotate); a rotated or revoked key leaves every
       historical run binding snapshot untouched
       <!-- behaviour: auth-16 | tests: backend/tests/unit/auth/test_api_key.py::test_rotate_api_key_revokes_previous_named_key_and_mints_replacement, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_key, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_revoked_owner_state, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_denies_when_any_linked_key_is_revoked, backend/tests/unit/auth/test_api_key.py::test_run_token_mint_denial_allows_rotation_after_teardown_revocation, backend/tests/unit/auth/test_api_key.py::test_async_run_token_mint_denial_fails_closed_on_read_error, backend/tests/integration/test_key_lifecycle_snapshot.py::test_key_rotation_revokes_previous_key_immediately, backend/tests/integration/test_key_lifecycle_snapshot.py::test_revoked_key_cannot_mint_broker_token_and_historical_snapshot_is_unchanged, backend/tests/integration/test_key_lifecycle_snapshot.py::test_teardown_revoked_run_key_allows_recovery_rotation -->
+- [x] Key lifecycle automation (KEYS-05): a key with a scheduled rotation policy rotates when due (the old key is revoked with `key_rotation`, the replacement preserves owner/role/scope/grants and receives a fresh lifetime, and each rotation is committed per key before its one-time new secret is emailed to a live human owner or active human admins — an unconfigured SMTP or failed delivery compensates by restoring the old key and dropping the undelivered replacement so the old key stays active, and a later key, notice or audit failure cannot roll back a rotation whose email was sent; expired keys are never rotated and the secret is never persisted or logged); a live key inside the expiry-notice window gets one metadata-only in-app notice (owner-scoped for a live human owner, otherwise admin-scoped) stamped `expiry_notice_sent_at` so repeated sweeps do not duplicate it; identity-provider (SCIM) deprovisioning revokes the account's live keys in the same transaction with `account_decommissioned`; and the orphaned-key report reconciles active key owners against active identities with per-field provenance keyed by every emitted field name (active keys are excluded — the negative case — and deactivated/inactive/missing owners are reported with observed facts including owner_kind/expires_at/last_used_at, derived masked prefix and identity reconciliation, and unavailable facts with a reason, plus report-level records for organisation_id, generated_at, keys_evaluated, active_identities, orphaned_keys and reconciled_active_keys, never key material), revoking only the orphans on reconciliation. The MCP surface can set a key's rotation interval at mint or via `set_api_key_rotation_policy` and expose the read-only report via `get_orphaned_api_keys`; the hourly system cron runs these actions per active organisation with per-org error isolation and records a metadata-only `api_key_lifecycle_run` system audit event in its own transaction after the actions commit (an audit failure is logged without undoing a delivered rotation, and a later rotation or expiry-notice stage failure is logged and reported in `failed_stages` without discarding earlier committed actions) (`backend/src/farna/auth/key_lifecycle.py`, `backend/src/farna/db/crud/api_key.py`, `backend/src/farna/core/saq_worker.py`, `backend/src/farna/api/mcp_tools/secrets_api_keys.py`)
+      <!-- behaviour: auth-17 | tests: backend/tests/unit/auth/test_key_lifecycle.py::test_run_scheduled_rotation_rotates_due_key_only, backend/tests/unit/auth/test_key_lifecycle.py::test_send_expiry_notices_routes_owner_and_admin_once, backend/tests/unit/auth/test_key_lifecycle.py::test_build_orphaned_key_report_reconciles_owners_with_negative_case, backend/tests/unit/auth/test_key_lifecycle.py::test_reconcile_orphaned_keys_revokes_only_orphans, backend/tests/unit/auth/test_key_lifecycle.py::test_revoke_keys_for_deprovisioned_identity_is_scoped_and_idempotent, backend/tests/integration/test_key_lifecycle_automation.py::test_key_lifecycle_rotates_expiry_notices_and_scim_deprovisioning_revokes_keys, backend/tests/integration/test_key_lifecycle_automation.py::test_orphaned_key_report_reconciles_owners_and_revokes_only_orphans -->
 
 ## Brute-force protection (FAR-3496)
 
@@ -165,13 +170,37 @@ in `auth/jwt-auth.md` (§ Token-claim contract).
 
 SSO account linking refuses to bind an identity to an existing privileged
 account (`is_system_admin` or `is_break_glass`) unless that account already
-carries the matching `sso_subject` (an explicit pre-link); otherwise the link
+carries the matching `sso_subject` from the same provider; otherwise the link
 fails closed and the account must use its local password. This closes the
 in-product path where an org admin (`sso.manage`) points a provider at an IdP
 they control and asserts the system admin's email
 (`backend/src/farna/auth/sso.py` `_upsert_sso_identity`).
 
+SSO links or relinks any other existing account only when every membership of the
+account (removed ones included) is in the provider's organisation, or when the
+identity is already linked and the account is a member of that organisation
+(FAR-3688). Otherwise the sign-in fails generically, is audited as
+`sso_link_refused`, and consumes no invitation.
+
+A link records its issuing provider in `accounts.sso_provider_key` (migration
+`0411_account_sso_provider_key`: `db:<sso_providers row id>` or
+`env:<protocol>[:<slug>]`), and "already linked" means same subject from that
+provider (FAR-3693). A link from before 0411 has no provider recorded: it is
+honoured only with exactly one tenant organisation (reserved organisations
+excluded) and exactly one provider of the protocol, unchanged since the account
+last signed in; otherwise the single-organisation ownership rule above re-binds it, or
+the sign-in is refused. SSO never reactivates a system-admin or break-glass
+account's deactivated membership. Changing a provider's client ID, discovery or
+metadata URL, metadata XML or SP entity ID, and creating or deleting a provider,
+mark the affected system-admin and break-glass links `revoked`
+(`db/crud/sso_provider.py`); content served behind an unchanged URL is not
+detected. Proven by
+`backend/tests/unit/auth/test_sso_provider_binding.py`,
+`backend/tests/unit/auth/test_sso_provider_binding_db.py` and
+`backend/tests/integration/test_sso_provider_binding_rls.py`.
+
 ## QA History
+- 2026-12-25: **KEYS-05 key lifecycle automation**: added per-key rotation policy metadata (`rotation_interval_days`, `rotation_due_at`, `expiry_notice_sent_at`, migration `0404_api_key_lifecycle_policy`), scheduled rotation with per-key commit-before-email delivery and compensation on delivery failure plus expiry notices (`auth/key_lifecycle.py`), SCIM deprovisioning-triggered key revocation with `account_decommissioned` (`db/crud/api_key.py` wired into the SCIM deactivate/delete seam), the read-only orphaned-key report plus reconciliation (per-field provenance keyed by emitted field name, metadata-only, active-owner negative case), and the MCP surface (`create_api_key` rotation interval, `set_api_key_rotation_policy`, `get_orphaned_api_keys`). Added unit and real-Postgres integration proofs.
 - 2026-12-22: **KEYS-04 key lifecycle**: added immediate key rotation (`rotate_api_key`, wired into the default org key regeneration so the previous key is revoked in the same transaction that mints the replacement), the `revocation_reason` column (migration `0390_org_api_keys_revocation_reason`) that separates security revocations from the run-teardown seal, and the key token-mint gate that denies a security-revoked key, a revoked owner state or a revoked grant before any broker token or run credential is issued — without touching any historical run binding snapshot. The E2B dispatch seam propagates the typed `EgressTokenMintDeniedError` as `egress.broker_token_denied` before any script or LLM command runs. Added unit and real-Postgres integration proofs, including the denied token-minting negative case and teardown-recovery rotation.
 - 2026-12-10: **FAR-3097 token-mint sweep** - documented the access/refresh
   `is_system_admin` contract; password change and SSO now mint from the live

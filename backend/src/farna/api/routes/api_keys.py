@@ -42,6 +42,7 @@ from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.feature_flags import get_registry, resolve_plan_context
 from farna.core.runtime_config.key_bridge import get_public_url
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.models.account import Account
 from farna.db.models.api_key import OrgApiKey
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -232,23 +233,28 @@ async def _enforce_mint_cap(session: AsyncSession, principal: TenantPrincipal, r
         str(principal.account_id),
         str(principal.organisation_id),
     )
-    if live_role is None:
-        logger.warning(
-            "permission.api_key_role_cap",
-            extra={"requested_role": requested_role, "live_role": None},
-        )
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
-        )
-    if org_role_level(requested_role) > org_role_level(live_role):
+    caller_role = principal.org_role
+    if live_role is None or not caller_role:
         logger.warning(
             "permission.api_key_role_cap",
             extra={"requested_role": requested_role, "live_role": live_role},
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=(f"Cannot use role '{requested_role}' for an API key while your live role is '{live_role}'"),
+            detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
+        )
+    live_level = org_role_level(live_role)
+    caller_level = org_role_level(caller_role)
+    effective_level = min(live_level, caller_level)
+    effective_role = caller_role if caller_level < live_level else live_role
+    if org_role_level(requested_role) > effective_level:
+        logger.warning(
+            "permission.api_key_role_cap",
+            extra={"requested_role": requested_role, "live_role": effective_role},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=(f"Cannot use role '{requested_role}' for an API key while your live role is '{effective_role}'"),
         )
 
 
@@ -258,7 +264,14 @@ async def _enforce_grants_mint_cap(
     requested_grants: list[str],
 ) -> None:
     """REST wrapper over :func:`enforce_grants_mint_cap_for` (principal -> ids)."""
-    await enforce_grants_mint_cap_for(session, principal.account_id, principal.organisation_id, requested_grants)
+    await enforce_grants_mint_cap_for(
+        session,
+        principal.account_id,
+        principal.organisation_id,
+        requested_grants,
+        caller_grants=principal.key_grants,
+        caller_role=principal.org_role,
+    )
 
 
 async def enforce_grants_mint_cap_for(
@@ -266,6 +279,9 @@ async def enforce_grants_mint_cap_for(
     account_id: uuid.UUID,
     org_id: uuid.UUID,
     requested_grants: list[str],
+    *,
+    caller_grants: frozenset[str] | None = None,
+    caller_role: str | None = None,
 ) -> None:
     """FAR-1477 mint cap: requested grants must be a subset of the caller's LIVE capability.
 
@@ -294,16 +310,34 @@ async def enforce_grants_mint_cap_for(
             status_code=status.HTTP_403_FORBIDDEN,
             detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
         )
+    if caller_grants is not None:
+        beyond_caller = sorted(g for g in requested_grants if g not in caller_grants)
+        if beyond_caller:
+            logger.warning(
+                "permission.api_key_grant_beyond_caller",
+                extra={"grants": beyond_caller},
+            )
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Cannot grant {', '.join(beyond_caller)}: the minting key does not hold those permissions",
+            )
     live_level = org_role_level(live_role)
-    above = sorted(g for g in requested_grants if org_role_level(PERMISSIONS[g]) > live_level)
+    effective_level = live_level
+    effective_role = live_role
+    if caller_role is not None:
+        caller_level = org_role_level(caller_role)
+        if caller_level < live_level:
+            effective_level = caller_level
+            effective_role = caller_role
+    above = sorted(g for g in requested_grants if org_role_level(PERMISSIONS[g]) > effective_level)
     if above:
         logger.warning(
             "permission.api_key_grant_cap",
-            extra={"grants": above, "live_role": live_role},
+            extra={"grants": above, "live_role": effective_role},
         )
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Cannot grant {', '.join(above)} while your live role is '{live_role}'",
+            detail=f"Cannot grant {', '.join(above)} while your live role is '{effective_role}'",
         )
 
 
@@ -462,6 +496,11 @@ async def _create_key_tx(
     grants: list[str] | None = None,
 ) -> tuple[OrgApiKey, str]:
     """Mint the key in one transaction: RLS context, role cap, quota, create."""
+    if grants is None and principal.key_grants is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions",
+        )
     async with session.begin():
         await set_rls_org(session, principal.organisation_id)
         await set_rls_user_context(session, principal.account_id, principal.org_role)
@@ -602,6 +641,7 @@ async def create_api_key_endpoint(
             "key_scope": key.scope if isinstance(key.scope, str) else requested_scope,
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
+            **({"secret_use_granted": True} if key_grant_has_secret_use(req.role, req.grants) else {}),
         },
         log_key="api_keys.create_audit_failed",
     )

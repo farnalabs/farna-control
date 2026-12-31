@@ -28,13 +28,16 @@ import uuid
 from collections.abc import AsyncGenerator, Generator
 from datetime import UTC, datetime
 from typing import Any, cast
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import Table, select
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.credential_redaction import REDACTED_VALUE
 from farna.db.crud.run import (
     COALESCE_KEY_FIELD,
+    WorkItemRefsCapExceededError,
     WorkItemRefsRequiredError,
     _hydrate_journeys,
     _input_hash,
@@ -164,6 +167,7 @@ async def _seed_pipeline(
         visibility="org",
         owner_team_id=None,
         run_context_defaults=run_context_defaults,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()
@@ -219,6 +223,60 @@ async def _create_pending(session: AsyncSession, **kwargs: Any) -> Run:
     return run
 
 
+class TestCallerAdmissionCap:
+    async def test_caller_refs_over_cap_refused_before_insert(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        refs = [
+            {"kind": "github", "ref": "a/b#1"},
+            {"kind": "github", "ref": "a/b#2"},
+            {"kind": "github", "ref": "a/b#3"},
+        ]
+        with (
+            patch("farna.db.crud.run.work_item_refs_cap", lambda: 2),
+            patch("farna.db.crud.run._allocate_run_number", new_callable=AsyncMock) as allocate,
+            pytest.raises(WorkItemRefsCapExceededError) as excinfo,
+        ):
+            await _create(session, trigger_type="manual", work_item_refs=refs)
+        assert excinfo.value.limit == 2
+        assert excinfo.value.submitted == 3
+        allocate.assert_not_awaited()
+        rows = (await session.execute(select(Run))).scalars().all()
+        assert not rows
+
+    async def test_caller_refs_at_cap_admitted(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        refs = [{"kind": "github", "ref": "a/b#1"}, {"kind": "github", "ref": "a/b#2"}]
+        with patch("farna.db.crud.run.work_item_refs_cap", lambda: 2):
+            run = await _create(session, trigger_type="manual", work_item_refs=refs)
+        assert run.work_item_refs is not None
+        assert len(run.work_item_refs) == 2
+
+    async def test_derived_channel_is_not_admission_capped(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        refs = [
+            {"kind": "github", "ref": "a/b#1"},
+            {"kind": "github", "ref": "a/b#2"},
+            {"kind": "github", "ref": "a/b#3"},
+        ]
+        with patch("farna.db.crud.run.work_item_refs_cap", lambda: 2):
+            run = await _create(session, trigger_type="webhook", work_item_refs=refs)
+        assert run.work_item_refs is not None
+        assert len(run.work_item_refs) == 3
+
+    async def test_payload_supplied_caller_refs_are_capped(self, session: AsyncSession) -> None:
+        await _seed_org(session)
+        refs = [
+            {"kind": "github", "ref": "a/b#1"},
+            {"kind": "github", "ref": "a/b#2"},
+            {"kind": "github", "ref": "a/b#3"},
+        ]
+        with (
+            patch("farna.db.crud.run.work_item_refs_cap", lambda: 2),
+            pytest.raises(WorkItemRefsCapExceededError),
+        ):
+            await _create(session, trigger_type="manual", input_payload={WIRE_REFS_ALIAS_KEY: refs})
+
+
 class TestAssignedSourceForTrigger:
     @pytest.mark.parametrize(
         ("trigger_type", "expected"),
@@ -269,19 +327,16 @@ class TestValidateRefEntryIntakePolicy:
             entry = validate_ref_entry({"kind": "feature", "ref": "1", "source": source})
             assert entry["source"] == source
 
-    def test_default_rejects_legacy_reported_source(self) -> None:
-        """The legacy ``reported`` alias was dropped (FAR-795): no path accepts
-        it, and no path normalises it — the value can never be persisted."""
-        with pytest.raises(ValueError, match="'source' must be one of"):
-            validate_ref_entry({"kind": "feature", "ref": "1", "source": "reported"})
+    def test_default_normalises_legacy_reported_source(self) -> None:
+        """The legacy ``reported`` alias is accepted on read paths and
+        normalised to ``agent`` so stored data stays in the closed vocabulary."""
+        entry = validate_ref_entry({"kind": "feature", "ref": "1", "source": "reported"})
+        assert entry == {"kind": "feature", "ref": "1", "source": "agent"}
 
-    def test_normalise_reported_is_no_longer_tolerated(self) -> None:
-        """The migration-normalisation window is gone: the
-        ``normalise_reported`` parameter itself was removed — the keyword no
-        longer exists, and a stored-style entry carrying ``reported`` is
-        simply invalid, not mapped to ``agent``."""
-        with pytest.raises(TypeError, match="unexpected keyword argument"):
-            validate_ref_entry({"kind": "feature", "ref": "1", "source": "reported"}, normalise_reported=True)  # type: ignore[call-arg]
+    def test_reported_alias_normalises_without_extra_parameter(self) -> None:
+        """Normalisation is unconditional — the caller passes no keyword."""
+        entry = validate_ref_entry({"kind": "feature", "ref": "1", "source": "reported", "status": "done"})
+        assert entry == {"kind": "feature", "ref": "1", "source": "agent", "status": "done"}
 
     def test_extra_keys_are_stripped(self) -> None:
         """Only {kind, ref, source, status?} may be asserted — the engine owns
@@ -749,6 +804,31 @@ class TestCoalesceRefsMerge:
         ]
         assert merged.input_payload is not None
         assert merged.input_payload[WORK_ITEM_REFS_KEY] == merged.work_item_refs
+
+    async def test_coalesce_scrubs_credentials_and_hashes_the_scrubbed_payload(self, session: AsyncSession) -> None:
+        """OBS-02: replacing a pending run's payload scrubs credentials before
+        the durable write AND the hash is derived from the scrubbed payload."""
+        await _seed_org(session)
+        seeded = "ghp_" + ("a" * 40)
+        pending = await _create_pending(
+            session,
+            trigger_type="webhook",
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"spec": "initial"},
+        )
+        merged = await coalesce_pending_run(
+            session,
+            org_id=_ORG,
+            pipeline_id=_PIPELINE,
+            coalesce_key="github:o/r:pr:1",
+            input_payload={"api_key": "opaque-api-secret", "notes": f"use {seeded}"},
+        )
+        assert merged is pending
+        assert merged.input_payload is not None
+        assert seeded not in str(merged.input_payload)
+        assert "opaque-api-secret" not in str(merged.input_payload)
+        assert merged.input_payload["api_key"] == REDACTED_VALUE
+        assert merged.input_hash == _input_hash(merged.input_payload)
 
     async def test_rank_guard_existing_caller_wins_over_new_derived(self, session: AsyncSession) -> None:
         await _seed_org(session)

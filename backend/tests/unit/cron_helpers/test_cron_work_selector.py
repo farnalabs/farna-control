@@ -17,7 +17,7 @@ import pytest
 
 from farna.composition_root.selection import EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT
 from farna.core import cron_helpers
-from farna.core.exceptions import TriggersPausedError
+from farna.core.exceptions import SnapshotPipelineMismatchError, TriggersPausedError
 from farna.core.trigger_engine.work_selector import WorkSelectorConfig
 from farna.ports import UnboundSlotError
 
@@ -103,6 +103,33 @@ class TestWipUpFrontRefusal:
         # ... and the refusal is recorded (not silent).
         events = outcome["log_event"].await_args_list
         assert any(call.kwargs.get("result") == "concurrency_limit_reached" for call in events)
+
+
+class TestBudgetReservationRefusal:
+    @pytest.mark.asyncio
+    async def test_refusal_logs_event_and_returns_skip(self) -> None:
+        from datetime import date
+        from decimal import Decimal
+
+        from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+        exc = BudgetReservationExceededError(
+            scope="organisation",
+            limit_usd=Decimal("2.000000"),
+            spent_usd=Decimal("1.000000"),
+            reserved_usd=Decimal("1.000000"),
+            estimate_usd=Decimal("1.000000"),
+            tolerance_usd=Decimal("0.000000"),
+            day=date(2026, 12, 28),
+        )
+        create_run = AsyncMock(side_effect=exc)
+        outcome = await _call(in_progress=0, selector=_selector(wip_limit=2), records=_records(1), create_run=create_run)
+
+        result = outcome["result"]
+        assert result["status"] == "skipped"
+        assert result["reason"] == "budget_reservation_exceeded"
+        events = outcome["log_event"].await_args_list
+        assert any(call.kwargs.get("result") == "spend_limit_reached" for call in events)
 
 
 class TestAdmittedWork:
@@ -426,3 +453,15 @@ async def test_work_selector_environment_profile_binding_error_records_typed_ski
     create_run.assert_not_awaited()
     assert log_event.await_args.kwargs["result"] == "validation_failed"
     advance.assert_awaited_once()
+
+
+class TestForeignSnapshotRefusal:
+    @pytest.mark.asyncio
+    async def test_foreign_snapshot_is_logged_and_skipped(self) -> None:
+        create_run = AsyncMock(side_effect=SnapshotPipelineMismatchError(pipeline_id=_PIPELINE_ID))
+        with patch.object(cron_helpers, "_advance_cron_next_fire_at", new=AsyncMock()) as advance:
+            outcome = await _call(in_progress=0, selector=_selector(wip_limit=1), records=_records(1), create_run=create_run)
+
+        assert outcome["result"] == {"status": "skipped", "reason": "snapshot_pipeline_mismatch"}
+        assert outcome["log_event"].await_args.kwargs["result"] == "validation_failed"
+        advance.assert_awaited_once()

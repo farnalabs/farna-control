@@ -4,14 +4,19 @@ Kept separate from :mod:`~farna.core.check_engine.typed_judge.config` so the
 legacy-freeze module and the schema module can share one error vocabulary
 without importing each other (the write chokepoint needs both).
 
-Every code below is surfaced verbatim as the RFC 9457 ``code`` extension
-member by ``check_definition_write.create_or_update_check`` (a typed 422).
+The ``CODE_*`` write-rejection values below are surfaced verbatim as the RFC
+9457 ``code`` extension member by
+``check_definition_write.create_or_update_check`` (a typed 422).
+``JUDGE_CONFIGURATION_CODE`` is the shared runtime judge error-code spelling
+and is not a write-rejection code.
 """
 
 from __future__ import annotations
 
 import re
 from typing import Any
+
+JUDGE_CONFIGURATION_CODE = "judge.configuration"
 
 #: The dialect marker on a typed judge config.
 TYPED_ANSWER_CONTRACT = "typed_questions"

@@ -266,7 +266,10 @@ def test_refusal_messages_are_specific_per_code(refusal_code: str, expected_frag
         capability_deltas=(CapabilityDelta(port=EXECUTION_ENVIRONMENT_PORT, capability="x", required=False, reason="not_observed", effect="e"),),
         available_capabilities=frozenset(),
     )
-    assert expected_fragment in execution_environment_refusal_message(decision)
+    message = execution_environment_refusal_message(decision, adapter_identity="probe-provider")
+    assert expected_fragment in message
+    assert "port 'execution_environment'" in message
+    assert "adapter 'probe-provider'" in message
 
 
 def test_probe_fails_closed_when_provider_attribute_raises() -> None:

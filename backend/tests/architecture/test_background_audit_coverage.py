@@ -231,6 +231,13 @@ INVENTORY: dict[str, PathRecord] = {
     "metrics_dump": _exempt("telemetry_watermark"),
     "connector_health_checks": _exempt("derived_cache"),
     "health_readiness_alert": _exempt("notification_only"),
+    # KEYS-05: API-key lifecycle sweep mutates org-owned key lifecycle state
+    # (rotates due keys, revokes orphaned-owner keys, emits expiry notices) and
+    # records one metadata-only system audit event per active org tick.
+    "key_lifecycle_automation": _audited(
+        ("src/farna/core/saq_worker.py", 'event_type="api_key_lifecycle_run"'),
+        ("src/farna/auth/key_lifecycle.py", "REVOCATION_REASON_KEY_ROTATION"),
+    ),
     "memory_monitor_cron": _exempt("liveness"),
     # FAR-1707: the kill-switch drill appends exactly one system_audit_events
     # fact per run (event_type="kill_switch_drill"). It is a non-mutating
@@ -240,6 +247,14 @@ INVENTORY: dict[str, PathRecord] = {
     "run_kill_switch_drill": _audited(
         ("src/farna/core/guardrails/kill_switch_drill.py", "append_system_audit_event("),
         ("src/farna/core/guardrails/kill_switch_drill.py", '_KILL_SWITCH_DRILL_EVENT_TYPE = "kill_switch_drill"'),
+    ),
+    # FAR-1176 (ADR 062 S2): shadow-mode autonomy signal sweep. Appends the
+    # per-pipeline shadow evidence audit events (append_audit_event) and changes
+    # no autonomy state.
+    "autonomy_shadow_sweep": _audited(
+        ("src/farna/core/run_context/autonomy_signals.py", "append_audit_event("),
+        ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_DEMOTION_SHADOWED = "pipeline.autonomy_demotion_shadowed"'),
+        ("src/farna/core/run_context/autonomy_signals.py", 'AUTONOMY_PROMOTION_SHADOWED = "pipeline.autonomy_promotion_shadowed"'),
     ),
     # --- reconcilers / sweep helpers declared under core/ -----------------
     "reconcile_facts": _exempt("derived_analytics"),
@@ -266,6 +281,11 @@ INVENTORY: dict[str, PathRecord] = {
         _TERMINAL_ADVANCE,
     ),
     "maybe_alarm_approve_sweep": _audited(("src/farna/core/hitl_manager/sweep_alarm.py", "append_audit_event")),
+    # FAR-3521: compensating sweep revokes terminal-run/expired bundle grants
+    # from state recorded elsewhere (run status/expiry), idempotently gated by
+    # ``revoked_at IS NULL``. Grant mint/fetch/refusal are audited at their own
+    # seams and run teardown records terminal state.
+    "revoke_agent_bundle_grant_sweep": _exempt("derived_state"),
     # FAR-1593: materialises the org's applied guardrail config onto a newly
     # created/cloned pipeline, inside the creating request's transaction
     # (``db.crud.pipeline.create_pipeline`` / ``_clone_pipeline_config``). It is
@@ -299,6 +319,9 @@ INVENTORY: dict[str, PathRecord] = {
     "boot:cost_components": _exempt("boot_default_config"),
     "boot:demo_orgs": _exempt("demo_fixture"),
     "boot:demo_user": _exempt("demo_fixture"),
+    # ADR 077 §1 / FAR-3678: idempotent per-org Default workspace creation at
+    # boot; re-runs every cold boot, no actor and grants no privilege.
+    "boot:default_workspaces": _exempt("boot_default_config"),
 }
 
 

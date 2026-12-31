@@ -116,6 +116,9 @@ backend/src/farna/connectors/ci_runner/github_actions.py	1
 backend/src/farna/connectors/rest/__init__.py	1
 backend/src/farna/connectors/rest/rest_metrics.py	6
 backend/src/farna/connectors/shell/__init__.py	4
+# FAR-3421: the reserved internal payload key `_modulo.work_item` is an
+# internal identifier preserved by the credential scrubber, not brand copy.
+backend/src/farna/credential_redaction.py	1
 backend/src/farna/core/__init__.py	2
 backend/src/farna/core/analytics/builder.py	2
 backend/src/farna/core/analytics/maintenance.py	1
@@ -204,6 +207,7 @@ backend/src/farna/core/runtime_provider/docker.py	4
 backend/src/farna/core/runtime_provider/e2b.py	3
 backend/src/farna/core/runtime_provider/k8s.py	10
 backend/src/farna/core/runtime_provider/local.py	1
+backend/src/farna/core/runtime_provider/workspace_layout.py	3
 backend/src/farna/core/schema_registry/contract.py	1
 backend/src/farna/core/secrets_backend/vault.py	2
 backend/src/farna/core/ssrf.py	2
@@ -754,6 +758,10 @@ docs/quickstart.md	1
 docs/rebrand-persisted-values-migration.md	85
 docs/reviewer-independence-audit.md	2
 docs/schemas/bundle-v2-schema.json	2
+# FAR-3239: a recorded live response carries the problem-type URN the server
+# returns (urn:problem:modulo:...); it is an internal identifier, and editing
+# the recording would break the evidence.
+docs/scim/evidence/2026-12-28-signoff/front-door.json	1
 docs/security/bundled-runner-operator-guide.md	11
 docs/security/bundled-runner-trust-boundary.md	3
 docs/security/incident-response-playbook.md	7
@@ -811,6 +819,7 @@ frontend/src/__tests__/components/LifecycleMapRenderer.spec.ts	15
 frontend/src/__tests__/components/PipelineSnapshotCompare.spec.ts	7
 frontend/src/__tests__/components/SidebarRail.spec.ts	1
 frontend/src/__tests__/components/SsoProviderForm.spec.ts	2
+frontend/src/__tests__/composables/workspaceFolderSelection.spec.ts	1
 frontend/src/__tests__/demo-handoff.spec.ts	3
 frontend/src/__tests__/determination/DeterminationEvidence.spec.ts	1
 frontend/src/__tests__/determination/useDetermination.spec.ts	1
@@ -843,6 +852,9 @@ frontend/src/components/onboarding/OnboardingBanner.vue	1
 frontend/src/components/settings/McpOauthClientsCard.vue	1
 frontend/src/components/variants/VariantGroupBuilder.vue	1
 frontend/src/composables/useLoginPrefs.ts	2
+# FAR-3293: the localStorage key `modulo.pipeline.layoutOwnership` is an internal
+# identifier, not brand copy; it moved here from PipelineEditorView.vue.
+frontend/src/composables/usePipelineEditorLayout.ts	1
 frontend/src/config/flagCache.ts	1
 frontend/src/config/runtime.ts	1
 frontend/src/lib/api/auth.ts	8
@@ -878,7 +890,7 @@ frontend/src/views/GovernanceStackView.vue	1
 frontend/src/views/LibraryView.vue	1
 frontend/src/views/LoginView.vue	1
 frontend/src/views/OrgLoginView.vue	1
-frontend/src/views/PipelineEditorView.vue	2
+frontend/src/views/PipelineEditorView.vue	1
 frontend/src/views/PipelineListView.vue	1
 frontend/src/views/RunDetailView.vue	3
 frontend/src/views/RunsListView.vue	1
@@ -932,6 +944,9 @@ scripts/run_check_e2e_route_methods.py	1
 scripts/run_coverage_gate.py	1
 scripts/run_generate_api_types.py	2
 scripts/run_release_preflight.py	6
+# FAR-3239: the import-relay forbidden-domain detector matches the retired
+# company domain as an internal identifier, not brand copy.
+scripts/scim_conformance/relay_import.py	1
 scripts/smoke-compose.sh	3
 scripts/support-bundle.sh	13
 scripts/test-windows-installer.ps1	39
@@ -1071,3 +1086,28 @@ backend/tests/integration/test_checkpointer_ddl_setup.py	9
 # class name imported by the test and named at its call sites - an internal
 # identifier, not brand copy. Count frozen at the five occurrences in that file.
 backend/tests/integration/test_key_lifecycle_snapshot.py	5
+
+# Added for FAR-3601 (Branch Fixer rolling retry window): `modulo-branch-fixer`
+# is the historic committer identity the retry-policy test pins alongside the
+# live canonical committer names - an internal identifier, not brand copy.
+# Count frozen at the two occurrences in that file.
+backend/tests/unit/test_branch_fixer_retry_policy_workflow.py	2
+
+# Added for FAR-3367 (HA claim scan): `plugins/modulo/skills/install/SKILL.md`
+# is a tracked repository path asserted by the test, an internal identifier, not
+# brand copy. Count frozen at the one occurrence in that file.
+backend/tests/architecture/test_high_availability_copy.py	1
+
+# Added for FAR-3532 (Farna Agents operator runbook): `modulo-opencode` is the
+# real internal E2B sandbox template identifier (declared in
+# graph_validator/__init__.py and already baselined in docs/agent-config.md),
+# not brand copy. Count frozen at the one occurrence in that file.
+docs/operations/farna-agents.md	1
+
+# Added for FAR-3397 (first-run reference-stack wizard): `urn:problem:modulo:`
+# is the RFC 9457 internal problem-type namespace pinned on the wire (the same
+# frozen `urn:problem:modulo:*` namespace as FAR-2992), not brand copy. Counts
+# frozen at the test-fixture occurrences in each file.
+frontend/src/__tests__/components/ReferenceStackWizard.spec.ts	2
+frontend/src/__tests__/useReferenceStackWizard.spec.ts	2
+frontend/tests/e2e/onboarding-reference-stack.spec.ts	1

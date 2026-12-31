@@ -44,6 +44,7 @@ _TABLE_NAMES = {
     "accounts",
     "agents",
     "agent_versions",
+    "composite_templates",
     "org_memberships",
     "pipelines",
     "pipeline_edges",
@@ -112,6 +113,7 @@ async def _seed_graph(session: AsyncSession, nodes: list[dict[str, Any]], *, wit
             account_id=_ACCOUNT_ID,
             name="Edit Snapshot Pipeline",
             graph_nodes_json=nodes,
+            workspace_id=uuid.uuid4(),
         )
     )
     if with_edge:

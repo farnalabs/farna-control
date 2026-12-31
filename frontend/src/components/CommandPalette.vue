@@ -155,33 +155,36 @@ const paletteExtras: SearchItem[] = [
   // editor's empty-picker link (which disappears once the org has agents). The
   // route carries `agent.create`; gate the palette entry with the same
   // permission so the palette never offers a link the router would bounce.
-  { label: 'New Agent', path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_pipelines'), requiredPermissions: ['agent.create'] },
+  { label: t('components.CommandPalette.new_agent'), path: '/agents/new', icon: 'Bot', section: t('components.SidebarNav.group_configuration'), requiredPermissions: ['agent.create'] },
 ]
 
-// FAR-2901 (NAV-3): /agents/:id/edit is per-entity, so a static extra cannot
-// point at it. The editable agents are fetched (once) and surfaced as one
-// entry per agent, giving every existing agent a Cmd+K route to its editor.
-// Best-effort: a failed or forbidden read simply contributes no entries rather
-// than blocking the palette.
 const agentEditItems = ref<SearchItem[]>([])
-let agentsRequested = false
+let agentsRequestId = 0
 
 async function loadEditableAgents(): Promise<void> {
-  if (agentsRequested) return
-  if (!navContext.value.userPermissions.includes('agent.update')) return
-  agentsRequested = true
+  if (!navContext.value.userPermissions.includes('agent.update')) {
+    agentEditItems.value = []
+    return
+  }
+  const requestId = ++agentsRequestId
   try {
     const { data, error } = await api.GET('/api/v1/agents')
-    if (error) return
+    if (requestId !== agentsRequestId) return
+    if (error) {
+      agentEditItems.value = []
+      return
+    }
     const list = (data as { items?: { id: string; name: string }[] } | undefined)?.items ?? []
     agentEditItems.value = list.map((agent) => ({
-      label: `Edit ${agent.name}`,
+      label: t('components.CommandPalette.edit_agent', { name: agent.name }),
       path: `/agents/${agent.id}/edit`,
       icon: 'Bot',
-      section: t('components.SidebarNav.group_pipelines'),
+      section: t('components.SidebarNav.group_configuration'),
       requiredPermissions: ['agent.update'],
     }))
   } catch (e) {
+    if (requestId !== agentsRequestId) return
+    agentEditItems.value = []
     console.warn('[CommandPalette] agent catalog unavailable - edit entries stay hidden', e)
   }
 }
@@ -190,6 +193,7 @@ watch(
   () => navContext.value.userPermissions.includes('agent.update'),
   (canEdit) => {
     if (canEdit) void loadEditableAgents()
+    else agentEditItems.value = []
   },
   { immediate: true },
 )
@@ -380,6 +384,7 @@ async function open() {
   isOpen.value = true
   query.value = ''
   selectedIndex.value = 0
+  void loadEditableAgents()
   await nextTick()
   // A modal palette: showModal() makes the opaque sheet genuinely modal —
   // the background is inert and focus is contained — instead of only looking

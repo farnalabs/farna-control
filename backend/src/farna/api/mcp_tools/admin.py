@@ -1240,6 +1240,7 @@ async def _delete_housekeeping_group(
 ) -> int:
     """Delete each id in *ids* under a savepoint. Returns the number deleted."""
     from farna.core.housekeeping import delete_one_in_savepoint
+    from farna.db.crud.environment_profile import EnvironmentProfileInUseError
 
     deleted_count = 0
     for eid in ids:
@@ -1251,6 +1252,9 @@ async def _delete_housekeeping_group(
             # route so the two cannot drift.
             if await delete_one_in_savepoint(s, model_cls, eid, org_id):
                 deleted_count += 1
+        except EnvironmentProfileInUseError as exc:
+            _log.warning("environment_profile_in_use cleaning up %s %s", entity_type, exc.profile_id)
+            errors.append({"id": eid, "entity_type": entity_type, "error": "Environment profile is still in use"})
         except IntegrityError as exc:
             _log.warning("IntegrityError cleaning up %s %s", entity_type, eid)
             from farna.db.crud.policy_gate_decision import is_policy_gate_decision_fk_error

@@ -24,18 +24,22 @@ logger = logging.getLogger(__name__)
 _SERIALISATION_ERROR = "primitive_data contains non-serializable values"
 
 __all__ = [
+    "canonical_json",
     "generate_keypair",
     "sign_primitive",
     "verify_signature",
 ]
 
 
-def _canonical_json(obj: Mapping[str, object]) -> bytes:
+def canonical_json(obj: Mapping[str, object]) -> bytes:
     """Deterministic JSON serialisation for signing."""
     try:
         return json.dumps(obj, separators=(",", ":"), sort_keys=True).encode()
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(_SERIALISATION_ERROR) from exc
+
+
+_canonical_json = canonical_json
 
 
 def generate_keypair() -> dict[str, str]:

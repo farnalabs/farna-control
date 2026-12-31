@@ -233,6 +233,9 @@ Environment overrides:
   FARNA_CONTROL_BIN_DIR       Shim directory (default: ~/.local/bin).
   FARNA_CONTROL_DATA_DIR      Bundled data dir (default: ~/.local/share/farna-control/data;
                               a pre-rename data dir is kept when it already exists).
+  FARNA_CONTROL_LOCAL_WORKSPACE_DIR
+                              Default host workspace folder for the built-in runner
+                              (default: ~/.farna-control/workspace).
 
 When running the downloaded script, pass options like:  bash farna-control-install.sh --force
 EOF
@@ -808,6 +811,17 @@ else
   fi
 fi
 LOCK_FILE="${DATA_DIR}.lock"
+
+# FAR-3546: default host workspace folder the built-in runner may access.
+# Created idempotently at install time (never clobbered on upgrade), exported
+# in the generated env.sh AND persisted in config.env so the systemd service
+# (which does not source env.sh) resolves the same path. Precedence mirrors
+# the launcher: operator environment > existing config.env > default.
+_workspace_dir_persisted=""
+if [[ -z "${FARNA_CONTROL_LOCAL_WORKSPACE_DIR:-}" && -f "${DATA_DIR}/config.env" ]]; then
+  _workspace_dir_persisted="$(sed -n 's/^FARNA_CONTROL_LOCAL_WORKSPACE_DIR=//p' "${DATA_DIR}/config.env" | head -n 1)"
+fi
+WORKSPACE_DIR="$(absolute_from_invocation "${FARNA_CONTROL_LOCAL_WORKSPACE_DIR:-${_workspace_dir_persisted:-${HOME}/.farna-control/workspace}}")"
 
 # lock_holder_pid — the holder PID recorded in the data-dir lock file, or 0.
 # The native launcher writes {"pid": N, "mode": ..., "starttime": ...} there
@@ -1627,10 +1641,13 @@ ensure_runtime_keys() {
   {
     if [[ -n "${existing}" ]]; then
       printf '%s\n' "${existing}" \
-        | sed '/^SECRET_KEY=/d; /^FERNET_KEY=/d'
+        | sed '/^SECRET_KEY=/d; /^FERNET_KEY=/d; /^FARNA_CONTROL_LOCAL_WORKSPACE_DIR=/d'
     fi
     printf 'SECRET_KEY=%s\n' "${secret_key}"
     printf 'FERNET_KEY=%s\n' "${fernet_key}"
+    # FAR-3546: persist the resolved default workspace folder so the service
+    # launcher (which does not source env.sh) and the installer agree.
+    printf 'FARNA_CONTROL_LOCAL_WORKSPACE_DIR=%s\n' "${WORKSPACE_DIR}"
   } > "${temp_path}" || die "could not write native runtime configuration"
   chmod 600 -- "${temp_path}" || die "could not secure native runtime configuration"
   mv -f -- "${temp_path}" "${config_path}" || die "could not install native runtime configuration"
@@ -1783,6 +1800,15 @@ EOF
 chmod 755 "${shim}"
 
 activation_file="${INSTALL_ROOT}/env.sh"
+# FAR-3546: create the default host workspace folder (idempotent; an existing
+# folder is left untouched, never recreated or emptied).
+if [[ ! -d "${WORKSPACE_DIR}" ]]; then
+  if [[ -e "${WORKSPACE_DIR}" ]]; then
+    die "default workspace path ${WORKSPACE_DIR} exists but is not a directory"
+  fi
+  mkdir -p -- "${WORKSPACE_DIR}" || die "could not create default workspace directory ${WORKSPACE_DIR}"
+  chmod 700 -- "${WORKSPACE_DIR}" 2>/dev/null || true
+fi
 # FAR-2569: this heredoc is UNQUOTED, so every ${...} in the body expands at
 # INSTALL time. A name written here that must stay literal in the GENERATED
 # file (a variable belonging to the sourcing shell, e.g. PATH) has to be
@@ -1793,6 +1819,7 @@ cat > "${activation_file}" <<EOF
 # This file contains paths only; it never contains runtime credentials.
 export FARNA_CONTROL_INSTALL_ROOT="${INSTALL_ROOT}"
 export FARNA_CONTROL_BIN_DIR="${BIN_DIR}"
+export FARNA_CONTROL_LOCAL_WORKSPACE_DIR="${WORKSPACE_DIR}"
 case ":\${PATH}:" in
   *":${BIN_DIR}:"*) ;;
   *) export PATH="${BIN_DIR}:\${PATH}" ;;

@@ -98,12 +98,22 @@ boots, but the checkpointer init fails and `/healthz/ready` reports the
 checkpointer degraded. The hard failure then recurs on the first credential
 write.
 
-The production `fly.toml` is at the repository root; `deploy/fly/` holds `fly.staging.toml` plus the bootstrap and entrypoint scripts.
+The production `fly.toml` is at the repository root; `deploy/fly/` holds `fly.staging.toml` plus the bootstrap and entrypoint scripts. The `fly launch --image ghcr.io/farnalabs/farna-control` example uses the all-in-one image (`deploy/supervisor/entrypoint.sh`), which applies the same backup acknowledgement gate when `FARNA_CONTROL_SNAPSHOT_DIR` is unset; Fly's managed deployment runs the `[release]` gate described in the upgrade runbook.
 
 ### Option B: Railway
 
 Same pattern – Docker image + managed Postgres + Redis via Railway's dashboard.
 Set the same env vars in the Railway dashboard.
+
+Two images are published: the all-in-one image (`ghcr.io/farnalabs/farna-control`,
+entrypoint `deploy/supervisor/entrypoint.sh`) and the backend image
+(`ghcr.io/farnalabs/farna-control/backend`, entrypoint `backend/entrypoint.sh`).
+A schema-changing deploy on `backend/entrypoint.sh` with
+`FARNA_CONTROL_SNAPSHOT_DIR` unset requires
+`FARNA_CONTROL_UPGRADE_BACKUP_ACK` before it migrates (see the upgrade
+runbook). The all-in-one supervisor entrypoint applies the same gate when the
+snapshot directory is unset. Compose production sets
+`FARNA_CONTROL_SNAPSHOT_DIR` and takes the automatic snapshot.
 
 ### How agents run
 

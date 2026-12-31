@@ -66,7 +66,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import JSON, CheckConstraint, DateTime, ForeignKey, PrimaryKeyConstraint, Text, Uuid
+from sqlalchemy import JSON, Boolean, CheckConstraint, DateTime, ForeignKey, PrimaryKeyConstraint, Text, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, Base, TimestampMixin
@@ -153,6 +153,7 @@ class RunNodeOutput(Base, TimestampMixin):
     # org-level pipeline and for rows of a legacy-unowned run. ON DELETE RESTRICT
     # mirrors ``runs.owner_team_id``.
     owner_team_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("teams.id", ondelete="RESTRICT"), index=True)
+    owner_unresolved: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     # Grammar-derived node id — deliberately NO FK (see module docstring).
     node_id: Mapped[str] = mapped_column(Text(), nullable=False)
     # Marker rows: the FULL original attempt key (evidence preserved).

@@ -99,37 +99,68 @@ class BindingRefusedError(RuntimeError):
         return super().__str__()
 
 
-def binding_refusal_message(decision: BindingDecision) -> str:
-    """Build the operator-facing refusal sentence for an ineligible binding."""
+def _binding_refusal_subject(decision: BindingDecision, adapter_identity: str | None) -> str:
+    """Return the sentence subject naming the port and (when bound) adapter."""
+    context = f"port '{decision.port}'"
+    if adapter_identity:
+        context = f"{context}, adapter '{adapter_identity}'"
     if decision.port == SLOT_EXECUTION_ENVIRONMENT:
-        return _execution_environment_refusal_message(decision)
-    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
-        missing = ", ".join(decision.missing_required)
-        return f"This {decision.port} binding does not provide required capabilities: {missing}."
-    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
-        return f"This {decision.port} binding did not match the {decision.port} port."
-    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
-        return f"This {decision.port} binding uses an incompatible contract version."
-    if decision.refusal_code == REFUSAL_PROBE_FAILED:
-        return f"The {decision.port} capability probe failed."
-    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
-        return f"The {decision.port} capability probe reported undeclared capabilities."
-    return f"This {decision.port} binding cannot satisfy the required capabilities."
+        return f"This execution environment binding ({context})"
+    return f"This binding ({context})"
 
 
-def _execution_environment_refusal_message(decision: BindingDecision) -> str:
+def binding_refusal_message(decision: BindingDecision, *, adapter_identity: str | None = None) -> str:
+    """Build the operator-facing refusal sentence for an ineligible binding.
+
+    Every surfaced message names the refused port; capability refusals also
+    name the missing required capabilities, and a caller that supplies
+    *adapter_identity* names the bound adapter as well so the HTTP/MCP refusal
+    contract identifies which binding was judged ineligible.
+    """
+    subject = _binding_refusal_subject(decision, adapter_identity)
+    if decision.port == SLOT_EXECUTION_ENVIRONMENT:
+        return _execution_environment_refusal_message(decision, subject)
     if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
         missing = ", ".join(decision.missing_required)
-        return f"This execution environment does not provide required capabilities: {missing}."
+        return f"{subject} does not provide required capabilities: {missing}."
     if decision.refusal_code == REFUSAL_PORT_MISMATCH:
-        return "This execution environment binding did not match the execution-environment port."
+        return f"{subject} did not match the {decision.port} port."
     if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
-        return "This execution environment binding uses an incompatible contract version."
+        return f"{subject} uses an incompatible contract version."
     if decision.refusal_code == REFUSAL_PROBE_FAILED:
-        return "The execution environment capability probe failed."
+        return f"{subject}: capability probe failed."
     if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
-        return "The execution environment capability probe reported undeclared capabilities."
-    return "This execution environment binding cannot satisfy the required capabilities."
+        return f"{subject}: capability probe reported undeclared capabilities."
+    return f"{subject} cannot satisfy the required capabilities."
+
+
+def binding_refusal_error_message(error: BindingRefusedError) -> str:
+    """Return the operator-facing refusal detail for a named refusal error.
+
+    Prefers an explicit error detail (catalogue refusals carry their own
+    sentence) and otherwise builds the capability refusal sentence naming the
+    bound adapter, port and missing required capabilities. Shared by the HTTP
+    409 mapping and the MCP ``binding_refused`` detail so both contracts stay
+    identical.
+    """
+    if error.detail:
+        return error.detail
+    return binding_refusal_message(error.decision, adapter_identity=error.adapter_identity)
+
+
+def _execution_environment_refusal_message(decision: BindingDecision, subject: str) -> str:
+    if decision.refusal_code == REFUSAL_MISSING_REQUIRED_CAPABILITY:
+        missing = ", ".join(decision.missing_required)
+        return f"{subject} does not provide required capabilities: {missing}."
+    if decision.refusal_code == REFUSAL_PORT_MISMATCH:
+        return f"{subject} did not match the execution-environment port."
+    if decision.refusal_code == REFUSAL_CONTRACT_VERSION_MISMATCH:
+        return f"{subject} uses an incompatible contract version."
+    if decision.refusal_code == REFUSAL_PROBE_FAILED:
+        return f"{subject}: capability probe failed."
+    if decision.refusal_code == REFUSAL_UNDECLARED_CAPABILITY:
+        return f"{subject}: capability probe reported undeclared capabilities."
+    return f"{subject} cannot satisfy the required capabilities."
 
 
 __all__ = [
@@ -150,5 +181,6 @@ __all__ = [
     "CapabilityProbeResult",
     "SlotRequirement",
     "UnboundSlotError",
+    "binding_refusal_error_message",
     "binding_refusal_message",
 ]

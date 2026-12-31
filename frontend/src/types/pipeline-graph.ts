@@ -8,10 +8,9 @@ export interface CanonicalPipelineGraphEdge { id: string; source_node_id: string
 export interface CanonicalPipelineGraphUpdate { nodes: CanonicalPipelineGraphNode[]; edges: CanonicalPipelineGraphEdge[] }
 
 const NODE_FIELDS = new Set([
-  'id', 'node_type', 'agent_id', 'position', 'connector_binding', 'output_schema_id', 'input_schema_pin',
+  'id', 'node_type', 'agent_id', 'agent_version_id', 'environment_profile_id', 'position', 'connector_binding', 'output_schema_id', 'input_schema_pin',
   'output_schema_pin', 'capability_scope', 'label', 'role', 'autonomy_recommendation', 'idempotent',
   'composite_ref', 'composite_parameter_values', 'composite_input_mapping', 'composite_output_mapping',
-  'environment_profile_id',
   'parameter_schema_id', 'parameter_set_id', 'parameter_overrides', 'template_id', 'mode', 'agent_commands',
   'commands_concatenation_string', 'agent_prompt', 'script_command', 'model_class', 'egress_policy',
   'egress_allowlist', 'resource_limits', 'read_only', 'git_credentials', 'wallclock_budget_seconds',
@@ -20,7 +19,6 @@ const NODE_FIELDS = new Set([
   'watch_log_path', 'stdout_percentage_delta', 'watch_globs', 'router_config', 'hitl_config', 'policy_gate',
   // FAR-2935: licence_gate node run-input key overrides (engine defaults them).
   'manifest_input_key', 'licence_inventory_input_key',
-  'environment_profile_id',
   'fan_out', 'collect', 'aggregate', 'join_partial_policy', 'inputs', 'outputs', 'stdout_retention_mode',
   'stdout_max_bytes', 'workspace_inputs', 'await_completion', 'wait_timeout',
   'routing_mode', 'default_target', 'execution_metadata', 'max_input_length', 'token_budget',

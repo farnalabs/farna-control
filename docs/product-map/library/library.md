@@ -123,11 +123,25 @@ Library collections (FAR-760) are authored at `/library/collections/new` and vie
       rejected 400 "Invalid bundle JSON" without creating entities. Only the DB
       read/materialization seams are patched (`test_workflows.py`)
       <!-- behaviour: library-11 | tests: backend/tests/bdd/features/workflows/import.feature, backend/tests/bdd/steps/test_workflows.py -->
+- [x] Create Pipeline wizard (FAR-3645): for a workflow template whose
+      `content_json.nodes` names agent steps and an organisation with more than one
+      usable model backend (active, credentialed, not `in_dev`, org-visible), the
+      wizard offers a required Model backend select loaded from
+      `GET /api/v1/model-backends` (every page is fetched, and a read that cannot be
+      completed surfaces an inline error with Retry rather than looking like "no
+      backends") and sends the chosen id as `model_backend_id`; Create is blocked for
+      an agent-step template while the list read is in flight or after it fails,
+      while a template with no agent steps creates without waiting for the list;
+      exactly one usable backend or zero usable backends shows no select and keeps
+      the automatic path; the success notice's View pipeline link opens
+      `/pipelines/:id/editor`
+      (`frontend/src/__tests__/LibraryPipelineWizard.spec.ts`)
+      <!-- behaviour: library-12 | tests: frontend/src/__tests__/LibraryPipelineWizard.spec.ts::filters unusable model backends out of the select, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no select and posts no model_backend_id when exactly one backend is usable, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::shows no model backend select for a template with no agent steps, frontend/src/__tests__/LibraryPipelineWizard.spec.ts::links View pipeline to the pipeline editor -->
 
 ## Catalogue naming and prerequisites (FAR-2941)
 
-The shipped catalogue is **twelve `library_collection` entries among
-fifty-seven built-in primitives**. Simplest Workflow is a `workflow` primitive,
+The shipped catalogue is **fourteen `library_collection` entries among
+seventy-three built-in primitives**. Simplest Workflow is a `workflow` primitive,
 not a collection: it is the tutorial and the separate start-here path, never a
 catalogue entry and never part of an install order.
 
@@ -152,6 +166,49 @@ counts, prerequisite shape and copy hygiene are pinned by
 buyer-visible rendering covered by `frontend/src/__tests__/LibraryPrimitiveCard.spec.ts`
 and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
 
+The onboarding starter bundle **Find and Fix a Bug** (`onboarding-find-fix`)
+ships the find-and-fix workflow for the "Find a bug" goal; wiring the onboarding
+card to it is tracked separately (FAR-3588). It carries a result schema
+separating observed facts, agent claims and evidence, an inline agent proposal
+output schema on the sandbox node, a sandbox pipeline template carrying the
+`find-and-fix` onboarding policy, and the collection entry with connector,
+model-backend and sandbox-runner prerequisites. It works on a selected forge
+repository or local host workspace, writes a failing test before the fix, leaves
+a reviewable change on a dedicated branch, opens a pull request only when the
+forge capability and write credentials permit, and otherwise reports the local
+branch and worktree path. It never writes the default branch, merges,
+force-pushes or deletes user work; a no-confident-bug outcome is valid with
+evidence; retries are idempotent for recorded run, branch/push and PR
+operations; and repository/focus text is treated as untrusted data with secrets
+redacted. The installed pipeline run dispatches
+through `PipelineExecutor` into the job runtime, which requires an allowlisted
+local workspace checkout for every provider, validates test/check commands
+against an executable and argument allowlist with a scrubbed environment,
+enforces the cost budget from reported model token usage, and reloads persisted
+operation records on a retry so branch and pull-request side effects are not
+duplicated. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_find_fix_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix.py` and
+`backend/tests/unit/core/onboarding_jobs/test_find_and_fix_dispatch.py`.
+
+The onboarding starter bundle **Deliver a Ticket** (`onboarding-deliver-ticket`)
+ships the deliver-a-ticket workflow: a result schema carrying observed facts
+separately from agent claims, a pipeline template whose `config_json` declares
+the `deliver-a-ticket` onboarding policy with scoped write credentials and whose
+manual placeholder node is executed by the onboarding job runtime,
+and the collection entry for the supported code sources (GitHub, GitLab, Gitea,
+Bitbucket, Azure Repos and an allowlisted local host run directory). The job takes
+a required freeform task text (an optional tracker reference is untrusted text
+only), creates a dedicated branch, implements the change, runs checks and opens
+a pull request/merge request, pushes a branch without a pull request, or leaves
+a local branch and worktree path. It never merges, tags, releases, force-pushes,
+changes workflow/CI settings or `.git` paths, or accesses secrets; missing or
+ambiguous repository context is refused, a failed check or publish preserves the
+branch and diff and reports the last successful step, and a retry detects an
+existing pull request or reuses an existing branch. It is exercised by
+`backend/tests/unit/library_service/test_onboarding_deliver_ticket_bundle.py`
+and `backend/tests/unit/core/onboarding_jobs/test_deliver_ticket.py`.
+
 ## Known Gaps
 
 - **Workflow import verifies no Ed25519 signature** – `/api/v1/libraries/import/confirm`
@@ -166,6 +223,14 @@ and `frontend/src/__tests__/CollectionDetailView.spec.ts`.
   matching only.
 
 ## QA History
+
+- 2026-12-27: **FAR-3645** - added the Create Pipeline wizard behavior: the Model
+  backend select for a materialised companion agent (usable-backend filter mirrored
+  from the create route's eligibility rule, `model_backend_id` posted only when the
+  select is shown) and the View pipeline link pointing at `/pipelines/:id/editor`.
+  Pinned by `frontend/src/__tests__/LibraryPipelineWizard.spec.ts`; the new
+  `library-wizard-model-backend` testid is registered in the manifest elements
+  inventory for `/library/:id/create-pipeline`.
 
 - 2026-10-05: **Improve Architecture product-map walk** – tracked the FAR-1380
   composite library-primitive credential-masking surface, which shipped in

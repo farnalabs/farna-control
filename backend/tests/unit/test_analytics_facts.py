@@ -299,6 +299,7 @@ class TestRecordRunFacts:
                 "node_deadline_watchdog_fired_count",
                 # FAR-1141 run-level execution origin.
                 "execution_origin",
+                "alert_provider",
             )
 
             def __init__(self, model) -> None:
@@ -508,6 +509,26 @@ class TestRecordRunFacts:
         await analytics_mod.record_run_facts(session, run)
 
         assert captured["values"]["batch_id"] == batch_id
+
+    async def test_writes_observability_alert_provenance(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        captured = self._capturing_insert(monkeypatch)
+        run = _make_run(stored_trigger_type="webhook", alert_provider="sentry")
+        session = _session(
+            execute_side_effect=[
+                _scalar_one_result(None),
+                SimpleNamespace(first=lambda: (None, None)),
+                *_blob_read_results(),
+                _autonomy_read_result(),
+                SimpleNamespace(),
+            ]
+        )
+        monkeypatch.setattr(analytics_mod, "record_facts_write_failed", MagicMock())
+
+        await analytics_mod.record_run_facts(session, run)
+
+        assert captured["values"]["trigger_type"] == "webhook"
+        assert captured["values"]["alert_provider"] == "sentry"
+        assert "alert_provider" in set(captured["set_"])
 
     async def test_batch_id_none_for_legacy_run(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """A run without a batch_id records a NULL batch_id (non-variant run)."""

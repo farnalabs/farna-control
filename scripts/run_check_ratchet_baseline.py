@@ -34,7 +34,7 @@ test_test_suite_quality.py EXCLUDED_PACKAGES an added package
 .gitleaks.toml allowlist ``paths``           an added path
 .trivyignore                                 an added entry
 .semgrepignore                               an added entry
-sonar-project.properties coverage.exclusions an added pattern
+sonar-project.properties coverage.exclusions an added pattern (except a measurement-boundary mirror, below)
 sonar-issue-baseline.json                    a RAISED unresolved-issue count
 read_credential_jwt_only_allowlist.txt       an added non-SCIM route, or a changed kind
 backend/tests/architecture/transport_policy_baseline.json
@@ -73,6 +73,19 @@ did not exist at the base revision, so there is nothing to loosen; the guard
 therefore ignores added entries whose file is absent at the base. An entry
 added for a file that already existed in the base tree is still a loosening and
 still fails.
+
+One narrow exception applies to ``sonar-coverage-exclusions``: an added pattern
+is NOT a loosening when it mirrors a measurement boundary that the changed-lines
+gate already excludes - that is, a pattern in ``scripts/run_coverage_gate.py``'s
+``_EXCLUDE_PATTERNS`` AT THE BASE REVISION covers it (exact membership, or a
+base directory glob ``<prefix>/**`` subsuming ``<prefix>``, ``<prefix>/**`` or a
+safe repo-relative path under ``<prefix>/``; no sample-path fnmatch). The gate
+file is read from the base revision and parsed via ``ast`` (never imported or
+executed), so this change cannot widen its own exemption by editing the gate at
+the same time; missing or unparseable base gate content yields no exemptions.
+Every exempted addition is printed as evidence (``ALLOWED <pattern> via
+scripts/run_coverage_gate.py _EXCLUDE_PATTERNS <gate pattern>``); an unrelated,
+traversal or malformed added pattern still fails.
 
 Excluded by nature: the frontend visual-regression baselines (PNG snapshots
 under ``frontend/tests/``). A snapshotted image has no useful value/set diff -
@@ -266,6 +279,10 @@ RENAMES_PATH = "scripts/ratchet-renames.json"
 #: Environment hint the CI workflow passes for a push event.
 BASE_ENV_VAR = "RATCHET_BASE_REV"
 
+#: Git subcommand and ratchet key referenced from several check sites.
+_REV_PARSE = "rev-parse"
+_BRAND_RATCHET_KEY = "brand-consistency"
+
 #: The single-commit parent revision, used as a documented fallback base.
 _PARENT_REV = "HEAD^"
 
@@ -342,7 +359,7 @@ def _git(repo_root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _resolve_repo_root() -> Path:
     """The git worktree containing the current directory (works in worktrees)."""
     result = subprocess.run(
-        ["git", "rev-parse", "--show-toplevel"],
+        ["git", _REV_PARSE, "--show-toplevel"],
         check=False,
         capture_output=True,
         text=True,
@@ -354,7 +371,7 @@ def _resolve_repo_root() -> Path:
 
 
 def _rev_exists(repo_root: Path, rev: str) -> bool:
-    result = _git(repo_root, "rev-parse", "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
+    result = _git(repo_root, _REV_PARSE, "--verify", "--quiet", f"{_validated_git_arg(rev, 'revision')}^{{commit}}")
     return result.returncode == 0 and bool(result.stdout.strip())
 
 
@@ -878,6 +895,100 @@ def _parse_sonar_coverage_exclusions(text: str, source: str) -> frozenset[str]:
     if found is None:
         raise RatchetError(f"{source}: no sonar.coverage.exclusions property")
     return found
+
+
+#: The changed-lines gate whose measurement-boundary exclusions the sonar
+#: coverage exclusions may mirror (read at the BASE revision only).
+_COVERAGE_GATE_SCRIPT = "scripts/run_coverage_gate.py"
+
+
+def _parse_coverage_gate_exclude_patterns(text: str, source: str) -> frozenset[str]:
+    """Parse ``_EXCLUDE_PATTERNS`` from the coverage-gate source via ``ast``.
+
+    The script is never imported or executed. A missing, unparseable,
+    non-literal or duplicated declaration yields the EMPTY set (fail-safe to no
+    exemptions) so a malformed base gate can never widen the sonar ratchet.
+    """
+    try:
+        tree = ast.parse(text, filename=source)
+    except SyntaxError:
+        return frozenset()
+    found: list[ast.expr | None] = [value_node for node in tree.body for targets, value_node in [_assignment_targets(node)] for target in targets if isinstance(target, ast.Name) and target.id == "_EXCLUDE_PATTERNS"]
+    if len(found) != 1 or found[0] is None:
+        return frozenset()
+    try:
+        literal = ast.literal_eval(found[0])
+    except (ValueError, TypeError, SyntaxError):
+        return frozenset()
+    if not isinstance(literal, (list, tuple, set, frozenset)):
+        return frozenset()
+    if not all(isinstance(entry, str) for entry in literal):
+        return frozenset()
+    return frozenset(literal)
+
+
+def _is_safe_relative_glob(pattern: str) -> bool:
+    """True for a repo-relative path/glob with no traversal or malformed segments."""
+    if not pattern or pattern.startswith("/") or "\\" in pattern:
+        return False
+    if any(char.isspace() for char in pattern):
+        return False
+    segments = pattern.split("/")
+    return all(segment and segment not in {".", ".."} for segment in segments)
+
+
+def _gate_pattern_subsuming(pattern: str, gate_patterns: frozenset[str]) -> str | None:
+    """Return the base gate pattern that subsumes *pattern*, else ``None``.
+
+    Conservative by design: exact membership counts, or a gate directory glob
+    ending in ``/**`` with a non-empty prefix subsumes ``<prefix>``, the glob
+    itself, or any safe repo-relative path under ``<prefix>/``. No sample-path
+    fnmatch is used, so an unrelated or traversal pattern is never allowed.
+    """
+    if pattern in gate_patterns:
+        return pattern
+    if not _is_safe_relative_glob(pattern):
+        return None
+    for gate_pattern in sorted(gate_patterns):
+        if not gate_pattern.endswith("/**"):
+            continue
+        prefix = gate_pattern[:-3]
+        if not prefix or not _is_safe_relative_glob(prefix):
+            continue
+        if pattern in {prefix, f"{prefix}/**"} or pattern.startswith(f"{prefix}/"):
+            return gate_pattern
+    return None
+
+
+def _sonar_coverage_exclusions_with_gate_mirror(
+    repo_root: Path,
+    rev: str,
+    base: frozenset[str],
+    current: frozenset[str],
+) -> tuple[list[str], list[str]]:
+    """Allow a sonar coverage exclusion only when the BASE gate already excludes it.
+
+    An added ``sonar.coverage.exclusions`` pattern is a loosening unless it
+    mirrors a measurement boundary in the BASE revision's
+    ``scripts/run_coverage_gate.py`` ``_EXCLUDE_PATTERNS``. The gate file is read
+    from ``rev`` (never the working tree), so a change cannot grant itself an
+    exemption by widening the gate alongside the sonar file. Missing or
+    unparseable base gate content exempts nothing.
+    """
+    added = sorted(current - base)
+    if not added:
+        return [], []
+    gate_text = read_baseline_at_rev(repo_root, rev, _COVERAGE_GATE_SCRIPT)
+    gate_patterns = _parse_coverage_gate_exclude_patterns(gate_text, source=f"{_COVERAGE_GATE_SCRIPT}@{rev}") if gate_text is not None else frozenset()
+    findings: list[str] = []
+    evidence: list[str] = []
+    for pattern in added:
+        gate_pattern = _gate_pattern_subsuming(pattern, gate_patterns)
+        if gate_pattern is not None:
+            evidence.append(f"ALLOWED {pattern} via {_COVERAGE_GATE_SCRIPT} _EXCLUDE_PATTERNS {gate_pattern}")
+        else:
+            findings.append(f"ADDED {pattern} (not in the base sonar.coverage.exclusions at {rev}, and not covered by {_COVERAGE_GATE_SCRIPT} _EXCLUDE_PATTERNS at {rev})")
+    return findings, evidence
 
 
 _SONAR_ISSUE_KEYS = ("bug", "vulnerability", "code_smell")
@@ -1862,8 +1973,8 @@ def _merge_parent_sides(repo_root: Path, rev: str) -> tuple[str, str] | None:
     """
     if not _rev_exists(repo_root, _HEAD_SECOND_PARENT):
         return None
-    first = _git(repo_root, "rev-parse", "HEAD^1")
-    second = _git(repo_root, "rev-parse", _HEAD_SECOND_PARENT)
+    first = _git(repo_root, _REV_PARSE, "HEAD^1")
+    second = _git(repo_root, _REV_PARSE, _HEAD_SECOND_PARENT)
     if first.returncode != 0 or second.returncode != 0:
         raise RatchetError("HEAD has a second parent but its parents could not be resolved")
     head_first = first.stdout.strip()
@@ -1994,7 +2105,7 @@ class Ratchet:
 
 RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
-        "brand-consistency",
+        _BRAND_RATCHET_KEY,
         DEFAULT_BASELINE,
         "per-file brand-copy occurrence counts (raise/add for an existing file = looser)",
         parse_baseline,
@@ -2116,9 +2227,10 @@ RATCHETS: tuple[Ratchet, ...] = (
     Ratchet(
         "sonar-coverage-exclusions",
         "sonar-project.properties",
-        "sonar coverage exclusions (add = looser)",
+        "sonar coverage exclusions (add = looser, unless the base revision's scripts/run_coverage_gate.py _EXCLUDE_PATTERNS already excludes the same measurement boundary)",
         _parse_sonar_coverage_exclusions,
         _added_set_loosenings,
+        context_check=_sonar_coverage_exclusions_with_gate_mirror,
     ),
     Ratchet(
         "sonar-issue-baseline",
@@ -2242,7 +2354,7 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
         print(f"ratchet-baseline guard: FAILED CLOSED - {exc}", file=sys.stderr)
         return 1
 
-    brand_mappings = rename_mappings.get("brand-consistency", ()) if baseline_rel == DEFAULT_BASELINE else ()
+    brand_mappings = rename_mappings.get(_BRAND_RATCHET_KEY, ()) if baseline_rel == DEFAULT_BASELINE else ()
     try:
         base = parse_baseline(base_text, source=f"{baseline_rel}@{rev}")
     except RatchetError as exc:
@@ -2255,8 +2367,8 @@ def _run_counted(repo_root: Path, baseline_rel: str, explicit_base: str | None) 
 
     try:
         if brand_mappings:
-            brand_mappings = _drop_inherited_retired_mappings("brand-consistency", base, current, brand_mappings, inherited_rename_keys)
-            base = _apply_rename_mappings("brand-consistency", base, current, brand_mappings)
+            brand_mappings = _drop_inherited_retired_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings, inherited_rename_keys)
+            base = _apply_rename_mappings(_BRAND_RATCHET_KEY, base, current, brand_mappings)
         comparison_current = _without_new_file_entries(repo_root, rev, base, current)
     except RatchetError as exc:
         print(f"ratchet-baseline guard: FAILED CLOSED - {baseline_rel}: {exc}", file=sys.stderr)

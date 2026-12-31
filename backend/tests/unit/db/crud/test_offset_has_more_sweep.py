@@ -224,6 +224,7 @@ async def _setup_pipeline_references(session: AsyncSession) -> PageCall:
                 name=f"pipeline {i}",
                 account_id=_ACCOUNT,
                 graph_nodes_json=[{"id": "n1", "model_backend_id": str(backend_id)}],
+                workspace_id=uuid.uuid4(),
             )
         )
     await session.flush()
@@ -358,6 +359,7 @@ async def _setup_runs(session: AsyncSession) -> PageCall:
         organisation_id=_ORG,
         name="run pipeline",
         account_id=_ACCOUNT,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

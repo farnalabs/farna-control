@@ -352,6 +352,24 @@ class WorkspaceSpec:
     # calls to the control-plane broker on the host (Docker maps the host
     # gateway name so the container can reach it).
     egress_broker_enabled: bool = False
+    # Canonical host folder selected from the organisation allowlist.
+    # Empty keeps the provider's own ephemeral workspace. The dispatch layer
+    # validates the selection against the allowlist before building the spec;
+    # providers re-validate the path (defence in depth). Local uses the folder
+    # directly as the run workspace (never deleted on teardown); Docker bind-
+    # mounts ONLY this folder at container path /workspace (rw, or ro when
+    # ``host_workspace_read_only`` is true).
+    host_workspace_path: str = ""
+    host_workspace_read_only: bool = False
+    # True when ``host_workspace_path`` is a Docker-daemon-visible host path
+    # translated from the app-container default folder (Compose mapping): the
+    # path exists on the Docker host, not inside this process, so the Docker
+    # provider validates it syntactically and lets the daemon check existence.
+    host_workspace_daemon_mapped: bool = False
+    # Per-dispatch local selection callback. Carried on the immutable request
+    # rather than stored on the shared provider instance, so concurrent local
+    # dispatches cannot cross-wire folders.
+    pending_workspace_selection: Any | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -474,6 +492,7 @@ class ExecResult:
     stdout: str
     stderr: str
     duration_ms: int | None = None
+    timed_out: bool = False
 
 
 @dataclass(frozen=True)
@@ -684,6 +703,9 @@ class RuntimeProvider(ABC):
     # snippet, and each call is bounded by _FILE_IO_CMD_TIMEOUT. Providers
     # with a native files API (E2B) override these with the SDK call.
 
+    async def _run_file_io_command(self, provider_ref: str, command: list[str], *, cmd_timeout: int) -> ExecResult:
+        return await self.exec_command(provider_ref, command, cmd_timeout=cmd_timeout)
+
     async def read_file(self, provider_ref: str, path: str) -> bytes:
         """Read a workspace file as raw bytes (FAR-1050 R2a).
 
@@ -696,7 +718,7 @@ class RuntimeProvider(ABC):
         Providers with a native files API override this (E2B uses
         ``sandbox.files.read``).
         """
-        result = await self.exec_command(
+        result = await self._run_file_io_command(
             provider_ref,
             ["sh", "-c", f"base64 < {shlex.quote(path)}"],
             cmd_timeout=_FILE_IO_CMD_TIMEOUT,
@@ -723,7 +745,7 @@ class RuntimeProvider(ABC):
         payload = base64.b64encode(data).decode("ascii")
         parent = posixpath.dirname(path) or "."
         script = f"mkdir -p {shlex.quote(parent)} && printf '%s' {shlex.quote(payload)} | base64 -d > {shlex.quote(path)}"
-        result = await self.exec_command(
+        result = await self._run_file_io_command(
             provider_ref,
             ["sh", "-c", script],
             cmd_timeout=_FILE_IO_CMD_TIMEOUT,
@@ -744,7 +766,7 @@ class RuntimeProvider(ABC):
         Exec-based default: ``ls -1A`` with the names joined back onto
         *path*; E2B uses ``sandbox.files.list``.
         """
-        result = await self.exec_command(
+        result = await self._run_file_io_command(
             provider_ref,
             ["sh", "-c", f"ls -1A {shlex.quote(path)}"],
             cmd_timeout=_FILE_IO_CMD_TIMEOUT,
@@ -768,7 +790,7 @@ class RuntimeProvider(ABC):
         E2B uses ``sandbox.files.get_info``.
         """
         script = "stat -c " + shlex.quote("%F\t%s") + " " + shlex.quote(path)
-        result = await self.exec_command(
+        result = await self._run_file_io_command(
             provider_ref,
             ["sh", "-c", script],
             cmd_timeout=_FILE_IO_CMD_TIMEOUT,

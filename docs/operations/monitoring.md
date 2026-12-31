@@ -143,3 +143,31 @@ rejected to prevent CSP injection.
 | Config knobs | `url` (collector endpoint, required), `apiKey` (optional, for authenticated collectors) |
 | Residency | Determined by collector URL (user-controlled) |
 | CSP required | `connect-src <collector-url>` |
+
+## Farna Agents bootstrap and bundle errors
+
+Versioned harness agents fetch a pinned bundle and compile it before the harness
+starts. Every failure is fail-closed and recorded on the run as a typed
+`error_code`; the class, severity and retryability are defined in
+`backend/src/farna/core/pipeline_engine/error_codes.py` and the operational
+meaning is in [docs/operations/farna-agents.md](farna-agents.md) section 6.1.
+
+Page on the two critical security-class codes (they indicate a tampered or
+mis-pinned artefact, not a transient fault):
+
+| Code | Error class | Alert severity | Retryable |
+|---|---|---|---|
+| `bootstrap.digest_mismatch` | security | critical | no |
+| `agent_bundle.digest_mismatch` | security | critical | no |
+| `agent_bundle.auth_failed` | security | warning | no |
+
+`agent_bundle.auth_failed` is security-class but `warning` severity in the
+registry (a refused, expired or revoked grant), so it is an operator signal
+rather than a paging alert; page only on the two `digest_mismatch` codes.
+
+The config/sandbox-class bootstrap codes (`bootstrap.runtime_missing`,
+`bootstrap.version_incompatible`, `bootstrap.compile_failed`,
+`bootstrap.path_collision`, `agent_bundle.unreachable`, `agent_bundle.invalid`,
+`agent_bundle.too_large`) are warning-severity operator signals — a runner image
+or control-URL misconfiguration, not a security event. A rising `warning` rate
+on these during rollout points at the soak step in the runbook (section 3).

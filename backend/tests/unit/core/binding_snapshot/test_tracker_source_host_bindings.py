@@ -250,6 +250,36 @@ def test_fault_injected_absent_optional_source_host_capability_records_and_displ
     assert row["reference"] == delta.reference
 
 
+def test_prov_05_fault_injected_adapter_missing_required_capability_refuses_at_mint_naming_port_capability_adapter() -> None:
+    payload = _manifest_with_required_removed(Port.TRACKER, CAPABILITY_TICKET_READ)
+    with pytest.raises(BindingRefusedError) as exc_info:
+        build_slot_snapshots(tracker_binding=_binding_from_payload(Port.TRACKER, payload))
+    error = exc_info.value
+    message = str(error)
+    assert error.code == REFUSAL_MISSING_REQUIRED_CAPABILITY
+    assert f"port '{Port.TRACKER.value}'" in message
+    assert f"missing required capabilities: {CAPABILITY_TICKET_READ}" in message
+    assert f"adapter '{BETA_TRACKER_BINDING}'" in message
+
+
+def test_prov_05_fault_injected_adapter_missing_optional_capability_records_named_delta_attached_to_snapshot() -> None:
+    payload = _manifest_with_optional_removed(Port.SOURCE_HOST, CAPABILITY_REPO_WRITE)
+    snapshots = build_slot_snapshots(source_host_binding=_binding_from_payload(Port.SOURCE_HOST, payload))
+    source_host = _slot(snapshots, Port.SOURCE_HOST.value)
+    delta = next(entry for entry in source_host.capability_deltas if entry.capability == CAPABILITY_REPO_WRITE)
+    assert delta.port is Port.SOURCE_HOST
+    assert delta.contract_version == "1.0"
+    assert delta.adapter_identifier == BETA_SOURCE_HOST_BINDING
+    assert delta.adapter_version == "1"
+    assert delta.capability == CAPABILITY_REPO_WRITE
+    assert delta.required is False
+    assert delta.reason == DELTA_REASON_NOT_DECLARED
+    assert delta.effect.strip()
+    assert delta.reference == f"binding_snapshot.source_host:{BETA_SOURCE_HOST_BINDING}"
+    assert all(value.strip() for value in delta.display_row().values())
+    assert source_host.to_record()["capability_deltas"] == [delta.model_dump(mode="json")]
+
+
 def test_missing_required_tracker_capability_fails_closed_at_mint_with_named_error() -> None:
     payload = _manifest_with_required_removed(Port.TRACKER, CAPABILITY_TICKET_READ)
     with pytest.raises(BindingRefusedError) as exc_info:

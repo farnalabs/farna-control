@@ -19,10 +19,11 @@ ADR-042 — the single vocabulary in :mod:`farna.core.provenance`):
   data is true).
 
 This module is a core leaf: it imports only :mod:`farna.core.provenance`,
-:mod:`farna.core.secret_patterns` (itself a leaf with no ``farna.*`` imports) and
-the stdlib, so both ``api`` and ``core`` may compose it (``core`` may not import
-``api``; the reverse is allowed). The projection is pure — callers fetch the
-raw rows and hand them here — so it is unit-testable without a database.
+:mod:`farna.core.secret_patterns` (a re-export shim over the dependency-free
+:mod:`farna.credential_redaction` leaf) and the stdlib, so both ``api`` and
+``core`` may compose it (``core`` may not import ``api``; the reverse is
+allowed). The projection is pure — callers fetch the raw rows and hand them
+here — so it is unit-testable without a database.
 """
 
 from __future__ import annotations

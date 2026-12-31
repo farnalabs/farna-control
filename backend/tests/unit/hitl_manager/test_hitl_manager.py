@@ -22,7 +22,9 @@ from farna.core.hitl_manager import (
     NotTeamMemberError,
     RunNotAwaitingError,
 )
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.db.models.hitl_claim import HitlClaim
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.team_membership import TeamMembership
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -69,6 +71,7 @@ def _session_get(return_value: Any = None) -> AsyncMock:
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     result = MagicMock()
     result.scalar_one_or_none.return_value = return_value
+    result.one_or_none.return_value = None
     scalars_result = MagicMock()
     scalars_result.__iter__ = lambda self: iter([return_value] if return_value else [])
     result.scalars.return_value = scalars_result
@@ -250,6 +253,38 @@ async def test_create_gate_stamps_gate_config_json():
     assert added.gate_config_json == {"human_only": True}
 
 
+async def test_create_gate_scrubs_credentials_from_context_and_config():
+    """OBS-02: the gate briefing JSONB columns are scrubbed at the write
+    boundary (defense-in-depth for callers passing raw dicts), and the email
+    dispatch derives from the same scrubbed briefing/label."""
+    session = _session_get(return_value=None)
+    mgr = HITLManager()
+    seeded = "ghp_" + ("a" * 40)
+    with patch("farna.core.hitl_email_alerts.schedule_hitl_email_dispatch") as mock_dispatch:
+        await mgr.create_gate(
+            session,
+            run_id=_RUN,
+            review_id=_GATE,
+            pipeline_id=_PIPELINE,
+            org_id=_ORG,
+            context_json={
+                "reason": f"because {seeded}",
+                "subject_parent": {"api_key": "opaque-api-secret", "note": f"use {seeded}"},
+            },
+            gate_config_json={"label": f"Credential gate {seeded}", "human_only": True},
+        )
+    added = session.add.call_args[0][0]
+    assert seeded not in str(added.context_json)
+    assert "opaque-api-secret" not in str(added.context_json)
+    assert added.context_json["subject_parent"]["api_key"] == "<redacted>"
+    assert seeded not in str(added.gate_config_json)
+    assert added.gate_config_json["human_only"] is True
+    dispatched = mock_dispatch.call_args.kwargs
+    assert seeded not in dispatched["gate_label"]
+    assert seeded not in str(dispatched["briefing"])
+    assert "opaque-api-secret" not in str(dispatched["briefing"])
+
+
 async def test_create_gate_without_stamp_leaves_gate_config_null():
     session = _session_get(return_value=None)
     mgr = HITLManager()
@@ -262,19 +297,35 @@ async def test_create_gate_without_stamp_leaves_gate_config_null():
 
 
 async def test_create_gate_stamps_resolved_revision_from_run():
-    """FAR-2837: the gate records the revision it was raised for — the run's
-    ``input_hash`` (the work-item content hash gate coalescing treats as the
-    "entity SHA")."""
+    """FAR-2837 / FAR-3694: the gate records the composite revision it was
+    raised for — the digest of the run's ``input_hash`` and the governance
+    fingerprint of its frozen snapshot."""
+    input_hash = "a" * 64
+    snapshot = PipelineSnapshot(
+        id=uuid.uuid4(),
+        organisation_id=_ORG,
+        pipeline_id=_PIPELINE,
+        snapshot_version=1,
+        graph_json={"nodes": [{"id": "n1", "agent_prompt": "base"}], "edges": []},
+        connector_bindings_json=[],
+        schema_pins_json=[],
+        prompt_pins_json=[],
+        model_backend_pins_json=[],
+        config_json={},
+        run_context_defaults={},
+        default_autonomy_level="manual_approval",
+        max_autonomy_level="manual_approval",
+    )
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.add = MagicMock()
     session.flush = AsyncMock()
     claim_result = MagicMock()
     claim_result.scalar_one_or_none.return_value = None  # no existing gate
     run_result = MagicMock()
-    run_result.scalar_one_or_none.return_value = "sha-abc-123"
+    run_result.one_or_none.return_value = (input_hash, snapshot)
 
     async def _execute(stmt: Any) -> Any:
-        # Dispatch on statement shape: the claim lookup vs the run-hash read.
+        # Dispatch on statement shape: the claim lookup vs the run read.
         if "hitl_claims" in str(stmt):
             return claim_result
         return run_result
@@ -287,7 +338,8 @@ async def test_create_gate_stamps_resolved_revision_from_run():
 
     await HITLManager().create_gate(session, run_id=_RUN, review_id=_GATE, pipeline_id=_PIPELINE, org_id=_ORG)
     added = session.add.call_args[0][0]
-    assert added.revision == "sha-abc-123"
+    assert added.revision == revision_for_snapshot(input_hash, snapshot)
+    assert len(added.revision) == 64
 
 
 async def test_create_gate_honours_an_explicit_revision_without_a_run_read():
@@ -1962,6 +2014,42 @@ async def test_approve_persists_decision_payload():
     assert payload == {"action": "approved", "notes": "looks good"}
 
 
+async def test_approve_scrubs_credentials_from_persisted_decision_payload():
+    """OBS-02: decision_payload is a durable JSONB sink — a seeded credential
+    and an opaque credential under a credential key must be scrubbed before the
+    hitl_claims UPDATE. The caller's dict stays untouched (direct resume uses
+    it in the same request)."""
+    future = datetime.now(UTC) + timedelta(minutes=5)
+    gate = _gate(account_id=_USER, claim_token="good-token", expires_at=future)
+    gate_decided = _gate(account_id=None, claim_token=None, expires_at=None, decision="approved")
+    session, captured = _session_decide_capture(gate.id, gate_decided)
+    mgr = HITLManager()
+    seeded = "ghp_" + ("a" * 40)
+    payload: dict[str, Any] = {
+        "action": "approved",
+        "modified_output": {"summary": "human edit", "api_key": "opaque-api-secret", "note": f"used {seeded}"},
+        "notes": f"reviewed with {seeded}",
+        "reason": f"reason {seeded}",
+        "answer": {"kind": "choice", "option_id": "ship", "detail": seeded},
+    }
+    await mgr.approve(
+        session,
+        run_id=_RUN,
+        review_id=_GATE,
+        org_id=_ORG,
+        claim_token="good-token",
+        decision_payload=payload,
+    )
+    values = _update_values(captured[0])
+    persisted = values["decision_payload"]
+    assert persisted["review_id"] == _GATE
+    assert persisted["modified_output"]["api_key"] == "<redacted>"
+    assert seeded not in str(persisted)
+    assert "opaque-api-secret" not in str(persisted)
+    assert seeded in str(payload)
+    assert payload["modified_output"]["api_key"] == "opaque-api-secret"
+
+
 async def test_approve_without_payload_defaults_to_action():
     """approve() with no payload persists a faithful stamped
     ``{"action": "approved", "review_id": <row gate>}`` (FAR-541 iteration 3:
@@ -2636,6 +2724,7 @@ async def test_executor_sets_awaiting_human_on_node_interrupt():
     snapshot = MagicMock()
     snapshot.graph_json = {"nodes": [{"id": "a"}], "edges": []}
     snapshot.run_context_defaults = {}
+    snapshot.config_json = {}
 
     session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     begin_cm = AsyncMock()

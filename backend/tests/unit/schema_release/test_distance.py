@@ -71,6 +71,16 @@ def test_guard_readiness_preflight_and_launcher_share_the_one_function() -> None
     assert launcher_upgrade.release_distance is distance.release_distance
 
 
+def test_docstring_points_readiness_at_core_health() -> None:
+    """The module docstring names the readiness module that owns the shared
+    distance call, not the thin HTTP wrapper that re-exports it."""
+    module_doc = distance.__doc__ or ""
+    assert "farna.core.health" in module_doc
+    assert "farna.api.routes.health" not in module_doc
+    assert "readiness" in (health_module.__doc__ or "").lower()
+    assert health_module.release_distance is distance.release_distance
+
+
 def test_preflight_skew_status_wrapper_uses_the_shared_function() -> None:
     assert preflight.skew_status("0.4.10", "0.4.10") == distance.release_distance("0.4.10", "0.4.10")
 

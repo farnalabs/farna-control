@@ -20,6 +20,7 @@ from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_PINS_SCHE
 from farna.core.environment_profile_pinning import ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD as ENVIRONMENT_PROFILE_SCOPE_SOURCE_FIELD  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import NODE_ENV_PROFILE_INVALID as NODE_ENV_PROFILE_INVALID  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import RESOLVED_ENVIRONMENT_PROFILE_FIELD as RESOLVED_ENVIRONMENT_PROFILE_FIELD  # noqa: PLC0414 - explicit re-export
+from farna.core.environment_profile_pinning import AgentVersionBindingError as AgentVersionBindingError  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError as EnvironmentProfileBindingError  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import build_pin_entry as build_pin_entry  # noqa: PLC0414 - explicit re-export
 from farna.core.environment_profile_pinning import canonical_profile_id_text as canonical_profile_id_text  # noqa: PLC0414 - explicit re-export

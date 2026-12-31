@@ -12,7 +12,7 @@ correctness path.
 |------|-----------|---------|------------------------------|
 | `regex` | Pattern match on an output field | **Shape** (text matches a pattern) | No – shape only |
 | `json_schema` | JSON Schema validation | **Shape / structure** of an object | No – shape only |
-| `custom_function` | User-supplied callable | Whatever the function checks | Depends on the function |
+| `custom_function` | User-supplied callable or built-in deterministic operator (e.g. `set_relation`) | Whatever the function or operator checks | Depends on the function/operator |
 | `model_judge` | An LLM grades the output | **Soft** quality/similarity signal | No – circular + injection-prone |
 | `guardrail` | Deterministic data-safety check on input | **Input safety** (regex/json_schema on input payload) | N/A – not routed through CheckEngine |
 | `human_set` | A registered, versioned, **human-authored** assertion set | **Correctness** (semantic invariants + business rules) | **Yes** |
@@ -32,6 +32,11 @@ grades an LLM and a passing score means nothing.
 perfectly valid JSON with `category: "billing", priority: "low"` and pass a
 `json_schema` check even when a human would flag that combination as wrong. Shape
 checks are necessary but never sufficient.
+
+Built-in `custom_function` operators such as `set_relation` (below) are also
+deterministic and can assert a relationship between two runtime output fields,
+so they provide correctness signal without a model; `human_set` remains the path
+for arbitrary human-authored business rules.
 
 ### `model_judge` is a soft signal, vulnerable to injection
 `model_judge` asks a model to score another model's output. Two problems:
@@ -84,7 +89,9 @@ with:
 
 At run time the engine looks up the set and runs **every** assertion. The check
 passes only if all assertions pass; the `detail` lists any failing assertion
-names. A `block` behavior raises `CheckBlockedError` on failure.
+names. A `block` behavior raises `CheckBlockedError` on failure; an `escalate`
+behavior suspends the run for a human decision instead (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ### Shipped set: `demo_classification` (`v1`)
 A representative agent task: a support-message classification agent emits JSON
@@ -102,6 +109,65 @@ Assertions 1–4 are things `json_schema` *could* express; assertion 5 (the
 consistency rule) and the overall composition are what make the set a
 **correctness** check rather than a shape check, and what no `model_judge` can be
 trusted to enforce.
+
+## Built-in deterministic operators
+
+A `custom_function` check resolves its `function` name from
+`config["functions"]` (callables supplied in-process at evaluation time; a JSON
+persisted definition cannot carry Python callables) first, then from the
+shipped built-in deterministic operator registry in
+`core/check_engine/builtin_operators.py`. A built-in operator is referenced by
+name in a persisted check definition because its implementation lives in code,
+so the persisted config stays plain JSON; built-in operators are deterministic
+and need no model backend.
+
+### `set_relation`
+
+`set_relation` asserts a relation between two runtime-derived lists resolved by
+dotted output path. It compares lists as sets of canonical JSON values: element
+order and duplicates are ignored, and `1`, `1.0` and `true` remain distinct
+values.
+
+```json
+{
+  "check_type": "custom_function",
+  "config_json": {
+    "function": "set_relation",
+    "function_config": {
+      "left_field": "expected_ids",
+      "right_field": "actual_ids",
+      "relation": "subset"
+    }
+  }
+}
+```
+
+* `left_field` – required non-empty dotted path to the left list (list A).
+* `right_field` – required non-empty dotted path to the right list (list B).
+* `relation` – required, one of `subset`, `equal`, `disjoint`:
+  * `subset` – every element of A is in B (non-strict subset, A ⊆ B);
+  * `equal` – A and B contain exactly the same distinct elements;
+  * `disjoint` – A and B share no element.
+* Unknown `function_config` keys are rejected. A malformed `set_relation`
+  config is rejected at the shared check-definition write chokepoint
+  (`core/check_engine/check_definition_write.py`): HTTP 422 on the REST and
+  feedback-publish surfaces, and a `validation_failed` result over MCP. A check
+  pin installed or upgraded through a library collection writes the row
+  directly and does not pass through that chokepoint; a pinned check carries no
+  node binding, so pipeline node check loading skips it, and a malformed
+  operator config still fails closed when the operator is evaluated.
+
+The operator fails CLOSED: a malformed config, an unresolvable `left_field` or
+`right_field`, a value that is not a list, or a non-JSON-safe element (including
+a Python-only tuple or a mapping with non-string keys) produces an `error`
+outcome (no verdict, `passed=false`). Empty lists are valid sets: an
+empty left list is a subset of any list and disjoint with any list, and equals
+only an empty right list. A well-defined relation that does not hold produces a
+normal `fail` verdict (`score=0.0`). When the check's `failure_behaviour`
+(equivalently, its policy gate action) is `block`, either outcome raises
+`CheckBlockedError` and blocks the run; when it is `escalate`, a failing
+evaluation suspends the run for a human decision (see
+[Policy-gate actions](#policy-gate-actions)).
 
 ## Authoring a new human check set
 
@@ -127,6 +193,74 @@ loudly (it never silently passes) – see `run_human_check_set`.
 `model_judge` checks require a resolved judge callable (a *different* model backend
 than the one under test, where possible). `human_set` checks require no model –
 they are pure Python.
+
+## Reading the authored values a run gave an agent (FAR-1397)
+
+A check must compare an agent's work against the same authored value the agent
+received (ADR 055 §6), captured for the run. The reference is the run's frozen
+snapshot, never a live parameter set or live pipeline graph, so editing either
+after the run cannot change what a check reads.
+
+- `GET /api/v1/runs/{run_id}/authored-values` returns `run_id`, `pipeline_id`,
+  `snapshot_id`, `snapshot_version`, `provenance` (`"run_snapshot"`) and
+  `nodes` keyed by graph node id, each carrying `agent_id`,
+  `parameter_schema_id`, `parameter_set_id` and `resolved_values`. It requires
+  the viewer-level `run.status` permission (JWT or org API key) and applies the
+  same org/team scope clamp as run detail. The MCP tool
+  `get_run_authored_values` returns the same shape under `run.status`.
+- Values come from `pipeline_snapshots.parameter_bindings_json` (the canonical
+  frozen bindings record), falling back to the frozen graph node's
+  `_resolved_parameters` for older snapshots. Credential-shaped keys and values
+  are masked on every read, as they are on a graph read.
+- Snapshot detail (REST and the MCP snapshot resource) exposes the same frozen
+  bindings as a masked `parameter_bindings_json` field; the historic snapshot
+  graph strips `_resolved_parameters` entirely.
+- The composed/rendered prompt is deliberately not persisted: it embeds
+  resolved values, run input, prior outputs and potentially credential-bearing
+  context. The frozen authored values are the authoritative instruction record;
+  `POST /api/v1/runs/{run_id}/nodes/{node_id}/prompt/reveal` reconstructs the
+  prompt from the frozen configuration and observed run data.
+
+## Policy-gate actions
+
+A Policy Gate bound to a check takes one of three actions, ordered by
+enforcement rank `warn < escalate < block`:
+
+* `warn` logs the failed result and the run continues.
+* `escalate` suspends the run for a human decision. A failed check governed by
+  an `escalate` gate parks the run in `awaiting_human` through the same HITL
+  interrupt and review machinery as a HITL gate: gate-node checks interrupt
+  from the gate node, and standalone post-node checks route through the shared
+  interrupt handler. Approving records the decision on Evidence and the audit
+  trail (`policy_gate.escalation_approved`) and grants a one-shot exemption for
+  that run, node, gate and check, so the re-check is skipped; rejecting
+  (`policy_gate.escalation_rejected`) fails closed as `check_failed` with
+  `error_code=check.blocked` (the historical alias `eval_blocked` resolves to
+  the same code); an undecided gate expires through the normal HITL review
+  window. A human evaluation-mode gate configured with `escalate` routes a
+  rejection into a human escalation review instead of a terminal block.
+  `escalate` is a routing transition, not a terminal resolution:
+  `policy_gate_decisions.resolved_action` carries `escalate`, decision
+  reconciliation flags routing vs terminal rows, and the evidence surfaces
+  still list escalate rows while the terminal severity fold ignores them.
+* `block` fails closed: a failed check raises `CheckBlockedError` and
+  terminalizes the run as `check_failed` / `check.blocked`.
+
+Creating a gate with `block` or `escalate` where none existed, or moving to a
+higher rank (`warn -> escalate`, `warn -> block`, `escalate -> block`), requires
+`gate.enforcement.raise`. Moving to a lower rank (`block -> escalate`,
+`block -> warn`, `escalate -> warn`) requires the admin-only
+`gate.enforcement.weaken` permission and a non-blank reason; the check editor
+asks for that reason whenever an existing gate is weakened. The REST
+policy-gate write, the MCP check tools, the graph `policy_gate.action` field
+and `farna-control apply` all accept `escalate`.
+
+Guardrails use a related five-action vocabulary (`observe`, `warn`, `escalate`,
+`block`, `redact`). In a hosted `sandbox_agent` loop an `escalate` guardrail
+refuses the `before` tool call and suspends the run for a human decision, an
+`after`-direction escalate is downgraded to `warn`, and at a synchronous seam
+with no suspension primitive (ingestion / output capture) a direct `escalate`
+action fails closed like `block`; see `docs/product-map/configure/guardrails.md`.
 
 ## Managed check input corpus (`CheckDataset` / `CheckCase`) – FAR-375 Phase 2
 

@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.recovery import (
     GuardrailOverrideRequiredError,
 )
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -492,6 +493,30 @@ def test_trigger_run_non_runnable_pipeline_returns_409(client: TestClient, state
     assert state in resp.json()["detail"]
 
 
+def test_trigger_run_snapshot_mismatch_returns_409(client: TestClient) -> None:
+    from farna.core.exceptions import SnapshotPipelineMismatchError
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=_make_pipeline()),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=SnapshotPipelineMismatchError(pipeline_id=_PIPELINE_ID),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    assert "does not belong to this pipeline" in resp.json()["detail"]
+
+
 @pytest.mark.parametrize(
     ("code", "message"),
     [
@@ -595,6 +620,36 @@ def test_trigger_run_rate_limit_conflict_returns_429(client: TestClient) -> None
     assert resp.json()["detail"] == "Rate limit exceeded for this pipeline"
 
 
+def test_trigger_run_work_item_refs_cap_exceeded_returns_422(client: TestClient) -> None:
+    from farna.db.crud.run import WorkItemRefsCapExceededError
+
+    pipeline = _make_pipeline()
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch(
+            "farna.api.services.run_application.create_run",
+            side_effect=WorkItemRefsCapExceededError(limit=2, submitted=3),
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={
+                "pipeline_id": str(_PIPELINE_ID),
+                "input_payload": {"k": "v"},
+                "work_item_refs": [{"kind": "linear", "ref": "FAR-1"}],
+            },
+        )
+
+    assert resp.status_code == 422
+    assert "supplied 3" in resp.json()["detail"]
+    assert "cap is 2" in resp.json()["detail"]
+
+
 def test_trigger_run_model_class_not_served_surfaces_named_problem_code(client: TestClient) -> None:
     """A mint-time unserved model-class refusal reaches REST with its named code."""
     from farna.core.model_class_registry import ModelClassNotServedError
@@ -675,6 +730,29 @@ def test_get_run_returns_current_status(client: TestClient) -> None:
         resp = client.get(f"/api/v1/runs/{_RUN_ID}")
 
     assert resp.json()["status"] == "complete"
+
+
+def test_get_run_carries_the_read_time_governance_posture(client: TestClient) -> None:
+    run = _make_run(status="complete")
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_binding_snapshot", new_callable=AsyncMock, return_value=None),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    posture = body["governance_posture"]
+    assert posture["schema_version"] == "1"
+    assert posture["run_id"] == str(_RUN_ID)
+    assert posture["requested_target"]["provenance_class"] == "unavailable"
+    assert posture["credential_scope"]["provenance_class"] == "unavailable"
+    assert posture["egress_posture"]["provenance_class"] == "unavailable"
+    assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
+    model = runs_module.RunResponse.model_validate(body)
+    assert model.governance_posture is not None
 
 
 def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:
@@ -953,6 +1031,36 @@ def test_cancel_run_returns_202(client: TestClient) -> None:
 
     assert resp.status_code == 202
     mock_cancel.assert_awaited_once()
+
+
+def test_cancel_run_revokes_run_credentials_in_the_cancel_transaction(client: TestClient) -> None:
+    run = _make_run(status="running")
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=run),
+        patch("farna.api.routes.runs.request_cancellation"),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock) as revoke,
+    ):
+        resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
+
+    assert resp.status_code == 202
+    revoke.assert_awaited_once()
+    assert revoke.await_args.kwargs["run_id"] == _RUN_ID
+
+
+def test_cancel_run_credential_revoke_failure_is_fail_closed(client: TestClient) -> None:
+    run = _make_run(status="running")
+
+    with (
+        patch("farna.api.routes.runs.get_run", return_value=run),
+        patch("farna.api.routes.runs.request_cancellation"),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.revoke_run_credentials_in_session", new_callable=AsyncMock, side_effect=RuntimeError("revoke failed")),
+    ):
+        resp = client.post(f"/api/v1/runs/{_RUN_ID}/cancel")
+
+    assert resp.status_code == 500
 
 
 def test_cancel_run_already_terminal_returns_409(client: TestClient) -> None:
@@ -1244,6 +1352,67 @@ def test_list_runs_execution_origin_null_when_absent(client: TestClient) -> None
     assert resp.json()["items"][0]["execution_origin"] is None
 
 
+def test_run_response_exposes_execution_attempt_count(client: TestClient) -> None:
+    """The run DETAIL response carries the execution attempt count."""
+    run = _make_run(status="failed")
+    run.execution_attempt_count = 4
+
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    assert resp.json()["execution_attempt_count"] == 4
+
+
+def test_list_runs_includes_execution_attempt_count(client: TestClient) -> None:
+    """The runs LIST item exposes the execution attempt count."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+    run.execution_attempt_count = 3
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ),
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    item = resp.json()["items"][0]
+    assert item["run_id"] == str(run_id)
+    assert item["execution_attempt_count"] == 3
+
+
+def test_execution_attempt_count_contract_matches_generated_frontend_schema() -> None:
+    """The execution attempt count is an integer on the response schema and in
+    the generated frontend type."""
+    from farna.api.routes.runs import RunResponse
+
+    repo_root = Path(__file__).resolve().parents[4]
+    props = RunResponse.model_json_schema()["properties"]
+    assert props["execution_attempt_count"]["type"] == "integer"
+
+    schema_ts = (repo_root / "frontend" / "src" / "lib" / "api" / "schema.ts").read_text(encoding="utf-8")
+    resp_block = schema_ts.split("/** RunResponse */", 1)[1].split("\n        };", 1)[0]
+    assert "execution_attempt_count: number;" in resp_block
+
+
 def test_cancel_reason_contract_matches_generated_frontend_schema() -> None:
     """Contract round-trip (FAR-1233): the backend response field and the
     generated OpenAPI->TypeScript type carry the SAME name and nullability.
@@ -1355,6 +1524,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
     with (
         patch("farna.api.routes.runs._do_get_run", return_value=run),
@@ -1374,6 +1544,7 @@ def test_run_response_populates_guardrail_summary(client: TestClient) -> None:
         "skipped": 0,
         "expected_skips": 0,
         "unexpected_skips": 0,
+        "out_of_scope": 0,
     }
 
 
@@ -2146,6 +2317,71 @@ def test_list_runs_without_cursor_leaves_cursor_none(client: TestClient) -> None
 
     assert resp.status_code == 200
     assert mock_list.await_args.kwargs["cursor"] is None
+
+
+def test_list_runs_passes_created_after_through_to_crud(client: TestClient) -> None:
+    """FAR-3683: the created_after time-window filter reaches the CRUD query."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs", params={"created_after": "2026-01-02T03:04:05Z"})
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] == datetime(2026, 1, 2, 3, 4, 5, tzinfo=UTC)
+
+
+def test_list_runs_omits_created_after_when_not_supplied(client: TestClient) -> None:
+    """FAR-3683: an absent time filter leaves the CRUD filter as None."""
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ) as mock_list,
+        patch(
+            "farna.api.routes.runs.get_child_run_rollup",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch(
+            "farna.api.routes.runs.get_run_cost_breakdowns",
+            new_callable=AsyncMock,
+            return_value={},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    assert mock_list.await_args.kwargs["created_after"] is None
+
+
+def test_list_runs_rejects_malformed_created_after(client: TestClient) -> None:
+    """FAR-3683: an unparseable timestamp is a client error, never a 500."""
+    resp = client.get("/api/v1/runs", params={"created_after": "not-a-timestamp"})
+
+    assert resp.status_code == 422
 
 
 def test_list_runs_invalid_cursor_returns_422(client: TestClient) -> None:
@@ -4169,3 +4405,58 @@ def test_run_detail_field_provenance_unavailable_when_classification_absent(clie
     assert records["run_classification.delivered_pr_urls"]["provenance_class"] == "unavailable"
     assert records["total_cost_usd"]["provenance_class"] == "derived"
     assert records["total_cost_usd"]["method"] == "cost_components_sum"
+
+
+def _budget_exc() -> BudgetReservationExceededError:
+    from datetime import date
+
+    return BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+
+
+def test_trigger_run_budget_reservation_exceeded_returns_structured_409(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch("farna.api.services.run_application.create_run", side_effect=_budget_exc()),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.post(
+            "/api/v1/runs",
+            json={"pipeline_id": str(_PIPELINE_ID), "input_payload": {"k": "v"}},
+        )
+
+    assert resp.status_code == 409
+    body = resp.json()
+    assert body["code"] == "budget.reservation_exceeded"
+    assert set(body) == {"type", "title", "status", "detail", "code", "request_id"}
+    assert body["request_id"]
+    assert "limit_usd" not in body
+    assert "spent_usd" not in body
+    assert "reserved_usd" not in body
+    assert "estimate_usd" not in body
+    assert "tolerance_usd" not in body
+    assert "scope=organisation" in body["detail"]
+    assert "limit=2.000000" in body["detail"]
+    assert "reserved=1.000000" in body["detail"]
+    assert "day=2026-12-28" in body["detail"]
+
+
+def test_budget_reservation_http_helper_maps_to_structured_409() -> None:
+    http_exc = runs_module.budget_reservation_http(_budget_exc())
+
+    assert http_exc.status_code == 409
+    assert isinstance(http_exc.detail, dict)
+    assert http_exc.detail["error"] == "budget.reservation_exceeded"

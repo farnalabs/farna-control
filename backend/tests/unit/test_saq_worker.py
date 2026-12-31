@@ -139,6 +139,7 @@ class TestFunctionsWiring:
         assert "check_missed_fire_alerts_cron" in names
         assert "connector_health_checks" in names
         assert "health_readiness_alert" in names
+        assert "key_lifecycle_automation" in names
 
     def test_every_system_cron_is_unique_for_multi_replica_safety(self) -> None:
         """FAR-3338: two saq-system replicas share one system queue.
@@ -194,9 +195,11 @@ class TestFunctionsWiring:
             "metrics_dump",
             "connector_health_checks",
             "health_readiness_alert",
+            "key_lifecycle_automation",
             "memory_monitor_cron",
             "run_kill_switch_drill",
             "legacy_agent_return_sweep",
+            "autonomy_shadow_sweep",
         }
         # fire_due_triggers: every 60s (croniter parses 5-field cron), timeout=300, retries=3 (F1).
         fdt = jobs["fire_due_triggers"]

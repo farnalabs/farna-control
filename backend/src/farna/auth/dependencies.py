@@ -18,6 +18,7 @@ from farna.auth.jwt import (
 )
 from farna.auth.permissions import _clamp_role
 from farna.core.logging_config import org_id_var
+from farna.db.rls import CREDENTIAL_SCOPE_ORG, set_rls_credential_scope
 from farna.settings import Settings, get_settings
 
 if TYPE_CHECKING:
@@ -31,6 +32,7 @@ PrincipalT = TypeVar("PrincipalT", bound=AuthenticatedPrincipal)
 
 _bearer = HTTPBearer()
 _bearer_optional = HTTPBearer(auto_error=False)
+_WWW_AUTHENTICATE_HEADER = "WWW-Authenticate"
 
 
 class InvalidToken(HTTPException):
@@ -38,7 +40,7 @@ class InvalidToken(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail=detail,
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -55,7 +57,7 @@ class AccountNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Account not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -64,7 +66,7 @@ class OrganisationNotFound(HTTPException):
         super().__init__(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation not found. Please log in again.",
-            headers={"WWW-Authenticate": "Bearer"},
+            headers={_WWW_AUTHENTICATE_HEADER: "Bearer"},
         )
 
 
@@ -79,6 +81,47 @@ class OrganisationMembershipNotFound(HTTPException):
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Organisation membership required",
         )
+
+
+def credential_scope_for_principal(principal: AuthenticatedPrincipal) -> str | None:
+    """Return the ADR 070 §5 RLS credential-scope value for *principal*, else ``None``.
+
+    Derived only from the server-stamped fields of the resolved principal: an
+    org-scoped API key with no team (``via_api_key``, ``key_scope == 'org'`` and
+    ``team_id is None``) gets ``CREDENTIAL_SCOPE_ORG``. A browser JWT, a
+    user-scoped key, a team-scoped key and an unknown scope all get ``None``
+    (the GUC stays unset). A missing field reads as its fail-closed default, so
+    a lightweight principal stand-in never gains the arm.
+    """
+    # Lazy import: pulling auth.api_key (feature-flag registry) into this
+    # module's import time would widen the auth dependency graph.
+    from farna.auth.api_key import KEY_SCOPE_ORG
+
+    if not getattr(principal, "via_api_key", False):
+        return None
+    if getattr(principal, "team_id", None) is not None:
+        return None
+    if getattr(principal, "key_scope", None) != KEY_SCOPE_ORG:
+        return None
+    return CREDENTIAL_SCOPE_ORG
+
+
+async def set_rls_credential_scope_for_principal(
+    session: AsyncSession,
+    principal: AuthenticatedPrincipal,
+) -> None:
+    """Bind ``app.credential_scope`` on *session* from the resolved *principal*.
+
+    The ONE call shape request-path transactions use. The value is derived from
+    the server-side principal (:func:`credential_scope_for_principal`) and is a
+    no-op for every principal that is not an org-scoped API key with no team.
+    Its only input is the resolved principal, so no client-supplied value can
+    reach the underlying GUC setter through it.
+    """
+    scope = credential_scope_for_principal(principal)
+    if scope is None:
+        return
+    await set_rls_credential_scope(session, scope)
 
 
 def bind_principal_context(  # noqa: UP047 - Python 3.11 preflight AST cannot parse PEP 695 syntax
@@ -233,6 +276,19 @@ async def get_current_tenant_user_or_api_key(
     # org context is bound here — same carriers, same moment-as-soon-as-known.
     tenant = await get_current_tenant_user(principal)
     return bind_principal_context(request, tenant)
+
+
+async def get_current_user_or_api_key(
+    credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
+    settings: Settings = Depends(get_settings),
+    request: Request = None,  # type: ignore[assignment]
+) -> AuthenticatedPrincipal:
+    """Principal from either a Bearer JWT (no tenant claim required) or an ``mk_`` org API key."""
+    if credentials is None:
+        raise InvalidToken
+    if credentials.credentials.startswith("mk_"):
+        return await _resolve_api_key_principal(credentials.credentials, settings, request)
+    return await get_current_user(credentials=credentials, settings=settings, request=request)
 
 
 async def _resolve_api_key_principal(

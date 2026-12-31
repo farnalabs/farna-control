@@ -40,6 +40,7 @@ from farna.core.retry_budget import (
     retry_max_executions,
     retry_policy_max_retries,
 )
+from farna.floor_components import FLOOR_COMPONENT_FAILURE_CODES
 
 _log = logging.getLogger(__name__)
 
@@ -142,6 +143,36 @@ _NEVER_RETRYABLE_PIN_MISMATCH_CODES: frozenset[str] = frozenset(
     {
         "environment_profile_pin_mismatch",
         "EnvironmentProfilePinMismatchError",
+    }
+)
+# FLOOR-04: absence of a required policy-floor component (policy decision
+# point, policy enforcement point, egress mediator) is a deterministic
+# deployment fault — re-dispatching re-hits the same absent component and can
+# never recover, so every floor code is never retryable by a failure policy.
+# Sourced from the floor vocabulary so the two cannot drift.
+_NEVER_RETRYABLE_FLOOR_CODES: frozenset[str] = frozenset(FLOOR_COMPONENT_FAILURE_CODES.values())
+
+# FAR-3522: bundle/bootstrap failures are fail-closed before harness execution;
+# retrying a digest mismatch, auth refusal or invalid bundle cannot succeed.
+_NEVER_RETRYABLE_BOOTSTRAP_CODES: frozenset[str] = frozenset(
+    {
+        "agent_bundle.auth_failed",
+        "agent_bundle.digest_mismatch",
+        "agent_bundle.invalid",
+        "agent_bundle.too_large",
+        "bootstrap.digest_mismatch",
+        "bootstrap.manifest_invalid",
+        "bootstrap.token_missing",
+        "bootstrap.control_url_missing",
+        "bootstrap.control_url_invalid",
+        "bootstrap.runtime_missing",
+        "bootstrap.version_incompatible",
+        "bootstrap.compile_failed",
+        "bootstrap.check_failed",
+        "bootstrap.path_collision",
+        "bootstrap.source_invalid",
+        "bootstrap.command_missing",
+        "bootstrap.wrapper_failed",
     }
 )
 
@@ -248,6 +279,21 @@ def _check_failed_event_matches(event_set: set[Any], final_status: str, code: st
     return ("check_failed" in event_set or "eval_failed" in event_set) and (final_status in ("check_failed", "eval_failed") or is_check_blocked_code(code) or mapped == _ERROR_CODE_CHECK_BLOCKED)
 
 
+_NEVER_RETRYABLE_SYMMETRIC_CODES: frozenset[str] = _NEVER_RETRYABLE_PIN_MISMATCH_CODES | _NEVER_RETRYABLE_FLOOR_CODES | _NEVER_RETRYABLE_BOOTSTRAP_CODES
+_NEVER_RETRYABLE_MAPPED_FAILURE_CODES: frozenset[str] = _NEVER_RETRYABLE_SCRIPT_CODES | _NEVER_RETRYABLE_SYMMETRIC_CODES | RETRY_REFUSED_PROVIDER_CODES
+_NEVER_RETRYABLE_CODE_FAILURE_CODES: frozenset[str] = _NEVER_RETRYABLE_SCRIPT_RAW | _NEVER_RETRYABLE_SYMMETRIC_CODES
+
+
+def _is_never_retryable_failure_code(code: str, mapped: str) -> bool:
+    """True when a failed outcome's code is never retried by a failure policy.
+
+    Script-mode codes pair a raw exception spelling with a canonical code; the
+    pin-mismatch, floor and bootstrap sets match either spelling. Provider
+    refusals are canonical-only and share the node-level selector's set.
+    """
+    return mapped in _NEVER_RETRYABLE_MAPPED_FAILURE_CODES or code in _NEVER_RETRYABLE_CODE_FAILURE_CODES
+
+
 def _failure_event_matches(
     event_set: set[Any],
     final_status: str,
@@ -273,24 +319,11 @@ def _failure_event_matches(
         or mapped in (_ERROR_CODE_NODE_TIMEOUT, "node.runaway", "agent.stall", _ERROR_CODE_NODE_DEADLINE_EXCEEDED)
     ):
         return False
-    # FAR-296 Phase 2: never-retryable script-mode terminal codes are excluded
-    # from ``failure`` retries regardless of the policy — re-dispatching a
-    # script-mode node whose process started could double-execute a side effect.
-    # This covers both the canonical mapped code and the raw exception-class
-    # spelling the generic catch publishes.
-    if mapped in _NEVER_RETRYABLE_SCRIPT_CODES or code in _NEVER_RETRYABLE_SCRIPT_RAW:
-        return False
-    # FAR-3512: an environment-profile pin mismatch is deterministic config
-    # drift, never retryable by a failure policy.
-    if mapped in _NEVER_RETRYABLE_PIN_MISMATCH_CODES or code in _NEVER_RETRYABLE_PIN_MISMATCH_CODES:
-        return False
-    # FAR-2006 / FAR-3247: a provider credential / funding / disabled-model
-    # refusal is permanent. A ``failure`` policy must never re-dispatch it —
-    # three attempts on a 402 is pure waste (~10 min each) and a whole night ran
-    # at zero throughput that way. This consults the SAME single set the
-    # node-level ``failure_event`` selector uses (``RETRY_REFUSED_PROVIDER_CODES``),
-    # so the run-level and node-level selectors cannot drift apart.
-    if mapped in RETRY_REFUSED_PROVIDER_CODES:
+    # FAR-296/FAR-3512/FLOOR-04/FAR-3522/FAR-2006: script-mode, pin-mismatch,
+    # floor, bootstrap and provider-refusal codes are never retried by a
+    # ``failure`` policy — re-dispatching cannot recover (and a started script
+    # could double-execute a side effect).
+    if _is_never_retryable_failure_code(code, mapped):
         return False
     # FAR-136 Gap 2: exclude sandbox-agent hang deaths.
     is_cancel = code == "node_cancelled" or mapped == "node.cancelled"
@@ -1287,6 +1320,7 @@ __all__ = [
     "_ERROR_CODE_NODE_TIMEOUT",
     "_ERROR_CODE_SANDBOX_TIER_REFUSED",
     "_ERROR_CODE_SCRIPT_SIDE_EFFECT_UNKNOWN",
+    "_NEVER_RETRYABLE_FLOOR_CODES",
     "_NEVER_RETRYABLE_PIN_MISMATCH_CODES",
     "_NEVER_RETRYABLE_SCRIPT_CODES",
     "_NEVER_RETRYABLE_SCRIPT_RAW",

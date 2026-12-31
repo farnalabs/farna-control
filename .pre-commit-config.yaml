@@ -361,6 +361,45 @@ repos:
         language: system
         pass_filenames: false
         stages: [pre-push]
+      # FAR-3615: fast static mirror of the contract round-trip ratchet. Parses
+      # changed API route handlers and compares them with the samples in
+      # backend/tests/integration/test_contract_roundtrip.py; no server/DB.
+      - id: prepush-contract-roundtrip-ratchet
+        name: prepush contract round-trip ratchet (static, changed API routes)
+        entry: uv run --project backend --no-sync --frozen python scripts/run_check_contract_roundtrip_ratchet.py
+        language: system
+        files: ^(backend/src/farna/api/.*\.py|scripts/run_check_contract_roundtrip_ratchet\.py)$
+        pass_filenames: false
+        stages: [pre-push]
+      # FAR-3616: changed-files complexity check for Python, Vue and TypeScript
+      # (McCabe approximation, threshold 15, ratcheted against the base revision).
+      - id: prepush-complexity
+        name: prepush changed-files complexity check (Python/TS/Vue)
+        entry: uv run --project backend --no-sync --frozen python scripts/run_check_complexity.py
+        language: system
+        files: ^(backend/src/.*\.py|frontend/src/.*\.(ts|vue|js)|scripts/.*\.py)$
+        pass_filenames: false
+        stages: [pre-push]
+      # FAR-3617: local Sonar-mirror semgrep rules (super-linear regex on
+      # frontend/src, duplicate string literals on Python sources), changed
+      # files only.
+      - id: prepush-sonar-local-rules
+        name: prepush local Sonar semgrep rules (super-linear regex + duplicate literals)
+        entry: uv run --project backend --no-sync --frozen python scripts/run_semgrep_local_rules.py
+        language: system
+        files: ^(frontend/src/.*\.(ts|tsx|js|vue)|backend/src/.*\.py|scripts/.*\.py|\.github/scripts/.*\.py|\.semgrep/.*\.ya?ml)$
+        pass_filenames: false
+        stages: [pre-push]
+      # FAR-3618: run the existing test-style scanner over changed test files
+      # only. The scanner itself exits early when no test files changed; the
+      # files: pattern skips the hook entirely in that case.
+      - id: prepush-test-style
+        name: prepush test-style scanner (changed test files only)
+        entry: uv run --project backend --no-sync --frozen python scripts/run_test_suite_quality.py --changed-files
+        language: system
+        files: ^backend/tests/.*\.py$
+        pass_filenames: false
+        stages: [pre-push]
 
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0

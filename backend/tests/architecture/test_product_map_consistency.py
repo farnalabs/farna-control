@@ -75,13 +75,18 @@ NON_PRODUCT_ROUTES = frozenset({"login", "org-login", "auth-callback", "not-foun
 #: least six spaces (top-level records sit at six, NESTED children — e.g. the
 #: Runners page's route-per-tab children, FAR-591 — sit deeper); everything
 #: after the routes array (``scrollBehavior``, guards) is non-route and must
-#: not be parsed. A route is a page when its block carries a ``component:``
-#: and a pure alias when it only carries a ``redirect:``.
-_PATH_INDENT = r"^\s{6,}path: "
-_ROUTE_BLOCK_START = re.compile(_PATH_INDENT + r"'[^']*'", re.MULTILINE)
-_ROUTE_NAME = re.compile(r"^\s{6,}name: '([^']+)'", re.MULTILINE)
-_HAS_COMPONENT = re.compile(r"^\s{6,}component:", re.MULTILINE)
-_IS_REDIRECT = re.compile(r"^\s{6,}redirect:", re.MULTILINE)
+#: not be parsed. Route objects may be written one key per line or inline on a
+#: single line (``{ path: ..., name: ..., component: ... }``), so a member key
+#: starts either at line start or after a comma on the same line. A route is a
+#: page when its block carries a ``component:`` and a pure alias when it only
+#: carries a ``redirect:``.
+_ROUTE_MEMBER_PREFIX = r"(?:^\s*(?:\{[ \t]*)?|,[ \t]*)"
+_ROUTE_BLOCK_START = re.compile(r"^\s*(?:\{[ \t]*)?path: '[^']*'", re.MULTILINE)
+_ROUTE_NAME = re.compile(_ROUTE_MEMBER_PREFIX + r"name: '([^']+)'", re.MULTILINE)
+_HAS_COMPONENT = re.compile(_ROUTE_MEMBER_PREFIX + r"component:", re.MULTILINE)
+_IS_REDIRECT = re.compile(_ROUTE_MEMBER_PREFIX + r"redirect:", re.MULTILINE)
+_SPREAD_IMPORT = re.compile(r"import\s*\{\s*(\w+)\s*\}\s*from\s*'(\./[^']+)'")
+_ROUTE_SPREAD = re.compile(r"^[ \t]*\.\.\.(\w+),?[ \t]*$", re.MULTILINE)
 
 #: Shared static testid scanner — the SAME module ``scripts/pr_ready.py``
 #: imports, so the product-map gate and the pre-PR checker cannot drift.
@@ -95,26 +100,37 @@ _static_testids_in_text = _testid_shared.static_testids_in_text
 _DATA_TEST_ID_TYPO = _testid_shared.DATA_TEST_ID_TYPO
 
 
-def _routes_text() -> str:
+def _route_texts() -> list[str]:
+    """Router route source plus every route array module spread into it."""
     text = ROUTER_PATH.read_text(encoding="utf-8")
-    return text.split("scrollBehavior", 1)[0]
+    texts = [text.split("scrollBehavior", 1)[0]]
+    spread_names = set(_ROUTE_SPREAD.findall(text))
+    for identifier, relative in _SPREAD_IMPORT.findall(text):
+        if identifier not in spread_names:
+            continue
+        module_path = (ROUTER_PATH.parent / relative).with_suffix(".ts")
+        if not module_path.is_file():
+            raise AssertionError(f"router spreads imported route array {identifier!r} from missing module {relative!r}")
+        module_text = module_path.read_text(encoding="utf-8")
+        texts.append("\n".join(f"    {line}" for line in module_text.splitlines()))
+    return texts
 
 
 def _named_routes() -> dict[str, dict[str, bool]]:
     """Map each router route name to whether it renders and/or redirects."""
-    text = _routes_text()
-    starts = list(_ROUTE_BLOCK_START.finditer(text))
     named: dict[str, dict[str, bool]] = {}
-    for index, match in enumerate(starts):
-        end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
-        block = text[match.start() : end]
-        name_match = _ROUTE_NAME.search(block)
-        if name_match is None:
-            continue
-        named[name_match.group(1)] = {
-            "renders": _HAS_COMPONENT.search(block) is not None,
-            "redirects": _IS_REDIRECT.search(block) is not None,
-        }
+    for text in _route_texts():
+        starts = list(_ROUTE_BLOCK_START.finditer(text))
+        for index, match in enumerate(starts):
+            end = starts[index + 1].start() if index + 1 < len(starts) else len(text)
+            block = text[match.start() : end]
+            name_match = _ROUTE_NAME.search(block)
+            if name_match is None:
+                continue
+            named[name_match.group(1)] = {
+                "renders": _HAS_COMPONENT.search(block) is not None,
+                "redirects": _IS_REDIRECT.search(block) is not None,
+            }
     return named
 
 
@@ -431,8 +447,22 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
         "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/ReferenceStackWizard.vue",
         "frontend/src/components/onboarding/OnboardingModelStep.vue",
+        "frontend/src/components/onboarding/OnboardingSourceStep.vue",
+        "frontend/src/components/onboarding/SourceForgeConnection.vue",
+        "frontend/src/components/onboarding/SourceForgeScopeSummary.vue",
+        "frontend/src/components/onboarding/SourceForgeConnectForm.vue",
+        "frontend/src/components/onboarding/SourceForgeConnectionFeedback.vue",
+        "frontend/src/components/onboarding/SourceForgeTargetPicker.vue",
+        "frontend/src/components/onboarding/SourceForgeTargetManualForm.vue",
+        "frontend/src/components/onboarding/SourceLocalWorkspace.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+        "frontend/src/components/onboarding/RunnerSelectionStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardResultScreen.vue",
+        "frontend/src/components/onboarding/OnboardingOutcomeResult.vue",
+        "frontend/src/components/onboarding/OnboardingChangeFacts.vue",
+        "frontend/src/components/onboarding/OnboardingNextSteps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
         "frontend/src/components/onboarding/RunnerPrerequisiteGate.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
@@ -543,7 +573,15 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/system/orgs": "frontend/src/views/AdminSystemOrgsView.vue",
+    "/admin/system/orgs": (
+        "frontend/src/views/AdminSystemOrgsView.vue",
+        "frontend/src/components/shared/PageHeader.vue",
+        "frontend/src/components/admin/orgs/OrgCreateDialog.vue",
+        "frontend/src/components/admin/orgs/OrgRenameDialog.vue",
+        "frontend/src/components/admin/orgs/OrgDeleteDialog.vue",
+        "frontend/src/components/admin/orgs/OrgMembersPanel.vue",
+        "frontend/src/components/admin/orgs/OrgAddMemberDialog.vue",
+    ),
     "/admin/features": ("frontend/src/views/AdminFeaturesView.vue",),
     "/settings/features": ("frontend/src/views/PersonalFeaturesView.vue",),
     "/admin/housekeeping": (
@@ -575,8 +613,14 @@ OWNED_PAGES = {
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
-    "/admin/runners/profiles/new": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
-    "/admin/runners/profiles/:id/edit": "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+    "/admin/runners/profiles/new": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
+    "/admin/runners/profiles/:id/edit": (
+        "frontend/src/views/environment-profiles/EnvironmentProfileForm.vue",
+        "frontend/src/components/runners/WorkspaceFolderSelector.vue",
+    ),
     "/admin/run-retention": (
         "frontend/src/views/AdminRunRetentionView.vue",
         "frontend/src/components/DbCapacityBanner.vue",
@@ -642,6 +686,11 @@ OWNED_PAGES = {
         "frontend/src/components/shared/PageHeader.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
+    "/agents/:id/version": "frontend/src/views/AgentVersionView.vue",
+    "/runs/:id/activity": (
+        "frontend/src/views/RunAgentActivityView.vue",
+        "frontend/src/components/runs/AgentActivityRecord.vue",
+    ),
     "/runs/:id": (
         "frontend/src/views/RunDetailView.vue",
         "frontend/src/components/runs/RunAttemptHistory.vue",
@@ -649,6 +698,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunDetectionOnlyOutputs.vue",
         "frontend/src/components/runs/RunTimestamps.vue",
         "frontend/src/components/runs/RunFieldProvenance.vue",
+        "frontend/src/components/runs/RunAgentProvenance.vue",
         "frontend/src/components/runs/RunNotProven.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
@@ -800,6 +850,7 @@ OWNED_PAGES = {
     ),
     "/checks/editor": (
         "frontend/src/views/CheckEditorView.vue",
+        "frontend/src/components/check/DecisionModelBackingFields.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),
@@ -822,10 +873,45 @@ OWNED_PAGES = {
         "frontend/src/views/CopyPipelineWizard.vue",
         "frontend/src/components/shared/FilterBar.vue",
     ),
-    "/agents": "frontend/src/views/AgentCatalogueView.vue",
+    "/agents": (
+        "frontend/src/views/agents/AgentsListView.vue",
+        "frontend/src/components/agents/AgentsPageHeader.vue",
+    ),
+    "/agents/snippets": (
+        "frontend/src/views/agents/AgentSnippetsView.vue",
+        "frontend/src/components/agents/AgentsPageHeader.vue",
+    ),
+    "/agents/catalogue": "frontend/src/views/AgentCatalogueView.vue",
+    "/agents/:id": (
+        "frontend/src/views/agents/AgentDetailView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+    ),
+    "/agents/:id/versions": (
+        "frontend/src/views/agents/AgentVersionsView.vue",
+        "frontend/src/components/agents/AgentVersionCompare.vue",
+    ),
     # FAR-2901: one form view serves the agent create and edit routes.
-    "/agents/new": "frontend/src/views/AgentEditorView.vue",
-    "/agents/:id/edit": "frontend/src/views/AgentEditorView.vue",
+    "/agents/new": (
+        "frontend/src/views/AgentEditorView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+        "frontend/src/components/agents/AgentSnippetEditor.vue",
+        "frontend/src/components/agents/AgentFileEditor.vue",
+        "frontend/src/components/agents/AgentMcpEditor.vue",
+        "frontend/src/components/agents/AgentSecretEditor.vue",
+        "frontend/src/components/agents/AgentPermissionsEditor.vue",
+    ),
+    "/agents/:id/edit": (
+        "frontend/src/views/AgentEditorView.vue",
+        "frontend/src/components/agents/AgentInheritanceSummary.vue",
+        "frontend/src/components/agents/AgentResolvedPreview.vue",
+        "frontend/src/components/agents/AgentSnippetEditor.vue",
+        "frontend/src/components/agents/AgentFileEditor.vue",
+        "frontend/src/components/agents/AgentMcpEditor.vue",
+        "frontend/src/components/agents/AgentSecretEditor.vue",
+        "frontend/src/components/agents/AgentPermissionsEditor.vue",
+    ),
     "/runs/diff": (
         "frontend/src/views/AgentOutputDiffView.vue",
         "frontend/src/components/shared/JsonViewer.vue",

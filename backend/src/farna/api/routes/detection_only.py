@@ -23,6 +23,7 @@ from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
 from pydantic import BaseModel, Field, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import MSG_RUN_NOT_FOUND
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session, require_permission_any_credential
 from farna.api.run_scope import load_run_in_scope
@@ -40,7 +41,6 @@ from farna.provenance_classes import ProvenanceClass
 router = APIRouter(prefix="/api/v1", tags=["detection-only"])
 
 _CODE_DETECTION_ONLY_LIST = "runs.detection_only_outputs"
-_MSG_RUN_NOT_FOUND = "Run not found"
 
 
 class DetectionOnlyOutputItem(BaseModel):
@@ -89,7 +89,7 @@ async def list_detection_only_outputs_endpoint(
         await set_rls_user_context(session, principal.account_id, principal.org_role)
         run = await load_run_in_scope(session, principal, run_id)
         if run is None:
-            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=_MSG_RUN_NOT_FOUND)
+            raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
         rows = await list_detection_only_outputs(session, run_id=run_id)
 
     try:

@@ -22,8 +22,8 @@ name: "K8s conformance (kind + managed)"
 #      stamp asserts the conformance suite ran.
 #
 #   2. managed (weekly schedule Monday 04:00 UTC; workflow_dispatch
-#      job=managed): rotates ONE of EKS/AKS/GKE per ISO week so all three
-#      cycle over three weeks, runs the same suite against that cluster.
+#      job=managed): rotates ONE of EKS/AKS/GKE per ISO week so all
+#      three cycle over three weeks, runs the same suite against that cluster.
 #
 #      *** NEEDS-HUMAN - THE CLOUD SECRETS ARE NOT YET PROVISIONED ***
 #      This leg requires three repository secrets, each holding the RAW

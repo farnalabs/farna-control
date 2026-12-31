@@ -656,12 +656,13 @@ jobs:
   # file set AND SHA-256 digests to match this build.
   #
   # FAR-3011: trusted publishing is NOT registered for this repository, so the
-  # org API token (repository secret PYPI_TOKEN) is the working publisher for
-  # now. With an explicit `password:` the publish action disables trusted
-  # publishing, which PEP 740 attestations require, so `attestations: false` is
-  # explicit. Once a human registers the trusted publisher for this
-  # repo/workflow and the `pypi` environment, remove `password:` and restore
-  # `attestations: true` with `id-token: write` on this job.
+  # org API token (the `pypi` environment secret PYPI_TOKEN) is the working
+  # publisher for now. With an explicit `password:` the publish action disables
+  # trusted publishing, which PEP 740 attestations require, so
+  # `attestations: false` is explicit. Once a human registers the trusted
+  # publisher for this repo/workflow and the `pypi` environment, remove
+  # `password:` and restore `attestations: true` with `id-token: write` on this
+  # job.
   # ---------------------------------------------------------------------------
   publish-pypi:
     name: Publish farna-verifier to PyPI

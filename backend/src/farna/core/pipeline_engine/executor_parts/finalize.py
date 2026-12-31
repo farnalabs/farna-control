@@ -797,6 +797,21 @@ class FinalizeMixin(TelemetryMixin, _ExecutorHost):
         except Exception:
             _log.exception("run_teardown.seal_failed", extra={"run_id": str(run_id)})
 
+        # ADR 062 S2: shadow-mode autonomy signal evaluation for the
+        # run's pipeline. Shadow-only — appends pipeline.autonomy_*_shadowed
+        # evidence and never changes autonomy state. Failure-isolated: the run
+        # is already terminal and this telemetry must never break it.
+        try:
+            await _ref("run_autonomy_shadow_evaluation")(
+                self._session_factory,
+                org_id=org_id,
+                pipeline_id=pipeline_id,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            _log.exception("autonomy_shadow.evaluation_failed", extra={"run_id": str(run_id), "pipeline_id": str(pipeline_id)})
+
     async def _alert_provider_failure(
         self,
         *,

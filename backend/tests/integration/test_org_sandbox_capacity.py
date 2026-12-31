@@ -118,19 +118,16 @@ async def _seed_pipeline(
     # sets a value as well: at head the NULL default is equivalent, matching
     # ``_seed_run``'s live-column discipline.
     with_queue_timeout = text(
-        "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-        "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-        "queue_timeout_seconds, "
-        "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-        "VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, :qts, "
-        "'{}'::json, '[]'::json, 'manual_approval', 'org')"
+        "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+        "node_timeout_seconds, queue_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, v"
+        "isibility, workspace_id) VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, :qts, '{}'::json, '[]'::json, 'manual_"
+        "approval', 'org', test_default_workspace(:oid))"
     )
     without_queue_timeout = text(
-        "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-        "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-        "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-        "VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, "
-        "'{}'::json, '[]'::json, 'manual_approval', 'org')"
+        "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+        "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
+        ") VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_defaul"
+        "t_workspace(:oid))"
     )
     async with db_engine.connect() as conn, conn.begin():
         existing_columns = await conn.run_sync(lambda sync_conn: {col["name"] for col in inspect(sync_conn).get_columns("pipelines")})
@@ -1184,7 +1181,7 @@ async def _seed_saq_running_run(
         "organisation_id": org_id,
         "pipeline_id": pipeline_id,
         "snapshot_id": snapshot_id,
-        "trigger_type": "manual",
+        "stored_trigger_type": "manual",
         "status": status,
         "input_hash": _hash(_next_run_number()),
         "langgraph_thread_id": _thread_id(org_id, run_id),

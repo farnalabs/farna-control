@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from farna.migration_gate import stops
+from farna.migration_gate import acceptances, stops
 from farna.migration_gate.model import Violation
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -124,3 +124,40 @@ def test_classify_stop_reports_a_broken_migration_as_unresolved(tmp_path: Path) 
     assert impact is not None
     assert impact.kind == "unresolved"
     assert impact.revision == "broken"
+
+
+def test_classify_stop_treats_an_accepted_blocking_index_as_additive(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(acceptances, "BLOCKING_INDEX_ACCEPTANCES", {"accepted": "runs is small and the partial build is fast"})
+    accepted = tmp_path / "accepted.py"
+    accepted.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    assert stops.classify_stop(accepted) is None
+
+
+def test_classify_stop_records_a_rejected_raw_blocking_index(tmp_path: Path) -> None:
+    rejected = tmp_path / "rejected.py"
+    rejected.write_text(
+        "from alembic import op\n\ndef upgrade():\n    op.execute('CREATE INDEX ix_runs ON runs (id)')  # migration-gate: additive-sql\n",
+        encoding="utf-8",
+    )
+    impact = stops.classify_stop(rejected)
+    assert impact is not None
+    assert impact.kind == "blocking-index"
+
+
+def test_classify_stop_records_an_unannotated_raw_blocking_index() -> None:
+    ops = [
+        SimpleNamespace(name="execute", args=("CREATE INDEX ix_runs ON runs (id)",), lineno=7, filename="m.py"),
+    ]
+    impact = stops.classify_stop_from_ops(ops, "r")
+    assert impact is not None
+    assert impact.kind == "blocking-index"
+
+
+def test_classify_stop_excludes_an_unannotated_raw_grant() -> None:
+    ops = [
+        SimpleNamespace(name="execute", args=("GRANT SELECT ON public.runs TO app",), lineno=7, filename="m.py"),
+    ]
+    assert stops.classify_stop_from_ops(ops, "r") is None

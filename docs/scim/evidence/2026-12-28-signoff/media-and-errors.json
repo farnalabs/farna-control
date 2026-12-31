@@ -1,0 +1,728 @@
+{
+  "schema": "scim-conformance/fixture/v1",
+  "provenance": {
+    "scenario": "requests:media-and-errors",
+    "tool_version": "1.0.0",
+    "recorded_at": "2026-12-28T07:48:31.570591Z",
+    "base_url": "https://scim.example.com",
+    "build_sha": "5affdf4e5760bea32cedd8c0b632627026a7a85f",
+    "tenant": "synthetic-harness (no IdP)"
+  },
+  "transactions": [
+    {
+      "name": "users.create.e1",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"], \"userName\": \"scim-ac-e7b1ab23-e1@example.com\", \"name\": {\"givenName\": \"Scim\", \"familyName\": \"E1\"}, \"displayName\": \"Scim E1 e7b1ab23\", \"emails\": [{\"primary\": true, \"value\": \"scim-ac-e7b1ab23-e1@example.com\", \"type\": \"work\"}], \"active\": true}"
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:47:50 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "592",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-ad7b897dec26\",\"userName\":\"scim-ac-e7b1ab23-e1@example.com\",\"name\":{\"formatted\":\"Scim E1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"E1\"},\"displayName\":\"Scim E1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-e1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:47:50.816824+00:00\",\"lastModified\":\"2026-12-28T07:47:50.816824+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26\"}}"
+      }
+    },
+    {
+      "name": "groups.create.eg",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Groups",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:Group\"], \"displayName\": \"scim-ac-e7b1ab23-group-eg\", \"externalId\": \"scim-ac-e7b1ab23-ext-group-eg\", \"members\": []}"
+      },
+      "response": {
+        "status": 201,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:47:53 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "421",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:Group\"],\"id\":\"00000000-0000-4000-8000-01c065191c23\",\"externalId\":\"scim-ac-e7b1ab23-ext-group-eg\",\"displayName\":\"scim-ac-e7b1ab23-group-eg\",\"members\":[],\"meta\":{\"resourceType\":\"Group\",\"created\":\"2026-12-28T07:47:53.112312+00:00\",\"lastModified\":\"2026-12-28T07:47:53.112312+00:00\",\"location\":\"https://scim.example.com/scim/v2/Groups/00000000-0000-4000-8000-01c065191c23\"}}"
+      }
+    },
+    {
+      "name": "media.post-text-plain",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "text/plain",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"], \"userName\": \"scim-ac-e7b1ab23-e2@example.com\", \"name\": {\"givenName\": \"Scim\", \"familyName\": \"E2\"}, \"displayName\": \"Scim E2 e7b1ab23\", \"emails\": [{\"primary\": true, \"value\": \"scim-ac-e7b1ab23-e2@example.com\", \"type\": \"work\"}], \"active\": true, \"externalId\": \"scim-ac-e7b1ab23-ext-e2\"}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:47:55 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "179",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Input should be a valid dictionary or object to extract fields from\",\"status\":\"400\",\"scimType\":\"invalidValue\"}"
+      }
+    },
+    {
+      "name": "media.post-text-plain.not-created",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+eq+%22scim-ac-e7b1ab23-e2%40example.com%22",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:47:57 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "130",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:ListResponse\"],\"totalResults\":0,\"itemsPerPage\":0,\"startIndex\":1,\"Resources\":[]}"
+      }
+    },
+    {
+      "name": "error.409.duplicate-username",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"], \"userName\": \"scim-ac-e7b1ab23-e1@example.com\", \"name\": {\"givenName\": \"Scim\", \"familyName\": \"E1\"}, \"displayName\": \"Scim E1 e7b1ab23\", \"emails\": [{\"primary\": true, \"value\": \"scim-ac-e7b1ab23-e1@example.com\", \"type\": \"work\"}], \"active\": true}"
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:47:58 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "175",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User with userName scim-ac-e7b1ab23-e1@example.com already exists\",\"status\":\"409\",\"scimType\":\"uniqueness\"}"
+      }
+    },
+    {
+      "name": "error.409.duplicate-group-name",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Groups",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:Group\"], \"displayName\": \"scim-ac-e7b1ab23-group-eg\"}"
+      },
+      "response": {
+        "status": 409,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:00 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "173",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Group with displayName scim-ac-e7b1ab23-group-eg already exists\",\"status\":\"409\",\"scimType\":\"uniqueness\"}"
+      }
+    },
+    {
+      "name": "error.404.get-unknown-user",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-00000000dead",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:02 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "159",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User 00000000-0000-4000-8000-00000000dead not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
+      }
+    },
+    {
+      "name": "error.404.get-unknown-group",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-00000000dead",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:04 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "160",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Group 00000000-0000-4000-8000-00000000dead not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
+      }
+    },
+    {
+      "name": "error.400.malformed-user-id",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users/not-a-uuid",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:06 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "184",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"user_id: Input should be a valid UUID, invalid character: found `n` at 0\",\"status\":\"400\",\"scimType\":\"invalidValue\"}"
+      }
+    },
+    {
+      "name": "error.405.wrong-method",
+      "request": {
+        "method": "PUT",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"], \"userName\": \"scim-ac-e7b1ab23-e3@example.com\", \"name\": {\"givenName\": \"Scim\", \"familyName\": \"E3\"}, \"displayName\": \"Scim E3 e7b1ab23\", \"emails\": [{\"primary\": true, \"value\": \"scim-ac-e7b1ab23-e3@example.com\", \"type\": \"work\"}], \"active\": true, \"externalId\": \"scim-ac-e7b1ab23-ext-e3\"}"
+      },
+      "response": {
+        "status": 405,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:08 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "104",
+          "connection": "close",
+          "allow": "GET, POST",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Method Not Allowed\",\"status\":\"405\"}"
+      }
+    },
+    {
+      "name": "error.400.malformed-json",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": ["
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:10 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "134",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"13: JSON decode error\",\"status\":\"400\",\"scimType\":\"invalidSyntax\"}"
+      }
+    },
+    {
+      "name": "error.400.missing-userName",
+      "request": {
+        "method": "POST",
+        "path": "/scim/v2/Users",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:schemas:core:2.0:User\"]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:12 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "144",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Attribute 'userName' is required\",\"status\":\"400\",\"scimType\":\"invalidValue\"}"
+      }
+    },
+    {
+      "name": "atomicity.pre-get",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:14 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "592",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-ad7b897dec26\",\"userName\":\"scim-ac-e7b1ab23-e1@example.com\",\"name\":{\"formatted\":\"Scim E1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"E1\"},\"displayName\":\"Scim E1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-e1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:47:50.816824+00:00\",\"lastModified\":\"2026-12-28T07:47:50.816824+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26\"}}"
+      }
+    },
+    {
+      "name": "error.404.patch-unknown-user",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-00000000dead",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"], \"Operations\": [{\"op\": \"replace\", \"path\": \"active\", \"value\": false}]}"
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:16 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "159",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User 00000000-0000-4000-8000-00000000dead not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
+      }
+    },
+    {
+      "name": "error.404.delete-unknown-user",
+      "request": {
+        "method": "DELETE",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-00000000dead",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 404,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:18 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "159",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"User 00000000-0000-4000-8000-00000000dead not found\",\"status\":\"404\",\"scimType\":\"noTarget\"}"
+      }
+    },
+    {
+      "name": "atomicity.refused.invalid-path",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"], \"Operations\": [{\"op\": \"replace\", \"path\": \"displayName\", \"value\": \"must not persist\"}, {\"op\": \"replace\", \"path\": \"nickName\", \"value\": \"x\"}]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:20 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "144",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Invalid attribute path 'nickName'\",\"status\":\"400\",\"scimType\":\"invalidPath\"}"
+      }
+    },
+    {
+      "name": "atomicity.post-get",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 200,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:21 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "592",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:schemas:core:2.0:User\"],\"id\":\"00000000-0000-4000-8000-ad7b897dec26\",\"userName\":\"scim-ac-e7b1ab23-e1@example.com\",\"name\":{\"formatted\":\"Scim E1\",\"givenName\":\"Scim\",\"middleName\":null,\"familyName\":\"E1\"},\"displayName\":\"Scim E1 e7b1ab23\",\"active\":true,\"emails\":[{\"value\":\"scim-ac-e7b1ab23-e1@example.com\",\"type\":\"work\",\"primary\":true}],\"groups\":[],\"meta\":{\"resourceType\":\"User\",\"created\":\"2026-12-28T07:47:50.816824+00:00\",\"lastModified\":\"2026-12-28T07:47:50.816824+00:00\",\"location\":\"https://scim.example.com/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26\"}}"
+      }
+    },
+    {
+      "name": "error.400.invalidSyntax.patch-verb",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"], \"Operations\": [{\"op\": \"merge\", \"path\": \"displayName\", \"value\": \"x\"}]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:23 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "181",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Unsupported PATCH operation 'merge'. Supported: add, remove, replace\",\"status\":\"400\",\"scimType\":\"invalidSyntax\"}"
+      }
+    },
+    {
+      "name": "error.400.invalidFilter",
+      "request": {
+        "method": "GET",
+        "path": "/scim/v2/Users",
+        "query": "filter=userName+gt+%22x%22",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:25 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "145",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Unsupported filter operator 'gt'\",\"status\":\"400\",\"scimType\":\"invalidFilter\"}"
+      }
+    },
+    {
+      "name": "error.400.invalidValue.unknown-member",
+      "request": {
+        "method": "PATCH",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-01c065191c23",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Content-Type": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": "{\"schemas\": [\"urn:ietf:params:scim:api:messages:2.0:PatchOp\"], \"Operations\": [{\"op\": \"add\", \"path\": \"members\", \"value\": [{\"value\": \"00000000-0000-4000-8000-00000000dead\"}]}]}"
+      },
+      "response": {
+        "status": 400,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:27 GMT",
+          "content-type": "application/scim+json",
+          "content-length": "171",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": "{\"schemas\":[\"urn:ietf:params:scim:api:messages:2.0:Error\"],\"detail\":\"Invalid member value '00000000-0000-4000-8000-00000000dead'\",\"status\":\"400\",\"scimType\":\"invalidValue\"}"
+      }
+    },
+    {
+      "name": "cleanup.delete.group",
+      "request": {
+        "method": "DELETE",
+        "path": "/scim/v2/Groups/00000000-0000-4000-8000-01c065191c23",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:29 GMT",
+          "content-type": "application/scim+json",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": ""
+      }
+    },
+    {
+      "name": "cleanup.delete.user",
+      "request": {
+        "method": "DELETE",
+        "path": "/scim/v2/Users/00000000-0000-4000-8000-ad7b897dec26",
+        "query": "",
+        "headers": {
+          "Accept": "application/scim+json",
+          "Authorization": "[REDACTED]"
+        },
+        "body": null
+      },
+      "response": {
+        "status": 204,
+        "headers": {
+          "server": "Fly/4477299af (2026-12-18)",
+          "date": "Mon, 28 Dec 2026 07:48:30 GMT",
+          "content-type": "application/scim+json",
+          "connection": "close",
+          "vary": "Origin",
+          "content-security-policy": "default-src 'self'; connect-src 'self' *.ingest.sentry.io *.datadoghq.com *.dd.dg *.rum.browserevents.com; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; frame-src 'self'; frame-ancestors 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; upgrade-insecure-requests",
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "x-frame-options": "DENY",
+          "x-content-type-options": "nosniff",
+          "referrer-policy": "strict-origin-when-cross-origin",
+          "permissions-policy": "camera=(), microphone=(), geolocation=()",
+          "via": "1.1 fly.io"
+        },
+        "body": ""
+      }
+    }
+  ]
+}

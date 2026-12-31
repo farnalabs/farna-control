@@ -40,12 +40,140 @@ from __future__ import annotations
 
 import asyncio
 import uuid
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from farna.core.check_engine.policy_gate_escalation import (
+    POLICY_GATE_ESCALATION_CONFIG_KEY,
+    POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY,
+    POLICY_GATE_ESCALATION_KIND,
+    PolicyGateEscalation,
+    is_post_node_policy_gate_escalation_review_id,
+    policy_gate_escalation_exemption,
+)
+from farna.core.guardrails.loop_intercept import (
+    GUARDRAIL_ESCALATION_CONFIG_KEY,
+    GUARDRAIL_ESCALATION_KIND,
+    is_guardrail_escalation_review_id,
+)
+from farna.core.pipeline_engine import escalation_claims
+from farna.core.pipeline_engine.policy_gate_escalation import record_policy_gate_escalation_resolution
+from farna.db.crud.hitl_review_config import is_escalation_review_id
+
 from .support import _log, _ref, _StreamContext, _StreamState
+
+
+@dataclass(frozen=True, slots=True)
+class _GateSubjectContext:
+    subject: str | None = None
+    parent: dict[str, Any] | None = None
+    leaf_key: str | None = None
+
+
+_POST_NODE_ESCALATION_ACTIONS = ("approved", "deliver_manual", "rejected")
+
+
+def _post_node_escalation_terminal(reason: str) -> tuple[str, str, str]:
+    """The terminal ``check_failed`` outcome for a rejected/invalid post-node escalation."""
+    return ("check_failed", "check.blocked", reason)
+
+
+def _stamp_escalation_gate_config(
+    gate_config: dict[str, Any] | None,
+    *,
+    review_id: str,
+    escalation: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Apply the FAR-1694 escalation stamps to a claim's fire-time config.
+
+    An escalation gate is a REAL HITL gate and obeys the same default
+    ``human_only`` policy as every other gate (the escalations D7 rule). Its review id is
+    not topology-derived, so the snapshot/live resolver returns no config and
+    the fire-time stamp is the only config the human_only resolver reads. Stamp
+    an explicit ``human_only: True`` when the config carries none (preserving
+    any explicitly supplied value). Each escalation family also stamps its
+    pending context onto the claim's ``gate_config_json`` at fire time —
+    policy-gate escalations under ``policy_gate_escalation`` and in-loop
+    guardrail escalations under ``guardrail_escalation`` — because LangGraph
+    discards in-place state mutations made before ``interrupt()``. Resume
+    reads the context back from this durable claim row.
+    """
+    if not (is_escalation_review_id(review_id) or isinstance(escalation, dict)):
+        return gate_config
+    stamped = dict(gate_config) if isinstance(gate_config, dict) else {}
+    if stamped.get("human_only") is None:
+        stamped["human_only"] = True
+    if isinstance(escalation, dict) and escalation.get("kind") == POLICY_GATE_ESCALATION_KIND:
+        stamped[POLICY_GATE_ESCALATION_CONFIG_KEY] = escalation
+    elif isinstance(escalation, dict) and (escalation.get("kind") == GUARDRAIL_ESCALATION_KIND or is_guardrail_escalation_review_id(review_id)):
+        stamped[GUARDRAIL_ESCALATION_CONFIG_KEY] = escalation
+    return stamped
+
+
+async def resolve_post_node_policy_gate_escalation(
+    session_factory: Any,
+    *,
+    run_id: uuid.UUID,
+    org_id: uuid.UUID,
+    resume_data: Any,
+) -> tuple[tuple[str, str, str] | None, dict[str, Any]]:
+    """Resolve a post-node policy-gate escalation decision on the resume path.
+
+    A post-node escalation fires OUTSIDE a LangGraph node, so the node is not
+    re-executed on resume and the escalation context is read back from the
+    claim's ``gate_config_json`` stamp (written at fire time by
+    ``_create_interrupt_gate_row``).
+
+    Returns ``(terminal, state_update)``:
+
+    * non-escalation resume (any ordinary gate) → ``(None, {})``;
+    * approved / deliver_manual → ``(None, {exemptions: [...]})`` after the
+      decision is grounded on Evidence + audit;
+    * rejected / missing record / lookup failure / unknown action →
+      ``(("check_failed", "check.blocked", detail), {})`` — fail closed.
+    """
+    if not isinstance(resume_data, dict):
+        return None, {}
+    review_id_raw = resume_data.get("review_id")
+    if not is_post_node_policy_gate_escalation_review_id(review_id_raw):
+        return None, {}
+    review_id = str(review_id_raw)
+    action = resume_data.get("action")
+    if action not in _POST_NODE_ESCALATION_ACTIONS:
+        _log.warning(
+            "policy_gate.post_node_escalation_unknown_action",
+            extra={"review_id": review_id, "action": action},
+        )
+        return _post_node_escalation_terminal("policy gate escalation resume decision is not recognised; failing closed"), {}
+    gate_config = await escalation_claims.load_escalation_gate_config(
+        session_factory,
+        run_id=run_id,
+        org_id=org_id,
+        review_id=review_id,
+    )
+    escalation = PolicyGateEscalation.from_mapping(gate_config.get(POLICY_GATE_ESCALATION_CONFIG_KEY)) if isinstance(gate_config, dict) else None
+    if escalation is None or escalation.review_id != review_id:
+        _log.warning(
+            "policy_gate.post_node_escalation_record_missing",
+            extra={"review_id": review_id, "run_id": str(run_id)},
+        )
+        return _post_node_escalation_terminal("policy gate escalation record is missing or malformed; failing closed"), {}
+    approved = action != "rejected"
+    await record_policy_gate_escalation_resolution(
+        session_factory,
+        org_id=org_id,
+        run_id=run_id,
+        escalation=escalation,
+        approved=approved,
+    )
+    if not approved:
+        return _post_node_escalation_terminal(f"policy gate escalation rejected by the human reviewer: {escalation.check_name or escalation.check_id}"), {}
+    exemption = policy_gate_escalation_exemption(escalation).evidence()
+    return None, {POLICY_GATE_ESCALATION_EXEMPTIONS_STATE_KEY: [exemption]}
+
 
 if TYPE_CHECKING:
     from farna.core.hitl_manager import HITLManager
@@ -120,6 +248,8 @@ class HitlMixin(_ExecutorHost):
         subject: str | None,
         subject_parent: dict[str, Any] | None,
         subject_leaf_key: str | None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> HitlReviewContext | None:
         """Capture HITL review context in a nested savepoint (failure-isolated)."""
         try:
@@ -135,6 +265,8 @@ class HitlMixin(_ExecutorHost):
                     subject=subject,
                     subject_parent=subject_parent,
                     subject_leaf_key=subject_leaf_key,
+                    description=description,
+                    escalation=escalation,
                 )
                 return context
         except asyncio.CancelledError:
@@ -215,6 +347,8 @@ class HitlMixin(_ExecutorHost):
         subject_parent: dict[str, Any] | None = None,
         subject_leaf_key: str | None = None,
         frozen_gated_check_modes: list[dict[str, Any]] | None = None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> tuple[str | None, bool]:
         """Create the HITL gate row (or reuse a coalescing open gate).
 
@@ -238,8 +372,10 @@ class HitlMixin(_ExecutorHost):
         FAR-688: the interrupt payload's matched ``condition_result`` (the
         gate node's JMESPath evaluation) is threaded into the briefing capture
         so the bundle records the matched value as PRIMARY evidence. The
-        FAR-604 coalescing hash is over ``Run.input_hash`` — never this
-        payload — so the extra member cannot change reuse/supersede outcomes.
+        coalescing revision is the composite of ``Run.input_hash`` and the
+        governance-content fingerprint of the run's frozen snapshot — never
+        this payload — so the extra member cannot change reuse/supersede
+        outcomes.
 
         FAR-939 chunk 12 (M4): ``frozen_gated_check_modes`` is the source
         node's evaluation-mode snapshot as of THIS fire — stamped onto
@@ -275,10 +411,14 @@ class HitlMixin(_ExecutorHost):
                     required_team_id=required_team_id,
                     completed_node_outputs=completed_node_outputs,
                     condition_result=condition_result,
-                    subject=subject,
-                    subject_parent=subject_parent,
-                    subject_leaf_key=subject_leaf_key,
+                    subject_context=_GateSubjectContext(
+                        subject=subject,
+                        parent=subject_parent,
+                        leaf_key=subject_leaf_key,
+                    ),
                     frozen_gated_check_modes=frozen_gated_check_modes,
+                    description=description,
+                    escalation=escalation,
                 )
         return pipeline_name, coalesce_reused
 
@@ -294,10 +434,10 @@ class HitlMixin(_ExecutorHost):
         required_team_id: uuid.UUID | None,
         completed_node_outputs: dict[str, Any] | None,
         condition_result: dict[str, Any] | None,
-        subject: str | None,
-        subject_parent: dict[str, Any] | None,
-        subject_leaf_key: str | None,
+        subject_context: _GateSubjectContext,
         frozen_gated_check_modes: list[dict[str, Any]] | None,
+        description: str | None = None,
+        escalation: dict[str, Any] | None = None,
     ) -> str | None:
         """Resolve the gate's briefing + config + window and create the row.
 
@@ -323,9 +463,11 @@ class HitlMixin(_ExecutorHost):
             pipeline_name=pipeline_name,
             completed_node_outputs=completed_node_outputs,
             condition_result=condition_result,
-            subject=subject,
-            subject_parent=subject_parent,
-            subject_leaf_key=subject_leaf_key,
+            subject=subject_context.subject,
+            subject_parent=subject_context.parent,
+            subject_leaf_key=subject_context.leaf_key,
+            description=description,
+            escalation=escalation,
         )
 
         # Resolve HITL review config (failure-isolated)
@@ -354,6 +496,15 @@ class HitlMixin(_ExecutorHost):
         # the extra member is inert to them.
         if frozen_gated_check_modes and isinstance(gate_config, dict):
             gate_config = {**gate_config, _ref("_GATED_CHECK_MODES_KEY"): frozen_gated_check_modes}
+
+        # FAR-1694 S5/D7: an escalation gate obeys the same human_only default
+        # as every HITL gate, and a policy-gate escalation also stamps its
+        # resume context onto the claim so the resume path can reconstruct it.
+        gate_config = _stamp_escalation_gate_config(
+            gate_config,
+            review_id=review_id,
+            escalation=escalation,
+        )
 
         await mgr.create_gate(
             session,
@@ -391,6 +542,8 @@ class HitlMixin(_ExecutorHost):
         subject = _ref("_interrupt_subject")(gate_payload)
         subject_parent = _ref("_interrupt_subject_parent")(gate_payload)
         subject_leaf_key = _ref("_interrupt_subject_leaf_key")(gate_payload)
+        description = _ref("_interrupt_description")(gate_payload)
+        escalation = _ref("_interrupt_escalation")(gate_payload)
         node_token_usage = state.node_token_usage
         broker = ctx.broker
         run_id = ctx.run_id
@@ -437,6 +590,8 @@ class HitlMixin(_ExecutorHost):
                 subject_parent=subject_parent,
                 subject_leaf_key=subject_leaf_key,
                 frozen_gated_check_modes=frozen_gated_check_modes,
+                description=description,
+                escalation=escalation,
             )
             if coalesce_reused:
                 detail = f"HITL gate coalesced (FAR-604 D4): an open gate already covers this work item (unchanged payload hash); the existing gate decides. run={run_id} gate={review_id}"

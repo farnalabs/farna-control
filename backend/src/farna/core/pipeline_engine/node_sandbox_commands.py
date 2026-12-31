@@ -50,6 +50,7 @@ from farna.core.egress_broker import (
     resolve_egress_broker_base_url,
     resolve_egress_token_ttl,
 )
+from farna.core.egress_mediation import MediatedEgress, build_mediated_proxy_env
 from farna.core.guardrails.loop_intercept import (
     BRIDGE_ESCALATED_EXIT_CODE,
     parse_bridge_escalation_marker,
@@ -70,6 +71,7 @@ from farna.core.pipeline_engine.node_inflight import (
 from farna.core.pipeline_engine.node_runner_common import _log
 from farna.core.pipeline_engine.sandbox_mode import sandbox_jinja_environment
 from farna.core.provenance import PROVENANCE_KEY, PROVENANCE_REPORTED
+from farna.floor_components import FloorComponent, require_floor_component
 from farna.util.sandbox_render import TemplateRenderError, render_template
 
 _MAX_OTEL_LOG_ATTR = 32768
@@ -148,16 +150,17 @@ def _bridge_escalation_failure_detail(exit_code: int, stdout_raw: str) -> str | 
     ``FARNA_CONTROL_BRIDGE_ESCALATED:<json>`` marker and exits with
     ``BRIDGE_ESCALATED_EXIT_CODE``. Returns a summary-only descriptor of the
     escalation (tool / guardrail / reason — never raw args), or ``None`` when
-    the run was not stopped by an escalation. The mid-loop suspension that turns
-    this into ``interrupt()``/``awaiting_human`` is a later FAR-1694 slice; here
-    it only explains the failure.
+    the run was not stopped by an escalation. FAR-1694 S3 suspends the node on
+    the HOST-recorded escalation decision; this helper is the failure
+    explanation for a non-host-authorised stop (a forged or stale marker
+    fails the node closed rather than suspending).
 
     UNTRUSTED CHANNEL FAR-1694 S2 security note: both *exit_code* and the
     marker inside *stdout_raw* come from the wrapped agent's process, which can
     forge them. This helper therefore produces a human-readable failure
-    EXPLANATION only — it must never gate a control decision. S3 must
-    authenticate the escalation channel (a host-recorded decision the agent
-    cannot write) before turning it into ``interrupt()``/``awaiting_human``.
+    EXPLANATION only — it must never gate a control decision. S3 authenticates
+    the escalation channel from the host-recorded decision the agent cannot
+    write before turning it into ``interrupt()``/``awaiting_human``.
     """
     if exit_code != BRIDGE_ESCALATED_EXIT_CODE:
         return None
@@ -662,6 +665,10 @@ class _SandboxNodeOutput(NamedTuple):
     # executor's downgrade predicate keys on this marker, never on summary
     # text). Default False so honest envelopes carry no marker key at all.
     modulo_synthetic_failure: bool = False
+    # FAR-1694 S4: evidence of the human-approved capability exemption that
+    # let the resumed node execute (review_id / guardrail / tool / args hash /
+    # honesty boundary). Left at the _UNSET sentinel when none was granted.
+    escalation_exemption: Any = _UNSET
 
 
 def _format_sandbox_provider_error(exc: Exception, provider_exc_type: type | None = None) -> str:
@@ -941,6 +948,7 @@ def _build_sandbox_node_envelope(
             "sandbox_log_tail",
             "workspace_drift",
             "workspace_drift_detected",
+            "escalation_exemption",
         ),
     )
     if output.modulo_synthetic_failure:
@@ -1042,15 +1050,24 @@ def _build_sandbox_envs(
     runner_bindings: dict[str, str] | None = None,
     sandbox_timeout: int | None = None,
     provider_type: str | None = None,
+    node_id: str | None = None,
+    mediated_egress: MediatedEgress | None = None,
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
-    System env vars are set first and ``env_vars_extra`` merges last. Script
-    mode does not auto-inject the host GitHub PAT. Runner bindings are
+    System env vars are set first and ``env_vars_extra`` merges after them;
+    the broker token and mediated proxy variables are set last so node
+    ``env_vars`` cannot override them. Script mode does not auto-inject the
+    host GitHub PAT. Runner bindings are
     provider credentials: they stay host-side on the egress broker keyed by the
     minted per-run token, and the container receives only the broker token and
     audience. Any provider credential found in the environment fails closed.
+
+    A mediated dispatch also receives a separate general egress token inside
+    its proxy variables. Those are set last, so node ``env_vars`` cannot
+    redirect them; the internal job network is what enforces the route.
     """
+    require_floor_component(FloorComponent.EGRESS_MEDIATOR)
     sandbox_envs: dict[str, str] = {
         "FARNA_CONTROL_RUN_ID": run_id,
         "FARNA_CONTROL_PIPELINE_ID": pipeline_id,
@@ -1074,8 +1091,19 @@ def _build_sandbox_envs(
         org_id=org_id,
         ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
         provider_credentials=host_provider_credentials or None,
+        node_id=node_id,
     )
     sandbox_envs.update(broker_env)
+    if mediated_egress is not None:
+        sandbox_envs.update(
+            build_mediated_proxy_env(
+                mediated_egress,
+                run_id=run_id,
+                org_id=org_id,
+                node_id=node_id,
+                ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
+            )
+        )
     if sandbox_mode != "script" and host_provider_credentials:
         broker_proxy_base = build_egress_broker_proxy_base_url(run_id, resolve_egress_broker_base_url(provider_type))
         sandbox_envs[EGRESS_BROKER_URL_ENV] = broker_proxy_base
@@ -1356,17 +1384,63 @@ async def _exec_issue_run_credential_for_sandbox(
 
 
 async def _exec_clear_dispatch_marker(ctx: _SandboxExecContext) -> None:
-    """Fenced marker clear — only when the claim token still matches.
+    """Fenced marker clear and independent grant revocation.
 
     A superseded original (token rotated by a successor) must not clear
-    the successor's dispatch marker / sandbox id.
-
-    Hoisted from ``_sandbox_agent_impl``; the former closure locals arrive
-    as ``ctx``.
+    the successor's dispatch marker / sandbox id; grant revocation is a
+    separate failure-isolated teardown step that runs even if marker clearing
+    fails.
     """
-    await _sandbox_clear_dispatch_marker(
+    clear_error: BaseException | None = None
+    try:
+        await _sandbox_clear_dispatch_marker(
+            session_factory=ctx.session_factory,
+            claim_lease=ctx.claim_lease,
+            org_id=ctx.org_id,
+            run_id=ctx.run_id,
+        )
+    except asyncio.CancelledError as exc:  # NOSONAR S7497 - deferred re-raise after grant-revocation cleanup
+        clear_error = exc
+    except Exception as exc:
+        clear_error = exc
+    try:
+        from farna.core.agent_bundle_grants import revoke_agent_bundle_grants_for_attempt_with_factory
+
+        await revoke_agent_bundle_grants_for_attempt_with_factory(
+            ctx.session_factory,
+            org_id=ctx.org_id,
+            run_id=ctx.run_id,
+            attempt_id=ctx.attempt_key,
+            reason="node_completed",
+        )
+    except asyncio.CancelledError as exc:  # NOSONAR S7497 - deferred re-raise after grant-revocation cleanup
+        if clear_error is None:
+            clear_error = exc
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_bundle_grant_revoke_failed",
+            extra={"node_id": ctx.node_id, "run_id": ctx.run_id},
+            exc_info=True,
+        )
+    if clear_error is not None:
+        raise clear_error
+
+
+async def _exec_issue_agent_bundle_bootstrap(
+    ctx: _SandboxExecContext,
+    *,
+    agent_version_id: str | None,
+) -> Any:
+    """Mint a bundle grant and return its isolated fetch channel, if pinned."""
+    from farna.core.agent_bundle_grants import prepare_agent_bundle_bootstrap
+
+    return await prepare_agent_bundle_bootstrap(
         session_factory=ctx.session_factory,
-        claim_lease=ctx.claim_lease,
         org_id=ctx.org_id,
         run_id=ctx.run_id,
+        node_id=ctx.node_id,
+        attempt_id=ctx.attempt_key,
+        agent_version_id=agent_version_id,
+        sandbox_timeout=ctx.sandbox_timeout,
+        provider_type=ctx.provider,
     )

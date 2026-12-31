@@ -1280,6 +1280,46 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     })
   })
 
+  it('create observability_alert: connector id lands in the POST body', async () => {
+    const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+    await flush()
+
+    await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+    await flush()
+    const vm = setupVm(wrapper)
+    vm.form = {
+      ...vm.defaultForm,
+      name: 'my-observability-trigger',
+      pipeline_id: 'p1',
+      trigger_type: 'observability_alert',
+      connector_instance_id: 'conn-sentry-1',
+    }
+    await flush()
+
+    await wrapper.find('form').trigger('submit')
+    await flush()
+
+    expect(apiPost).toHaveBeenCalledTimes(1)
+    const [, options] = apiPost.mock.calls[0]
+    expect(options.body).toEqual({
+      name: 'my-observability-trigger',
+      trigger_type: 'observability_alert',
+      active: true,
+      config_json: { connector_instance_id: 'conn-sentry-1' },
+    })
+  })
+
+  it('create observability_alert: missing connector id blocks the POST', async () => {
+    const wrapper = mountView(fakeJwt('admin'), baseListData)
+    await flush()
+    const vm = setupVm(wrapper)
+    vm.form = { ...vm.defaultForm, name: 'my-observability-trigger', pipeline_id: 'p1', trigger_type: 'observability_alert' }
+    await vm.saveTrigger()
+    await flush()
+    expect(vm.formError).toContain('Connector Instance ID is required')
+    expect(apiPost).not.toHaveBeenCalled()
+  })
+
   it('create agent_signal: source pipeline/node ids land in the POST config', async () => {
     const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
     await flush()
@@ -1922,6 +1962,172 @@ describe('SettingsTriggersView — FAR-617 create/delete/error-state coverage', 
     const [, options] = apiPost.mock.calls[0]
     expect(options.body.cron_expression).toBeUndefined()
     expect(options.body.cron_timezone).toBe('UTC')
+  })
+
+  describe('snapshot pin (FAR-3719)', () => {
+    const pinCapableTypes = ['cron', 'polling', 'ongoing', 'agent_signal']
+    const snapshotField = '[data-testid="settings-triggers-form-snapshot"]'
+
+    async function openCreate(triggerType: string, overrides: Partial<SettingsTriggerForm> = {}) {
+      const wrapper = mountWithApi(fakeJwt('admin'), baseListData)
+      await flush()
+      await wrapper.find('[data-testid="settings-triggers-create"]').trigger('click')
+      await flush()
+      const vm = setupVm(wrapper)
+      vm.form = { ...vm.defaultForm, name: 'pin-trigger', pipeline_id: 'p1', trigger_type: triggerType, ...overrides }
+      await flush()
+      return wrapper
+    }
+
+    function triggerWithPin(triggerType: string, pin: string): TriggerFormSource {
+      const configJson: Record<string, unknown> = { snapshot_id: pin }
+      const trigger: TriggerFormSource = {
+        id: `trig-${triggerType}-1`,
+        pipeline_id: 'p1',
+        name: `pin-${triggerType}`,
+        trigger_type: triggerType,
+        active: true,
+        config_json: configJson,
+      }
+      if (triggerType === 'polling') configJson.poll_interval_seconds = 120
+      if (triggerType === 'ongoing') {
+        configJson.scan_interval_seconds = 300
+        trigger.max_concurrent_runs = 1
+        trigger.daily_spend_limit = 10
+      }
+      if (triggerType === 'cron') {
+        trigger.cron_expression = '0 * * * *'
+        trigger.cron_timezone = 'UTC'
+      }
+      return trigger
+    }
+
+    async function openEdit(trigger: TriggerFormSource) {
+      const wrapper = mountWithApi(fakeJwt('admin'), { ...baseListData, items: [trigger] })
+      await flush()
+      setupVm(wrapper).openEditDialog(trigger)
+      await flush()
+      return wrapper
+    }
+
+    it('create: renders the snapshot pin field only for the pin-capable trigger types', async () => {
+      const wrapper = await openCreate('webhook')
+      const pinCapable = new Set(pinCapableTypes)
+
+      for (const type of ['webhook', 'observability_alert', 'cron', 'polling', 'ongoing', 'agent_signal']) {
+        setupVm(wrapper).form.trigger_type = type
+        await flush()
+        expect(wrapper.find(snapshotField).exists()).toBe(pinCapable.has(type))
+      }
+      wrapper.unmount()
+    })
+
+    it('create: a pin-capable type sends the trimmed snapshot pin in the POST config_json', async () => {
+      for (const type of pinCapableTypes) {
+        apiPost.mockClear()
+        const wrapper = await openCreate(type, { snapshot_id: '  snap-7  ', daily_spend_limit: '25' })
+
+        await wrapper.find('form').trigger('submit')
+        await flush()
+
+        expect(apiPost).toHaveBeenCalledTimes(1)
+        const [, options] = apiPost.mock.calls[0]
+        const config = options.body.config_json as Record<string, unknown>
+        expect(config.snapshot_id).toBe('snap-7')
+        wrapper.unmount()
+      }
+    })
+
+    it('create: a blank snapshot pin omits the snapshot_id key from the POST config_json', async () => {
+      for (const type of pinCapableTypes) {
+        apiPost.mockClear()
+        const wrapper = await openCreate(type, { snapshot_id: '   ', daily_spend_limit: '25' })
+
+        await wrapper.find('form').trigger('submit')
+        await flush()
+
+        expect(apiPost).toHaveBeenCalledTimes(1)
+        const [, options] = apiPost.mock.calls[0]
+        const config = options.body.config_json as Record<string, unknown>
+        expect('snapshot_id' in config).toBe(false)
+        wrapper.unmount()
+      }
+    })
+
+    it('edit: blanking the stored snapshot pin sends snapshot_id null for every pin-capable type', async () => {
+      for (const type of pinCapableTypes) {
+        apiPut.mockClear()
+        const wrapper = await openEdit(triggerWithPin(type, 'snap-1'))
+
+        const input = wrapper.find(snapshotField)
+        expect(input.exists()).toBe(true)
+        expect((input.element as HTMLInputElement).value).toBe('snap-1')
+
+        await input.setValue('   ')
+        await flush()
+        await wrapper.find('form').trigger('submit')
+        await flush()
+
+        expect(apiPut).toHaveBeenCalledTimes(1)
+        const [, options] = apiPut.mock.calls[0]
+        const config = options.body.config_json as Record<string, unknown>
+        expect(config.snapshot_id).toBeNull()
+        wrapper.unmount()
+      }
+    })
+
+    it('edit: a changed snapshot pin is sent trimmed for every pin-capable type', async () => {
+      for (const type of pinCapableTypes) {
+        apiPut.mockClear()
+        const wrapper = await openEdit(triggerWithPin(type, 'snap-1'))
+
+        await wrapper.find(snapshotField).setValue('  snap-2  ')
+        await flush()
+        await wrapper.find('form').trigger('submit')
+        await flush()
+
+        expect(apiPut).toHaveBeenCalledTimes(1)
+        const [, options] = apiPut.mock.calls[0]
+        const config = options.body.config_json as Record<string, unknown>
+        expect(config.snapshot_id).toBe('snap-2')
+        wrapper.unmount()
+      }
+    })
+
+    it('edit: a non-pin trigger type never adds a snapshot_id key on PUT', async () => {
+      const nonPinTriggers: TriggerFormSource[] = [
+        {
+          id: 'trig-webhook-1',
+          pipeline_id: 'p1',
+          name: 'plain-webhook',
+          trigger_type: 'webhook',
+          active: true,
+          config_json: { url: 'https://hook.example/x', method: 'POST' },
+        },
+        {
+          id: 'trig-observability-1',
+          pipeline_id: 'p1',
+          name: 'plain-observability',
+          trigger_type: 'observability_alert',
+          active: true,
+          config_json: { connector_instance_id: 'conn-sentry-1' },
+        },
+      ]
+
+      for (const trigger of nonPinTriggers) {
+        apiPut.mockClear()
+        const wrapper = await openEdit(trigger)
+
+        await wrapper.find('form').trigger('submit')
+        await flush()
+
+        expect(apiPut).toHaveBeenCalledTimes(1)
+        const [, options] = apiPut.mock.calls[0]
+        const config = options.body.config_json as Record<string, unknown>
+        expect('snapshot_id' in config).toBe(false)
+        wrapper.unmount()
+      }
+    })
   })
 })
 

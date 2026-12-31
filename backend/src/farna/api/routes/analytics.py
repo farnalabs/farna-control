@@ -44,6 +44,7 @@ from farna.api.dependencies import (
     require_permission_any_credential,
 )
 from farna.api.pagination_params import MAX_PAGE
+from farna.auth.dependencies import set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.core.analytics.builder import (
     AnalyticsDimension,
@@ -457,6 +458,7 @@ class AnalyticsExportItem(BaseModel):
     # benign". Carried so the raw-facts export reproduces the failure-rate
     # figures the analytics surfaces report (which exclude benign rows).
     benign: bool | None = None
+    alert_provider: str | None = None
     created_at: str
 
 
@@ -638,6 +640,7 @@ async def _resolve_scoped_team_ids(
     try:
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             rows = await session.execute(
                 select(TeamMembership.team_id).where(
                     TeamMembership.account_id == account_id,
@@ -926,6 +929,7 @@ async def analytics_triage_fallback_rate(
         team_ids = await _resolve_scoped_team_ids(factory, org_id=org_id, principal=principal)
         async with factory() as session, session.begin():
             await set_rls_org(session, org_id)
+            await set_rls_credential_scope_for_principal(session, principal)
             rate = await query_fallback_rate(
                 session,
                 org_id=org_id,

@@ -18,9 +18,11 @@ What this module owns
   probe), so a dispatch can discover support *before* the first run and fail
   closed with a typed error instead of silently dropping a control the host
   cannot enforce.
-- **Request construction** — workspace read-write, an explicit temp read-write,
-  explicit read-only tool paths, and **capability-based network deny by
-  default** (empty ``processContainer.capabilities``; no ``internetClient``).
+- **Request construction** — workspace read-write, an optional private
+  per-run control directory read-write (host-backed runs), an explicit temp
+  read-write, explicit read-only tool paths, and **capability-based network
+  deny by default** (empty ``processContainer.capabilities``; no
+  ``internetClient``).
   Schema 0.8 explicit egress rules do not work on the AppContainer fallback, so
   the enforceable control here is the absence of the ``internetClient``
   capability. A profile may opt in to network via an explicit setting.
@@ -109,6 +111,7 @@ _DISCOVERY_CACHE_TTL_SECONDS = 30.0
 #: Extra wall-clock headroom over ``policy.command_timeout_seconds`` so the
 #: executor's own timeout can fire first, with a hard outer kill as the bound.
 _COMMAND_TIMEOUT_GRACE_SECONDS = 15.0
+COMMAND_TIMEOUT_STDERR_PREFIX = "Command timed out after "
 
 
 class SandboxExecutorUnavailableError(RuntimeProviderError):
@@ -234,7 +237,11 @@ class SandboxExecutorInfo:
 class SandboxPolicy:
     """The enforceable policy for one sandboxed command.
 
-    - ``workspace_dir``: the one directory granted read-write.
+    - ``workspace_dir``: the code workspace directory granted read-write (the
+      command cwd).
+    - ``control_dir``: an optional per-run private control directory granted
+      read-write (host-backed runs separate control artefacts from the
+      selected host workspace).
     - ``temp_dir``: a scratch directory granted read-write (defaults to the
       workspace when not supplied).
     - ``readonly_paths``: explicit tool directories granted read-only.
@@ -246,6 +253,7 @@ class SandboxPolicy:
     """
 
     workspace_dir: str
+    control_dir: str | None = None
     temp_dir: str | None = None
     readonly_paths: tuple[str, ...] = ()
     allow_network: bool = False
@@ -659,6 +667,7 @@ def build_sandbox_request(policy: SandboxPolicy, command: list[str], *, containe
         containment=containment,
         platform=target,
         workspace_dir=policy.workspace_dir,
+        control_dir=policy.control_dir,
         temp_dir=policy.temp_dir,
         command=command,
         container_id=container_id,
@@ -970,8 +979,9 @@ class ProcessSandbox:
                 return ExecResult(
                     exit_code=-1,
                     stdout=stdout,
-                    stderr=(stderr + "\n" if stderr else "") + f"Command timed out after {policy.command_timeout_seconds:.0f}s (sandbox torn down)",
+                    stderr=(stderr + "\n" if stderr else "") + f"{COMMAND_TIMEOUT_STDERR_PREFIX}{policy.command_timeout_seconds:.0f}s (sandbox torn down)",
                     duration_ms=duration_ms,
+                    timed_out=True,
                 )
             if aborted:
                 return ExecResult(

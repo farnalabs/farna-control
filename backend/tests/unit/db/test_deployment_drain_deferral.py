@@ -44,6 +44,7 @@ from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
 from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
+from farna.db.models.trigger import OBSERVABILITY_ALERT_TRIGGER_TYPE
 from farna.db.models.variant_group import VariantGroup
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-000000000001")
@@ -93,7 +94,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 async def _seed(session: AsyncSession, graph: dict[str, Any] | None = None) -> None:
     session.add(Organisation(id=_ORG, name="org", slug="org"))
     await session.flush()
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ORG, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ORG, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     from tests.helpers.run_binding import seed_bound_local_profile
 
@@ -130,6 +131,7 @@ async def _create(session: AsyncSession, trigger_type: str = "webhook") -> Run:
         snapshot_id=_SNAPSHOT,
         trigger_type=trigger_type,
         input_payload={"event": "opened"},
+        alert_provider="sentry" if trigger_type == OBSERVABILITY_ALERT_TRIGGER_TYPE else None,
     )
 
 

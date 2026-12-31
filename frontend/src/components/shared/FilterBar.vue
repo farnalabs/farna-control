@@ -3,22 +3,22 @@
     <div v-if="search" data-testid="filter-bar-search-wrapper" class="relative w-full sm:w-auto">
       <SearchInput
         :model-value="searchValue"
-        :aria-label="search.placeholder || $t('common.search')"
+        :aria-label="search.ariaLabel || search.placeholder || $t('common.search')"
         :placeholder="search.placeholder || $t('common.search')"
         input-class="w-full sm:w-auto"
         class="w-full"
-        data-testid="filter-bar-search"
+        :data-testid="search.testid || 'filter-bar-search'"
         @update:model-value="$emit('update:search', $event)"
       />
     </div>
     <AppSelect
-  :aria-label="filter.label"
+  :aria-label="filter.ariaLabel || filter.label"
   v-for="filter in selectFilters"
   :key="filter.key"
   :model-value="(filterValues[filter.key] ?? '') || ALL_VALUE"
   @update:model-value="(val: unknown) => $emit('update:filter', filter.key, val === ALL_VALUE ? '' : String(val))"
   :placeholder="filter.label"
-  :data-testid="`filter-bar-${filter.key}`"
+  :data-testid="filter.testid || `filter-bar-${filter.key}`"
   :pt="FILTER_SELECT_PT"
   class="w-full sm:w-auto sm:min-w-[140px]"
   :options="[{ value: ALL_VALUE, label: allLabel(filter) }, ...filter.options.map(opt => ({ value: opt.value, label: opt.label }))]"
@@ -50,9 +50,15 @@ import AppSelect from './AppSelect.vue'
 import SearchInput from '../ui/SearchInput.vue'
 
 const props = defineProps<{
-  search?: { placeholder?: string }
+  search?: { placeholder?: string; ariaLabel?: string; testid?: string }
   searchValue?: string
-  filters?: Array<{ key: string; label: string; options: Array<{ value: string; label: string }> }>
+  filters?: Array<{
+    key: string
+    label: string
+    ariaLabel?: string
+    testid?: string
+    options: Array<{ value: string; label: string }>
+  }>
   filterValues?: Record<string, string>
 }>()
 

@@ -1,7 +1,9 @@
 """DatadogConnector — async Datadog REST API connector (v1 + v2)."""
 
 import asyncio
-from collections.abc import Sequence
+import hashlib
+import hmac
+from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 import httpx
@@ -30,17 +32,40 @@ _SITES: dict[str, str] = {
 
 
 class DatadogConnector(ConnectorBase):
-    def __init__(self, api_key: str, app_key: str, site: str = "us") -> None:
+    _WEBHOOK_SIGNATURE_HEADER = "x-datadog-webhook-signature"
+    _SIGNATURE_PREFIX = "sha256="
+
+    def __init__(
+        self,
+        api_key: str,
+        app_key: str,
+        site: str = "us",
+        *,
+        webhook_signing_secret: str = "",
+    ) -> None:
         self._api_key = api_key
         self._app_key = app_key
         base = _SITES.get(site)
         if base is None:
             raise ValueError(f"Unknown Datadog site: {site!r}. Choose from: {', '.join(_SITES)}")
         self._base = base
-        self._redactor = CredentialRedactor([api_key, app_key])
+        self._webhook_signing_secret = webhook_signing_secret
+        self._redactor = CredentialRedactor([api_key, app_key, webhook_signing_secret])
 
     def _credential_values(self) -> Sequence[str]:
         return self._redactor.secrets
+
+    def verify_webhook_signature(self, raw_body: bytes, headers: Mapping[str, str]) -> bool:
+        if not self._webhook_signing_secret:
+            return False
+        signature = next((value for key, value in headers.items() if key.lower() == self._WEBHOOK_SIGNATURE_HEADER), None)
+        if signature is None:
+            return False
+        digest = hmac.new(self._webhook_signing_secret.encode(), raw_body, hashlib.sha256).hexdigest()
+        expected = self._SIGNATURE_PREFIX + digest if signature.startswith(self._SIGNATURE_PREFIX) else digest
+        if hmac.compare_digest(expected.encode("utf-8"), signature.encode("utf-8")):
+            return True
+        return hmac.compare_digest(self._webhook_signing_secret.encode("utf-8"), signature.encode("utf-8"))
 
     @property
     def connector_type(self) -> ConnectorType:

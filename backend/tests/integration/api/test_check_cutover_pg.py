@@ -78,7 +78,11 @@ class McpEnv:
                 {"id": str(uuid.uuid4()), "aid": str(self.admin_id), "oid": str(self.org_id)},
             )
             await conn.execute(
-                sa_text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)"),
+                sa_text(
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :uid, 10"
+                    ", 30, 300, '{}'::json, '[]'::json, test_default_workspace(:oid))"
+                ),
                 {
                     "id": str(self.pipeline_id),
                     "oid": str(self.org_id),
@@ -261,7 +265,11 @@ async def test_other_orgs_checks_invisible_to_rls_app_role(db_engine: AsyncEngin
             {"id": str(other_org), "name": f"PG F Org {other_org.hex[:8]}", "slug": f"pgf-{other_org.hex[:8]}"},
         )
         await conn.execute(
-            sa_text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :uid, 10, 30, 300, '{}'::json, '[]'::json)"),
+            sa_text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :uid, 10"
+                ", 30, 300, '{}'::json, '[]'::json, test_default_workspace(:oid))"
+            ),
             {
                 "id": str(other_pipeline),
                 "oid": str(other_org),

@@ -19,7 +19,7 @@ import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextvars import Token
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, NoReturn, cast
 
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.params import Depends as DependsParameter
@@ -41,6 +41,7 @@ from farna.auth.dependencies import (
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
     get_current_user,
+    get_current_user_or_api_key,
 )
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal, decode_principal
 from farna.auth.permissions import (
@@ -55,6 +56,7 @@ from farna.auth.permissions import (
     set_authz_enforce,
 )
 from farna.auth.team_rbac import ORG_ROLE_HIERARCHY
+from farna.core.audit_denials import append_permission_denied_with_session, permission_denied_payload
 from farna.core.feature_flags import (
     HARD_DISABLED_FLAGS,
     TIER_RANK,
@@ -100,11 +102,59 @@ def _enforce_key_grant(principal: TenantPrincipal, permission: str) -> None:
         ) from exc
 
 
+def _request_denial_resource_id(request: Request | None) -> uuid.UUID | None:
+    if request is None:
+        return None
+    for key in ("agent_id", "version_id", "snippet_id", "folder_id", "tag_id"):
+        raw = request.path_params.get(key)
+        if raw is None:
+            continue
+        try:
+            return uuid.UUID(str(raw))
+        except ValueError:
+            continue
+    return None
+
+
+async def _record_rest_permission_denial(
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    *,
+    permission: str,
+    required: str,
+    detail: str,
+    request: Request | None,
+) -> None:
+    if principal.organisation_id is None:
+        return
+    resource_id = _request_denial_resource_id(request)
+    payload = permission_denied_payload(
+        permission=permission,
+        required_role=required,
+        actual_role=principal.org_role,
+        surface="rest",
+        detail=detail,
+        method=request.method if request is not None else None,
+        path=request.url.path if request is not None else None,
+        resource_id=resource_id,
+    )
+    await append_permission_denied_with_session(
+        session,
+        org_id=principal.organisation_id,
+        actor_user_id=principal.account_id,
+        org_role=principal.org_role,
+        payload=payload,
+        resource_id=resource_id,
+    )
+
+
 async def _assert_tenant_permission(
     session: AsyncSession,
     principal: TenantPrincipal,
     permission: str,
     required: str,
+    *,
+    request: Request | None = None,
 ) -> None:
     """Resolve authz enforce and assert the principal's org role.
 
@@ -135,14 +185,34 @@ async def _assert_tenant_permission(
                     "actual": principal.org_role,
                 },
             )
+            detail = f"Permission '{permission}' requires '{required}' role"
+            await _record_rest_permission_denial(
+                session,
+                principal,
+                permission=permission,
+                required=required,
+                detail=detail,
+                request=request,
+            )
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission '{permission}' requires '{required}' role",
+                detail=detail,
             ) from exc
         # FAR-1477 / ADR 058: grant-set leg — effective = grant_set INTERSECT
         # bundle(live_role). Deny-only and kill-switch-INELIGIBLE (a grant-set
         # only ever narrows). ``key_grants is None`` (JWTs, legacy keys) is a no-op.
-        _enforce_key_grant(principal, permission)
+        try:
+            _enforce_key_grant(principal, permission)
+        except HTTPException as exc:
+            await _record_rest_permission_denial(
+                session,
+                principal,
+                permission=permission,
+                required=required,
+                detail=str(exc.detail),
+                request=request,
+            )
+            raise
     finally:
         if token is not None:
             reset_authz_enforce(token)
@@ -189,8 +259,9 @@ def require_permission(permission: str) -> Any:
     async def _check(
         principal: TenantPrincipal = Depends(get_current_tenant_user),
         session: AsyncSession = Depends(get_db_session),
+        request: Request = None,  # type: ignore[assignment]
     ) -> TenantPrincipal:
-        await _assert_tenant_permission(session, principal, permission, required)
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
         return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant")
@@ -373,11 +444,27 @@ def require_permission_any_credential(permission: str) -> Any:
     async def _check(
         principal: TenantPrincipal = Depends(get_current_tenant_user_or_api_key),
         session: AsyncSession = Depends(get_db_session),
+        request: Request = None,  # type: ignore[assignment]
     ) -> TenantPrincipal:
-        await _assert_tenant_permission(session, principal, permission, required)
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
         return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
+
+
+def _deny_non_system_admin(permission: str) -> NoReturn:
+    logger.warning(
+        _CODE_PERMISSION_DENIED,
+        extra={
+            "permission": permission,
+            "required": "system_admin",
+            "actual": "org_role_only",
+        },
+    )
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail=f"Permission '{permission}' requires system admin role",
+    )
 
 
 def require_system_permission(permission: str) -> DependsParameter:
@@ -397,19 +484,31 @@ def require_system_permission(permission: str) -> DependsParameter:
         current_user: AuthenticatedPrincipal = Depends(get_current_user),
     ) -> AuthenticatedPrincipal:
         if not current_user.is_system_admin:
-            logger.warning(
-                _CODE_PERMISSION_DENIED,
-                extra={
-                    "permission": permission,
-                    "required": "system_admin",
-                    "actual": "org_role_only",
-                },
-            )
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Permission '{permission}' requires system admin role",
-            )
+            _deny_non_system_admin(permission)
         return current_user
+
+    return _tagged_dep(Depends(_check), permission=permission, permission_kind="system")
+
+
+def require_system_permission_any_credential(permission: str) -> DependsParameter:
+    """FastAPI dependency factory — strict ``is_system_admin``, JWT or ``mk_`` API key.
+
+    Same ``is_system_admin`` floor and org-claim handling as
+    :func:`require_system_permission`; the credential shape also resolves an
+    org API key (which is never a system admin and is therefore refused 403).
+
+    .. code-block:: python
+
+       principal: AuthenticatedPrincipal = Depends(require_system_permission_any_credential("system.org.manage"))
+    """
+    resolve_required(permission)
+
+    def _check(
+        principal: AuthenticatedPrincipal = Depends(get_current_user_or_api_key),
+    ) -> AuthenticatedPrincipal:
+        if not principal.is_system_admin:
+            _deny_non_system_admin(permission)
+        return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="system")
 
@@ -1071,7 +1170,11 @@ def require_feature_any_credential(feature_name: str) -> DependsParameter:
     return cast("DependsParameter", Depends(_check))
 
 
-def require_entitlement(entitlement_key: str) -> DependsParameter:
+def require_entitlement(
+    entitlement_key: str,
+    *,
+    plan_context_dependency: Callable[..., Any] | None = None,
+) -> DependsParameter:
     """FastAPI dependency factory — blocks a route unless the plan holds an ENTITLEMENT.
 
     FAR-2665: an entitlement is the COMMERCIAL grant (a bundle of behaviour
@@ -1099,6 +1202,12 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
     Returns 402 Payment Required when the entitlement is not granted or every
     flag implementing it is switched off.
 
+    ``plan_context_dependency`` selects how the plan context is resolved. It
+    defaults to the JWT-only ``get_plan_context``; a route that must accept an
+    ``mk_`` key uses :func:`require_entitlement_any_credential`, which passes
+    ``get_plan_context_any_credential`` (the same split as
+    :func:`require_feature` / :func:`require_feature_any_credential`).
+
     .. code-block:: python
 
        dependencies=[require_entitlement("identity"), require_permission("team.list")]
@@ -1107,8 +1216,9 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
 
     validate_entitlement_key(entitlement_key)
     entitlement = get_entitlement(entitlement_key)
+    resolved_plan_context_dependency = plan_context_dependency or get_plan_context
 
-    def _check(ctx: PlanContext = Depends(get_plan_context)) -> None:
+    def _check(ctx: PlanContext = Depends(resolved_plan_context_dependency)) -> None:
         if entitlement_available(ctx, entitlement_key):
             return
         if entitlement_key not in plan_entitlements(ctx):
@@ -1122,6 +1232,26 @@ def require_entitlement(entitlement_key: str) -> DependsParameter:
         )
 
     return cast("DependsParameter", Depends(_check))
+
+
+def require_entitlement_any_credential(entitlement_key: str) -> DependsParameter:
+    """FastAPI dependency factory — entitlement gate for a JWT OR ``mk_`` API-key caller.
+
+    Identical entitlement decision to :func:`require_entitlement`, but the plan
+    is resolved from :func:`get_plan_context_any_credential`, which authenticates
+    through ``get_current_tenant_user_or_api_key`` rather than the JWT-only
+    ``get_current_user``. Plain :func:`require_entitlement` therefore rejects an
+    ``mk_`` org API key with 401 before the route's any-credential permission
+    gate can run (the same regression :func:`require_feature_any_credential`
+    closes, FAR-2729).
+
+    Delegates to :func:`require_entitlement` with the any-credential plan
+    dependency, so the entitlement decision is single-sourced.
+
+    Use this ONLY on a route that is already any-credential: paired with a
+    JWT-only ``require_permission`` gate it would still narrow the route.
+    """
+    return require_entitlement(entitlement_key, plan_context_dependency=get_plan_context_any_credential)
 
 
 def require_org_feature(
@@ -1468,6 +1598,13 @@ def _get_session_factory(
     return get_or_create_session_factory(engine)
 
 
+def get_shared_session_factory(
+    engine: AsyncEngine = Depends(_get_engine),
+) -> async_sessionmaker[AsyncSession]:
+    """DI entry point for routes that manage their own short transactions."""
+    return get_or_create_session_factory(engine)
+
+
 async def get_db_session(
     factory: async_sessionmaker[AsyncSession] = Depends(_get_session_factory),
 ) -> AsyncGenerator[AsyncSession, None]:
@@ -1476,15 +1613,27 @@ async def get_db_session(
     Transaction management is left to the caller.  ``ProgrammingError``
     (missing DB table) is caught centrally and converted to a 501 so that
     unhandled migration gaps don't leak raw 500s to the client.
+
+    After the session closes (any open transaction rolled back or committed),
+    deferred refusal-audit emissions queued on that session are awaited so the
+    audit lands before request teardown completes.
     """
-    async with factory() as session:
-        try:
-            yield session
-        except ProgrammingError:
-            raise HTTPException(
-                status_code=status.HTTP_501_NOT_IMPLEMENTED,
-                detail="Feature is not available. Run database migrations to enable it.",
-            ) from None
+    from farna.composition_root.binding_validation import drain_pending_capability_refusal_audits
+
+    closed_session: AsyncSession | None = None
+    try:
+        async with factory() as session:
+            closed_session = session
+            try:
+                yield session
+            except ProgrammingError:
+                raise HTTPException(
+                    status_code=status.HTTP_501_NOT_IMPLEMENTED,
+                    detail="Feature is not available. Run database migrations to enable it.",
+                ) from None
+    finally:
+        if closed_session is not None:
+            await drain_pending_capability_refusal_audits(closed_session)
 
 
 async def get_anonymous_plan_context(

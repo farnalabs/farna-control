@@ -171,7 +171,7 @@
     {
       "workflow": "helm-runner-replicas.yml",
       "expected_max_silence_minutes": 11520,
-      "note": "Weekly Helm two-replica runner proof on kind (Monday 05:17). Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
+      "note": "Weekly Helm runner-replica design rehearsal on kind (Monday 05:17) -- deferred topology design evidence (PKG-10), not a Beta or v1 supported topology. Also runs on workflow_dispatch. Eight days so one skipped Monday is not an alert."
     },
     {
       "workflow": "real-roll-rehearsal.yml",

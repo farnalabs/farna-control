@@ -84,6 +84,12 @@ from farna.auth.team_rbac import org_role_level
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import SnapshotLockNotAvailableError
 from farna.core.mcp.scope_validator import MCPAuthorizationError
+from farna.core.run_authored_values import mask_parameter_bindings_json
+from farna.core.secret_use import (
+    SURFACE_PIPELINE_NODE_ENV_VAR,
+    SecretUseDenied,
+    enforce_graph_secret_use,
+)
 from farna.db.crud.hitl_review_guard import GuardrailBindingStripDenied, HitlReviewWeakeningDenied
 from farna.db.crud.pipeline import CircuitBreakerThresholdChangeDenied, ManualNodeOutputSchemaError
 from farna.db.models.pipeline_edge import PipelineEdge
@@ -98,6 +104,7 @@ from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 async def list_pipelines_tool(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
@@ -105,18 +112,31 @@ async def list_pipelines_tool(
         # FAR-1976: this tool bypasses the full chokepoint, so it must still
         # enforce the node allowed_tools narrowing leg explicitly.
         _check_node_allowed_tools("list_pipelines")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
         org_id = _ctx_org_id_val()
         from farna.db.crud.pipeline import list_pipelines
+        from farna.db.crud.workspace import require_workspace_open
 
         lim = max(1, min(limit, 100))
         async with _session(org_id) as s:
-            result = await list_pipelines(s, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), organisation_id=org_id)
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await list_pipelines(s, cursor=cursor, page_size=lim, team_id=_ctx_team_id_val(), organisation_id=org_id, workspace_id=parsed_workspace_id)
         return {
             "data": [
                 {
                     "id": str(p.id),
                     "name": p.name,
                     "visibility": p.visibility,
+                    "workspace_id": _owner_id_str(p.workspace_id),
                     "business_owner_id": _owner_id_str(p.business_owner_id),
                     "reliability_owner_id": _owner_id_str(p.reliability_owner_id),
                 }
@@ -142,11 +162,13 @@ class _CreatePipelineParsed(NamedTuple):
     folder_id: uuid.UUID | None
     business_owner_id: uuid.UUID | None
     reliability_owner_id: uuid.UUID | None
+    workspace_id: uuid.UUID | None
 
 
 def _validate_create_pipeline_args(
     *,
     folder_id: str | None,
+    workspace_id: str | None = None,
     hitl_review_window_seconds: int | None,
     queue_timeout_seconds: int | None,
     circuit_breaker_threshold: float | None,
@@ -179,6 +201,9 @@ def _validate_create_pipeline_args(
             parsed_folder_id = uuid.UUID(folder_id)
         except ValueError:
             return {"error": "invalid_folder_id", "detail": f"Invalid folder_id UUID: {folder_id}"}
+    parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+    if workspace_err is not None:
+        return workspace_err
     if hitl_review_window_seconds is not None and not (60 <= hitl_review_window_seconds <= 604800):
         return {
             "error": "validation_failed",
@@ -206,7 +231,7 @@ def _validate_create_pipeline_args(
             validate_autonomy_ceiling(default_autonomy_level, max_autonomy_level)
         except ValueError as exc:
             return {"error": "invalid_max_autonomy_level", "detail": str(exc)}
-    return _CreatePipelineParsed(parsed_folder_id, parsed_business_owner, parsed_reliability_owner)
+    return _CreatePipelineParsed(parsed_folder_id, parsed_business_owner, parsed_reliability_owner, parsed_workspace_id)
 
 
 @mcp.tool(
@@ -242,6 +267,7 @@ async def create_pipeline(
     circuit_breaker_threshold: float | None = None,
     business_owner_id: str | None = None,
     reliability_owner_id: str | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     # This flat signature IS the MCP tool's public JSON schema (MCPServer derives
     # the parameters from it), so it is deliberately not reshaped to satisfy
@@ -250,6 +276,7 @@ async def create_pipeline(
     # shape a client sees while sibling timeout arguments stay flat.
     args = _validate_create_pipeline_args(
         folder_id=folder_id,
+        workspace_id=workspace_id,
         hitl_review_window_seconds=hitl_review_window_seconds,
         queue_timeout_seconds=queue_timeout_seconds,
         circuit_breaker_threshold=circuit_breaker_threshold,
@@ -263,11 +290,14 @@ async def create_pipeline(
     parsed_folder_id = args.folder_id
     parsed_business_owner = args.business_owner_id
     parsed_reliability_owner = args.reliability_owner_id
+    parsed_workspace_id = args.workspace_id
 
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_pipeline")
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
         from farna.db.crud.pipeline import (
             circuit_breaker_threshold_change_allowed,
             create_pipeline,
@@ -309,6 +339,8 @@ async def create_pipeline(
                 circuit_breaker_threshold=circuit_breaker_threshold,
                 business_owner_id=parsed_business_owner,
                 reliability_owner_id=parsed_reliability_owner,
+                workspace_id=parsed_workspace_id,
+                org_role=_ctx_role_val(),
             )
 
         return {
@@ -316,6 +348,7 @@ async def create_pipeline(
             "name": pipeline.name,
             "description": pipeline.description,
             "visibility": pipeline.visibility,
+            "workspace_id": _owner_id_str(pipeline.workspace_id),
             "max_concurrent_runs": pipeline.max_concurrent_runs,
             "default_autonomy_level": pipeline.default_autonomy_level,
             "circuit_breaker_threshold": _threshold_float(pipeline.circuit_breaker_threshold),
@@ -336,7 +369,10 @@ async def create_pipeline(
     except FastAPIHTTPException as exc:
         # FAR-1161: the shared eligibility invariant rejects an ineligible
         # accountability owner with a 422 — surface the specific detail
-        # instead of a generic internal error.
+        # instead of a generic internal error. FAR-3678: workspace refusals
+        # carry a machine-readable ``{"error": ...}`` detail; preserve it.
+        if isinstance(exc.detail, dict) and isinstance(exc.detail.get("error"), str):
+            return {"error": exc.detail["error"], "detail": str(exc.detail.get("detail", ""))}
         return {"error": "validation_failed", "detail": str(exc.detail)}
     except ProgrammingError:
         _log.exception("create_pipeline failed")
@@ -1111,7 +1147,7 @@ async def set_resource_owner_team(
 )
 @mcp_audited("pipeline_environment_profile_updated", "pipeline", fail_closed=False)
 @_RETRY_DB
-async def update_pipeline(
+async def update_pipeline(  # NOSONAR S3776 - one MCP update handler; each branch maps one documented update contract
     pipeline_id: str,
     environment_profile_id: str | None,
 ) -> dict[str, Any]:
@@ -1157,6 +1193,26 @@ async def update_pipeline(
                     profile_id=parsed_profile,
                     pipeline_owner_team_id=owner_team_id,
                 )
+            from farna.db.crud.pipeline import get_pipeline as get_pipeline_row
+
+            existing_pipeline = await get_pipeline_row(s, pid, organisation_id=org_id)
+            if existing_pipeline is not None:
+                from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
+                await enforce_graph_secret_use(
+                    s,
+                    actor=secret_use_actor_from_mcp(),
+                    org_id=org_id,
+                    surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+                    resource_id=pid,
+                    incoming_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+                    stored_nodes=list(getattr(existing_pipeline, "graph_nodes_json", None) or []),
+                    pipeline_default_profile_id=parsed_profile,
+                    stored_pipeline_default_profile_id=getattr(existing_pipeline, "environment_profile_id", None),
+                    operation="mcp.update_pipeline.environment_profile",
+                    resource_type="pipeline",
+                    audit_context={"pipeline_id": pipeline_id},
+                )
             pipeline = await update_pipeline_row(
                 s,
                 pid,
@@ -1174,6 +1230,8 @@ async def update_pipeline(
             }
     except MCPAuthorizationError as exc:
         return {"error": "insufficient_scope", "detail": str(exc)}
+    except SecretUseDenied as exc:
+        return {"error": "secret_use_required", "detail": exc.detail}
     except FastAPIHTTPException as exc:
         # FAR-1558: the shared predicate's 422 detail (including the typed
         # environment_profile_team_mismatch code clients branch on) must
@@ -1677,12 +1735,28 @@ async def _replace_pipeline_graph_txn(
         # resolved against the stored graph before the write commits — the
         # same parity routes/pipelines.py applies on REST graph writes.
         nodes = merge_masked_graph_nodes(nodes, list(pipeline.graph_nodes_json or []))
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
+
+        await enforce_graph_secret_use(
+            s,
+            actor=secret_use_actor_from_mcp(),
+            org_id=org_id,
+            surface=SURFACE_PIPELINE_NODE_ENV_VAR,
+            resource_id=pid,
+            incoming_nodes=nodes,
+            stored_nodes=list(pipeline.graph_nodes_json or []),
+            pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            stored_pipeline_default_profile_id=getattr(pipeline, "environment_profile_id", None),
+            operation="mcp.update_pipeline_graph",
+            resource_type="pipeline",
+            audit_context={"pipeline_id": pipeline_id},
+        )
         # FAR-3512: the MCP full-graph write must run the same node
         # environment-profile validation (feature flag, node type, same-org
         # existence, team visibility) as the REST graph writer before persist.
         # The shared helper raises HTTP 422; translate to the MCP envelope
         # before any Agent-row sync or graph write, so the transaction stays clean.
-        from farna.api.routes.pipelines import _validate_node_environment_profile_bindings
+        from farna.api.routes.pipelines import _validate_node_agent_version_bindings, _validate_node_environment_profile_bindings
 
         try:
             await _validate_node_environment_profile_bindings(
@@ -1690,6 +1764,11 @@ async def _replace_pipeline_graph_txn(
                 nodes,
                 org_id,
                 locked_pipeline.owner_team_id,
+            )
+            await _validate_node_agent_version_bindings(
+                s,
+                nodes,
+                org_id,
             )
         except FastAPIHTTPException as exc:
             return {"error": "validation_failed", "detail": str(exc.detail)}
@@ -1757,9 +1836,16 @@ async def _replace_pipeline_graph_txn(
         # The helper lives in ``core`` so every writer (REST, MCP, import,
         # rollback) shares ONE implementation; import it from its home rather
         # than through the API module's private alias.
+        from farna.api.mcp_tools._farna_agents import secret_use_actor_from_mcp
         from farna.core.agent_command_sync import sync_agent_row_commands
 
-        await sync_agent_row_commands(s, org_id=org_id, nodes=nodes, pipeline_id=pid)
+        await sync_agent_row_commands(
+            s,
+            org_id=org_id,
+            nodes=nodes,
+            pipeline_id=pid,
+            secret_use_actor=secret_use_actor_from_mcp(),
+        )
         # FAR-3144: an MCP full-graph write must reject a graph whose first run
         # would fail SANDBOX_MISSING_COMMAND because the run snapshot overlays
         # the bound Agent's ``agent_commands`` onto the node (FAR-3053 parity).
@@ -1925,6 +2011,8 @@ async def _update_pipeline_graph_impl(  # NOSONAR S3776 - orchestration endpoint
             "field": exc.field,
             "detail": exc.detail,
         }
+    except SecretUseDenied as exc:
+        return {"error": "secret_use_required", "detail": exc.detail}
     except EnvironmentProfileBindingError as exc:
         _log.warning("update_pipeline_graph environment_profile_binding_invalid pipeline=%s: %s", pipeline_id, exc.error_code)
         return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
@@ -2791,7 +2879,7 @@ async def resource_pipelines() -> str:
     org_id = _ctx_org_id_val()
     async with _session(org_id) as s:
         result = await list_pipelines(s, page=1, page_size=50, team_id=_ctx_team_id_val(), organisation_id=org_id)
-    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility})" for p in result.items]
+    lines = [f"- {p.name} (id={p.id}, visibility={p.visibility}, workspace_id={p.workspace_id})" for p in result.items]
     return f"Pipelines ({result.total} total):\n" + "\n".join(lines)
 
 
@@ -2836,6 +2924,7 @@ async def resource_pipeline_detail(pipeline_id: str) -> str:
         f"Description: {pipeline.description or '(none)'}",
         f"Status: {'active' if pipeline.graph_nodes_json else 'inactive'}",
         f"Visibility: {pipeline.visibility}",
+        f"Workspace: {pipeline.workspace_id}",
         f"Business owner: {_owner_id_str(getattr(pipeline, 'business_owner_id', None)) or '(none)'}",
         f"Reliability owner: {_owner_id_str(getattr(pipeline, 'reliability_owner_id', None)) or '(none)'}",
         f"Created: {pipeline.created_at.isoformat()}",
@@ -2958,6 +3047,7 @@ async def resource_pipeline_snapshot_detail(pipeline_id: str, snapshot_id: str) 
     result += "  Full node JSON:\n"
     result += _render_snapshot_node_details(nodes)
     result += f"Connector bindings: {json.dumps(snap.connector_bindings_json, indent=2)}\n"
+    result += f"Parameter bindings: {json.dumps(mask_parameter_bindings_json(getattr(snap, 'parameter_bindings_json', None)), indent=2)}\n"
     return result
 
 

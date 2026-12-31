@@ -20,6 +20,14 @@ _IMPORT_PATHS: list[str] = [
     "import farna.api.routes.admin",
     "import farna.core.pipeline_engine",
     "import farna.core.hitl_manager",
+    "import farna.api.dependencies",
+    "import farna.api.routes.sso",
+    "import farna.core.agent_resolution",
+    "import farna.core.graph_validator",
+    "import farna.core.library_service",
+    "import farna.core.library_service._seed_data",
+    "import farna.core.library_service.onboarding_find_fix",
+    "import farna.api.main",
 ]
 
 

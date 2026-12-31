@@ -81,11 +81,26 @@ _POST_BASELINE_RLS_TABLES: frozenset[str] = frozenset(
         "agent_version_files",
         "agent_version_mcp_servers",
         "agent_version_secret_refs",
+        "snapshot_agent_pins",
+        "agent_bundle_grants",
+        "scim_rejected_writes",
+        "secret_ref_grandfathers",
+        "release_evidence_records",
+        "run_budget_reservations",
+        "daily_budget_reservations",
+        "scim_oauth_clients",
+        "workspaces",
+        "typed_judge_backends",
     }
 )
 
 
 def _org_scoped_tables() -> set[str]:
+    # ``organisations`` is the root tenant (no RLS by design). Tables created
+    # after the frozen baseline (invitations, onboarding_dismissal, the
+    # policy/ticket-to-PR tables and the FAR-3513 Farna Agents tables) carry
+    # their own ENABLE/FORCE RLS and rls_org_isolation policy in their
+    # migrations, pinned by the RLS policy gate.
     return {name for name, table in Base.metadata.tables.items() if "organisation_id" in table.c and name not in {"organisations"} | _POST_BASELINE_RLS_TABLES}
 
 
@@ -107,6 +122,16 @@ def test_ticket_to_pr_deliveries_migration_enables_and_forces_rls() -> None:
     assert "ALTER TABLE public.ticket_to_pr_deliveries ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.ticket_to_pr_deliveries FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.ticket_to_pr_deliveries" in source
+
+
+def test_release_evidence_records_migration_enables_and_forces_rls() -> None:
+    """Migration 0412 owns RLS for release_evidence_records; FORCE must not be lost."""
+    migration = _load_version_module("0412_release_evidence_records.py")
+    source = (_VERSIONS / "0412_release_evidence_records.py").read_text(encoding="utf-8")
+    assert migration.revision == "0412_release_evidence_records"
+    assert "ALTER TABLE public.release_evidence_records ENABLE ROW LEVEL SECURITY" in source
+    assert "ALTER TABLE public.release_evidence_records FORCE ROW LEVEL SECURITY" in source
+    assert "CREATE POLICY rls_org_isolation ON public.release_evidence_records" in source
 
 
 def test_baseline_preserves_org_isolation_and_force_rls() -> None:

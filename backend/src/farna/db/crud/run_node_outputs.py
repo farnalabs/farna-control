@@ -114,6 +114,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.credential_redaction import REDACTED_VALUE, scrub_credentials
 from farna.db.models.base import JSONB_COL
 from farna.db.models.run_node_outputs import (
     FINAL_ATTEMPT_KEY,
@@ -123,7 +124,11 @@ from farna.db.models.run_node_outputs import (
     json_bytes,
 )
 from farna.db.rls import OutputsRlsMismatch, read_rls_org
-from farna.db.run_ownership import resolve_run_owner_team_id, run_owner_team_id_subquery
+from farna.db.run_ownership import (
+    resolve_run_ownership,
+    run_owner_team_id_subquery,
+    run_owner_unresolved_subquery,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -377,35 +382,60 @@ def _sanitise_jsonb(value: Any) -> tuple[Any, bool]:
     return value, False
 
 
+def _sanitise_and_scrub_jsonb(value: Any) -> tuple[Any, bool, bool]:
+    """Return ``(value, illegal_changed, credential_changed)`` for a JSONB payload.
+
+    Two lossy-safety passes run in a fixed order: first
+    :func:`_sanitise_jsonb` replaces Postgres/JSONB-illegal code points (and
+    normalises tuples to lists), then :func:`scrub_credentials` redacts
+    structured and secret-shaped credential values before they can reach a
+    durable ``run_node_outputs`` row. Sanitising first also means a tuple
+    containing a credential is normalised to a list before the recursive
+    scrubber walks it.
+    """
+    cleaned, illegal_changed = _sanitise_jsonb(value)
+    scrubbed, credential_changed = scrub_credentials(cleaned, sentinel=REDACTED_VALUE, scrub_keys=True)
+    return scrubbed, illegal_changed, credential_changed
+
+
 def _sanitise_side(side: dict[str, Any] | None) -> tuple[dict[str, Any] | None, bool]:
-    """Sanitise one outputs/telemetry side (a node-id-keyed dict) — returns
-    ``(sanitised_side, changed)``; a ``None`` side stays ``None``."""
+    """Sanitise and credential-scrub one outputs/telemetry side.
+
+    Returns ``(sanitised_side, changed)``; a ``None`` side stays ``None``.
+    """
     if side is None:
         return None, False
-    cleaned, changed = _sanitise_jsonb(side)
-    return cleaned, changed
+    cleaned, illegal_changed, credential_changed = _sanitise_and_scrub_jsonb(side)
+    return cleaned, illegal_changed or credential_changed
 
 
 def _sanitise_jsonb_for_store(value: Any, *, run_id: uuid.UUID, label: str) -> Any:
-    """Sanitise one JSONB payload bound for ``run_node_outputs`` and log the change.
+    """Sanitise and credential-scrub one JSONB payload bound for ``run_node_outputs``.
 
     The single shared entry point EVERY JSONB writer to the table passes
     through — :func:`upsert_rows` (the four blob sides: outputs, telemetry,
     markers, artifacts) and the two targeted direct-upsert writers
     (:func:`persist_artifact_pointers`, :func:`persist_schema_enforcement_record`)
-    — so no writer can bypass the sanitiser and let U+0000 / a lone UTF-16
-    surrogate abort the Postgres jsonb INSERT (SQLSTATE 22P05, FAR-1602/FAR-1654).
+    — so no writer can bypass the protections and let U+0000 / a lone UTF-16
+    surrogate abort the Postgres jsonb INSERT (SQLSTATE 22P05, FAR-1602/FAR-1654)
+    or a credential persist raw.
 
-    Replacement is recursive across dict KEYS and string values (delegated to
-    :func:`_sanitise_jsonb`) and is the visible U+FFFD marker, so the sanitisation
-    is observable in the stored value rather than a silent drop; ``changed``
-    (reported by :func:`_sanitise_jsonb`) drives the warning log so the lossy
-    write is never silent.
+    Postgres/JSONB-illegal code points are replaced with the visible U+FFFD
+    marker (delegated to :func:`_sanitise_jsonb`), and credential-named or
+    secret-shaped values are redacted by :func:`scrub_credentials` (sentinel
+    ``[REDACTED]`` / the bullet mask). Each change is logged so neither rewrite
+    is silent.
     """
-    cleaned, changed = _sanitise_jsonb(value)
-    if changed:
+    cleaned, illegal_changed, credential_changed = _sanitise_and_scrub_jsonb(value)
+    if illegal_changed:
         _log.warning(
             "run_node_outputs: replaced Postgres/JSONB-illegal code points (NUL / lone surrogate) in the %s payload for run %s",
+            label,
+            run_id,
+        )
+    if credential_changed:
+        _log.warning(
+            "run_node_outputs: redacted credential-shaped values in the %s payload for run %s",
             label,
             run_id,
         )
@@ -644,6 +674,19 @@ def _row_changed_predicate(stmt: Any, columns: Sequence[Any]) -> Any:
     return or_(*comparisons)
 
 
+def _row_changed_or_marker_promoted(stmt: Any, columns: Sequence[Any]) -> Any:
+    """Update when the written payload changed OR a legacy marker can be promoted.
+
+    The promotion term fires only when the stored marker is NULL and the parent
+    run's marker is TRUE, so an unresolvable parent (excluded NULL) can never
+    trigger an update or clear an existing TRUE value.
+    """
+    if not columns:
+        return false()
+    promotion = and_(RunNodeOutput.owner_unresolved.is_(None), stmt.excluded.owner_unresolved.is_(True))
+    return or_(_row_changed_predicate(stmt, columns), promotion)
+
+
 def _targeted_upsert_stmt(insert_factory: Any, values: dict[str, Any], column: str) -> Any:
     """INSERT ... ON CONFLICT DO UPDATE for ONE payload column.
 
@@ -656,10 +699,15 @@ def _targeted_upsert_stmt(insert_factory: Any, values: dict[str, Any], column: s
     error that no SQLite-backed test can see (:func:`_row_changed_predicate`).
     """
     stmt = insert_factory(RunNodeOutput).values(**values)
+    set_ = {
+        "updated_at": func.current_timestamp(),
+        column: getattr(stmt.excluded, column),
+        "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
+    }
     return stmt.on_conflict_do_update(
         index_elements=["run_id", "node_id", "attempt_key"],
-        set_={"updated_at": func.current_timestamp(), column: getattr(stmt.excluded, column)},
-        where=_row_changed_predicate(stmt, (column,)),
+        set_=set_,
+        where=_row_changed_or_marker_promoted(stmt, (column,)),
     )
 
 
@@ -692,13 +740,17 @@ def _upsert_group_stmt(
     # is immutable, and copying the LIVE pipeline instead would silently move a
     # historical run's visibility to a reassigned team (db/run_ownership.py).
     values["owner_team_id"] = run_owner_team_id_subquery(run_id)
+    values["owner_unresolved"] = run_owner_unresolved_subquery(run_id)
     for present, column in zip(signature, _SIDE_COLUMNS, strict=True):
         if present:
             values[column] = None
     stmt = insert_factory(RunNodeOutput).values(**values)
     if ignore_conflicts:
         return stmt.on_conflict_do_nothing(index_elements=["run_id", "node_id", "attempt_key"])
-    set_: dict[str, Any] = {"updated_at": func.current_timestamp()}
+    set_: dict[str, Any] = {
+        "updated_at": func.current_timestamp(),
+        "owner_unresolved": func.coalesce(stmt.excluded.owner_unresolved, RunNodeOutput.owner_unresolved),
+    }
     written: list[str] = []
     for present, column in zip(signature, _SIDE_COLUMNS, strict=True):
         if present:
@@ -707,7 +759,7 @@ def _upsert_group_stmt(
     return stmt.on_conflict_do_update(
         index_elements=["run_id", "node_id", "attempt_key"],
         set_=set_,
-        where=_row_changed_predicate(stmt, written),
+        where=_row_changed_or_marker_promoted(stmt, written),
     )
 
 
@@ -857,7 +909,7 @@ async def replace_run_node_outputs(
     telemetry, telemetry_sanitised = _sanitise_side(telemetry)
     if outputs_sanitised or telemetry_sanitised:
         _log.warning(
-            "run_node_outputs: replaced Postgres/JSONB-illegal code points (NUL / lone surrogate) in the outputs/telemetry payload for run %s",
+            "run_node_outputs: sanitised outputs/telemetry payload (redacted credentials or replaced Postgres/JSONB-illegal code points) for run %s",
             run_id,
         )
     # ``_sanitise_side(None)`` is a no-op returning ``(None, False)``, so the
@@ -1582,13 +1634,12 @@ async def persist_artifact_pointers(
     string (or key) can never abort the Postgres jsonb INSERT.
     """
     insert_factory = dialect_insert(resolve_dialect(session))
+    owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A: this upsert bypasses ``upsert_rows`` and binds
-        # ``values`` per row, so the run's owner is resolved to a plain value here
-        # (a scalar subquery would be bound as a parameter).
-        "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+        "owner_team_id": owner_team_id,
+        "owner_unresolved": owner_unresolved,
         "node_id": node_id,
         "attempt_key": attempt_key,
         "artifacts_json": _sanitise_jsonb_for_store(pointers or None, run_id=run_id, label="artifacts"),
@@ -1626,12 +1677,12 @@ async def persist_schema_enforcement_record(
     (values or keys) can never abort the Postgres jsonb INSERT.
     """
     insert_factory = dialect_insert(resolve_dialect(session))
+    owner_team_id, owner_unresolved = await resolve_run_ownership(session, run_id)
     values = {
         "run_id": run_id,
         "organisation_id": organisation_id,
-        # ADR 070 Phase 1A: same rule as persist_artifact_pointers - this upsert
-        # binds ``values`` per row, so the owner is resolved, not a subquery.
-        "owner_team_id": await resolve_run_owner_team_id(session, run_id),
+        "owner_team_id": owner_team_id,
+        "owner_unresolved": owner_unresolved,
         "node_id": node_id,
         "attempt_key": attempt_key,
         "schema_enforcement_json": _sanitise_jsonb_for_store(enforcement_record, run_id=run_id, label="schema enforcement"),

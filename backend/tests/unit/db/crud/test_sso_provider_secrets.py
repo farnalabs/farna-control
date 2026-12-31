@@ -16,6 +16,7 @@ from farna.db.crud.sso_provider import (
     create_provider,
     update_provider,
 )
+from farna.db.models.account import Account
 from farna.db.models.sso_provider import SsoProvider
 
 
@@ -214,6 +215,7 @@ async def test_create_provider_global_dedupe_real_system_session() -> None:
 
     async with eng.begin() as conn:
         await conn.run_sync(lambda sync_conn: SsoProvider.__table__.create(sync_conn, checkfirst=True))
+        await conn.run_sync(lambda sync_conn: Account.__table__.create(sync_conn, checkfirst=True))
 
     # The system session mirrors the real farna_control_system factory (autobegin=False);
     # the app session uses the default autobegin=True but is begun explicitly.
@@ -273,7 +275,9 @@ async def test_create_provider_falls_back_to_app_session_scan() -> None:
     name_result.scalar_one_or_none.return_value = None
     scan_result = MagicMock()
     scan_result.scalars.return_value.all.return_value = ["okta"]
-    app_session.execute.side_effect = [name_result, scan_result]
+    revoke_result = MagicMock()
+    revoke_result.scalars.return_value.all.return_value = []
+    app_session.execute.side_effect = [name_result, scan_result, revoke_result]
 
     system_session = AsyncMock(spec=AsyncSession)
 

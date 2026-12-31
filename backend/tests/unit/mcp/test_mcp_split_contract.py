@@ -118,6 +118,16 @@ class _AuthContext:
         _ctx_auth_type.set(None)
 
 
+@pytest.fixture(autouse=True)
+def _stub_governance_posture(monkeypatch: pytest.MonkeyPatch) -> None:
+    import farna.api.mcp_tools.runs as mcp_runs
+
+    async def _stub(session: Any, run: Any, org_id: Any) -> None:
+        return None
+
+    monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub)
+
+
 class TestGetRunOutputPureReturnContract(_AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     @patch("farna.api.mcp_server.get_run")

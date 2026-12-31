@@ -451,6 +451,88 @@ class TestStaleApiKeys:
 
         assert _candidate_names(candidates) == ["never-used", "stale"]
 
+    async def test_excludes_active_revoked_and_orphaned_internal_run_keys(self, session: AsyncSession) -> None:
+        now = datetime.now(UTC)
+        active_run_id = uuid.uuid4()
+        revoked_run_id = uuid.uuid4()
+        orphan_run_id = uuid.uuid4()
+        odd_run_id = uuid.uuid4()
+        session.add_all(
+            [
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="never-used-user",
+                    lookup_prefix="ij",
+                    hashed_secret="v",
+                    role="operator",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(days=30),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="stale-user",
+                    lookup_prefix="kl",
+                    hashed_secret="w",
+                    role="operator",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(days=30),
+                    last_used_at=now - timedelta(weeks=5),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{active_run_id}:node:node-a",
+                    lookup_prefix="mn",
+                    hashed_secret="x",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=active_run_id,
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{revoked_run_id}:node:node-b",
+                    lookup_prefix="op",
+                    hashed_secret="y",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=revoked_run_id,
+                    revoked_at=now,
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name=f"run:{orphan_run_id}:node:node-c",
+                    lookup_prefix="qr",
+                    hashed_secret="z",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    last_used_at=now - timedelta(weeks=5),
+                ),
+                OrgApiKey(
+                    id=uuid.uuid4(),
+                    organisation_id=_ORG_A,
+                    name="renamed-run-key",
+                    lookup_prefix="st",
+                    hashed_secret="q",
+                    role="runner",
+                    account_id=_ACCOUNT,
+                    expires_at=now + timedelta(hours=1),
+                    run_id=odd_run_id,
+                ),
+            ]
+        )
+        await session.commit()
+
+        candidates = await _scan_stale_api_keys(session, _ORG_A)
+
+        assert _candidate_names(candidates) == ["never-used-user", "stale-user"]
+
 
 class TestEmptyLifecycleMaps:
     async def test_flags_empty_content_maps(self, session: AsyncSession) -> None:
@@ -595,7 +677,7 @@ class TestDuplicateTriggers:
 
 class TestOrphanSnapshots:
     async def test_flags_snapshot_whose_pipeline_is_gone(self, session: AsyncSession) -> None:
-        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="alive", account_id=_ACCOUNT)
+        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="alive", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add(pipeline)
         session.add(_snapshot(organisation_id=_ORG_A, pipeline_id=uuid.uuid4()))
         session.add(_snapshot(organisation_id=_ORG_A, pipeline_id=pipeline.id))
@@ -622,9 +704,9 @@ class TestEditSnapshotRetention:
         session: AsyncSession,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        over_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="over-limit", account_id=_ACCOUNT)
-        under_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="under-limit", account_id=_ACCOUNT)
-        other_org = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT)
+        over_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="over-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        under_limit = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="under-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        other_org = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add_all([over_limit, under_limit, other_org])
 
         by_version: dict[int, uuid.UUID] = {}
@@ -730,7 +812,7 @@ class TestEditSnapshotRetention:
         assert "newest 200" in candidates[0].detail
 
     async def test_returns_no_candidates_when_every_pipeline_is_within_retention(self, session: AsyncSession) -> None:
-        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="within-limit", account_id=_ACCOUNT)
+        pipeline = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="within-limit", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add(pipeline)
         session.add_all(
             _snapshot(
@@ -752,10 +834,10 @@ class TestEditSnapshotRetention:
 class TestUntriggeredPipelines:
     async def test_flags_pipeline_with_no_trigger_and_no_runs(self, session: AsyncSession) -> None:
         now = datetime.now(UTC)
-        untouched = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="untouched", account_id=_ACCOUNT)
-        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now)
-        has_trigger = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-trigger", account_id=_ACCOUNT)
-        has_run = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-run", account_id=_ACCOUNT)
+        untouched = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="untouched", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now, workspace_id=uuid.uuid4())
+        has_trigger = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-trigger", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        has_run = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="has-run", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
         session.add_all([untouched, deleted, has_trigger, has_run])
         session.add(
             Trigger(
@@ -783,7 +865,7 @@ class TestUntriggeredPipelines:
                 langgraph_thread_id="thread-has-run",
             )
         )
-        session.add(Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT))
+        session.add(Pipeline(id=uuid.uuid4(), organisation_id=_ORG_B, name="other-org", account_id=_ACCOUNT, workspace_id=uuid.uuid4()))
         await session.commit()
 
         candidates = await _scan_untriggered_pipelines(session, _ORG_A)
@@ -878,9 +960,9 @@ class TestUnusedEnvironmentProfiles:
 class TestStalePipelines:
     async def test_flags_pipeline_whose_last_run_is_over_four_weeks_old(self, session: AsyncSession) -> None:
         now = datetime.now(UTC)
-        stale = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="stale", account_id=_ACCOUNT)
-        recent = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="recent", account_id=_ACCOUNT)
-        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now)
+        stale = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="stale", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        recent = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="recent", account_id=_ACCOUNT, workspace_id=uuid.uuid4())
+        deleted = Pipeline(id=uuid.uuid4(), organisation_id=_ORG_A, name="deleted", account_id=_ACCOUNT, deleted_at=now, workspace_id=uuid.uuid4())
         session.add_all([stale, recent, deleted])
         stale_snap = _snapshot(organisation_id=_ORG_A, pipeline_id=stale.id)
         recent_snap = _snapshot(organisation_id=_ORG_A, pipeline_id=recent.id)
@@ -1056,6 +1138,22 @@ class TestOrphanSecrets:
         )
         await session.commit()
         assert not await _scan_orphan_secrets(session, _ORG_A)
+
+    async def test_agent_version_secret_ref_with_null_secret_key_is_ignored(self, session: AsyncSession) -> None:
+        session.add(Secret(id=uuid.uuid4(), organisation_id=_ORG_A, key="orphan", encrypted_value=b"x"))
+        session.add(
+            AgentVersionSecretRef(
+                id=uuid.uuid4(),
+                organisation_id=_ORG_A,
+                agent_version_id=uuid.uuid4(),
+                env_var="REMOVED_SECRET",
+                mode="remove",
+                secret_key=None,
+            )
+        )
+        await session.commit()
+        candidates = await _scan_orphan_secrets(session, _ORG_A)
+        assert _candidate_names(candidates) == ["orphan"]
 
     async def test_soft_deleted_agent_still_shields_secret(self, session: AsyncSession) -> None:
         register_soft_delete_filter()

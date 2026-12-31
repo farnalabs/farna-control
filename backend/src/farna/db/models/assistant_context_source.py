@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, UniqueConstraint, Uuid, func, text
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, UniqueConstraint, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import Base
@@ -23,6 +23,22 @@ class AssistantContextSource(Base):
             "account_id",
             "source_key",
             name="uq_assistant_context_sources_key",
+        ),
+        Index(
+            "uq_assistant_context_sources_personal_key",
+            "account_id",
+            "source_key",
+            unique=True,
+            postgresql_where=text("organisation_id IS NULL"),
+            sqlite_where=text("organisation_id IS NULL"),
+        ),
+        Index(
+            "uq_assistant_context_sources_org_key",
+            "organisation_id",
+            "source_key",
+            unique=True,
+            postgresql_where=text("account_id IS NULL"),
+            sqlite_where=text("account_id IS NULL"),
         ),
     )
 

@@ -2,9 +2,9 @@
 
 > **Status: DRAFT. Not validated against a live identity provider.** These
 > answers describe the SCIM 2.0 surface built on this branch and point to the
-> code, matrix and acceptance contract that support each statement. No live
-> Okta or Microsoft Entra conformance run has been recorded yet (the FAR-3239
-> runs are pending), so do not present SCIM as validated or available and do not
+> code, matrix and acceptance contract that support each statement. Only
+> partial Okta and Microsoft Entra recordings exist and no criterion has passed
+> (FAR-3239), so do not present SCIM as validated or available and do not
 > claim completed IdP validation. SCIM is disabled by default and planned for
 > Beta.
 
@@ -16,16 +16,32 @@ not passed.
 
 **Q: How is the SCIM endpoint authenticated?**
 
-A: With one shared bearer token, `FARNA_CONTROL_SCIM_TOKEN`, sent as
-`Authorization: Bearer <token>`. There is no user JWT and no per-tenant
-identity. The token is boot-only: it is read from the process environment at
-start, an admin runtime-config override is rejected, and rotation is an
-environment change plus a restart. A configured token must be at least 32
-characters and pass an entropy check (it cannot be a repeated character, a
-short repeated block or a long sequential run); an enabled surface with a weak
-token fails at startup. The comparison runs in constant time on UTF-8 bytes, so
-a non-ASCII credential returns a clean `401`. The surface is disabled by
-default and its router is not mounted until
+A: With a bearer credential sent as `Authorization: Bearer <token>`: either the
+shared static token, `FARNA_CONTROL_SCIM_TOKEN`, or a one-hour access token
+from an OAuth 2.0 client credentials client
+(`docs/scim/oauth-client-credentials.md`; not yet verified against Okta or
+Entra). Client secrets are shown once and stored hashed, and rotating or
+revoking a client invalidates its tokens on their next request. Only an active
+system administrator who is an admin of the SCIM organisation can create or
+rotate a client, and it stops working if the person who minted its secret is
+deactivated, removed from the organisation or loses either role, until another
+such administrator rotates it. Whoever can set the server's environment or the
+runtime-config override controls the static token. There is no user JWT and no
+per-tenant identity. The static token is hot-reloadable and durable: it is
+seeded from the process environment and an admin runtime-config override
+(validated against the same strength bar, encrypted at rest and persisted in the
+deployment-wide `system_config` store) rotates it without a restart across every
+process within a bounded in-process refresh window (at most 5 seconds,
+single-flight, one store read per window per process, only for a bearer-bearing
+SCIM API request), with the old token refused and the rotation surviving a
+restart; clearing the override deletes the persisted value and reverts to the
+boot-time environment token. The persisted override is re-encrypted by Fernet
+key rotation and decrypts with `FERNET_KEY_OLD` during the rotation window. A
+configured token must be at least 32 characters and pass an entropy check (it
+cannot be a repeated character, a short repeated block or a long sequential
+run); an enabled surface with a weak token fails at startup. The comparison runs
+in constant time on UTF-8 bytes, so a non-ASCII credential returns a clean
+`401`. The surface is disabled by default and its router is not mounted until
 `FARNA_CONTROL_SCIM_ENABLED=true`.
 
 Evidence: `backend/src/farna/auth/scim_auth.py`;
@@ -49,11 +65,13 @@ taken from the request. The token cannot be used to read or modify a break-glass
 account, cannot change a user's role and cannot write the account-global
 `accounts.active` ban (see sections 4 to 7).
 
-There is one shared token per install and no per-tenant token. Enabling SCIM on
+There is one shared static token per install and no per-tenant token. An OAuth
+client secret reaches the same one organisation and can be revoked without a
+restart. Enabling SCIM on
 a shared or multi-tenant install is unsupported and unsafe. Mitigations for the
 single-organisation scope are: the explicit target organisation with no
-fallback, boot-only rotation, the dedicated rate limit and failed-auth lockout,
-and fail-closed success-path auditing.
+fallback, a boot-seeded hot-reloadable durable token, the dedicated rate limit
+and failed-auth lockout, and fail-closed success-path auditing.
 
 Evidence: `docs/scim/shared-deployment-prerequisites.md`;
 `backend/src/farna/auth/scim_auth.py`; `backend/src/farna/settings.py`;
@@ -167,13 +185,23 @@ Evidence: `backend/src/farna/core/audit_coverage.py`
 
 **Q: How is the SCIM token handled and protected?**
 
-A: The token is held in the process environment, is never logged, and is
-compared in constant time. The rate limiter keys its bucket by a SHA-256 digest
-of the presented token, never the raw credential, and stores no raw token in a
-cache key or log line. The token is boot-only: a runtime-config override is
-rejected, and rotation is an environment change plus a restart, so a stale
-in-memory override cannot resurrect a leaked value. Audit events carry the HTTP
-method, path, outcome and provenance markers, not the token or a raw request
+A: The token is seeded from the process environment and never logged, and is
+compared in constant time. A runtime-config rotation is validated against the
+same strength bar without echoing it, encrypted with the instance Fernet key and
+persisted in the deployment-wide `system_config` store; every API process
+refreshes it through a bounded in-process cache (at most one store read per
+5-second window, single-flight, only for a bearer-bearing SCIM API request), so
+the rotation is adopted within at most 5 seconds across processes and survives a
+restart. Missing-bearer 401s, locked-out or throttled traffic and the bare
+`/scim` / `/scim/` paths never open a store transaction per request; if the
+store cannot be read the request fails closed with `503` only after the SCIM
+failed-auth lockout and request ceiling have been enforced. A Fernet key
+rotation re-encrypts the persisted override and reads fall back to
+`FERNET_KEY_OLD` during the rotation window. Clearing the override deletes the
+persisted value and reverts to the boot-time environment token. The rate limiter keys its bucket
+by a SHA-256 digest of the presented token, never the raw credential, and stores
+no raw token in a cache key or log line. Audit events carry the HTTP method,
+path, outcome, request id and provenance markers, not the token or a raw request
 body. The conformance harness redacts `Authorization`, `Cookie` and related
 headers to `[REDACTED]` and refuses to write a fixture containing the live
 token.
@@ -244,7 +272,7 @@ update; `_resolve_group_member_ids`; `_deactivate_scim_user`, `delete_user`);
 **Q: Is SCIM multi-tenant?**
 
 A: No. SCIM is self-hosted and single-organisation only. It serves one
-explicitly configured organisation through one shared bearer token. Multi-tenant
+explicitly configured organisation, whichever credential is used. Multi-tenant
 or shared SCIM is not supported and is not built. Per-tenant tokens, removal of
 every global account mutation, per-token rate limits and quotas, tenant-scoped
 audit provenance and a dual-token rotation window are documented prerequisites
@@ -287,10 +315,10 @@ Evidence: `docs/scim/conformance-matrix.yaml` (`non_goals`, `known_gaps`);
 
 **Q: Has SCIM been validated against Okta and Microsoft Entra?**
 
-A: Not yet. The acceptance contract and the record/replay harness are
-delivered, but no live Okta or Microsoft Entra capture has been performed. No
-criterion in the baseline is passed; all are **blocked** pending the FAR-3239
-conformance runs. Do not claim completed IdP validation, and do not advertise
+A: Not yet. Parts of the user lifecycle have been recorded from live Okta and
+Microsoft Entra tenants, and Okta group create. Okta group membership updates
+failed in that run and the fix has not been re-run live; Entra groups are
+untested. No criterion in the baseline is passed; all are **blocked**. Do not claim completed IdP validation, and do not advertise
 SCIM as available: it is disabled by default and planned for Beta.
 
 Evidence: `docs/scim/baseline.md`;

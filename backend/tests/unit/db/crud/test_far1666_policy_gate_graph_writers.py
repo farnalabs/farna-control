@@ -382,6 +382,7 @@ class TestRollbackReconcilesDeclaredPolicyGates:
                 account_id=_ACCOUNT_ID,
                 name="Rollback Pipeline",
                 graph_nodes_json=live_nodes,
+                workspace_id=uuid.uuid4(),
             )
         )
         snapshot = PipelineSnapshot(

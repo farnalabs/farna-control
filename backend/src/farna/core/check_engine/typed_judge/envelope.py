@@ -31,6 +31,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from farna.core.check_engine.typed_judge.errors import JUDGE_CONFIGURATION_CODE
+
 #: Version of the persisted ``judge_result_json`` envelope. Bump when a field
 #: gains a meaning incompatible with an older reader.
 JUDGE_VERDICT_SCHEMA_VERSION = 1
@@ -70,7 +72,7 @@ class JudgeErrorCode(StrEnum):
     JUDGE_TIMEOUT = "judge.timeout"
     JUDGE_MALFORMED_RESPONSE = "judge.malformed_response"
     JUDGE_UNAVAILABLE = "judge.unavailable"
-    JUDGE_CONFIGURATION = "judge.configuration"
+    JUDGE_CONFIGURATION = JUDGE_CONFIGURATION_CODE
 
 
 class JudgeExecutionError(RuntimeError):

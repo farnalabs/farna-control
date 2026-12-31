@@ -1233,7 +1233,7 @@ class TestSimpleToolErrorHandlers(_AuthContext):
             patch.object(ms, "validate_current_auth", new=AsyncMock(return_value=True)),
             patch("farna.db.crud.pipeline.create_pipeline", side_effect=RuntimeError("boom")),
         ):
-            result = await create_pipeline(name="p")
+            result = await create_pipeline(name="p", workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert result["error"] == "server_error"
 
     async def test_list_runs_error_envelopes(self) -> None:
@@ -2500,6 +2500,14 @@ class TestTriggerPipelinePaths(_AuthContext):
         assert result["error"] == "pipeline_not_runnable"
         assert result["state"] == "deleted"
 
+    async def test_snapshot_pipeline_mismatch_mapping(self) -> None:
+        from farna.core.exceptions import SnapshotPipelineMismatchError
+
+        refusal = SnapshotPipelineMismatchError(pipeline_id=uuid.uuid4())
+        with patch.object(ms, "_trigger_pipeline_impl", side_effect=refusal):
+            result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result == {"error": "snapshot_pipeline_mismatch", "detail": str(refusal)}
+
     async def test_snapshot_lock_busy_mapping(self) -> None:
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=SnapshotLockNotAvailableError("busy")):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
@@ -2548,14 +2556,17 @@ class TestTriggerPipelinePaths(_AuthContext):
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
             result = await ms.trigger_pipeline(pipeline_id=str(uuid.uuid4()))
         assert result["error"] == "binding_refused"
+        assert result["detail"] == ("This execution environment binding (port 'execution_environment', adapter 'adapter') does not provide required capabilities: workspace.exec.")
         assert "workspace.exec" in result["detail"]
+        assert "adapter" in result["detail"]
+        assert "execution_environment" in result["detail"]
 
     async def test_catalogue_bundle_refusal_maps_with_its_named_detail(self) -> None:
         from farna.catalogue_bundle_requirements import CatalogueBundleStackMismatchError
 
         error = CatalogueBundleStackMismatchError(
             bundle_identifier="runtime-repository",
-            required_stack_tuple="python-uv-pytest",
+            compatible_stack_tuples=("python-uv-pytest",),
             run_stack_tuple="typescript-pnpm-vitest",
         )
         with patch.object(ms, "_trigger_pipeline_impl", side_effect=error):
@@ -3807,7 +3818,7 @@ class TestCreatePipelineQueueTimeout(_AuthContext):
         """FAR-1883: the MCP create tool enforces the same 1..604800 envelope as
         the REST/Pydantic layer and the DB CHECK, up front, so an out-of-range
         value is a clean tool error rather than a DB IntegrityError."""
-        result = await ms.create_pipeline(name="p", queue_timeout_seconds=bad)
+        result = await ms.create_pipeline(name="p", queue_timeout_seconds=bad, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert result["error"] == "validation_failed"
         assert result["field"] == "queue_timeout_seconds"
         assert "1 and 604800" in result["detail"]
@@ -3815,7 +3826,7 @@ class TestCreatePipelineQueueTimeout(_AuthContext):
     async def test_in_bounds_queue_timeout_threaded_to_crud(self) -> None:
         pipeline = self._pipeline_double()
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
-            result = await ms.create_pipeline(name="p", queue_timeout_seconds=3600)
+            result = await ms.create_pipeline(name="p", queue_timeout_seconds=3600, workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert result["id"] == str(pipeline.id)
         assert create.await_args.kwargs["queue_timeout_seconds"] == 3600
 
@@ -3823,7 +3834,7 @@ class TestCreatePipelineQueueTimeout(_AuthContext):
         """Omitting the argument means NULL (never expire), the shipped default."""
         pipeline = self._pipeline_double()
         with patch("farna.db.crud.pipeline.create_pipeline", new=AsyncMock(return_value=pipeline)) as create:
-            await ms.create_pipeline(name="p")
+            await ms.create_pipeline(name="p", workspace_id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         assert create.await_args.kwargs["queue_timeout_seconds"] is None
 
 

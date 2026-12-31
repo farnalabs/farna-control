@@ -9,8 +9,9 @@ metadata:
 spec:
   replicas: {{ .Values.saqRunner.replicaCount }}
   {{- with .Values.saqRunner.strategy }}
-  # FAR-3492: maxSurge 1 / maxUnavailable 0 keeps the old runs worker serving
-  # until the replacement pod's readiness probe confirms its SAQ heartbeat.
+  # FAR-3492: maxSurge 1 / maxUnavailable 0 rolls the replacement runs worker
+  # pod in before removing the old one; the readiness probe confirms its SAQ
+  # heartbeat.
   strategy:
     {{- toYaml . | nindent 4 }}
   {{- end }}

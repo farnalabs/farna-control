@@ -168,6 +168,13 @@ def test_resolve_graph_resolution_failure_is_resolution_error() -> None:
         pipeline_apply.resolve_graph(_pipeline_entity(), {}, git_resolver=_fail)
 
 
+def test_agent_resolution_maps_carry_only_resolve_graph_parameters() -> None:
+    maps = pipeline_apply._agent_resolution_maps({})
+    assert set(maps) == {"agent_slugs", "declared_agents", "agent_slug_by_id"}
+    graph = pipeline_apply.resolve_graph(_pipeline_entity(), {}, git_resolver=_resolver(_SHA_A), **maps)
+    assert graph["nodes"][0]["agent_prompt"] == _PINNED_PROMPT_A
+
+
 # ---------------------------------------------------------------------------
 # Plan phase — desired view + blocking
 # ---------------------------------------------------------------------------

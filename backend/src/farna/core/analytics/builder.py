@@ -64,6 +64,7 @@ __all__ = [
     "hour_groupby_span_exceeds",
     "resolve_group_by",
     "to_utc_aware",
+    "trigger_type_condition",
 ]
 
 _FAILED_STATUS = "failed"
@@ -138,6 +139,7 @@ class AnalyticsTriggerType(StrEnum):
     AGENT_SIGNAL = "agent_signal"
     ONGOING = "ongoing"
     CORRECTION = "correction"
+    OBSERVABILITY_ALERT = "observability_alert"
 
 
 class AnalyticsStatus(StrEnum):
@@ -228,10 +230,28 @@ def team_scope_condition(
     return sa.or_(effective_team.is_(None), effective_team.in_(bind))
 
 
+def trigger_type_condition(trigger_type: AnalyticsTriggerType, bind: dict[str, Any]) -> Any:
+    if trigger_type == AnalyticsTriggerType.OBSERVABILITY_ALERT:
+        return RunDailyFact.alert_provider.is_not(None)
+    trigger_type_key = RunDailyFact.trigger_type.key
+    bind[trigger_type_key] = trigger_type.value
+    condition = RunDailyFact.trigger_type == sa.bindparam(trigger_type_key, type_=sa.String)
+    if trigger_type == AnalyticsTriggerType.WEBHOOK:
+        return sa.and_(condition, RunDailyFact.alert_provider.is_(None))
+    return condition
+
+
+def _logical_trigger_type_column() -> Any:
+    return sa.case(
+        (RunDailyFact.alert_provider.is_not(None), AnalyticsTriggerType.OBSERVABILITY_ALERT.value),
+        else_=RunDailyFact.trigger_type,
+    )
+
+
 # Allowlisted dimension → group column. Keys are enum members only — the dict
 # lookup is the allowlist; a non-enum value can never reach here.
 _DIMENSION_COLUMNS: dict[AnalyticsDimension, Any] = {
-    AnalyticsDimension.TRIGGER_TYPE: RunDailyFact.trigger_type,
+    AnalyticsDimension.TRIGGER_TYPE: _logical_trigger_type_column(),
     AnalyticsDimension.TRIGGER_ID: RunDailyFact.trigger_id,
     AnalyticsDimension.STATUS: RunDailyFact.status,
     AnalyticsDimension.PIPELINE: RunDailyFact.pipeline_id,
@@ -457,7 +477,7 @@ def build_facts_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict[str, 
         # without the column in the select the lookup always misses (collapsing
         # every bucket under key=None). This also powers the UUID fallback for
         # PIPELINE/TEAM when the snapshot label is NULL.
-        select_cols.append(dim_col)
+        select_cols.append(dim_col.label("trigger_type") if query.dimension == AnalyticsDimension.TRIGGER_TYPE else dim_col)
         label_col = _DIMENSION_LABELS.get(query.dimension)
         if label_col is not None:
             select_cols.append(sa.func.min(label_col).label("key_label"))
@@ -497,8 +517,7 @@ def _apply_facts_filters(
         stmt = stmt.where(RunDailyFact.run_date <= sa.bindparam("date_to", type_=sa.Date))
 
     if query.trigger_type is not None:
-        params["trigger_type"] = query.trigger_type.value
-        stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
+        stmt = stmt.where(trigger_type_condition(query.trigger_type, params))
     if query.status is not None:
         params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))
@@ -586,8 +605,7 @@ def build_concurrency_query(query: AnalyticsQuery) -> tuple[sa.Select[Any], dict
         stmt = stmt.where(RunDailyFact.run_date <= sa.bindparam("date_to", type_=sa.Date))
 
     if query.trigger_type is not None:
-        params["trigger_type"] = query.trigger_type.value
-        stmt = stmt.where(RunDailyFact.trigger_type == sa.bindparam("trigger_type", type_=sa.String))
+        stmt = stmt.where(trigger_type_condition(query.trigger_type, params))
     if query.status is not None:
         params["status"] = to_storage_status(query.status.value)
         stmt = stmt.where(RunDailyFact.status == sa.bindparam("status", type_=sa.String))

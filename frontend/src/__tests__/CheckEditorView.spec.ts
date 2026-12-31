@@ -211,6 +211,43 @@ describe('CheckEditorView', () => {
     expect(textarea.attributes('placeholder')).toBe('views.CheckEditorView.configPlaceholder.model_judge')
   })
 
+  it('seeds the custom function deterministic config with the set_relation operator', async () => {
+    const wrapper = mount(CheckEditorView, {
+      global: {
+        stubs: { FeatureGate: { template: '<div><slot /></div>' } },
+        mocks: { $t: (key: string) => key },
+      },
+    })
+    await flush()
+
+    const mechanismSelect = wrapper.find('[data-testid="check-editor-check-type"]')
+    await mechanismSelect.trigger('click')
+    await flush()
+    const deterministicOption = wrapper.find('.p-select-option [data-value="deterministic"]')
+    await deterministicOption.trigger('mousedown')
+    await deterministicOption.trigger('click')
+    await flush()
+
+    const typeSelect = wrapper.find('[data-testid="check-editor-deterministic-type"]')
+    await typeSelect.trigger('click')
+    await flush()
+    const customFunctionOption = wrapper.find('.p-select-option [data-value="custom_function"]')
+    await customFunctionOption.trigger('mousedown')
+    await customFunctionOption.trigger('click')
+    await flush()
+
+    const textarea = wrapper.find('textarea[data-testid="check-editor-config"]')
+    expect(textarea.exists()).toBe(true)
+    const seeded = JSON.parse((textarea.element as HTMLTextAreaElement).value) as {
+      function: string
+      function_config: { left_field: string; right_field: string; relation: string }
+    }
+    expect(seeded.function).toBe('set_relation')
+    expect(seeded.function_config.left_field).toBe('expected')
+    expect(seeded.function_config.right_field).toBe('actual')
+    expect(seeded.function_config.relation).toBe('subset')
+  })
+
   it('renders the derivation warning through the shared Notice danger variant (FAR-2766)', async () => {
     const wrapper = mount(CheckEditorView, {
       global: {

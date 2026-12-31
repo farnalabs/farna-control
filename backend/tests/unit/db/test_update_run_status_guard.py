@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from farna.db.crud.run import _UPDATE_STATUS_FENCED_SQL, create_run, update_run_status
+from farna.db.crud.run import _UPDATE_STATUS_FENCED_SQL, create_run, transition_run, update_run_status
 from farna.db.models.base import Base, OrgScoped
 from farna.db.models.run import Run
 
@@ -151,3 +151,69 @@ class TestUnexpectedOptionsGuard:
         }
         with pytest.raises(TypeError, match="unexpected update_run_status options"):
             await update_run_status(**kwargs)
+
+
+class TestErrorDetailRedaction:
+    """OBS-02: every runs.error_detail write path scrubs credential values."""
+
+    _SEEDED = "ghp_" + ("a" * 40)
+
+    async def test_orm_update_run_status_scrubs_error_detail(self, sqlite_runs_engine) -> None:
+        org_id = uuid.uuid4()
+        run_id = uuid.uuid4()
+        factory = async_sessionmaker(sqlite_runs_engine, expire_on_commit=False)
+        async with factory() as session, session.begin():
+            session.add(_run_row(run_id, org_id, status="running"))
+            await session.flush()
+        async with factory() as session, session.begin():
+            result = await update_run_status(session, run_id, "running", error_code="executor_failed", error_detail=f"boom {self._SEEDED}")
+        assert result is not None
+        assert result.error_detail is not None
+        assert self._SEEDED not in result.error_detail
+
+    async def test_fenced_update_run_status_scrubs_error_detail(self) -> None:
+        """The fenced (raw SQL) path binds the scrubbed error_detail."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        session = AsyncMock(spec=AsyncSession)
+        result = MagicMock()
+        result.fetchone.return_value = None
+        session.execute = AsyncMock(return_value=result)
+        await update_run_status(
+            session,
+            uuid.uuid4(),
+            "running",
+            error_code="executor_failed",
+            error_detail=f"boom {self._SEEDED}",
+            claim_token="tok-a",
+        )
+        params = session.execute.await_args.args[1]
+        assert self._SEEDED not in str(params)
+        assert params["error_detail"] is not None
+        assert "\u2022" in params["error_detail"]
+
+    async def test_transition_run_scrubs_error_detail(self) -> None:
+        """The primary fenced transition binds the scrubbed error_detail."""
+        from unittest.mock import AsyncMock, MagicMock
+
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        session = AsyncMock(spec=AsyncSession)
+        result = MagicMock()
+        result.fetchone.return_value = None
+        session.execute = AsyncMock(return_value=result)
+        ok = await transition_run(
+            session,
+            uuid.uuid4(),
+            uuid.uuid4(),
+            target_status="running",
+            error_code="executor_failed",
+            error_detail=f"boom {self._SEEDED}",
+        )
+        assert ok is False
+        params = session.execute.await_args.args[1]
+        assert self._SEEDED not in str(params)
+        assert params["error_detail"] is not None
+        assert "\u2022" in params["error_detail"]

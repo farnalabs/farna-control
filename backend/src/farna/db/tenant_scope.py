@@ -86,7 +86,7 @@ __all__ = [
 # rls_team_isolation alongside check_datasets and check_suites: 13 total. A
 # change to that number is a reviewed act (Phase 1B flips the runs family), so
 # the number lives next to the declaration it constrains.
-ADR_070_TEAM_TABLE_COUNT = 13
+ADR_070_TEAM_TABLE_COUNT = 14
 
 # An org-wide declaration must say what the data is and why it cannot be
 # narrowed. The banned list is two-tier on purpose: exact matches catch a
@@ -222,6 +222,10 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("model_backends", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("pipelines", TenantScope.TEAM, owner_column="owner_team_id"),
     TableScope("system_maps", TenantScope.TEAM, owner_column="owner_team_id"),
+    # ADR 077 §1 / FAR-3678: the workspace grouping container is team-scoped
+    # (owner_team_id + visibility, rls_team_isolation); Phase 1 exposes only
+    # org-visible rows, the policy still carries the full team matrix for Phase 2.
+    TableScope("workspaces", TenantScope.TEAM, owner_column="owner_team_id"),
     # ── account: the row is private to one account ──────────────────────────
     # Three of these carry the identity indirectly: a message inherits its
     # session's account, a notification is addressed to target_user_id (the
@@ -247,6 +251,8 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("run_evidence", TenantScope.ORG_GLOBAL, justification="Per-run evidence keyed by (run, node); it follows the run's own scope, and the runs family stays org-scoped until ADR 070 Phase 1B."),
     TableScope("spend_anomalies", TenantScope.ORG_GLOBAL, justification="Detected cost anomalies are org-level cost-control findings reviewed by an org admin across all teams, so a team predicate would hide part of the anomaly."),
     TableScope("org_daily_run_counts", TenantScope.ORG_GLOBAL, justification="Holds one org-level row plus per-team rows per day; a team predicate would hide the only correct org total or double-count it (ADR 070 §6 non-goal)."),
+    TableScope("daily_budget_reservations", TenantScope.ORG_GLOBAL, justification="Org and team daily spend reservation counter; org-level and team-scoped rows coexist keyed by scope_key, so a team predicate would hide the org quota row and let admission overshoot the limit."),
+    TableScope("run_budget_reservations", TenantScope.ORG_GLOBAL, justification="Per-run budget reservation ledger covering both org and team scopes; the settle and abandoned-run sweep read the organisation's reservations as a whole, so a team predicate would hide part of the quota."),
     TableScope("run_daily_facts", TenantScope.ORG_GLOBAL, justification="Daily run analytics facts where org-level and per-team rows coexist by design; team-scoping the rows either hides the total or counts it twice (ADR 070 §6)."),
     TableScope("cost_components", TenantScope.ORG_GLOBAL, justification="Cost-attribution ledger rows recorded per run; the ledger is read org-wide for totals, and per-team filtering would contradict the rollups it feeds (ADR 070 §6)."),
     TableScope("org_mint_budget_usage", TenantScope.ORG_GLOBAL, justification="Org mint-budget counter keyed (organisation_id, window_start) with no account or team column; it is a per-organisation quota ledger."),
@@ -267,6 +273,8 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("teams", TenantScope.ORG_GLOBAL, justification="Teams are the separation boundary itself (ADR 070 §6): the roster must be readable within the org for the team predicate and every membership lookup to resolve."),
     TableScope("team_memberships", TenantScope.ORG_GLOBAL, justification="Team membership is the table the team predicate itself joins (ADR 070 §6); scoping it per team would make the policy evaluate against a filtered set."),
     TableScope("org_memberships", TenantScope.ORG_GLOBAL, justification="Organisation membership is read to resolve a principal's role before any team identity exists, and it is the table that grants team membership (ADR 070 §6)."),
+    TableScope("scim_oauth_clients", TenantScope.ORG_GLOBAL, justification="SCIM OAuth client credentials are org-level identity config, like sso_providers: the token endpoint reads them before any principal or team exists, scoped to the configured SCIM organisation."),
+    TableScope("scim_rejected_writes", TenantScope.ORG_GLOBAL, justification="Rejected identity-provider writes belong to the organisation SCIM provisions into; only org admins read them, and the row has no team or account owner."),
     TableScope("sso_providers", TenantScope.ORG_GLOBAL, justification="SSO provider configuration is org-level identity config: one identity provider per organisation, read during login before any team is known (ADR 070 §6)."),
     # ── org_global: organisation configuration and shared catalogues ────────
     TableScope("agents", TenantScope.ORG_GLOBAL, justification="Agent definitions are org-wide reusable resources; ADR 070 defers them to Phase 2 because a team-owned pipeline may bind an org-visible agent, so the scope cannot flip first."),
@@ -275,6 +283,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("agent_version_files", TenantScope.ORG_GLOBAL, justification="File resources of an agent version are children of an org-wide agent version and carry no team column of their own."),
     TableScope("agent_version_mcp_servers", TenantScope.ORG_GLOBAL, justification="MCP server references of an agent version are children of an org-wide agent version and carry no team column of their own."),
     TableScope("agent_version_secret_refs", TenantScope.ORG_GLOBAL, justification="Secret references of an agent version are children of an org-wide agent version and carry no team column of their own."),
+    TableScope("secret_ref_grandfathers", TenantScope.ORG_GLOBAL, justification="Grandfather stamps recognise pre-existing org-vault secret reference bindings across org-wide agents, pipelines, composite templates, environment profiles and snippets; the table carries no team column of its own."),
     TableScope("snippet_folders", TenantScope.ORG_GLOBAL, justification="Snippet folders are org-level navigation for the snippet library; every team browses the same tree, so a team predicate would hide folders."),
     TableScope("snippets", TenantScope.ORG_GLOBAL, justification="Snippets are org-wide reusable prose resources; ADR 070 defers library resources to Phase 2 because a team pipeline may reference an org-visible snippet."),
     TableScope("snippet_versions", TenantScope.ORG_GLOBAL, justification="Snippet versions are immutable children of an org-wide snippet definition, so a team predicate on the child would contradict its parent's declared scope."),
@@ -286,6 +295,7 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("schema_folders", TenantScope.ORG_GLOBAL, justification="Schema folders are org-level navigation for the schema list; the tree is browsed by every team and account_id records the creator only (Phase 2 with schemas)."),
     TableScope("parameter_schemas", TenantScope.ORG_GLOBAL, justification="Parameter schemas are org-wide reusable definitions, deferred with schemas to ADR 070 Phase 2; every pipeline in the org may reference one."),
     TableScope("parameter_sets", TenantScope.ORG_GLOBAL, justification="Parameter sets belong to an org-wide parameter schema, so narrowing the child would contradict the parent's declared scope (Phase 2)."),
+    TableScope("typed_judge_backends", TenantScope.ORG_GLOBAL, justification="Declared judge backings are org-level configuration (a vault reference or a linked org model backend) shared across teams; the row carries no team or account owner."),
     TableScope("composite_templates", TenantScope.ORG_GLOBAL, justification="Org-wide reusable template catalogue: a template is composed into pipelines of any team, so a team predicate would hide it from the pipelines that use it."),
     TableScope("connector_profiles", TenantScope.ORG_GLOBAL, justification="Runtime profile (base URL, method, auth shape) of a connector instance: a 1:1 configuration child whose visibility follows its connector, with no team column of its own."),
     TableScope("node_categories", TenantScope.ORG_GLOBAL, justification="Node catalogue taxonomy named in ADR 070 §6; a built-in org-wide vocabulary that every pipeline editor reads."),
@@ -303,6 +313,9 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("pipeline_edges", TenantScope.ORG_GLOBAL, justification="Pipeline graph edges carry owner_team_id from migration 0369 (Phase 1A), but their POLICY is still the org gate; they flip to the team predicate with the rest of the pipeline family in Phase 1B."),
     TableScope("pipeline_snapshots", TenantScope.ORG_GLOBAL, justification="Immutable graph versions read by the executor team-blind: a run-kind snapshot is historical evidence and an edit-kind one live version history, so one live-owner column cannot serve both - defer to Phase 2."),
     TableScope("snapshot_schema_pins", TenantScope.ORG_GLOBAL, justification="Schema pins recorded on a pipeline snapshot; they own no pipeline reference of their own and follow whatever scope pipeline_snapshots gets, which Phase 2 decides."),
+    TableScope("snapshot_agent_pins", TenantScope.ORG_GLOBAL, justification="Agent version pins recorded on a pipeline snapshot; they own no team column and follow the org-scoped pipeline_snapshots family until ADR 070 Phase 2 narrows it."),
+    TableScope("agent_bundle_grants", TenantScope.ORG_GLOBAL, justification="Per-attempt agent bundle-fetch grant credentials follow the org-scoped run and snapshot they are bound to; they carry no team column and expire or revoke with the run."),
+    TableScope("release_evidence_records", TenantScope.ORG_GLOBAL, justification="Release sign-off decisions and release packs describe the whole organisation's release range; they carry no team column and are read by org admins."),
     TableScope("pipeline_folders", TenantScope.ORG_GLOBAL, justification="Pipeline folders are org-level navigation for the pipeline list; account_id records the creator, and every team browses the same folder tree."),
     TableScope("nodes", TenantScope.ORG_GLOBAL, justification="Legacy pipeline-node table, deprecated outside composite templates; it carries owner_team_id from 0365 but is org-gated until the composite-template migration removes it."),
     # R1 expand-only compatibility (migration 0386): the legacy eval_* tables

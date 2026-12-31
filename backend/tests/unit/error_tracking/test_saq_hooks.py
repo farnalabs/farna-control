@@ -222,7 +222,7 @@ class TestAfterProcess:
 
     @pytest.mark.asyncio
     async def test_failed_execute_sanitizes_secrets_in_error_detail(self) -> None:
-        leaked = "OpenAI call failed with sk-abc1234567890; auth Bearer tok12345xyz"
+        leaked = "OpenAI call failed with sk-abcdefghijkl1234567890; auth Bearer tok12345xyz"
         ctx = {"job": _job("farna.core.saq_worker.execute_run", Status.FAILED, leaked, {"run_id": RUN_ID, "org_id": ORG_ID})}
         mark_session = _mark_session(rowcount=1)
         with (
@@ -237,7 +237,7 @@ class TestAfterProcess:
             await saq_hooks.after_process(ctx)
 
         _stmt, params = mark_session.execute.await_args.args
-        assert "sk-abc1234567890" not in params["detail"]
+        assert "sk-abcdefghijkl1234567890" not in params["detail"]
         assert "Bearer tok12345xyz" not in params["detail"]
         assert "<redacted>" in params["detail"]
 

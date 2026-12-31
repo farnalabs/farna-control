@@ -37,7 +37,7 @@ surfaces can never drift.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 
 from farna.binding_snapshot_identity import seal_binding_snapshot_payload
 from farna.core.evidence_redaction import (
@@ -45,6 +45,7 @@ from farna.core.evidence_redaction import (
     REDACTION_CLASS_FIELDS,
     apply_redaction_with_extra_keys,
 )
+from farna.credential_redaction import scrub_credentials
 
 __all__ = [
     "PACK_REDACTION_CLASSES",
@@ -52,6 +53,7 @@ __all__ = [
     "build_redaction_descriptor",
     "redact_event_payloads",
     "redact_run_record",
+    "scrub_run_record_credentials",
 ]
 
 #: The redaction classes a redacted pack applies. Both are applied
@@ -196,6 +198,12 @@ def _reseal_binding_snapshot(redacted: dict[str, Any]) -> None:
     snapshot = redacted.get("binding_snapshot")
     if isinstance(snapshot, dict):
         redacted["binding_snapshot"] = seal_binding_snapshot_payload(snapshot)
+
+
+def scrub_run_record_credentials(record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Scrub credential values from a run record before it is encoded or signed."""
+    scrubbed, changed = scrub_credentials(record, sentinel=REDACTED_SENTINEL, scrub_keys=True)
+    return cast(dict[str, Any], scrubbed), changed
 
 
 def build_redaction_descriptor(rule_set: frozenset[str] | tuple[str, ...], redacted_fields: set[str], redacted_event_count: int) -> dict[str, Any]:

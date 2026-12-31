@@ -1,4 +1,55 @@
 services:
+  # FAR-3546: one-shot best-effort root init for the shared host workspace
+  # folder: the all-in-one image runs as www-data (uid 33); runner_docker
+  # workspace containers run as 1001:1001. Folder owned 33:1001, mode 2770
+  # (setgid group 1001, no world access). farna-control runs with group_add
+  # 1001 + umask 0002 and the Docker runner container runs with umask 0002, so
+  # files either side creates are group-writable (0664) by the other. Reuses
+  # the postgres image already in this stack (air-gap capable, no extra pull).
+  # The bind source is the SAME host path passed to the app as
+  # FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR (daemon-visible).
+  #
+  # NON-BLOCKING: no app service depends on it; a failure logs a visible
+  # warning and exits 0 so the stack still starts (SELinux context, NFS
+  # root-squash, read-only bind, rootless chown). It only creates/chowns/chmods
+  # the dedicated default folder; a custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+  # is left untouched.
+  workspace-init:
+    image: postgres:16-alpine
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        target="$${WORKSPACE_TARGET:-/workspace}"
+        app_uid="$${WORKSPACE_APP_UID:-33}"
+        owner_source="$${WORKSPACE_OWNER_FROM_DIR:-}"
+        if [ -n "$$owner_source" ]; then
+          detected_uid="$$(stat -c %u "$$owner_source" 2>/dev/null || echo 0)"
+          if [ -n "$$detected_uid" ] && [ "$$detected_uid" != "0" ]; then
+            app_uid="$$detected_uid"
+          fi
+        fi
+        host_path="$${WORKSPACE_HOST_PATH:-}"
+        default_path="$${WORKSPACE_DEFAULT_PATH:-}"
+        if [ -n "$$host_path" ] && [ -n "$$default_path" ] && [ "$$host_path" != "$$default_path" ]; then
+          echo "workspace-init: custom FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR is set; leaving folder ownership and mode untouched. Grant uid $${app_uid} and gid 1001 read/write access (shared group, setgid directory, umask 0002)." >&2
+          exit 0
+        fi
+        if mkdir -p "$$target" && chown "$${app_uid}:1001" "$$target" && chmod 2770 "$$target"; then
+          echo "workspace-init: prepared $${target} for uid $${app_uid} and gid 1001 (mode 2770)"
+        else
+          echo "workspace-init: WARNING could not prepare $${target} (read-only bind, NFS root-squash, SELinux context, or rootless chown). The stack continues; fix host permissions or mount options so uid $${app_uid} and gid 1001 can read/write the workspace." >&2
+        fi
+        exit 0
+    environment:
+      WORKSPACE_APP_UID: "33"
+      WORKSPACE_HOST_PATH: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
+      WORKSPACE_DEFAULT_PATH: ${PWD:-.}/local/workspace
+    volumes:
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/workspace
+    restart: "no"
+
   postgres:
     # Tested default major within the supported range: PostgreSQL 16, 17 and 18
     # (docs/system-requirements.md). The bundled stack deliberately ships 16,
@@ -97,7 +148,11 @@ services:
     # /entrypoint.sh (alignment guard, snapshot, migrations) exactly as the
     # backend image's entrypoint does; a bootstrap failure aborts the boot
     # instead of starting workers that cannot reach the system role.
-    entrypoint: ["/bin/sh", "-c", "python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
+    # FAR-3546: umask 0002 + supplementary gid 1001 make files created in the
+    # setgid shared workspace group-writable by the Docker runner user (and
+    # vice versa).
+    group_add: ["1001"]
+    entrypoint: ["/bin/sh", "-c", "umask 0002 && python -m farna.db.bootstrap_role && exec /entrypoint.sh"]
     ports:
       - "${PORT:-80}:80"
     # The project-directory .env is BOTH compose's interpolation source (for
@@ -253,6 +308,12 @@ services:
       # watches, and is reachable while Postgres is stopped - which is when a
       # restore runs.
       FARNA_CONTROL_SNAPSHOT_DIR: /backups
+      # FAR-3546: default host workspace folder mounted below. The app-visible
+      # path is /var/lib/farna/workspace; FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR
+      # is the host path Compose mounts and the Docker daemon sees (the Docker
+      # runner bind-mounts the identical folder).
+      FARNA_CONTROL_LOCAL_WORKSPACE_DIR: /var/lib/farna/workspace
+      FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR: ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}
       # FARNA_CONTROL_VERSION: recorded in the snapshot directory name so an
       # operator can tell which release a recovery point precedes.
       FARNA_CONTROL_VERSION: ${TAG}
@@ -273,6 +334,11 @@ services:
       # (capacity "none", stop inert) rather than erroring - detection never
       # blocks a run by accident.
       - postgres_data:/var/lib/farna/db-volume:ro
+      # FAR-3546: empty host workspace folder for the built-in runner's
+      # allowlisted workspace (local/ is gitignored). `workspace-init` creates
+      # it and sets ownership (33:1001, mode 0770) before this service starts;
+      # the SAME host variable feeds the Docker-daemon-visible workspace path.
+      - ${FARNA_CONTROL_LOCAL_WORKSPACE_HOST_DIR:-${PWD:-.}/local/workspace}:/var/lib/farna/workspace
       # Pre-upgrade snapshots (FAR-2667). Deliberately OUTSIDE postgres_data:
       # the snapshot must outlive the database it protects, and it must be
       # readable with Postgres stopped.

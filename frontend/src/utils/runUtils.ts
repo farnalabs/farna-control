@@ -7,6 +7,20 @@ export const SUPERSEDED_ERROR_CODE = 'hitl.superseded'
 /** FAR-1883: a capacity-queue timeout - the run was dropped before it started. */
 export const QUEUE_EXPIRED_ERROR_CODE = 'queue.expired'
 
+const CHECK_BLOCKED_ERROR_CODES: ReadonlySet<string> = new Set([
+  'check.blocked',
+  'check_blocked',
+  'eval_blocked',
+  'eval_suite_blocked',
+])
+
+export function isGuardrailBlockedRun(
+  status: string | null | undefined,
+  errorCode: string | null | undefined,
+): boolean {
+  return status === 'check_failed' && errorCode != null && CHECK_BLOCKED_ERROR_CODES.has(errorCode)
+}
+
 /** True for a `rejected` run that ended because its capacity-queue timeout expired (never a human "no"). */
 export function isQueueExpiredRun(status: string | null | undefined, errorCode: string | null | undefined): boolean {
   return status === 'rejected' && errorCode === QUEUE_EXPIRED_ERROR_CODE
@@ -146,6 +160,7 @@ const triggerTypeLabelKeys: Record<string, string> = {
   ongoing: 'common.trigger_types.ongoing',
   correction: 'common.trigger_types.correction',
   slack_app_mention: 'common.trigger_types.slack_app_mention',
+  observability_alert: 'common.trigger_types.observability_alert',
   rerun: 'common.trigger_types.rerun',
 }
 

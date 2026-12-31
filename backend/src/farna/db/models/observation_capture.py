@@ -13,7 +13,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Uuid, func, text
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, Index, String, Uuid, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from farna.db.models.base import JSONB_COL, UUID_DEFAULT_SQL, Base
@@ -54,6 +54,7 @@ class ObservationCapture(Base):
     capture_class: Mapped[str] = mapped_column(String(64), nullable=False)
     schema_version: Mapped[str] = mapped_column(String(16), nullable=False, server_default="1", default="1")
     payload: Mapped[Any] = mapped_column(JSONB_COL, nullable=False)
+    capture_degraded: Mapped[bool] = mapped_column(Boolean, nullable=False, server_default="false", default=False)
     captured_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.current_timestamp(),

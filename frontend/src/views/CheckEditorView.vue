@@ -178,26 +178,12 @@
                       <p v-else-if="!typedDraft.modelBackendId" class="mt-1 text-xs text-muted-foreground">{{ $t('views.CheckEditorView.judging.noBackendSelectedHint') }}</p>
                     </div>
 
-                    <div v-else>
-                      <label for="checkeditorview-backing-vendor" class="mb-1 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionVendor') }}</label>
-                      <Input
-                        id="checkeditorview-backing-vendor"
-                        v-model="typedDraft.decisionVendor"
-                        type="text"
-                        data-testid="check-editor-backing-vendor"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 text-sm ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionVendorPlaceholder')"
-                      />
-                      <label for="checkeditorview-backing-model-class" class="mb-1 mt-2 block text-sm font-medium">{{ $t('views.CheckEditorView.judging.decisionModelClass') }}</label>
-                      <Input
-                        id="checkeditorview-backing-model-class"
-                        v-model="typedDraft.decisionModelClass"
-                        type="text"
-                        data-testid="check-editor-backing-model-class"
-                        class="w-full rounded-lg border border-input bg-background px-3 py-2 font-mono text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        :placeholder="$t('views.CheckEditorView.judging.decisionModelClassPlaceholder')"
-                      />
-                    </div>
+                    <DecisionModelBackingFields
+                      v-else
+                      v-model:vendor="typedDraft.decisionVendor"
+                      v-model:modelClass="typedDraft.decisionModelClass"
+                      v-model:hostedEgressOptIn="typedDraft.hostedEgressOptIn"
+                    />
 
                     <p class="rounded bg-muted px-2 py-1 text-xs text-muted-foreground" data-testid="check-editor-backing-preview">
                       {{ backingPreview }}
@@ -658,36 +644,15 @@
                 <h3 class="mb-3 text-sm font-semibold" data-testid="policy-gate-heading">{{ $t('views.CheckEditorView.policyGate.heading') }}</h3>
 
                 <div class="space-y-3">
-                  <div class="flex items-center gap-4">
-                    <label class="flex items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        value="warn"
-                        v-model="policyGate.action"
-                        data-testid="policy-gate-action-warn"
-                        class="accent-primary"
-                      />
-                      <span>{{ $t('views.CheckEditorView.policyGate.actionWarnLabel') }}</span>
-                    </label>
-                    <label class="flex items-center gap-2 text-sm">
-                      <input
-                        type="radio"
-                        value="block"
-                        v-model="policyGate.action"
-                        data-testid="policy-gate-action-block"
-                        class="accent-primary"
-                      />
-                      <span>{{ $t('views.CheckEditorView.policyGate.actionBlockLabel') }}</span>
-                    </label>
-                  </div>
+                  <RadioGroup
+                    v-model="policyGate.action" :options="policyGateActionOptions" :aria-label="$t('views.CheckEditorView.policyGate.heading')"
+                    class="flex items-center gap-4" option-class="flex items-center gap-2 text-sm" control-class="accent-primary"
+                  />
 
                    <p class="text-xs text-muted-foreground">
-                     {{ policyGate.action === 'block'
-                       ? $t('views.CheckEditorView.policyGate.actionBlockDescription')
-                       : $t('views.CheckEditorView.policyGate.actionWarnDescription')
-                     }}
+                     {{ $t(`views.CheckEditorView.policyGate.${policyGateDescriptionKey}`) }}
                    </p>
-                   <div v-if="policyGate.exists && gateSnapshot.action === 'block' && policyGate.action === 'warn'" class="space-y-1">
+                   <div v-if="isGateWeakening" class="space-y-1">
                      <label for="policy-gate-reason" class="mb-1 block text-xs font-medium">{{ $t('common.reason') }}</label>
                      <Input
                        id="policy-gate-reason"
@@ -696,7 +661,9 @@
                        required
                        data-testid="policy-gate-reason"
                        class="w-full rounded-lg border border-input bg-background px-2 py-1.5 text-xs ring-offset-background focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                       :placeholder="$t('views.CheckEditorView.policyGate.weakenReasonPlaceholder')"
+                       :placeholder="policyGate.action === 'escalate'
+                         ? $t('views.CheckEditorView.policyGate.weakenReasonEscalatePlaceholder')
+                         : $t('views.CheckEditorView.policyGate.weakenReasonPlaceholder')"
                      />
                    </div>
 
@@ -738,6 +705,9 @@
                         {{ $t('views.CheckEditorView.policyGate.toggleDisableConfirm') }}
                         <template v-if="policyGate.action === 'block'">
                           {{ $t('views.CheckEditorView.policyGate.toggleDisableBlockWarning') }}
+                        </template>
+                        <template v-else-if="policyGate.action === 'escalate'">
+                          {{ $t('views.CheckEditorView.policyGate.toggleDisableEscalateWarning') }}
                         </template>
                       </span>
                       <Button
@@ -797,6 +767,9 @@
                             {{ $t('views.CheckEditorView.policyGate.deleteConfirm') }}
                             <template v-if="policyGate.action === 'block'">
                               {{ $t('views.CheckEditorView.policyGate.deleteConfirmBlockWarning') }}
+                            </template>
+                            <template v-else-if="policyGate.action === 'escalate'">
+                              {{ $t('views.CheckEditorView.policyGate.deleteConfirmEscalateWarning') }}
                             </template>
                           </span>
                           <Button
@@ -931,7 +904,7 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter, type LocationQueryRaw } from 'vue-router'
 import { useDataFetch } from '../composables/useDataFetch'
-import { useCheckPolicyGate } from '../composables/useCheckPolicyGate'
+import { useCheckPolicyGate, type PolicyGateAction } from '../composables/useCheckPolicyGate'
 import LoadingSpinner from '../components/shared/LoadingSpinner.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import Notice from '../components/shared/Notice.vue'
@@ -948,8 +921,10 @@ import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import Button from '../components/ui/Button.vue'
 import Checkbox from '../components/ui/Checkbox.vue'
 import Input from '../components/ui/Input.vue'
+import RadioGroup, { type RadioOption } from '../components/ui/RadioGroup.vue'
 import Select from '../components/shared/AppSelect.vue'
 import CheckList from '../components/check/CheckList.vue'
+import DecisionModelBackingFields from '../components/check/DecisionModelBackingFields.vue'
 import { Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
 import {
@@ -1059,7 +1034,7 @@ const DETERMINISTIC_DEFAULTS: Record<DeterministicType, string> = {
     2,
   ),
   custom_function: JSON.stringify(
-    { function: "def evaluate(output):\n    return output.get('score', 0) >= 0.8" },
+    { function: 'set_relation', function_config: { left_field: 'expected', right_field: 'actual', relation: 'subset' } },
     null,
     2,
   ),
@@ -1136,8 +1111,8 @@ const dirtyConfirmProceedBtnRef = ref<ButtonInstance | null>(null)
 // Policy Gate state, the two-phase save's gate half, the confirm strips, the
 // operator toggle, the retry path and the list badges (§3.2/§3.3/§6.1, CO-5).
 const {
+  isGateWeakening,
   policyGate,
-  gateSnapshot,
   gateError,
   gatePendingCheckId,
   gateDeleteConfirming,
@@ -1174,6 +1149,17 @@ const {
 // The toggle half is driven directly by the component instance in the
 // policy-gate spec (F9), so `doToggleGate` is exposed for it.
 defineExpose({ doToggleGate })
+
+const policyGateActionOptions = computed<RadioOption<PolicyGateAction>[]>(() => [
+  { value: 'warn', label: t('views.CheckEditorView.policyGate.actionWarnLabel'), testid: 'policy-gate-action-warn' },
+  { value: 'escalate', label: t('views.CheckEditorView.policyGate.actionEscalateLabel'), testid: 'policy-gate-action-escalate' },
+  { value: 'block', label: t('views.CheckEditorView.policyGate.actionBlockLabel'), testid: 'policy-gate-action-block' },
+])
+const policyGateDescriptionKey = computed(() => {
+  if (policyGate.action === 'block') return 'actionBlockDescription'
+  if (policyGate.action === 'escalate') return 'actionEscalateDescription'
+  return 'actionWarnDescription'
+})
 
 const isTyped = computed(() => form.check_type === 'model_judge')
 

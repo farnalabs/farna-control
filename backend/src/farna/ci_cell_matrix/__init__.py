@@ -27,13 +27,16 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from farna.core.capability_manifest import Port
 from farna.version_manifest import VersionManifest
+
+if TYPE_CHECKING:
+    from farna.ci_cell_matrix.live_parity import CapturedWireResult, LiveParityResult
 
 SCHEMA_VERSION: Final[int] = 1
 DEFINITION_FILE: Final[str] = "matrix.yaml"
@@ -163,25 +166,43 @@ def _validate_run_paths(run_paths: Sequence[RunPath], closed_ports: set[str]) ->
         raise MatrixDefinitionError(f"run paths must cover every closed port; missing: {', '.join(missing)}")
 
 
-def _validate_live_parity(entries: Sequence[LiveParityEntry]) -> None:
+def _live_parity_entry_problems(entry: LiveParityEntry, seen_seams: set[str]) -> list[str]:
+    problems: list[str] = []
+    if not entry.description.strip():
+        problems.append(f"live parity entry for {entry.port!r} must record a description")
+    if entry.seam not in LIVE_PARITY_SEAMS:
+        problems.append(f"live parity seam {entry.seam!r} is not a load-bearing seam")
+        return problems
+    expected_port = LIVE_PARITY_SEAMS[entry.seam]
+    if entry.port != expected_port:
+        if entry.port not in LIVE_PARITY_SEAMS.values():
+            problems.append(f"live parity is not allowed for low-risk port {entry.port!r}")
+        else:
+            problems.append(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
+    if entry.seam in seen_seams:
+        problems.append(f"live parity seam {entry.seam!r} is declared more than once")
+    seen_seams.add(entry.seam)
+    return problems
+
+
+def live_parity_definition_problems(entries: Sequence[LiveParityEntry]) -> list[str]:
+    """Return problems in the declared live parity entries; empty means valid."""
     if not entries:
-        raise MatrixDefinitionError("matrix definition must declare live parity checks for the runtime and gateway seams")
+        return ["matrix definition must declare live parity checks for the runtime and gateway seams"]
+    problems: list[str] = []
     seen_seams: set[str] = set()
     for entry in entries:
-        _require_text(entry.description, f"live parity entry for {entry.port!r} must record a description")
-        if entry.seam not in LIVE_PARITY_SEAMS:
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} is not a load-bearing seam")
-        expected_port = LIVE_PARITY_SEAMS[entry.seam]
-        if entry.port != expected_port:
-            if entry.port not in LIVE_PARITY_SEAMS.values():
-                raise MatrixDefinitionError(f"live parity is not allowed for low-risk port {entry.port!r}")
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} must use port {expected_port!r}, got {entry.port!r}")
-        if entry.seam in seen_seams:
-            raise MatrixDefinitionError(f"live parity seam {entry.seam!r} is declared more than once")
-        seen_seams.add(entry.seam)
+        problems.extend(_live_parity_entry_problems(entry, seen_seams))
     missing = [seam for seam in LIVE_PARITY_SEAMS if seam not in seen_seams]
     if missing:
-        raise MatrixDefinitionError(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
+        problems.append(f"live parity must cover the runtime and gateway seams; missing: {', '.join(missing)}")
+    return problems
+
+
+def _validate_live_parity(entries: Sequence[LiveParityEntry]) -> None:
+    problems = live_parity_definition_problems(entries)
+    if problems:
+        raise MatrixDefinitionError(problems[0])
 
 
 def _validate_negative_controls(entries: Sequence[NegativeControlEntry]) -> None:
@@ -492,6 +513,8 @@ def _pairwise_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list
 
 
 def _run_path_cross_product_problems(path: RunPath, distinct_assignments: set[tuple[tuple[str, str], ...]]) -> list[str]:
+    if len(path.ports) <= 2:
+        return []
     path_port_set = set(path.ports)
     projections = {tuple((port, level) for port, level in assignment if port in path_port_set) for assignment in distinct_assignments}
     full_path_product = len(LEVELS) ** len(path.ports)
@@ -540,7 +563,14 @@ def _negative_control_problems(matrix: CellMatrix) -> list[str]:
     return problems
 
 
-def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manifest: VersionManifest) -> list[str]:
+def meta_check_problems(
+    matrix: CellMatrix,
+    definition: MatrixDefinition,
+    manifest: VersionManifest,
+    *,
+    live_parity_results: Sequence[LiveParityResult] | None = None,
+    captured_wire_results: Sequence[CapturedWireResult] | None = None,
+) -> list[str]:
     """Return every shape problem in *matrix*; an empty list means the meta-check passes.
 
     The meta-check asserts one base end-to-end cell named in the version
@@ -550,7 +580,7 @@ def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manife
     cross-product job set.
     """
     ports = tuple(port.value for port in Port)
-    return [
+    problems = [
         *_cell_identity_problems(matrix),
         *_base_cell_problems(matrix, manifest),
         *_swap_cell_problems(matrix, ports),
@@ -559,6 +589,15 @@ def meta_check_problems(matrix: CellMatrix, definition: MatrixDefinition, manife
         *_live_parity_problems(matrix),
         *_negative_control_problems(matrix),
     ]
+    if live_parity_results is not None:
+        from farna.ci_cell_matrix.live_parity import live_parity_problems
+
+        problems.extend(live_parity_problems(live_parity_results, definition))
+    if captured_wire_results is not None:
+        from farna.ci_cell_matrix.live_parity import captured_wire_result_problems
+
+        problems.extend(captured_wire_result_problems(captured_wire_results))
+    return problems
 
 
 __all__ = [
@@ -580,6 +619,7 @@ __all__ = [
     "build_matrix",
     "interacting_pairs",
     "interacting_ports",
+    "live_parity_definition_problems",
     "load_definition",
     "load_definition_file",
     "meta_check_problems",

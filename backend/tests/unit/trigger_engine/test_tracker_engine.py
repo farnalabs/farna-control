@@ -17,6 +17,7 @@ import hmac
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -413,3 +414,74 @@ async def test_tracker_create_run_unbound_slot_propagates_named_refusal() -> Non
     assert exc_info.value.slot == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.slot
     assert exc_info.value.requirement == EXECUTION_ENVIRONMENT_SLOT_REQUIREMENT.requirement
     assert not _added_events(session)
+
+
+@pytest.mark.parametrize(
+    ("trigger_type", "trigger_logical_type", "alert_provider", "expected"),
+    [
+        ("agent_signal", "webhook", None, "agent_signal"),
+        (None, "webhook", None, "webhook"),
+        (None, "observability_alert", "sentry", "observability_alert"),
+        ("observability_alert", "observability_alert", "datadog", "observability_alert"),
+    ],
+)
+async def test_log_event_resolves_trigger_type(
+    trigger_type: str | None,
+    trigger_logical_type: str,
+    alert_provider: str | None,
+    expected: str,
+) -> None:
+    trigger = SimpleNamespace(id=uuid.uuid4(), trigger_type=trigger_logical_type, alert_provider=alert_provider)
+    session = AsyncMock()
+    session.add = MagicMock()
+    session.flush = AsyncMock()
+
+    event = await TriggerEngine()._log_event(
+        session,
+        trigger=trigger,
+        org_id=_ORG_ID,
+        payload_hash="hash",
+        result="accepted",
+        trigger_type=trigger_type,
+    )
+
+    assert event.trigger_type == expected
+    if expected == "observability_alert":
+        assert event.stored_trigger_type == "webhook"
+        assert event.alert_provider == alert_provider
+    else:
+        assert event.stored_trigger_type == expected
+    session.add.assert_called_once_with(event)
+    session.flush.assert_awaited_once()
+
+
+async def test_tracker_delivery_budget_reservation_refusal_records_event_and_raises_409() -> None:
+    from datetime import date
+    from decimal import Decimal
+
+    from farna.core.trigger_engine import BudgetReservationHTTPError
+    from farna.db.crud.daily_run_count import BudgetReservationExceededError
+
+    delivery = _github_delivery()
+    trigger = _make_trigger(delivery.provider)
+    session = _make_session(trigger)
+    exc = BudgetReservationExceededError(
+        scope="organisation",
+        limit_usd=Decimal("2.000000"),
+        spent_usd=Decimal("1.000000"),
+        reserved_usd=Decimal("1.000000"),
+        estimate_usd=Decimal("1.000000"),
+        tolerance_usd=Decimal("0.000000"),
+        day=date(2026, 12, 28),
+    )
+    create_run = AsyncMock(side_effect=exc)
+
+    with _patched_engine(create_run), pytest.raises(BudgetReservationHTTPError) as raised:
+        await _call(TriggerEngine(), session, trigger, delivery)
+
+    assert raised.value.status_code == 409
+    assert raised.value.detail_payload["error"] == "budget.reservation_exceeded"
+    events = _added_events(session)
+    assert len(events) == 1
+    assert events[0].validation_result == "spend_limit_reached"
+    assert "scope=organisation" in events[0].error_detail

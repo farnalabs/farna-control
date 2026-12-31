@@ -80,7 +80,7 @@ def _null_sessionmaker() -> Any:
 
 
 @pytest.fixture(autouse=True)
-def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
+def _cron_helpers_db_seams(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Any:
     """Never let a ``cron_helpers`` unit test open a real DB engine.
 
     Many tests in this package mock only the seam they drive (often
@@ -112,18 +112,16 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
     import farna.core.cron_helpers as ch
     from farna.db import capacity as db_capacity
 
-    default_patch = pytest.MonkeyPatch()
-
     fake_open = MagicMock(name="cron_helpers._open_factory", return_value=_null_sessionmaker())
     fake_system_open = MagicMock(name="cron_helpers._open_system_factory", return_value=_null_sessionmaker())
-    default_patch.setattr(ch, "_open_factory", fake_open)
+    monkeypatch.setattr(ch, "_open_factory", fake_open)
     # ``test_dispatcher_reconcile_system_url_gate`` asserts that the REAL
     # ``_open_system_factory``/``_get_system_engine`` fails closed (raises)
     # when the system URL is unset -- a path that cannot open an engine. Leave
     # that seam real for those tests; every other module gets the inert mock.
     node_path = getattr(request.node, "path", None)
     if getattr(node_path, "name", "") != "test_dispatcher_reconcile_system_url_gate.py":
-        default_patch.setattr(ch, "_open_system_factory", fake_system_open)
+        monkeypatch.setattr(ch, "_open_system_factory", fake_system_open)
 
     original_record_fact = ch._record_fact_for_terminalized_run
 
@@ -133,8 +131,8 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
         if ch._open_factory is not fake_open:
             await original_record_fact(run_id, org_id)
 
-    default_patch.setattr(ch, "_record_fact_for_terminalized_run", _record_fact_without_real_engine)
-    default_patch.setattr(ch, "_emit_terminal_run_telemetry", AsyncMock(name="cron_helpers._emit_terminal_run_telemetry"))
+    monkeypatch.setattr(ch, "_record_fact_for_terminalized_run", _record_fact_without_real_engine)
+    monkeypatch.setattr(ch, "_emit_terminal_run_telemetry", AsyncMock(name="cron_helpers._emit_terminal_run_telemetry"))
 
     # Never let ``enforce_capacity_gate`` (reached from ``create_run``) open a
     # real connection to measure ``pg_database_size``; ``None`` is its own
@@ -142,13 +140,7 @@ def _cron_helpers_db_seams(request: pytest.FixtureRequest) -> Any:
     async def _query_used_bytes_unknown(engine: Any, *args: Any, **kwargs: Any) -> None:
         return None
 
-    default_patch.setattr(db_capacity, "_query_used_bytes", _query_used_bytes_unknown)
-
-    vars(request.node)["_cron_helpers_default_db_seams"] = default_patch
-    try:
-        yield
-    finally:
-        default_patch.undo()
+    monkeypatch.setattr(db_capacity, "_query_used_bytes", _query_used_bytes_unknown)
 
 
 @pytest.fixture(autouse=True)

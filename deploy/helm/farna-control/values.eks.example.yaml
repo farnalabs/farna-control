@@ -98,7 +98,7 @@ redis:
   db: 0
   existingSecret: modulo-secrets
 
-# -- Backend (2 replicas for HA) --------------------------------------------
+# -- Backend (pod count is deferred topology design evidence, PKG-10) -------
 backend:
   replicaCount: 2
   image:
@@ -136,7 +136,7 @@ backend:
     SAQ_AUTH_USERNAME: "admin"
     SAQ_AUTH_PASSWORD: "change-me-saq-web-auth"
 
-# -- SAQ Runner (2 replicas for HA) ----------------------------------------
+# -- SAQ Runner (pod count is deferred topology design evidence, PKG-10) ---
 saqRunner:
   replicaCount: 2
   image:
@@ -158,12 +158,12 @@ saqRunner:
     SAQ_WORKER_CONCURRENCY: "20"
     SAQ_REDIS_POOL_SIZE: "50"
 
-# -- SAQ System (2 replicas — hot-standby scheduler / system crons) ---------
+# -- SAQ System (default pod count is deferred design evidence, PKG-10) -----
 # FAR-3338: every system cron is unique=True (fleet-wide SAQ key dedupe), the
 # dispatcher lease serialises reconcile, and boot reconcile preserves
 # active/queued/due jobs and pending retries while atomically replacing a
-# stale future schedule, so two replicas roll with maxSurge 1 /
-# maxUnavailable 0 and the chart renders a PDB at two replicas.
+# stale future schedule, so the default pod count rolls with maxSurge 1 /
+# maxUnavailable 0 and the chart renders a PDB at two or more pods.
 saqSystem:
   replicaCount: 2
   image:
@@ -182,7 +182,7 @@ saqSystem:
       memory: 1Gi
       ephemeralStorage: 2Gi
 
-# -- Frontend (2 replicas for HA) ------------------------------------------
+# -- Frontend (pod count is deferred topology design evidence, PKG-10) -----
 frontend:
   replicaCount: 2
   image:

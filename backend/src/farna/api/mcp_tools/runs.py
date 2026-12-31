@@ -22,6 +22,7 @@ from this module (the test suite's stated patch contract).
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from dataclasses import dataclass
 from decimal import Decimal
@@ -29,6 +30,7 @@ from typing import Any, cast
 
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import load_only
 
 from farna.api.mcp_audit import mcp_audited
 from farna.api.mcp_server import (
@@ -71,7 +73,6 @@ from farna.api.mcp_tools._patch_surface import (
     finalize_cancelled_run,
     get_pipeline,
     get_run,
-    map_legacy_code,
     patchable_local,
     present_error,
     read_run_blobs,
@@ -80,27 +81,38 @@ from farna.api.mcp_tools._patch_surface import (
 from farna.api.services.run_binding_resolution import resolve_configured_tracker_source_host_adapters
 from farna.core.environment_profile_pinning import EnvironmentProfileBindingError
 from farna.core.exceptions import (
+    SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON,
     DeploymentDrainError,
     OrgDeletedError,
     PipelineNotRunnableError,
     SnapshotLockNotAvailableError,
+    SnapshotPipelineMismatchError,
+)
+from farna.core.governance_posture import (
+    REASON_POSTURE_NOT_SUPPLIED,
+    REASON_POSTURE_READ_FAILED,
+    serialize_governance_posture,
 )
 from farna.core.mcp.scope_validator import MCPAuthorizationError
-from farna.core.run_field_provenance import serialize_run_field_provenance
+from farna.core.run_authored_values import build_run_authored_values, mask_run_authored_values
+from farna.core.run_field_provenance import agent_pins_malformed, canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
-from farna.db.crud.run import WorkItemRefsRequiredError
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
+from farna.db.crud.run import WorkItemRefsCapExceededError, WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_RUN_STATUSES, TERMINAL_STATUSES, Run
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
-from farna.ports import BindingRefusedError, UnboundSlotError
+from farna.floor_components import FloorComponentAbsentError
+from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
 
 def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(r.error_code, r.error_detail, limit=200)
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
     return {
         "id": str(r.id),
         "pipeline_id": str(r.pipeline_id),
@@ -203,11 +215,7 @@ def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, d
 
 
 def _binding_refused_detail(exc: BindingRefusedError) -> str:
-    from farna.composition_root.execution_environment import execution_environment_refusal_message
-
-    if exc.detail:
-        return exc.detail
-    return execution_environment_refusal_message(exc.decision)
+    return binding_refusal_error_message(exc)
 
 
 class _EmptyPipelineGraphError(RuntimeError):
@@ -302,8 +310,17 @@ async def _trigger_pipeline_impl(
         raise RuntimeError("_trigger_pipeline_impl: validate returned no error and no pipeline id")
     payload = input_payload or {}
 
-    async with _session(org_id) as s:
-        run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    try:
+        async with _session(org_id) as s:
+            run_id, thread_id, run_err = await _create_manual_run(s, org_id, pid, pipeline_id, payload, work_item_refs)
+    except WorkItemRefsCapExceededError as exc:
+        _log.info("trigger_pipeline work_item_refs_cap_exceeded pipeline=%s limit=%s submitted=%s", pipeline_id, exc.limit, exc.submitted)
+        return {
+            "error": "work_item_refs_cap_exceeded",
+            "detail": exc.detail,
+            "limit": exc.limit,
+            "submitted": exc.submitted,
+        }
     if run_err:
         return run_err
     if run_id is None:
@@ -325,13 +342,33 @@ def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
     return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
 
 
+def _org_deleted_or_budget_error_response(exc: OrgDeletedError | BudgetReservationExceededError) -> dict[str, Any]:
+    if isinstance(exc, BudgetReservationExceededError):
+        _log.warning("trigger_pipeline refused — budget reservation exceeded scope=%s", exc.scope)
+        return dict(exc.detail)
+    return _org_deleted_error_response(exc)
+
+
+def _binding_refusal_response(exc: BindingRefusedError | FloorComponentAbsentError) -> dict[str, Any]:
+    """Map an execution-binding or policy-floor refusal to its structured tool envelope."""
+    if isinstance(exc, FloorComponentAbsentError):
+        # FLOOR-04: an absent policy-floor component refuses the run before any
+        # job starts with its named failure code and one sentence; the enclosing
+        # transaction unwinds so no snapshot or run is left behind.
+        _log.warning("trigger_pipeline refused — floor component absent code=%s", exc.error_code)
+        return {"error": "floor_component_absent", "error_code": exc.error_code, "detail": exc.sentence}
+    _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
+    return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+
+
 @mcp.tool(
     description=(
         "Fire a pipeline run and return immediately with run_id. Poll get_run_status to track progress. "
         "Optional work_item_refs: a list of {kind, ref} entries recording the work items this run serves "
         '(e.g. [{"kind": "linear", "ref": "FAR-123"}]); provenance is engine-assigned (caller) and any '
         "wire source value is ignored. A pipeline that requires work-item refs returns the "
-        "work_item_refs_required error when none are supplied."
+        "work_item_refs_required error when none are supplied. Supplying more than the configured "
+        "work_item_refs cap returns the work_item_refs_cap_exceeded error."
     )
 )
 @mcp_audited("run_triggered", "run", fail_closed=False)
@@ -371,8 +408,8 @@ async def trigger_pipeline(
         # TriggersPausedError, so it must be caught before the generic arm).
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
         return {"error": "deployment_drain", "detail": str(exc)}
-    except OrgDeletedError as exc:
-        return _org_deleted_error_response(exc)
+    except (OrgDeletedError, BudgetReservationExceededError) as exc:
+        return _org_deleted_or_budget_error_response(exc)
     except PipelineNotRunnableError as exc:
         # FAR-1528: a disabled pipeline must never return the generic tool
         # error — surface the refusing lifecycle state as a structured,
@@ -391,6 +428,9 @@ async def trigger_pipeline(
             "pipeline_id": pipeline_id,
             "detail": f"Pipeline {pipeline_id} is {exc.state} and cannot start a run",
         }
+    except SnapshotPipelineMismatchError as exc:
+        _log.warning("trigger_pipeline refused — snapshot pipeline mismatch pipeline=%s", pipeline_id)
+        return {"error": SNAPSHOT_PIPELINE_MISMATCH_SKIP_REASON, "detail": str(exc)}
     except StorageExhaustedError as exc:
         _log.warning("trigger_pipeline refused — storage exhausted (FAR-426)")
         return {"error": "storage_exhausted", "detail": str(exc)}
@@ -403,9 +443,8 @@ async def trigger_pipeline(
         # with the refusal — a refused trigger never leaves a dangling snapshot.
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
         return {"error": "binding_unbound", "detail": str(exc)}
-    except BindingRefusedError as exc:
-        _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+    except (BindingRefusedError, FloorComponentAbsentError) as exc:
+        return _binding_refusal_response(exc)
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
@@ -436,7 +475,56 @@ async def _load_run_for_status(s: AsyncSession, rid: uuid.UUID, org_id: uuid.UUI
     return run
 
 
-def _run_status_base(run: Run) -> dict[str, Any]:
+async def _load_governance_posture(s: AsyncSession, run: Run, org_id: uuid.UUID) -> dict[str, Any]:
+    from farna.binding_snapshot import load_run_binding_snapshot_in_session
+    from farna.core.binding_snapshot_render import render_binding_snapshot_payload
+
+    snapshot: PipelineSnapshot | None = None
+    binding_snapshot: dict[str, Any] | None = None
+    read_failed = False
+    try:
+        async with s.begin_nested():
+            snapshot_id = getattr(run, "snapshot_id", None)
+            if snapshot_id is not None:
+                candidate = await s.get(
+                    PipelineSnapshot,
+                    snapshot_id,
+                    options=[
+                        load_only(
+                            PipelineSnapshot.id,
+                            PipelineSnapshot.organisation_id,
+                            PipelineSnapshot.agent_pins_json,
+                            PipelineSnapshot.environment_profile_pins_json,
+                        )
+                    ],
+                )
+                if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
+                    snapshot = candidate
+            snapshots = await load_run_binding_snapshot_in_session(s, org_id=org_id, run_id=run.id)
+            binding_snapshot = render_binding_snapshot_payload(snapshots)
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
+    except Exception:
+        snapshot = None
+        binding_snapshot = None
+        read_failed = True
+        _log.warning(
+            "mcp.get_run_status.governance_posture_read_failed",
+            extra={"run_id": str(getattr(run, "id", ""))},
+            exc_info=True,
+        )
+    return serialize_governance_posture(
+        run,
+        agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
+        binding_snapshot=binding_snapshot,
+        agent_pins_malformed=agent_pins_malformed(snapshot),
+        source_unavailable_reason=REASON_POSTURE_READ_FAILED if read_failed else None,
+    )
+
+
+def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None) -> dict[str, Any]:
     # FAR-1862: share the REST serialiser's defensive coercions rather than a
     # second copy (a MagicMock column value must degrade to None, never fail
     # the response).
@@ -455,6 +543,7 @@ def _run_status_base(run: Run) -> dict[str, Any]:
         # FAR-3410 / PROV-04: the per-field provenance table on the MCP run
         # surface mirrors the REST detail and signed evidence record.
         "field_provenance": serialize_run_field_provenance(run),
+        "governance_posture": (serialize_governance_posture(run, source_unavailable_reason=REASON_POSTURE_NOT_SUPPLIED) if governance_posture is None else governance_posture),
         "created_at": run.created_at.isoformat(),
         # FAR-1862: the dispatch-state columns dispatcher_reconcile's recovery
         # decisions are computed from. Present on the BASE response (not only
@@ -474,9 +563,9 @@ def _run_status_base(run: Run) -> dict[str, Any]:
     if run.completed_at:
         result["completed_at"] = run.completed_at.isoformat()
     if run.error_code:
-        result["error_code"] = map_legacy_code(run.error_code)
+        result["error_code"] = canonicalize_run_error_code(run.error_code)
     if run.error_detail is not None:
-        _, error_detail = present_error(run.error_code, run.error_detail, limit=5000)
+        _, error_detail = present_error(canonicalize_run_error_code(run.error_code), run.error_detail, limit=5000)
         result["error_detail"] = error_detail
     return result
 
@@ -658,7 +747,8 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         # the detail body is built after the session closes. Read only when
         # detail is requested (the base response never touches the blobs).
         blobs = await read_run_blobs(s, run_id=rid, organisation_id=org_id) if detail else None
-    result = _run_status_base(run)
+        governance_posture = await _load_governance_posture(s, run, org_id)
+    result = _run_status_base(run, governance_posture)
     if detail and blobs is not None:
         result.update(_run_status_detail(run, blobs))
     return result
@@ -676,7 +766,10 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         "(heuristic; not anchored to `gh pr create`); delivery_done stays "
         "sentinel-only; "
         "run-level entries (age gate, stranded pending, node-deadline "
-        "reaper, worker handoff) carry no per-attempt tail. The "
+        "reaper, worker handoff) carry no per-attempt tail. The response also "
+        "carries governance_posture — the read-time per-field provenance-typed "
+        "governance posture shared with the REST run detail and the signed "
+        "evidence-pack run record. The "
         "input_payload is size-bounded: strings over 8000 characters and "
         "collections beyond 500 total entries/items are truncated with a "
         "marker."
@@ -692,8 +785,10 @@ async def get_run_status(run_id: str, detail: bool = False) -> dict[str, Any]:
     ``_MCP_INPUT_PAYLOAD_MAX_STRING_CHARS`` (8,000) characters, and the whole
     payload shares a budget of ``_MCP_INPUT_PAYLOAD_MAX_TOTAL_ITEMS`` (500)
     dict entries / list items. Capped strings and collections carry the shared
-    truncation marker ``…(truncated)``. The base (``detail=False``) response is
-    unchanged.
+    truncation marker ``…(truncated)``. Both the base and detail responses
+    carry ``governance_posture`` and ``field_provenance``; a frozen-record read
+    failure degrades the posture fields to unavailable with a read-failure
+    reason rather than claiming the records are absent.
     """
     try:
         return await _get_run_status_impl(run_id, detail)
@@ -828,6 +923,73 @@ async def _get_run_checks_impl(run_id: str) -> dict[str, Any]:
         "status": run.status,
         "checks": _serialize_run_checks(checks),
         "check_count": len(checks),
+    }
+
+
+@mcp.tool(
+    description=(
+        "Get the run-frozen authored parameter values (FAR-1397, ADR 055 §6): the authored "
+        "instruction each node received, read from the run's immutable snapshot "
+        "(parameter_bindings_json; legacy snapshots fall back to the frozen graph nodes' "
+        "_resolved_parameters). Values carry provenance 'run_snapshot' and are masked for "
+        "credential-shaped keys/values; editing a live parameter set after the run cannot "
+        "change them."
+    ),
+)
+@_RETRY_DB
+async def get_run_authored_values(run_id: str) -> dict[str, Any]:
+    try:
+        return await _get_run_authored_values_impl(run_id)
+    except MCPAuthorizationError as exc:
+        return {"error": "insufficient_scope", "detail": str(exc)}
+    except ProgrammingError:
+        _log.exception("get_run_authored_values failed")
+        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+    except Exception as exc:
+        _log.exception("get_run_authored_values failed")
+        return _tool_exception_error("Failed to get run authored values", exc, "mcp.get_run_authored_values")
+
+
+async def _get_run_authored_values_impl(run_id: str) -> dict[str, Any]:
+    if not await validate_current_auth():
+        return _tool_auth_error(_MSG_TOKEN_REVOKED)
+    _check_agent_tool_scope("get_run_authored_values")
+
+    org_id = _ctx_org_id_val()
+    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    if rid_err:
+        return rid_err
+    assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
+
+    async with _session(org_id) as s:
+        run = await get_run(s, rid, organisation_id=org_id)  # defence-in-depth org predicate (FAR-328)
+        if run is None:
+            return {"error": "run_not_found", "run_id": run_id}
+        if _team_scoped_key_mismatch(await _run_owner_team_id(s, run)):
+            return _team_scope_error("run", run_id)
+        snapshot = await s.get(
+            PipelineSnapshot,
+            run.snapshot_id,
+            options=[
+                load_only(
+                    PipelineSnapshot.id,
+                    PipelineSnapshot.organisation_id,
+                    PipelineSnapshot.snapshot_version,
+                    PipelineSnapshot.parameter_bindings_json,
+                    PipelineSnapshot.graph_json,
+                )
+            ],
+        )
+    if snapshot is None or snapshot.organisation_id != org_id:
+        return {"error": "snapshot_not_found", "run_id": run_id}
+    view = mask_run_authored_values(build_run_authored_values(snapshot))
+    return {
+        "run_id": run_id,
+        "pipeline_id": str(run.pipeline_id),
+        "snapshot_id": view["snapshot_id"],
+        "snapshot_version": view["snapshot_version"],
+        "provenance": view["provenance"],
+        "nodes": view["nodes"],
     }
 
 
@@ -1021,7 +1183,7 @@ async def resource_run(run_id: str) -> str:
         f"Created: {run.created_at.isoformat()}",
     ]
     if run.error_code:
-        parts.append(f"Error: {map_legacy_code(run.error_code)}")
+        parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:
         parts.append(f"Total cost: ${run.total_cost_usd}")
     parts.extend(
@@ -1044,6 +1206,7 @@ async def resource_run(run_id: str) -> str:
 # `mcp_server`, which re-exports THIS module's original through PEP 562.
 _cancel_run_impl = patchable_local("_cancel_run_impl", _cancel_run_impl)
 _create_manual_run = patchable_local("_create_manual_run", _create_manual_run)
+_get_run_authored_values_impl = patchable_local("_get_run_authored_values_impl", _get_run_authored_values_impl)
 _get_run_checks_impl = patchable_local("_get_run_checks_impl", _get_run_checks_impl)
 _get_run_output_impl = patchable_local("_get_run_output_impl", _get_run_output_impl)
 _list_runs_impl = patchable_local("_list_runs_impl", _list_runs_impl)

@@ -38,6 +38,8 @@ class GitLabCIRunner(CIRunnerBase):
     Supports both gitlab.com and self-hosted GitLab instances.
     """
 
+    ci_redaction_profile = "gitlab_ci"
+
     def __init__(self, token: str, base_url: str = _GITLAB_API_DEFAULT) -> None:
         self._token = token
         self._base_url = base_url.rstrip("/")
@@ -143,7 +145,7 @@ class GitLabCIRunner(CIRunnerBase):
                     raise ValueError(
                         f"GitLab accepted the pipeline request for {project_id!r} but the response did not yield a consumable run id — refusing to return an unusable run id",
                     )
-                return run
+                return self._redact_retrieved_run(run)
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitLab API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc
         except httpx.HTTPError as exc:
@@ -159,7 +161,7 @@ class GitLabCIRunner(CIRunnerBase):
             async with self._client() as client:
                 r = await client.get(f"/projects/{project_id}/pipelines/{pipeline_id}")
                 r.raise_for_status()
-                return self._parse_run(r.json(), project_ref=project_id)
+                return self._redact_retrieved_run(self._parse_run(r.json(), project_ref=project_id))
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitLab API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc
         except httpx.HTTPError as exc:
@@ -211,11 +213,13 @@ class GitLabCIRunner(CIRunnerBase):
                             skipped_jobs,
                         )
 
-                return CIRunLog(
-                    run_id=run_id,
-                    lines=all_lines,
-                    next_cursor=str(offset + len(all_lines)) if cursor is not None else None,
-                    truncated=skipped_jobs > 0,
+                return self._redact_retrieved_log(
+                    CIRunLog(
+                        run_id=run_id,
+                        lines=all_lines,
+                        next_cursor=str(offset + len(all_lines)) if cursor is not None else None,
+                        truncated=skipped_jobs > 0,
+                    ),
                 )
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitLab API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc
@@ -254,7 +258,7 @@ class GitLabCIRunner(CIRunnerBase):
                 r = await client.get(f"/projects/{pipeline_id}/pipelines", params=params)
                 r.raise_for_status()
                 raw_runs: list[dict[str, Any]] = r.json()
-                return [self._parse_run(run, project_ref=pipeline_id) for run in raw_runs]
+                return self._redact_retrieved_runs([self._parse_run(run, project_ref=pipeline_id) for run in raw_runs])
         except httpx.HTTPStatusError as exc:
             raise ValueError(self._redacted_detail(f"GitLab API error ({exc.response.status_code}): {exc.response.text}")[:200]) from exc
         except httpx.HTTPError as exc:

@@ -1451,6 +1451,32 @@ class TestFailureAndIdempotency:
         assert updated is not None
         assert updated.status == "complete"
 
+    async def test_persist_classification_scrubs_credentials_from_payload(
+        self,
+        engine: AsyncEngine,
+        session: AsyncSession,
+    ) -> None:
+        """OBS-02: the run_classification JSONB record is credential-scrubbed
+        before persistence (reason, extra metadata and credential-bearing PR
+        URLs — including the provenance map KEYS — alike)."""
+        seeded = "ghp_" + ("a" * 40)
+        credential_url = f"https://x-access-token:{seeded}@github.com/farnalabs/farna-control/pull/1"
+        run_id = uuid.uuid4()
+        async with session.begin():
+            run = await _seed_run(session, run_id, status="complete")
+            result = ClassificationResult(
+                RunClassificationValue.delivered,
+                f"delivered with {seeded}",
+                delivered_pr_urls=(credential_url,),
+                pr_url_provenance=((credential_url, PR_URL_PROVENANCE_DECLARED),),
+            )
+            ok = await persist_classification(session, run, result, extra={"note": f"api_key={seeded}"})
+            assert ok is True
+        record = await _read_classification(engine, run_id)
+        assert record is not None
+        assert seeded not in str(record)
+        assert record["delivered_pr_urls"][0] == next(iter(record["pr_url_provenance"]))
+
     async def test_classifier_run_twice_is_one_record(
         self,
         engine: AsyncEngine,
@@ -1826,6 +1852,7 @@ class TestSweepBenignFactRestamp:
                         # The pipeline EXPECTS this task_failure shape — the
                         # run must reconcile benign once the sweep sees it.
                         benign_signatures=[{"error_code": "task_failure"}],
+                        workspace_id=uuid.uuid4(),
                     )
                 )
                 await s.flush()
@@ -1928,6 +1955,7 @@ class TestSweepBenignFactRestamp:
                         organisation_id=_ORG,
                         name="Unconfigured",
                         account_id=uuid.uuid4(),
+                        workspace_id=uuid.uuid4(),
                     )
                 )
                 await s.flush()
@@ -2423,6 +2451,7 @@ class TestBenignConfigWiring:
                 name="Merge Queue",
                 account_id=uuid.uuid4(),
                 benign_signatures=signatures,
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.flush()

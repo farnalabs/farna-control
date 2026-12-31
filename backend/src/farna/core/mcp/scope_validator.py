@@ -121,6 +121,9 @@ class ToolRequirement:
 
 
 # Secret-management permission shared by the create/delete/list secret tools.
+_SCOPE_AGENT_LIST = "agent.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_LIST = "snippet.list"  # nosec B105 — permission scope name, not a credential
+_SCOPE_SNIPPET_MANAGE = "snippet.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_SECRET_MANAGE = "secret.manage"  # nosec B105 — permission scope name, not a credential
 _SCOPE_CONNECTOR_LIST = "connector.list"  # nosec B105 — permission scope name, not a credential
 _SCOPE_PARAMETER_SCHEMA_LIST = "parameter_schema.list"  # nosec B105 — permission scope name, not a credential
@@ -154,6 +157,10 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     "get_hitl_review": ToolRequirement(_SCOPE_HITL_LIST),
     "get_pipeline_reviews": ToolRequirement("pipeline.graph.read"),
     "get_run_output": ToolRequirement("run.output"),
+    # FAR-1397: the run-frozen authored-values read mirrors the REST twin
+    # GET /api/v1/runs/{run_id}/authored-values, gated by the run-detail
+    # viewer-level permission key (not a new key).
+    "get_run_authored_values": ToolRequirement("run.status"),
     "create_pipeline": ToolRequirement("pipeline.create"),
     "update_pipeline_graph": ToolRequirement("pipeline.graph.update"),
     "bind_connector_to_node": ToolRequirement("pipeline.bind_connector"),
@@ -228,6 +235,8 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # uses the same operator floor as the REST list endpoint.
     "list_api_keys": ToolRequirement("api_key.list"),
     "revoke_api_key": ToolRequirement("api_key.revoke"),
+    "get_orphaned_api_keys": ToolRequirement("api_key.list"),
+    "set_api_key_rotation_policy": ToolRequirement("api_key.update"),
     # FAR-614: the first caller-scoped (``.self``) MCP tools — get/set the
     # CALLER's own HITL email-alert preference. Target = the caller's account
     # by construction; no target parameter exists to misuse.
@@ -239,8 +248,32 @@ _TOOL_REQUIREMENTS: dict[str, ToolRequirement] = {
     # FAR-695: read/list tools for the build-time entities that previously had
     # MCP write surfaces only. Each maps to the SAME permission key as the
     # corresponding REST route (agent.list / connector.list / etc.).
-    "list_agents": ToolRequirement("agent.list"),
-    "get_agent": ToolRequirement("agent.list"),
+    "list_agents": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent": ToolRequirement(_SCOPE_AGENT_LIST),
+    "list_agent_versions": ToolRequirement(_SCOPE_AGENT_LIST),
+    "get_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
+    "preview_agent_version": ToolRequirement(_SCOPE_AGENT_LIST),
+    "export_agent_version": ToolRequirement("agent.export"),
+    "create_agent_version": ToolRequirement("agent.update"),
+    "update_agent_version": ToolRequirement("agent.update"),
+    "publish_agent_version": ToolRequirement("agent.publish"),
+    "archive_agent_version": ToolRequirement("agent.publish"),
+    "list_snippets": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_versions": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "get_snippet_version": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_snippet_folders": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "list_tags": ToolRequirement(_SCOPE_SNIPPET_LIST),
+    "create_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_version": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "set_snippet_tags": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "update_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_snippet_folder": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "create_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
+    "delete_tag": ToolRequirement(_SCOPE_SNIPPET_MANAGE),
     "list_connectors": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "get_connector": ToolRequirement(_SCOPE_CONNECTOR_LIST),
     "list_connector_types": ToolRequirement(_SCOPE_CONNECTOR_LIST),

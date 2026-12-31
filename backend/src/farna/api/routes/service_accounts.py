@@ -72,6 +72,7 @@ from farna.auth.team_rbac import VALID_ORG_ROLES, org_role_level
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.principals import KIND_SERVICE, clamp_service_role, is_service_account
+from farna.core.secret_use import key_grant_has_secret_use
 from farna.db.crud.account import create_service_account, get_account_by_id
 from farna.db.crud.org_membership import create_membership, get_membership_by_account_and_org
 from farna.db.models.account import Account
@@ -572,7 +573,7 @@ async def decommission_service_account_endpoint(
     ],
 )
 @handle_db_errors(_CODE_MINT_KEY)
-async def create_service_account_key_endpoint(
+async def create_service_account_key_endpoint(  # NOSONAR S3776 - one key-mint endpoint; each arm is a documented scope or clamp refusal
     service_account_id: uuid.UUID,
     req: ServiceAccountKeyCreate,
     session: AsyncSession = Depends(get_db_session),
@@ -618,6 +619,11 @@ async def create_service_account_key_endpoint(
         _require_org_admin(principal, "mint service-account API keys")
 
     expires_at = _parse_future_expires_at(req.expires_at)
+    if req.grants is None and principal.key_grants is not None:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="A grant-restricted API key cannot mint a role-bundle key; pass explicit grants within your own permissions",
+        )
     if req.grants is not None:
         await _resolve_grants_flag(principal.organisation_id)
 
@@ -642,10 +648,14 @@ async def create_service_account_key_endpoint(
                     status_code=status.HTTP_403_FORBIDDEN,
                     detail=_MSG_ACTIVE_MEMBERSHIP_REQUIRED,
                 )
-            if org_role_level(req.role) > org_role_level(live_role):
+            caller_role = principal.org_role or ""
+            caller_level = org_role_level(caller_role)
+            effective_level = min(org_role_level(live_role), caller_level)
+            effective_role = caller_role if caller_level < org_role_level(live_role) else live_role
+            if org_role_level(req.role) > effective_level:
                 raise HTTPException(
                     status_code=status.HTTP_403_FORBIDDEN,
-                    detail=(f"Cannot use role '{req.role}' for an API key while the service account's live role is '{live_role}'"),
+                    detail=(f"Cannot use role '{req.role}' for an API key while the effective role is '{effective_role}'"),
                 )
             if req.grants is not None:
                 await enforce_grants_mint_cap_for(
@@ -653,6 +663,8 @@ async def create_service_account_key_endpoint(
                     account.id,
                     principal.organisation_id,
                     req.grants,
+                    caller_grants=principal.key_grants,
+                    caller_role=caller_role,
                 )
             key, full_key = await create_api_key(
                 session,
@@ -688,6 +700,7 @@ async def create_service_account_key_endpoint(
             "lookup_prefix": f"mk_{key.lookup_prefix}****",
             "owner_account_id": str(account.id),
             **({"grants": sorted(req.grants)} if req.grants is not None else {}),
+            **({"secret_use_granted": True} if key_grant_has_secret_use(req.role, req.grants) else {}),
         },
         log_key=_MSG_AUDIT_KEY_FAILED,
     )

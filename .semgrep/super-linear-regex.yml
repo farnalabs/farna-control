@@ -1,0 +1,18 @@
+rules:
+  # FAR-3617: fast local mirror of Sonar typescript:S8786 (super-linear regex).
+  # PR 4677's agentEditorForm.ts slugify used /^-+|-+$/g and /-+$/ - a
+  # quantified run before an end anchor in an unanchored branch backtracks
+  # quadratically on inputs with a long run of the repeated character.
+  - id: super-linear-regex-suffix-quantifier
+    patterns:
+      - pattern-regex: |-
+          (?:^|[/|])[^/\n|^]*[+*]\$[^/\n]*/
+    message: "Super-linear regex: a quantified run before '$' in an unanchored branch can backtrack quadratically (Sonar typescript:S8786). Anchor the branch with '^' or replace the regex with a linear scan/trim."
+    languages: [generic]
+    severity: ERROR
+    paths:
+      include:
+        - "**/frontend/src/**/*.ts"
+        - "**/frontend/src/**/*.tsx"
+        - "**/frontend/src/**/*.js"
+        - "**/frontend/src/**/*.vue"

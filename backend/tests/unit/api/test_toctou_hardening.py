@@ -365,7 +365,7 @@ async def _seed_run_base(session: AsyncSession) -> None:
 
     session.add(Organisation(id=_ORG, name="org", slug="org"))
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(
@@ -501,6 +501,7 @@ class TestTeamGateInsideMutationTxn:
                 account_id=_ACCOUNT,
                 visibility="team",
                 owner_team_id=team_id,
+                workspace_id=uuid.uuid4(),
             )
         )
 
@@ -550,7 +551,7 @@ class TestTeamGateInsideMutationTxn:
     async def test_org_visible_row_not_team_gated(self, sqlite_session: AsyncSession) -> None:
         sqlite_session.add(Organisation(id=_ORG, name="org", slug="org"))
         sqlite_session.add(Account(id=_ACCOUNT, email="a@b.c", display_name="a"))
-        sqlite_session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="org-wide", account_id=_ACCOUNT, visibility="org"))
+        sqlite_session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="org-wide", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
         await sqlite_session.commit()
 
         async with sqlite_session.begin():

@@ -11,28 +11,23 @@ operations through the real adapter deterministically.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import replace
-from importlib import resources
 from typing import Any
 
 from farna.adapters.rules_projection import (
-    CompiledRuleArtefact,
-    DriftReport,
-    RuleSource,
     RulesProjectionAdapter,
     RulesProjectionAdapterError,
-    compiled_artefact_from_dict,
-    compiled_artefact_to_dict,
-    drift_report_to_dict,
-    pinned_digest_to_dict,
-    projected_rules_to_dict,
 )
 from farna.composition_root import (
     build_rules_projection_adapter,
     require_rules_projection_binding,
 )
+from farna.composition_root.conformance_wire_replay import (
+    WireReplayError,
+    load_fixture_set,
+)
+from farna.composition_root.conformance_wire_replay import replay_rules_record as _production_replay_rules_record
 from farna.core.capability_manifest import (
     CapabilityManifest,
     load_capability_manifest,
@@ -55,7 +50,6 @@ from farna.core.conformance_kit import (
 )
 from farna.core.conformance_kit.errors import ConformanceKitError
 from farna.ports import BindingRefusedError, CapabilityProbeResult
-from farna.reference_bindings import RULES_PROJECTION_SUPPORTED_STACK_TUPLE
 
 RULES_FIXTURE_PACKAGE = "farna.adapters.rules_projection"
 REFERENCE_WIRE_FILE = "reference_wire_fixtures.json"
@@ -71,23 +65,10 @@ _CLEAN_REFERENCE_SOURCE: dict[str, str] = {
 
 def load_reference_wire_fixtures() -> tuple[dict[str, Any], tuple[dict[str, Any], ...]]:
     """Load the synthetic rules-projection fixture set and its explicit provenance."""
-    path = resources.files(RULES_FIXTURE_PACKAGE).joinpath(REFERENCE_WIRE_FILE)
-    payload = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(payload, dict):
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must contain a fixture set object")
-    provenance = payload.get("provenance")
-    if not isinstance(provenance, Mapping):
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must record fixture provenance")
-    if provenance.get("kind") != REFERENCE_WIRE_PROVENANCE_KIND:
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must declare synthetic reference wire fixture provenance")
-    if provenance.get("recorded_from_live_provider") is not False:
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must not claim these fixtures were recorded from a live target")
-    if provenance.get("live_parity_claimed") is not False:
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must not claim live parity from synthetic fixtures")
-    fixtures = payload.get("fixtures")
-    if not isinstance(fixtures, list):
-        raise ConformanceKitError(f"{RULES_FIXTURE_PACKAGE}/{REFERENCE_WIRE_FILE} must contain a list of fixtures")
-    return dict(provenance), tuple(dict(fixture) for fixture in fixtures)
+    try:
+        return load_fixture_set(RULES_FIXTURE_PACKAGE, REFERENCE_WIRE_FILE)
+    except WireReplayError as exc:
+        raise ConformanceKitError(str(exc)) from exc
 
 
 def clean_reference_source() -> dict[str, str]:
@@ -95,96 +76,12 @@ def clean_reference_source() -> dict[str, str]:
     return dict(_CLEAN_REFERENCE_SOURCE)
 
 
-def _record_source(record: Mapping[str, Any]) -> dict[str, str]:
-    arguments = record.get("arguments")
-    if not isinstance(arguments, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
-    source = arguments.get("source")
-    if not isinstance(source, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare an arguments.source mapping")
-    return {str(path): str(content) for path, content in source.items()}
-
-
-def _record_artefact(record: Mapping[str, Any]) -> CompiledRuleArtefact:
-    arguments = record.get("arguments")
-    if not isinstance(arguments, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
-    artefact = arguments.get("artefact")
-    if not isinstance(artefact, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare an arguments.artefact mapping")
-    return compiled_artefact_from_dict(artefact)
-
-
-def _compile_request(stack_tuple: str, source: Mapping[str, str]) -> dict[str, Any]:
-    return {"operation": "compile_rules", "stack_tuple": stack_tuple, "source_paths": sorted(source)}
-
-
-def _replay_compile(adapter: RulesProjectionAdapter, record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
-    source = _record_source(record)
-    result = adapter.compile_rules(RuleSource.from_mapping(source), stack_tuple=stack_tuple)
-    return WireReplayResult(request=_compile_request(stack_tuple, source), response=compiled_artefact_to_dict(result))
-
-
-def _replay_pin(adapter: RulesProjectionAdapter, record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
-    artefact = _record_artefact(record)
-    result = adapter.pin_compiled_digest(artefact)
-    request = {"operation": "pin_digest", "stack_tuple": result.stack_tuple, "artefact_digest": result.artefact_digest}
-    return WireReplayResult(request=request, response=pinned_digest_to_dict(result))
-
-
-def _replay_drift(adapter: RulesProjectionAdapter, record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
-    arguments = record.get("arguments")
-    if not isinstance(arguments, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
-    raw_source = arguments.get("source")
-    source = {str(path): str(content) for path, content in raw_source.items()} if isinstance(raw_source, Mapping) else None
-    raw_compiled = arguments.get("compiled")
-    compiled = compiled_artefact_from_dict(raw_compiled) if isinstance(raw_compiled, Mapping) else None
-    pinned_digest = arguments.get("pinned_digest")
-    result: DriftReport = adapter.detect_drift(
-        source,
-        compiled,
-        pinned_digest=pinned_digest if isinstance(pinned_digest, str) else None,
-    )
-    request = {
-        "operation": "detect_drift",
-        "stack_tuple": stack_tuple,
-        "source_paths": sorted(source) if source is not None else [],
-        "compiled_digest": compiled.digest if compiled is not None else None,
-        "pinned_digest": pinned_digest if isinstance(pinned_digest, str) else None,
-    }
-    return WireReplayResult(request=request, response=drift_report_to_dict(result))
-
-
-def _replay_project(adapter: RulesProjectionAdapter, record: Mapping[str, Any], stack_tuple: str) -> WireReplayResult:
-    artefact = _record_artefact(record)
-    result = adapter.project_rules(artefact, stack_tuple=stack_tuple)
-    request = {"operation": "project_rules", "stack_tuple": result.stack_tuple, "artefact_digest": artefact.digest}
-    return WireReplayResult(request=request, response=projected_rules_to_dict(result))
-
-
-_OPERATION_REPLAYS: dict[str, Callable[[RulesProjectionAdapter, Mapping[str, Any], str], WireReplayResult]] = {
-    "compile_rules": _replay_compile,
-    "pin_digest": _replay_pin,
-    "detect_drift": _replay_drift,
-    "project_rules": _replay_project,
-}
-
-
 def replay_rules_record(record: Mapping[str, Any]) -> WireReplayResult:
     """Replay one synthetic rules-projection fixture through the real adapter."""
-    arguments = record.get("arguments")
-    if not isinstance(arguments, Mapping):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} must declare arguments")
-    stack_tuple = arguments.get("stack_tuple", RULES_PROJECTION_SUPPORTED_STACK_TUPLE)
-    if not isinstance(stack_tuple, str):
-        raise ConformanceKitError(f"rules-projection fixture {record.get('name')!r} stack_tuple must be a string")
-    operation = record.get("operation")
-    replay = _OPERATION_REPLAYS.get(str(operation))
-    if replay is None:
-        raise ConformanceKitError(f"unsupported rules-projection fixture operation {operation!r}")
-    adapter = build_rules_projection_adapter(stack_tuple=stack_tuple)
-    return replay(adapter, record, stack_tuple)
+    try:
+        return _production_replay_rules_record(record)
+    except WireReplayError as exc:
+        raise ConformanceKitError(str(exc)) from exc
 
 
 class _LiveWireReplays(Mapping[str, WireReplayResult]):

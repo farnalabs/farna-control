@@ -79,11 +79,6 @@
       "count": 3
     }
   },
-  "src/__tests__/HitlReviewCard.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 28
-    }
-  },
   "src/__tests__/LibraryView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 4
@@ -109,19 +104,9 @@
       "count": 1
     }
   },
-  "src/__tests__/PipelineEditorKeyboard.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 30
-    }
-  },
   "src/__tests__/PipelineEditorToolbar.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 16
-    }
-  },
-  "src/__tests__/PipelineEditorViewBranch.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 33
     }
   },
   "src/__tests__/PipelineEditorViewEdgeKeyboard.spec.ts": {
@@ -204,16 +189,6 @@
       "count": 3
     }
   },
-  "src/__tests__/SettingsLicenseView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 28
-    }
-  },
-  "src/__tests__/SettingsMcpView.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 34
-    }
-  },
   "src/__tests__/SettingsRuntimeConfigView.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
@@ -252,11 +227,6 @@
   "src/__tests__/pipeline-graph-projection.spec.ts": {
     "@typescript-eslint/no-explicit-any": {
       "count": 1
-    }
-  },
-  "src/__tests__/planStore.spec.ts": {
-    "@typescript-eslint/no-explicit-any": {
-      "count": 42
     }
   },
   "src/__tests__/routerGuards.spec.ts": {

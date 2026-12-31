@@ -431,8 +431,7 @@ class TestEarnedAutonomyResolution:
         assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
         assert resolution.ceiling == AutonomyLevel.NOTIFY_ON_COMPLETE
 
-    def test_earned_base_then_recommendation_clamped_to_ceiling(self) -> None:
-        """A recommendation above the earned base may raise only to the ceiling."""
+    def test_recommendation_cannot_raise_above_an_earned_level(self) -> None:
         resolution = resolve_autonomy(
             pipeline_default="manual_approval",
             run_context={
@@ -443,8 +442,57 @@ class TestEarnedAutonomyResolution:
             earned_live="manual_approval",
             gating_enabled=True,
         )
-        assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
+        assert resolution.effective == AutonomyLevel.MANUAL_APPROVAL
         assert resolution.clamped is True
+        assert resolution.capped_at_earned is True
+
+    def test_recommendation_may_lower_an_earned_level(self) -> None:
+        resolution = resolve_autonomy(
+            pipeline_default="fully_autonomous",
+            run_context={"autonomy_recommendation": "manual_approval"},
+            earned_live="notify_on_complete",
+            gating_enabled=True,
+        )
+        assert resolution.effective == AutonomyLevel.MANUAL_APPROVAL
+        assert resolution.capped_at_earned is False
+
+    @pytest.mark.parametrize(("earned_live", "gating_enabled"), [(None, True), ("manual_approval", False)])
+    def test_recommendation_raises_to_ceiling_without_an_applicable_earned_level(self, earned_live, gating_enabled) -> None:
+        resolution = resolve_autonomy(
+            pipeline_default="manual_approval",
+            run_context={
+                PIPELINE_EARNED_AT_START_KEY: "manual_approval",
+                PIPELINE_MAX_AUTONOMY_KEY: "notify_on_complete",
+                "autonomy_recommendation": "fully_autonomous",
+            },
+            earned_live=earned_live,
+            gating_enabled=gating_enabled,
+        )
+        assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
+        assert resolution.capped_at_earned is False
+
+    @pytest.mark.parametrize(
+        ("pinned", "earned_live", "ceiling"),
+        [
+            ("notify_on_complete", "notify_on_complete", "notify_on_complete"),
+            ("fully_autonomous", "fully_autonomous", "notify_on_complete"),
+            ("notify_on_complete", "fully_autonomous", "fully_autonomous"),
+        ],
+        ids=["earned-equals-ceiling", "earned-above-ceiling", "pin-below-earned"],
+    )
+    def test_capped_at_earned_is_false_when_something_else_bound(self, pinned, earned_live, ceiling) -> None:
+        resolution = resolve_autonomy(
+            pipeline_default="notify_on_complete",
+            run_context={
+                PIPELINE_EARNED_AT_START_KEY: pinned,
+                PIPELINE_MAX_AUTONOMY_KEY: ceiling,
+                "autonomy_recommendation": "fully_autonomous",
+            },
+            earned_live=earned_live,
+            gating_enabled=True,
+        )
+        assert resolution.effective == AutonomyLevel.NOTIFY_ON_COMPLETE
+        assert resolution.capped_at_earned is False
 
     def test_only_pin_present_uses_pin(self) -> None:
         # An explicit ceiling must accompany the earned level — otherwise the
@@ -491,3 +539,14 @@ class TestEarnedAutonomyReservedKey:
 
     def test_gating_flag_name(self) -> None:
         assert AUTONOMY_GATING_FLAG == "autonomy_gating"
+
+
+def test_unreadable_state_forces_manual_approval_over_recommendation_and_pins() -> None:
+    resolution = resolve_autonomy(
+        "fully_autonomous",
+        {"autonomy_recommendation": "fully_autonomous", "_pipeline_earned_at_start": "fully_autonomous"},
+        state_unavailable=True,
+    )
+
+    assert resolution.effective is AutonomyLevel.MANUAL_APPROVAL
+    assert not resolution.clamped

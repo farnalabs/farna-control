@@ -32,6 +32,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SAWarning
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
+from farna.credential_redaction import REDACTED_VALUE, SENSITIVE_VALUE_MASK
 from farna.db.crud.run_node_outputs import (
     FINAL_ATTEMPT_KEY,
     META_NODE_ID,
@@ -118,6 +119,8 @@ async def _seed_run(
     outputs: dict[str, Any] | None = None,
     telemetry: dict[str, Any] | None = None,
     markers: dict[str, Any] | None = None,
+    owner_team_id: uuid.UUID | None = None,
+    owner_unresolved: bool | None = None,
 ) -> Run:
     run = Run(
         organisation_id=organisation_id,
@@ -130,6 +133,8 @@ async def _seed_run(
         status=status,
         completed_at=completed_at,
         claim_token=claim_token,
+        owner_team_id=owner_team_id,
+        owner_unresolved=owner_unresolved,
     )
     async with session.begin():
         session.add(run)
@@ -431,6 +436,142 @@ class TestRoundTripMatrix:
                     outputs={"a": {"v": 1}},
                     telemetry=None,
                 )
+
+
+class TestOwnerUnresolvedMarker:
+    """ADR 070 Phase 1B: every run_node_outputs writer stamps the parent run's
+    legacy-unowned marker in the same transaction that resolves the owner."""
+
+    async def test_child_of_a_team_owned_parent_carries_the_parent_marker(self, session: AsyncSession) -> None:
+        team_id = uuid.uuid4()
+        run = await _seed_run(session, owner_team_id=team_id)
+        await _replace(session, run, outputs={"n1": {"v": 1}}, telemetry=None)
+
+        row = await _read_row(session, run, node_id="n1", attempt_key=FINAL_ATTEMPT_KEY)
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
+    async def test_child_of_a_legacy_parent_is_marked(self, session: AsyncSession) -> None:
+        run = await _seed_run(session, owner_unresolved=True)
+        await _replace(session, run, outputs={"n1": {"v": 1}}, telemetry=None)
+
+        row = await _read_row(session, run, node_id="n1", attempt_key=FINAL_ATTEMPT_KEY)
+        assert row.owner_team_id is None
+        assert row.owner_unresolved is True
+
+    async def test_targeted_upsert_marks_a_legacy_parents_child(self, session: AsyncSession) -> None:
+        run = await _seed_run(session, owner_unresolved=True)
+        async with session.begin():
+            await set_rls_org(session, run.organisation_id)
+            await persist_artifact_pointers(
+                session,
+                run_id=run.id,
+                organisation_id=run.organisation_id,
+                node_id="n1",
+                attempt_key="attempt-0",
+                pointers=[],
+            )
+
+        row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
+        assert row.owner_unresolved is True
+
+    async def test_schema_enforcement_upsert_marks_a_legacy_parents_child(self, session: AsyncSession) -> None:
+        run = await _seed_run(session, owner_unresolved=True)
+        async with session.begin():
+            await set_rls_org(session, run.organisation_id)
+            await persist_schema_enforcement_record(
+                session,
+                run_id=run.id,
+                organisation_id=run.organisation_id,
+                node_id="n1",
+                attempt_key="attempt-0",
+                enforcement_record={"outcome": "verbatim_passed"},
+            )
+
+        row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
+        assert row.owner_unresolved is True
+
+    async def test_schema_enforcement_upsert_leaves_a_team_owned_parents_marker_null(self, session: AsyncSession) -> None:
+        team_id = uuid.uuid4()
+        run = await _seed_run(session, owner_team_id=team_id)
+        async with session.begin():
+            await set_rls_org(session, run.organisation_id)
+            await persist_schema_enforcement_record(
+                session,
+                run_id=run.id,
+                organisation_id=run.organisation_id,
+                node_id="n1",
+                attempt_key="attempt-0",
+                enforcement_record={"outcome": "verbatim_passed"},
+            )
+
+        row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
+        assert row.owner_team_id == team_id
+        assert row.owner_unresolved is None
+
+    async def test_upsert_heals_an_unmarked_legacy_child_on_an_unchanged_payload(self, session: AsyncSession) -> None:
+        run = await _seed_run(session, owner_unresolved=True)
+        async with session.begin():
+            session.add(
+                RunNodeOutput(
+                    run_id=run.id,
+                    organisation_id=run.organisation_id,
+                    node_id="n1",
+                    attempt_key=FINAL_ATTEMPT_KEY,
+                    outputs_json={"v": 1},
+                    owner_unresolved=None,
+                )
+            )
+        await _replace(session, run, outputs={"n1": {"v": 1}}, telemetry=None)
+
+        row = await _read_row(session, run, node_id="n1", attempt_key=FINAL_ATTEMPT_KEY)
+        assert row.owner_unresolved is True
+
+    async def test_targeted_upsert_heals_an_unmarked_legacy_child_on_an_unchanged_payload(self, session: AsyncSession) -> None:
+        run = await _seed_run(session, owner_unresolved=True)
+        async with session.begin():
+            session.add(
+                RunNodeOutput(
+                    run_id=run.id,
+                    organisation_id=run.organisation_id,
+                    node_id="n1",
+                    attempt_key="attempt-0",
+                    artifacts_json=None,
+                    owner_unresolved=None,
+                )
+            )
+        async with session.begin():
+            await set_rls_org(session, run.organisation_id)
+            await persist_artifact_pointers(
+                session,
+                run_id=run.id,
+                organisation_id=run.organisation_id,
+                node_id="n1",
+                attempt_key="attempt-0",
+                pointers=[],
+            )
+
+        row = await _read_row(session, run, node_id="n1", attempt_key="attempt-0")
+        assert row.owner_unresolved is True
+
+    async def test_upsert_never_clears_an_existing_marker_when_the_parent_is_unresolvable(self, session: AsyncSession) -> None:
+        orphan_run_id = uuid.uuid4()
+        async with session.begin():
+            session.add(
+                RunNodeOutput(
+                    run_id=orphan_run_id,
+                    organisation_id=_ORG_A,
+                    node_id="n1",
+                    attempt_key=FINAL_ATTEMPT_KEY,
+                    outputs_json={"v": 0},
+                    owner_unresolved=True,
+                )
+            )
+        run = Run(id=orphan_run_id, organisation_id=_ORG_A, pipeline_id=uuid.uuid4(), snapshot_id=uuid.uuid4(), trigger_type="manual", run_number=1, input_hash="a" * 64, langgraph_thread_id="t")
+        await _replace(session, run, outputs={"n1": {"v": 1}}, telemetry=None)
+
+        row = await _read_row(session, run, node_id="n1", attempt_key=FINAL_ATTEMPT_KEY)
+        assert row.owner_unresolved is True
 
 
 class TestReplaceSemantics:
@@ -967,6 +1108,102 @@ class TestJsonbSanitisation:
         row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
         assert row.schema_enforcement_json == {"outcome": "a\ufffdb", "detail": {"k\ufffd": ["x\ufffdy"]}}
         assert "\x00" not in json.dumps(row.schema_enforcement_json)
+
+
+_SEEDED_CREDENTIAL = "ghp_" + ("a" * 40)
+
+
+async def test_replace_scrubs_credentials_from_outputs_and_telemetry(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    outputs = {
+        "n1": {
+            "answer": f"use {_SEEDED_CREDENTIAL}",
+            "api_key": "opaque-api-secret",
+            "nested": {"password": "opaque-password"},
+        }
+    }
+    telemetry = {
+        "n1": {
+            "agent_stdout": f"token={_SEEDED_CREDENTIAL}",
+            "auth_token": "opaque-token",
+        }
+    }
+    await _replace(session, run, outputs=outputs, telemetry=telemetry)
+
+    blobs = await _read_blobs(session, run, raw=True)
+    outputs_text = json.dumps(blobs.outputs)
+    telemetry_text = json.dumps(blobs.telemetry)
+    assert _SEEDED_CREDENTIAL not in outputs_text
+    assert "opaque-api-secret" not in outputs_text
+    assert "opaque-password" not in outputs_text
+    assert _SEEDED_CREDENTIAL not in telemetry_text
+    assert "opaque-token" not in telemetry_text
+    assert blobs.outputs is not None
+    assert blobs.telemetry is not None
+    node = blobs.outputs["n1"]
+    assert node["api_key"] == REDACTED_VALUE
+    assert node["nested"]["password"] == REDACTED_VALUE
+    assert SENSITIVE_VALUE_MASK in node["answer"]
+    tele = blobs.telemetry["n1"]
+    assert tele["auth_token"] == REDACTED_VALUE
+    assert SENSITIVE_VALUE_MASK in tele["agent_stdout"]
+
+
+async def test_upsert_rows_scrubs_credentials_in_markers_and_artifacts(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    attempt_key = f"run:{run.id}:node:n1:1"
+    async with session.begin():
+        await set_rls_org(session, run.organisation_id)
+        await upsert_rows(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            rows=[
+                NodeOutputWrite(
+                    node_id="n1",
+                    attempt_key=attempt_key,
+                    markers={"pr_url": f"https://x.test/{_SEEDED_CREDENTIAL}", "token": "opaque-token"},
+                    artifacts=[{"rel_path": "out.txt", "secret": _SEEDED_CREDENTIAL}],
+                )
+            ],
+            ignore_conflicts=False,
+        )
+    row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
+    row_text = json.dumps({"markers": row.raw_output_markers, "artifacts": row.artifacts_json})
+    assert _SEEDED_CREDENTIAL not in row_text
+    assert "opaque-token" not in row_text
+    assert row.raw_output_markers["token"] == REDACTED_VALUE
+
+
+async def test_targeted_upsert_writers_scrub_credentials(session: AsyncSession) -> None:
+    run = await _seed_run(session)
+    attempt_key = f"run:{run.id}:node:n1:0"
+    pointers = [{"stream": "stdout", "rel_path": "a.bin", "metadata": {"api_key": _SEEDED_CREDENTIAL, "note": f"use {_SEEDED_CREDENTIAL}"}}]
+    record = {"outcome": "failed", "detail": {"secret": "opaque-secret", "note": f"use {_SEEDED_CREDENTIAL}"}}
+    async with session.begin():
+        await set_rls_org(session, run.organisation_id)
+        await persist_artifact_pointers(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            node_id="n1",
+            attempt_key=attempt_key,
+            pointers=pointers,
+        )
+        await persist_schema_enforcement_record(
+            session,
+            run_id=run.id,
+            organisation_id=run.organisation_id,
+            node_id="n1",
+            attempt_key=attempt_key,
+            enforcement_record=record,
+        )
+    row = await _read_row(session, run, node_id="n1", attempt_key=attempt_key)
+    row_text = json.dumps({"artifacts": row.artifacts_json, "enforcement": row.schema_enforcement_json})
+    assert _SEEDED_CREDENTIAL not in row_text
+    assert "opaque-secret" not in row_text
+    assert row.artifacts_json[0]["metadata"]["api_key"] == REDACTED_VALUE
+    assert row.schema_enforcement_json["detail"]["secret"] == REDACTED_VALUE
 
 
 class TestUpsertRowsIgnoreConflicts:

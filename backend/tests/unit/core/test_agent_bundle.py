@@ -39,6 +39,20 @@ from farna.core.agent_composition import (
 from farna.core.agent_resolution import resolve_agent_version
 
 FIXTURES = Path(__file__).parent / "fixtures" / "agent_bundles"
+
+
+@pytest.fixture(autouse=True)
+def _model_class_registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.settings import get_settings
+
+    path = tmp_path / "model-management.json"
+    path.write_text(
+        json.dumps({"classes": {"builder": {"model": "gpt-4o-mini"}, "reviewer": {"model": "gpt-4o-mini"}}}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", str(path))
+
+
 AGENT_ID = "11111111-1111-4111-8111-111111111111"
 AGENT_VERSION_ID = "22222222-2222-4222-9222-222222222222"
 TOOLS_HASH = "a" * 64
@@ -204,6 +218,7 @@ def test_canonical_json_ordering_escaping_and_invalid_values() -> None:
     assert unresolved_code(lambda: canonical_json({1: "x"})) == "agent_canonical_json_invalid"
     assert unresolved_code(lambda: canonical_json(1.5)) == "agent_canonical_json_invalid"
     assert unresolved_code(lambda: canonical_json({1, 2})) == "agent_canonical_json_invalid"
+    assert unresolved_code(lambda: canonical_json_file(1.5)) == "agent_canonical_json_invalid"
 
 
 def test_golden_resolution_matches_bundle_fixture_and_keeps_secrets_internal_only() -> None:

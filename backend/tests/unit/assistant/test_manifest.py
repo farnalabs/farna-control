@@ -188,7 +188,13 @@ class TestManifestLoad:
           Drafts still 404 for any caller without the internal gate; the
           backend's published-only filter remains pinned by
           ``tests/unit/api/test_system_maps_routes.py`` and
-          ``tests/integration/test_system_maps_published_read.py``.
+          ``tests/integration/test_system_maps_published_read.py``; or
+        - ``unreleased`` + ``agent.list`` / ``snippet.list`` - the FAR-3525
+          Agents and Snippets navigation scaffolding placeholders (``/agents``,
+          ``/agents/snippets``, ``/agents/:id`` and ``/agents/:id/versions``
+          only), which are hidden from normal navigation behind ``unreleased``
+          until FAR-3526/FAR-3527 deliver the UIs while still admitting the
+          viewer, operator and admin roles behind their dedicated permission.
 
         Every widened route must therefore carry a matching permission gate;
         no widened free route may be ``public`` any more. Mutations remain
@@ -216,6 +222,18 @@ class TestManifestLoad:
             "/system-maps": "system_maps.read",
             "/system-maps/:id": "system_maps.read",
         }
+        # FAR-3525: the Agents and Snippets navigation scaffolding placeholders
+        # are unreleased (hidden from normal navigation until FAR-3526/FAR-3527
+        # deliver the UIs) and admit viewer, operator and admin behind their
+        # dedicated read permission. Pinned exactly by path and permission so no
+        # other free route may silently widen to this role set.
+        viewer_readable_agent_routes = {
+            "/agents": ["agent.list"],
+            "/agents/snippets": ["snippet.list"],
+            "/agents/:id": ["agent.list"],
+            "/agents/:id/versions": ["agent.list"],
+        }
+        viewer_visible_agent_roles = ["viewer", "operator", "admin"]
         # FAR-2356: the error dashboard is a FREE admin surface that also admits
         # the demo org's read-only viewer. It was team-tier before FAR-2665, so
         # this test never saw it; the exception (pinned exactly by
@@ -227,6 +245,7 @@ class TestManifestLoad:
         viewer_visible_admin_routes = {"/admin/errors", "/admin/errors/:id"}
         manifest = load_manifest()
         seen_system_map_routes: set[str] = set()
+        seen_agent_routes: set[str] = set()
         for path, route in manifest["routes"].items():
             if route.get("required_entitlement") is not None or route["required_roles"] is None:
                 continue
@@ -242,12 +261,20 @@ class TestManifestLoad:
                 assert "viewer" in route["required_roles"], f"Viewer-readable free route {path} must include the viewer role"
                 assert route.get("required_permissions") == [read_permission], f"Viewer-readable free route {path} must require only {read_permission}"
                 continue
+            if path in viewer_readable_agent_routes:
+                agent_permissions = viewer_readable_agent_routes[path]
+                seen_agent_routes.add(path)
+                assert route.get("visibility") == "unreleased", f"Viewer-readable free route {path} must be unreleased (FAR-3525 hides Agents scaffolding until the UIs ship)"
+                assert route["required_roles"] == viewer_visible_agent_roles, f"Viewer-readable free route {path} must require exactly {viewer_visible_agent_roles}"
+                assert route.get("required_permissions") == agent_permissions, f"Viewer-readable free route {path} must require only {agent_permissions}"
+                continue
             visibility = route.get("visibility")
             assert visibility == "unreleased", f"Free route {path} may only widen roles to ['operator', 'admin'] behind the dev-only `unreleased` visibility gate"
             granted = set(route.get("required_permissions") or [])
             assert granted & dev_gate_permissions, f"Free route {path} widened roles without one of the dev-gate permissions {sorted(dev_gate_permissions)}"
             assert route["required_roles"] == ["operator", "admin"], f"Free route {path} with explicit roles must require exactly ['admin'] or the dev-gated ['operator', 'admin'] set"
         assert seen_system_map_routes == set(viewer_readable_system_map_routes), f"Both System Maps read routes must exist as viewer-readable unreleased routes; expected {sorted(viewer_readable_system_map_routes)}, saw {sorted(seen_system_map_routes)}"
+        assert seen_agent_routes == set(viewer_readable_agent_routes), f"All Agents scaffolding routes must exist as viewer-readable unreleased routes; expected {sorted(viewer_readable_agent_routes)}, saw {sorted(seen_agent_routes)}"
 
     def test_admin_routes_require_admin_role(self):
         """Admin /admin routes require the admin org-role, except system_admin_only routes.

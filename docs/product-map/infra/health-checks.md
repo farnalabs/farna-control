@@ -355,7 +355,7 @@ surface via `feat-infra-health`.
   evaluating the SAME `evaluate_readiness` implementation the `/healthz/ready`
   route now delegates to, with Redis-backed edge state and quiet-when-
   unconfigured semantics (`core/health_alerts.py`, `core/saq_worker.py`,
-  `api/routes/health.py`); cited here with its `test_health_alerts.py` unit
+  `core/health.py`); cited here with its `test_health_alerts.py` unit
   suite. (2) The compose deployment's out-of-process Gatus sentinel
   (`deploy/watchdog/*`, `docker-compose.yml`), the full-outage leg the in-band
   cron deliberately does not cover; cited with `test_watchdog_config.py` /
@@ -370,6 +370,6 @@ surface via `feat-infra-health`.
   rebuilding the `docs/product-map/` feature graph that was lost from the public tree.
   Registered the dangling `feat-infra-health` reference: `backend/tests/unit/api/test_health.py`
   documented the per-check-timeout feature with a `feat-infra-health` tag that resolved
-  nowhere. Re-verified all 19 behaviors against `backend/src/farna/api/routes/health.py`
+  nowhere. Re-verified all 19 behaviors against `backend/src/farna/core/health.py`
   and `fly.toml`; status: covered at the time (the `.github/workflows/uptime-monitor.yml`
   also cited then was removed on 2026-10-07, see above).

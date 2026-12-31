@@ -1,10 +1,9 @@
-"""Named Beta reference bindings for the tracker, source-host and rules-projection ports.
+"""Named Beta reference bindings for the runtime, model-endpoint, tracker, source-host and rules-projection ports.
 
 Neutral leaf shared by the concrete adapters, the run-binding snapshot builder
-and the version-manifest consistency checks. It declares the named Beta
-bindings for the tracker, source-host and rules-projection ports, plus the
-closed capability-manifest payload builder the adapters and composition-root
-manifest helpers consume.
+and the version-manifest consistency checks. It declares the named bindings and
+the closed capability-manifest payload builder the adapters and composition-root
+helpers consume.
 """
 
 from __future__ import annotations
@@ -30,18 +29,26 @@ JIRA_TRACKER_BINDING: Final[str] = "jira"
 BETA_SOURCE_HOST_BINDING: Final[str] = "github"
 GITLAB_SOURCE_HOST_BINDING: Final[str] = "gitlab"
 BETA_RULES_PROJECTION_BINDING: Final[str] = "python-workspace-rules"
+LOCAL_AGENT_RUNTIME_BINDING: Final[str] = "local-process-runtime"
+LOOPBACK_GATEWAY_BINDING: Final[str] = "loopback-http-model-endpoint"
 RULES_PROJECTION_SUPPORTED_STACK_TUPLE: Final[str] = "python-uv-pytest"
 REFERENCE_ADAPTER_VERSION: Final[str] = "1"
 REFERENCE_LICENCE: Final[str] = "BUSL-1.1"
 STRUCTURAL_PROBE_CREDENTIAL: Final[str] = "structural-probe-no-credentials"
 
-REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
+REFERENCE_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT, Port.TRACKER, Port.SOURCE_HOST, Port.RULES_PROJECTION)
 TRACKER_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_TRACKER_BINDING, JIRA_TRACKER_BINDING)
 SOURCE_HOST_BINDING_IDENTIFIERS: Final[tuple[str, ...]] = (BETA_SOURCE_HOST_BINDING, GITLAB_SOURCE_HOST_BINDING)
+LOW_RISK_BINDING_PORTS: Final[tuple[Port, ...]] = (Port.RULES_PROJECTION, Port.TRACKER, Port.SOURCE_HOST)
 
 
 class ReferenceBindingError(ValueError):
     """A reference binding was requested for a port without a named Beta binding."""
+
+
+def low_risk_binding_identifiers() -> dict[str, tuple[str, ...]]:
+    """Return the named binding identifiers for every low-risk port."""
+    return {port.value: named_binding_identifiers(port) for port in LOW_RISK_BINDING_PORTS}
 
 
 def named_binding_identifiers(port: Port) -> tuple[str, ...]:
@@ -52,6 +59,10 @@ def named_binding_identifiers(port: Port) -> tuple[str, ...]:
         return SOURCE_HOST_BINDING_IDENTIFIERS
     if port is Port.RULES_PROJECTION:
         return (BETA_RULES_PROJECTION_BINDING,)
+    if port is Port.AGENT_RUNTIME:
+        return (LOCAL_AGENT_RUNTIME_BINDING,)
+    if port is Port.MODEL_ENDPOINT:
+        return (LOOPBACK_GATEWAY_BINDING,)
     raise ReferenceBindingError(f"Port {port.value!r} has no named binding.")
 
 
@@ -68,6 +79,10 @@ def reference_adapter_identifier(port: Port) -> str:
         return BETA_SOURCE_HOST_BINDING
     if port is Port.RULES_PROJECTION:
         return BETA_RULES_PROJECTION_BINDING
+    if port is Port.AGENT_RUNTIME:
+        return LOCAL_AGENT_RUNTIME_BINDING
+    if port is Port.MODEL_ENDPOINT:
+        return LOOPBACK_GATEWAY_BINDING
     raise ReferenceBindingError(f"Port {port.value!r} has no named Beta reference binding.")
 
 
@@ -85,10 +100,12 @@ def named_binding_capability_declarations(
             tuple(sorted(SOURCE_HOST_REQUIRED_CAPABILITIES)),
             tuple(sorted(SOURCE_HOST_OPTIONAL_CAPABILITIES)),
         )
-    return (
-        tuple(sorted(RULES_PROJECTION_REQUIRED_CAPABILITIES)),
-        tuple(sorted(RULES_PROJECTION_OPTIONAL_CAPABILITIES)),
-    )
+    if port is Port.RULES_PROJECTION:
+        return (
+            tuple(sorted(RULES_PROJECTION_REQUIRED_CAPABILITIES)),
+            tuple(sorted(RULES_PROJECTION_OPTIONAL_CAPABILITIES)),
+        )
+    return tuple(sorted(port_contract(port).capabilities)), ()
 
 
 def reference_capability_declarations(port: Port) -> tuple[tuple[str, ...], tuple[str, ...]]:
@@ -204,7 +221,7 @@ def named_binding_payload(port: Port, adapter_identifier: str) -> dict[str, Any]
         required_capabilities=required,
         optional_capabilities=optional,
         degraded_modes=named_binding_degraded_modes(port, adapter_identifier),
-        credential_name=None if port is Port.RULES_PROJECTION else "token",
+        credential_name=None if port in (Port.RULES_PROJECTION, Port.AGENT_RUNTIME, Port.MODEL_ENDPOINT) else "token",
     )
 
 
@@ -219,6 +236,9 @@ __all__ = [
     "BETA_TRACKER_BINDING",
     "GITLAB_SOURCE_HOST_BINDING",
     "JIRA_TRACKER_BINDING",
+    "LOCAL_AGENT_RUNTIME_BINDING",
+    "LOOPBACK_GATEWAY_BINDING",
+    "LOW_RISK_BINDING_PORTS",
     "REFERENCE_ADAPTER_VERSION",
     "REFERENCE_BINDING_PORTS",
     "REFERENCE_LICENCE",
@@ -229,6 +249,7 @@ __all__ = [
     "ReferenceBindingError",
     "binding_adapter_digest",
     "binding_manifest_payload",
+    "low_risk_binding_identifiers",
     "named_binding_adapter_digest",
     "named_binding_capability_declarations",
     "named_binding_degraded_modes",

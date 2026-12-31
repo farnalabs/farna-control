@@ -9,13 +9,15 @@ metadata:
     app.kubernetes.io/component: saq-system
 spec:
   replicas: {{ .Values.saqSystem.replicaCount }}
-  # FAR-3338: two replicas are safe because every system cron is unique=True
-  # (fleet-wide SAQ key dedupe), dispatcher_reconcile takes a single-flight
-  # Redis lease, and startup cron reconciliation preserves active/queued/due
-  # and retry registrations and atomically replaces a stale future schedule
-  # with the current cron expression (so a peer on the old expression cannot
-  # re-add the stale entry). maxSurge 1 / maxUnavailable 0 keeps one scheduler
-  # serving through a roll (previously Recreate as a single-writer singleton).
+  # FAR-3338: the default pod count is deferred topology design evidence
+  # (PKG-10), not a Beta or v1 supported topology. A second pod is mechanically
+  # safe because every system cron is unique=True (fleet-wide SAQ key dedupe),
+  # dispatcher_reconcile takes a single-flight Redis lease, and startup cron
+  # reconciliation preserves active/queued/due and retry registrations and
+  # atomically replaces a stale future schedule with the current cron
+  # expression (so a peer on the old expression cannot re-add the stale entry).
+  # maxSurge 1 / maxUnavailable 0 rolls a replacement pod in before removing the
+  # old one (previously Recreate as a single-writer singleton).
   {{- with .Values.saqSystem.strategy }}
   strategy:
     {{- toYaml . | nindent 4 }}

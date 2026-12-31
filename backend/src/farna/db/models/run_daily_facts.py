@@ -29,6 +29,7 @@ from typing import TYPE_CHECKING
 from sqlalchemy import (
     BigInteger,
     Boolean,
+    CheckConstraint,
     Date,
     DateTime,
     ForeignKey,
@@ -68,6 +69,10 @@ class RunDailyFact(OrgScoped):
         Index("ix_run_daily_facts_org_date", "organisation_id", "run_date"),
         # One fact per run — the upsert target of the live writer and backfill.
         Index("uq_run_daily_facts_run_id", "run_id", unique=True),
+        CheckConstraint(
+            "alert_provider IS NULL OR alert_provider IN ('sentry', 'datadog')",
+            name="ck_run_daily_facts_alert_provider",
+        ),
     )
 
     run_id: Mapped[uuid.UUID] = mapped_column(
@@ -82,6 +87,7 @@ class RunDailyFact(OrgScoped):
     pipeline_name: Mapped[str | None] = mapped_column(String(255))
     folder_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("pipeline_folders.id", ondelete=ONDELETE_SET_NULL), index=True)
     trigger_type: Mapped[str] = mapped_column(String(20), nullable=False)
+    alert_provider: Mapped[str | None] = mapped_column(String(20), nullable=True)
     # FAR-1141 / ADR-042: the run's execution origin copied from
     # ``Run.execution_origin`` at finalize so the analytics read path NEVER
     # joins ``runs`` (ADR 020) and the marker outlives the 90-day run purge.

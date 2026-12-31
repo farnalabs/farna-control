@@ -9,7 +9,11 @@ import uuid
 import pytest
 
 from farna import settings
-from farna.core.graph_validator import GraphValidator, ValidationResult
+from farna.core.graph_validator import (
+    GraphValidator,
+    ValidationResult,
+    _check_sandbox_model_var,
+)
 from tests.unit.graph_validator._helpers import codes_of as _codes
 
 # ---------------------------------------------------------------------------
@@ -1317,6 +1321,63 @@ def test_model_var_without_model_class_errors():
     assert not result.is_valid
     issue = next(i for i in result.issues if i.code == "SANDBOX_MODEL_VAR_REQUIRES_MODEL_CLASS")
     assert issue.node_id == graph["nodes"][0]["id"]
+    node_id = graph["nodes"][0]["id"]
+    assert issue.message == (
+        f"Node '{node_id}': the `{{{{ model }}}}` template variable requires a resolution "
+        "source on this node (FAR-1743 / ADR 037): the experimental `model_class` "
+        "field, or registry pipeline-map / pipelines_default coverage for this "
+        "pipeline. Without a resolved value the reference would render empty and "
+        "dispatch the sandbox with a blank model. Set `model_class` on the node, "
+        "map the pipeline in the model-class registry, or use an explicit source "
+        "such as `{{ input.model }}`."
+    )
+
+
+def test_model_var_script_mode_skips_model_var_check():
+    """Script mode runs verbatim, so a `{{ model }}` reference is never rendered."""
+    node = {"id": "n1", "mode": "script", "script_command": "python3 x.py", "agent_prompt": "Use {{ model }}"}
+    result = ValidationResult()
+    _check_sandbox_model_var(node, "n1", result)
+    assert not result.issues
+
+
+def test_model_var_agent_version_pin_satisfies_resolution_source():
+    """A pinned agent_version_id is a resolution source and needs no model_class."""
+    node = {"id": "n1", "agent_version_id": str(uuid.uuid4()), "agent_prompt": "Use {{ model }}"}
+    result = ValidationResult()
+    _check_sandbox_model_var(node, "n1", result)
+    assert not result.issues
+
+
+def test_model_var_direct_call_defaults_to_strict(tmp_path, monkeypatch):
+    """Calling the helper without unverified_registry_ok keeps the strict default."""
+    from farna.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", _registry_with_pipelines_map(tmp_path))
+    node = {"id": "n1", "agent_prompt": "Use {{ model }}"}
+    result = ValidationResult()
+    _check_sandbox_model_var(node, "n1", result)
+    assert "SANDBOX_MODEL_VAR_REQUIRES_MODEL_CLASS" in _codes(result)
+
+
+def test_model_var_node_specific_registry_map_matches_node_id(tmp_path, monkeypatch):
+    """A per-node registry map covers only the mapped node id."""
+    from farna.settings import get_settings
+
+    registry_path = _write_model_class_registry(
+        tmp_path,
+        {
+            "classes": {"builder": {"model": "opencode-go/mimo-v2.6-flash"}},
+            "pipelines": {"Node Mapped Pipe": {"nodes": {"n1": "builder"}}},
+        },
+    )
+    monkeypatch.setattr(get_settings(), "model_class_registry_path", registry_path)
+    covered = ValidationResult()
+    _check_sandbox_model_var({"id": "n1", "agent_prompt": "Use {{ model }}"}, "n1", covered, pipeline_name="Node Mapped Pipe")
+    assert not covered.issues
+    uncovered = ValidationResult()
+    _check_sandbox_model_var({"id": "n2", "agent_prompt": "Use {{ model }}"}, "n2", uncovered, pipeline_name="Node Mapped Pipe")
+    assert "SANDBOX_MODEL_VAR_REQUIRES_MODEL_CLASS" in _codes(uncovered)
 
 
 def test_model_var_with_model_class_accepted():

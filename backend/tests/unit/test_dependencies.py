@@ -1,5 +1,7 @@
 """Unit tests for api/dependencies.py — engine creation, session management, plan context."""
 
+import subprocess
+import sys
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -185,6 +187,41 @@ class TestGetDbSession:
         with pytest.raises(RuntimeError, match="test error"):
             await gen.athrow(RuntimeError("test error"))
 
+    @pytest.mark.asyncio
+    async def test_teardown_awaits_deferred_refusal_audit_drain(self, monkeypatch):
+        """The session boundary awaits the session's deferred refusal-audit drain."""
+        import farna.composition_root.binding_validation as binding_validation
+        from farna.api.dependencies import get_db_session
+
+        drain = AsyncMock()
+        monkeypatch.setattr(binding_validation, "drain_pending_capability_refusal_audits", drain)
+        mock_session = AsyncMock()
+        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
+        mock_session.__aexit__ = AsyncMock(return_value=None)
+
+        mock_factory = MagicMock()
+        mock_factory.return_value = mock_session
+
+        gen = get_db_session(factory=mock_factory)
+        session = await gen.__anext__()
+        assert session is mock_session
+        with pytest.raises(StopAsyncIteration):
+            await gen.__anext__()
+        drain.assert_awaited_once_with(mock_session)
+
+    @pytest.mark.asyncio
+    async def test_teardown_skips_drain_when_session_factory_raises(self, monkeypatch):
+        import farna.composition_root.binding_validation as binding_validation
+        from farna.api.dependencies import get_db_session
+
+        drain = AsyncMock()
+        monkeypatch.setattr(binding_validation, "drain_pending_capability_refusal_audits", drain)
+        failing_factory = MagicMock(side_effect=RuntimeError("engine unavailable"))
+        gen = get_db_session(factory=failing_factory)
+        with pytest.raises(RuntimeError, match="engine unavailable"):
+            await gen.__anext__()
+        drain.assert_not_awaited()
+
 
 class TestPgConnectionString:
     """Test pg_connection_string URL transformation (FAR-1426).
@@ -265,3 +302,17 @@ class TestPgConnectionString:
         # The driver prefix must still be stripped either way.
         assert "postgresql+asyncpg://" not in result
         assert result.startswith("postgresql://")
+
+
+def test_importing_scim_rate_limiter_app_has_no_circular_import() -> None:
+    """Regression: importing the app must not form a circular import across
+    agent_resolution, environment_profile_pinning, team_visibility and graph_validator."""
+    script = "from farna.api.main import app\nfrom farna.core.agent_resolution import load_agent_versions\nassert app is not None\nassert callable(load_agent_versions)\n"
+    completed = subprocess.run(  # noqa: S603 - fixed argv; the current interpreter, no shell
+        [sys.executable, "-c", script],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=120,
+    )
+    assert completed.returncode == 0, f"stdout:\n{completed.stdout}\nstderr:\n{completed.stderr}"

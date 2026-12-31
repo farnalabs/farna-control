@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/core/run_context/__init__.py
   - backend/src/farna/core/run_context/autonomy.py
+  - backend/src/farna/core/run_context/autonomy_signals.py
   - backend/src/farna/core/run_context/autonomy_telemetry.py
   - backend/src/farna/core/pipeline_engine/executor.py
   - backend/src/farna/core/pipeline_engine/decorator.py
@@ -13,6 +14,8 @@ unit-tests:
   - backend/tests/unit/core/run_context/test_run_context_bdd.py
   - backend/tests/unit/core/run_context/test_autonomy.py
   - backend/tests/unit/core/run_context/test_autonomy_telemetry.py
+  - backend/tests/unit/core/run_context/test_autonomy_signals.py
+  - backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py
   - backend/tests/unit/core/run_context/test_decorator_resilience.py
 bdd:
   - backend/tests/bdd/features/pipelines/run_context.feature
@@ -46,19 +49,42 @@ telemetry emits gate-outcome events for observability.
       DB check failures (fail-open with a logged warning)
       <!-- behaviour: run-context-05 | tests: backend/tests/unit/core/run_context/test_decorator_resilience.py::test_reserved_key_is_stripped, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_only_reserved_keys_returns_no_write_log, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_reserved_key_attempt_logs_warning, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_db_check_exception_does_not_crash, backend/tests/unit/core/run_context/test_decorator_resilience.py::test_db_check_failure_logs_warning -->
 - [x] Autonomy level resolution is clamped to the pipeline's ceiling: a
-      run-context recommendation may always **lower** the effective level but is
-      capped at the pinned `max_autonomy_level` (when unset, the effective
-      ceiling is the pipeline default, so a recommendation can only lower
-      autonomy - the FAR-1163 S0 fix for the context-setter escalation hole),
+      run-context recommendation may always **lower** the effective level. With
+      `autonomy_gating` on and a live earned level set, it cannot raise above the
+      gate's base level; otherwise it is capped at the pinned
+      `max_autonomy_level` (when unset, the effective ceiling is the pipeline
+      default, so a recommendation can only lower autonomy - the FAR-1163 S0 fix
+      for the context-setter escalation hole),
       with a safe manual-approval fallback when the default/recommendation is
       unset or invalid
-      <!-- behaviour: run-context-06 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_cannot_raise_without_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_lowers_freely, backend/tests/unit/core/run_context/test_autonomy.py::test_ceiling_allows_raise_up_to_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_safe_fallback_when_nothing_configured, backend/tests/unit/core/run_context/test_autonomy.py::test_pipeline_default_invalid_uses_safe_fallback, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_invalid_falls_back_to_pipeline_default -->
+      <!-- behaviour: run-context-06 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_cannot_raise_without_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_lowers_freely, backend/tests/unit/core/run_context/test_autonomy.py::test_ceiling_allows_raise_up_to_ceiling, backend/tests/unit/core/run_context/test_autonomy.py::test_recommendation_cannot_raise_above_an_earned_level, backend/tests/unit/core/run_context/test_autonomy.py::test_safe_fallback_when_nothing_configured, backend/tests/unit/core/run_context/test_autonomy.py::test_pipeline_default_invalid_uses_safe_fallback, backend/tests/unit/core/run_context/test_autonomy.py::test_run_context_recommendation_invalid_falls_back_to_pipeline_default -->
 - [x] Autonomy telemetry emits the expected gate-outcome event payload; failures are
       fail-open and a missing session factory is a no-op
       <!-- behaviour: run-context-07 | tests: backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_emits_event_with_expected_payload, backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_noop_when_session_factory_missing, backend/tests/unit/core/run_context/test_autonomy_telemetry.py::test_failure_is_fail_open -->
 - [x] `should_skip_hitl_review` / `should_notify_on_complete` derive from the effective
       autonomy level
       <!-- behaviour: run-context-08 | tests: backend/tests/unit/core/run_context/test_autonomy.py::test_skip_hitl_review, backend/tests/unit/core/run_context/test_autonomy.py::test_notify -->
+- [x] When the autonomy-gating flag or the live earned level cannot be read, the
+      HITL gate and the publish-review step require a human instead of using the
+      level pinned at run start, and the reason is logged and recorded
+      <!-- behaviour: run-context-09 | tests: backend/tests/unit/pipeline_engine/test_node_runner_hitl.py::test_gate_interrupts_and_records_reason, backend/tests/unit/pipeline_engine/test_publish_review_node.py::test_run_refuses_to_post_when_autonomy_state_is_unreadable, backend/tests/unit/core/run_context/test_autonomy_earned_reads.py::test_registry_error_is_unreadable -->
+- [x] Shadow-mode autonomy signal evaluation (FAR-1176, ADR 062 S2): behind
+      the default-off `autonomy_gating` flag, each pipeline is evaluated over a
+      rolling window for the four defined signals — persistent guardrail
+      violations (the corrected-pass `budget_exhausted` trail), evasion drift
+      (errored/unexpected-skip band against the baseline window), escapes on
+      bypassed gates (a `run.autonomy_level_applied` gate outcome in
+      `skipped`/`auto_approved` joined to a later failure FeedbackRecord, a
+      correction run, or a downstream blocking error on the same run) and the
+      human rejection rate on fired gates — never a raw pass rate. A signal
+      below its sample minimum is an explicit `insufficient_evidence` no-op,
+      and the policy thresholds/sample minimums come from the applied
+      guardrail config-as-code pin (`autonomy_policy`). The evaluator emits
+      `pipeline.autonomy_demotion_shadowed` / `pipeline.autonomy_promotion_shadowed`
+      with an evidence snapshot and NEVER changes the pipeline's
+      `earned_autonomy_level`; it runs after run terminalization (failure
+      isolated) and via an hourly system sweep.
+      <!-- behaviour: run-context-10 | tests: backend/tests/unit/core/run_context/test_autonomy_signals.py::test_shadow_evaluator_below_sample_minimum_and_no_raw_pass_rate, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_post_finalize_invokes_shadow_evaluator, backend/tests/unit/pipeline_engine/test_finalize_autonomy_shadow.py::test_shadow_evaluator_failure_is_isolated, backend/tests/integration/test_autonomy_signals_integration.py::test_escape_join_and_audit_api_visibility -->
 
 ## Known Gaps
 

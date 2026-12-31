@@ -47,12 +47,23 @@ _RLS_CONFIG_NAMES: tuple[str, ...] = (
     "app.org_role",
     "app.execution_context",
     "app.bootstrap_context",
+    "app.credential_scope",
 )
 
 #: The GUC that carries the explicit pre-auth bootstrap grant. The policy arm is
 #: ``current_setting('app.bootstrap_context', true) = 'true'`` — a NULL (unset)
 #: or empty-string (post-checkout reset) value fails closed.
 BOOTSTRAP_CONTEXT_GUC = "app.bootstrap_context"
+
+#: The GUC reserved for the ADR 070 §5 org-scoped-credential arm. No policy in
+#: the current schema reads it.
+CREDENTIAL_SCOPE_GUC = "app.credential_scope"
+
+#: The only value ``set_rls_credential_scope`` accepts — an org-scoped API key
+#: with no team. Any other value raises instead of being stored.
+CREDENTIAL_SCOPE_ORG = "org"
+
+_CREDENTIAL_SCOPE_VALUES: frozenset[str] = frozenset({CREDENTIAL_SCOPE_ORG})
 
 _TENANT_KEY_BOOTSTRAP = "bootstrap_context"
 
@@ -416,6 +427,40 @@ async def set_rls_bootstrap_context(session: AsyncSession) -> None:
         info = getattr(session, "info", None)
         if isinstance(info, dict):
             info[_TENANT_KEY_BOOTSTRAP] = True
+
+
+async def set_rls_credential_scope(session: AsyncSession, credential_scope: str | None) -> None:
+    """Bind the ADR 070 §5 org-scoped-credential arm for the current transaction.
+
+    Called ONLY with a value derived from the server-side principal binding
+    (:func:`farna.auth.dependencies.credential_scope_for_principal`) — never from
+    request input. ``credential_scope`` is drawn from a closed vocabulary
+    (``CREDENTIAL_SCOPE_ORG``) so an arbitrary caller cannot store a client
+    string: a value outside the set raises ``ValueError``. ``None`` is a
+    deliberate no-op (the GUC stays unset, failing closed), so every principal
+    that is not an org-scoped API key with no team writes nothing.
+
+    Transaction-local (``set_config(..., is_local=true)``) so it dies at
+    COMMIT/ROLLBACK by construction, and it is in ``_RLS_CONFIG_NAMES`` so the
+    pool-checkout reset clears it. Requires an active transaction — raises
+    ``RuntimeError`` otherwise, exactly like :func:`set_rls_execution_context`.
+
+    This is the ONE place the ``app.credential_scope`` GUC is written.
+    """
+    if credential_scope is None:
+        return
+    if credential_scope not in _CREDENTIAL_SCOPE_VALUES:
+        raise ValueError(
+            f"Unknown RLS credential scope: {credential_scope!r} — must be one of {sorted(_CREDENTIAL_SCOPE_VALUES)}",
+        )
+
+    dialect = await _ensure_active_transaction(session)
+
+    if dialect == "postgresql":
+        await session.execute(
+            text("SELECT set_config(:name, :scope, true)"),
+            {"name": CREDENTIAL_SCOPE_GUC, "scope": credential_scope},
+        )
 
 
 async def clear_rls_bootstrap_context(session: AsyncSession) -> None:

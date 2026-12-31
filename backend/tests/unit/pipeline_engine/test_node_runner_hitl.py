@@ -10,6 +10,7 @@ from langgraph.errors import GraphInterrupt
 
 from farna.core.check_engine import CheckBlockedError, CheckDefinition, CheckType
 from farna.core.pipeline_engine.hitl_context import TRUNCATION_MARKER
+from farna.core.pipeline_engine.node_hitl import _resolve_hitl_subject
 from farna.core.pipeline_engine.node_runner import (
     _build_hitl_review_artifact,
     _evaluate_check_condition,
@@ -20,6 +21,14 @@ from farna.core.pipeline_engine.node_runner import (
     make_manual_node_fn,
 )
 from farna.core.run_context.autonomy import PIPELINE_EARNED_AT_START_KEY
+from farna.credential_redaction import SENSITIVE_VALUE_MASK
+
+
+@pytest.fixture(autouse=True)
+def _autonomy_gating_flag_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = MagicMock()
+    registry.resolve_flag = AsyncMock(return_value=False)
+    monkeypatch.setattr("farna.core.feature_flags.get_registry", lambda: registry)
 
 
 @pytest.fixture(autouse=True)
@@ -525,7 +534,7 @@ async def test_condition_fire_value_is_redacted_and_bounded():
 
     value = exc_info.value.args[0][0].value["condition_result"]["value"]
     assert "ghp_" not in value
-    assert "<redacted>" in value
+    assert SENSITIVE_VALUE_MASK in value
 
 
 async def test_condition_falsy_skips_gate():
@@ -1511,6 +1520,43 @@ class TestHitlReviewConditionEvaluate:
         assert "<redacted>" in result["value"]
         assert len(result["value"]) <= 2000
 
+    def test_matched_value_full_private_key_block_is_fully_redacted(self) -> None:
+        """FAR-3421: the condition value rides the checkpointed interrupt
+        payload; a full PEM private key must lose its body and END footer too,
+        not only the BEGIN marker."""
+        body = "MIIBWVB" * 16
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem}}})
+            assert result is not None, label
+            assert body not in result["value"], label
+            assert f"-----END {label}-----" not in result["value"], label
+            assert SENSITIVE_VALUE_MASK in result["value"], label
+
+    def test_matched_value_malformed_private_key_end_preserves_sibling_fields(self) -> None:
+        """FAR-3421: a malformed END label ends the mask instead of swallowing
+        sibling fields of the serialized condition value."""
+        body = "MIIBWVB" * 16
+        for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+            pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}"
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"pem": pem, "z_note": "KEEP"}}})
+            assert result is not None, label
+            assert body not in result["value"], label
+            assert "KEEP" in result["value"], label
+
+    def test_matched_value_redacts_canonical_value_formats(self) -> None:
+        """FAR-3421: the condition value applies the canonical value-pattern
+        masker (rk_live, password-only connection strings, short JWTs)."""
+        secrets = (
+            "rk_live_" + "A" * 24,
+            "redis://:s3cretpass@redis.internal:6379/0",
+            "eyJhbGciOiJub25lIn0.eyJzdWIiOiIxIn0.sig",
+        )
+        for secret in secrets:
+            _skip, result = _hitl_review_condition_evaluate("g1", "config.leak", {"config": {"leak": {"v": f"key {secret} tail"}}})
+            assert result is not None, secret
+            assert secret not in result["value"], secret
+
     def test_expression_is_bounded_in_the_payload(self) -> None:
         """FAR-688: an MCP-authored graph bypasses the REST 500-char condition
         cap, so the payload's expression member is bounded too (the checkpointer
@@ -1969,6 +2015,79 @@ class TestGateTimeEarnedAutonomyRead:
         assert exc_info.value.args[0][0].value["autonomy_level"] == "manual_approval"
 
 
+def _autonomous_state() -> dict[str, Any]:
+    return {
+        "artifacts": [],
+        "_hitl_reviews": [],
+        "_pipeline_id": uuid4(),
+        "_run_id": uuid4(),
+        "run_context": {
+            "_pipeline_default_autonomy": "fully_autonomous",
+            "autonomy_recommendation": "fully_autonomous",
+            PIPELINE_EARNED_AT_START_KEY: "fully_autonomous",
+        },
+    }
+
+
+class _FailingFlagRegistry:
+    async def resolve_flag(self, _flag_name: str, org_id: Any = None, **_kwargs: Any) -> bool:
+        raise RuntimeError("flag store down")
+
+
+def _break_autonomy_read(monkeypatch: pytest.MonkeyPatch, failure: str) -> AsyncMock:
+    get_pipeline = _wire_gate_live_read(monkeypatch, live_level="fully_autonomous", gating=True)
+    if failure == "flag":
+        monkeypatch.setattr("farna.core.feature_flags.get_registry", _FailingFlagRegistry)
+    elif failure == "level":
+        get_pipeline.side_effect = RuntimeError("db down")
+    else:
+        get_pipeline.return_value = None
+    telemetry = AsyncMock()
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_telemetry", telemetry)
+    return telemetry
+
+
+_UNREADABLE_CASES = [
+    ("flag", "autonomy_gating_flag_unreadable"),
+    ("level", "earned_autonomy_unreadable"),
+    ("missing", "earned_autonomy_unreadable"),
+]
+
+
+class TestGateUnreadableAutonomyStateRequiresHuman:
+    @pytest.mark.parametrize(("failure", "reason"), _UNREADABLE_CASES)
+    async def test_gate_interrupts_and_records_reason(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        failure: str,
+        reason: str,
+    ) -> None:
+        telemetry = _break_autonomy_read(monkeypatch, failure)
+        node_fn = make_hitl_review_fn(
+            {"review_id": "unreadable", "human_only": False},
+            session_factory=_earned_session_factory,
+            org_id=uuid4(),
+        )
+
+        with pytest.raises(GraphInterrupt) as exc_info:
+            await node_fn(_autonomous_state())
+
+        assert exc_info.value.args[0][0].value["autonomy_level"] == "manual_approval"
+        assert telemetry.await_args.kwargs["gate_outcome"] == "fired"
+        assert telemetry.await_args.kwargs["reason"] == reason
+        logged = [r for r in caplog.records if r.getMessage() == "autonomy.state_unavailable_human_required"]
+        assert [r.reason for r in logged] == [reason]
+
+    async def test_approved_resume_does_not_interrupt_again(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        _break_autonomy_read(monkeypatch, "flag")
+        node_fn = make_hitl_review_fn({"review_id": "unreadable", "human_only": False}, org_id=uuid4())
+
+        result = await node_fn({**_autonomous_state(), "_hitl_decision": {"action": "approved", "review_id": "unreadable"}})
+
+        assert result["artifacts"][0]["result"] == "approved"
+
+
 class TestResolveSubjectParentAndKey:
     """FAR-862: resolve the container holding the subject leaf.
 
@@ -2020,3 +2139,85 @@ class TestResolveSubjectParentAndKey:
     def test_invalid_jmespath_prefix_is_unresolvable(self) -> None:
         state = {"node": {"output": {"comment": "hi"}}}
         assert _resolve_subject_parent_and_key("node.output[.comment", state) == (None, None)
+
+
+def test_resolve_hitl_subject_scrubs_credentials_before_interrupt_payload() -> None:
+    """OBS-02: the subject and subject_parent placed in the checkpointed
+    interrupt payload are scrubbed (value-shaped and key-named credentials)."""
+    seeded = "ghp_" + ("a" * 40)
+    state = {"node": {"output": {"api_key": "opaque-api-secret", "body": f"ship {seeded}"}}}
+    subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_x")
+    assert subject is not None
+    assert seeded not in subject
+    assert "opaque-api-secret" not in subject
+    assert parent is not None
+    assert "opaque-api-secret" not in str(parent)
+    assert leaf_key == "output"
+
+    leaf_subject, leaf_parent, leaf_key = _resolve_hitl_subject("leaf", {"leaf": "hello"}, "hitl_review_y")
+    assert leaf_subject is not None
+    assert "hello" in leaf_subject
+    assert leaf_parent is None
+    assert leaf_key is None
+
+
+def test_resolve_hitl_subject_scrubs_full_private_key_block() -> None:
+    """FAR-3421: a full PEM private key in the subject/parent must lose its
+    body before the checkpointed interrupt payload is produced."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}\n-----END {label}-----"
+        state = {"node": {"output": {"pem": pem}}}
+        subject, parent, leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
+        assert subject is not None, label
+        assert body not in subject, label
+        assert f"-----END {label}-----" not in subject, label
+        assert parent is not None, label
+        assert body not in str(parent), label
+        assert leaf_key == "output", label
+
+
+def test_resolve_hitl_subject_scrubs_truncated_private_key_block() -> None:
+    """FAR-3421: a truncated private-key block (no END marker) must not leak
+    its body into the checkpointed interrupt payload."""
+    body = "MIIBWVB" * 16
+    for label in ("PRIVATE KEY", "ENCRYPTED PRIVATE KEY", "PGP PRIVATE KEY BLOCK"):
+        pem = f"-----BEGIN {label}-----\n{body}"
+        state = {"node": {"output": {"pem": pem}}}
+        subject, parent, _leaf_key = _resolve_hitl_subject("node.output", state, "hitl_review_z")
+        assert subject is not None, label
+        assert body not in subject, label
+        assert parent is not None, label
+        assert body not in str(parent), label
+
+
+@pytest.mark.parametrize(("live_level", "outcome"), [("manual_approval", "fired"), ("notify_on_complete", "auto_approved")])
+async def test_gate_records_recommendation_capped_at_earned_level(monkeypatch: pytest.MonkeyPatch, live_level: str, outcome: str) -> None:
+    _wire_gate_live_read(monkeypatch, live_level=live_level, gating=True)
+    telemetry = AsyncMock()
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_telemetry", telemetry)
+    monkeypatch.setattr("farna.core.pipeline_engine.node_hitl.emit_autonomy_clamp_telemetry", AsyncMock())
+    node_fn = make_hitl_review_fn(
+        {"review_id": "capped", "human_only": False},
+        session_factory=_earned_session_factory,
+        org_id=uuid4(),
+    )
+    state = {
+        **_autonomous_state(),
+        "run_context": {
+            "_pipeline_default_autonomy": "manual_approval",
+            "_pipeline_max_autonomy": "fully_autonomous",
+            "autonomy_recommendation": "fully_autonomous",
+        },
+    }
+
+    if outcome == "fired":
+        with pytest.raises(GraphInterrupt):
+            await node_fn(state)
+    else:
+        await node_fn(state)
+
+    kwargs = telemetry.await_args.kwargs
+    assert kwargs["gate_outcome"] == outcome
+    assert kwargs["autonomy_level"] == live_level
+    assert kwargs["capped_at_earned"] is True

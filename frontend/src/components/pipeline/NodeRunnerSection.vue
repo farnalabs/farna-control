@@ -27,11 +27,9 @@
       <span id="pipeline-node-runner-help" class="sr-only">{{ hintText }}</span>
       <p class="text-[11px] text-muted-foreground">{{ hintText }}</p>
       <p class="text-xs" aria-live="polite">
-        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_effective_label') }}:</span>
-        <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-effective">{{ effectiveLabel }}</span>
+        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_effective_label') }}:</span>{{ ' ' }}<span class="font-medium" data-testid="pipeline-editor-node-runner-effective">{{ effectiveLabel }}</span>
         <span class="mx-1 text-muted-foreground" aria-hidden="true">·</span>
-        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_source_label') }}:</span>
-        <span class="ml-1 font-medium" data-testid="pipeline-editor-node-runner-source">{{ sourceLabel }}</span>
+        <span class="text-muted-foreground">{{ $t('views.PipelineEditorView.node_runner_source_label') }}:</span>{{ ' ' }}<span class="font-medium" data-testid="pipeline-editor-node-runner-source">{{ sourceLabel }}</span>
       </p>
       <div
         v-if="serverError || profilesError"

@@ -241,3 +241,27 @@ class TestSeedEvidenceRedactionCatchAll:
             pytest.raises(asyncio.CancelledError),
         ):
             await create_organisation(session, name="Cancelled Org", slug="cancelled-org", created_by=uuid.uuid4())
+
+
+@pytest.mark.asyncio
+async def test_create_organisation_seeds_default_workspace() -> None:
+    from farna.db.models.workspace import Workspace
+
+    session = AsyncMock()
+    session.add = MagicMock()
+    creator = uuid.uuid4()
+    with (
+        patch("farna.db.crud.organisation._seed_evidence_redaction_catch_all", new=AsyncMock()),
+        patch("farna.db.crud.organisation.seed_system_schemas", new=AsyncMock()),
+        patch("farna.db.crud.organisation.seed_bundled_runner_profile_guarded", new=AsyncMock()),
+    ):
+        org = await create_organisation(session, name="Workspace Org", slug="workspace-org", created_by=creator)
+
+    added = [call.args[0] for call in session.add.call_args_list]
+    assert len(added) == 2
+    assert added[0] is org
+    assert isinstance(added[1], Workspace)
+    assert added[1].organisation_id == org.id
+    assert added[1].created_by == creator
+    assert added[1].name == "Default"
+    assert session.flush.await_count >= 2

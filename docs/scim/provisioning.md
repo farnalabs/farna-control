@@ -7,8 +7,9 @@
 > behaviour built on this branch for review; it is not a launch statement.
 
 This is the operator guide for the SCIM 2.0 provisioning surface. SCIM is an
-API-only, machine-to-machine surface: there is no admin UI. Identity providers
-push users and groups into one explicitly configured organisation.
+machine-to-machine surface. Identity providers push users and groups into one
+explicitly configured organisation. The only admin UI is for managing
+[OAuth client credentials](oauth-client-credentials.md).
 
 Related documents:
 
@@ -34,8 +35,10 @@ Related documents:
 SCIM 2.0 provisioning is **self-hosted and single-organisation only**. It is not
 a multi-tenant or shared-deployment feature.
 
-- One shared bearer token (`FARNA_CONTROL_SCIM_TOKEN`) authenticates every
-  request. There is no per-tenant token and no per-connection identity.
+- A request authenticates with the shared bearer token
+  (`FARNA_CONTROL_SCIM_TOKEN`) or with an access token from an
+  [OAuth 2.0 client credentials](oauth-client-credentials.md) client. Both
+  reach the same single organisation; there is no per-tenant token.
 - One explicitly configured target organisation receives every write. The
   organisation is named by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`. There is no
   first-organisation fallback: an enabled request without the setting fails
@@ -46,8 +49,33 @@ a multi-tenant or shared-deployment feature.
 - A SCIM Group maps to one Farna Control team in the target organisation.
   Group membership is org-scoped; there is no per-IdP-group fan-out to multiple
   teams.
-- There is no SCIM admin UI. Provisioning is driven entirely by the identity
-  provider.
+- Provisioning is driven entirely by the identity provider. The admin UI only
+  manages OAuth clients (created and rotated by system administrators only).
+
+## Protected accounts
+
+SCIM does not take over accounts it should not control.
+
+| Request | Target account | Result |
+|---|---|---|
+| `POST /Users` | A system admin | `409` `uniqueness`, no change |
+| `POST /Users` | A local-password account that is not a member of the target organisation | `409` `uniqueness`, no change |
+| `PUT`, `PATCH`, `DELETE /Users/{id}` | A system admin | `403`, no change |
+
+The `409` is the same response as any other `userName` collision. Each refusal
+is recorded in the audit log with the reason `system_admin_protected` or
+`local_account_protected`. System admins who are members stay readable and can
+still be added to or removed from SCIM groups. This changes their team
+membership and can change their team role: a group replace (`PUT`) re-adds each
+member as `viewer`. A `PUT` or `PATCH` on a system admin returns `403` even when
+it would change nothing, so an identity provider may report a sync error for
+that user. To deprovision a system admin, remove the system admin grant first.
+
+Accepting an invite link cannot reactivate a system admin's deactivated
+membership.
+
+Accounts created by SCIM or SSO without a local password, existing members, and
+re-creating a user after `DELETE` work as before.
 
 ## Enabling the surface
 
@@ -56,7 +84,7 @@ The router is mounted only when all of the following hold:
 | Requirement | Value | Notes |
 |---|---|---|
 | `FARNA_CONTROL_SCIM_ENABLED` | `true` | Default `false`. While false the router is not mounted, the `/scim/v2/...` routes do not exist, and the paths are absent from `/openapi.json`. |
-| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Boot-only shared bearer seen by the identity provider. The shipped default is empty. |
+| `FARNA_CONTROL_SCIM_TOKEN` | At least 32 characters, passing the entropy bar | Hot-reloadable, durable shared bearer seen by the identity provider. The environment seeds it; an admin runtime-config override is validated, encrypted and persisted in the deployment-wide store so every process adopts the rotation within the short in-process refresh window (5 seconds) without a restart and it survives a restart. The shipped default is empty. |
 | `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` | UUID of the target organisation | Required whenever SCIM is enabled. Missing or malformed values fail closed. |
 | Plan entitlement | The `scim` feature flag is granted by the Team-tier `identity` entitlement | A plan without it receives HTTP `402` with the SCIM error envelope (`scim is not available on your plan`). |
 
@@ -66,11 +94,27 @@ distinct characters, a short block repeated to fill the length, and a long
 sequential run. The token itself is never logged. Generate one with
 `openssl rand -base64 32`.
 
-`FARNA_CONTROL_SCIM_TOKEN` is **boot-only**. A runtime-config override through
-the admin UI is rejected with a `boot-only` reason and has no effect. Rotation
-is an environment change plus a restart of every process; there is no in-memory
-override to lose and no fallback to the previous value. The full variable table
-and rotation steps are in the SCIM section of
+`FARNA_CONTROL_SCIM_TOKEN` is **hot-reloadable and durable**. A runtime-config
+override through the admin API or UI is validated against the same strength bar
+as the boot token, encrypted with the instance Fernet key and persisted in the
+deployment-wide `system_config` store. Each API process refreshes that stored
+override through a bounded in-process cache: at most one read per 5-second
+refresh window (single-flight, shared by concurrent callers), so a rotation is
+adopted within at most 5 seconds across processes and replicas without a
+restart, for both authentication and the rate limiter's valid-token bypass, and
+it survives a restart. The refresh is attempted only for a bearer-bearing SCIM
+API request (`/scim/v2/...`): missing-bearer 401s, locked-out or throttled
+requests and the bare `/scim` / `/scim/` paths never open a store transaction
+per request. If the store cannot be read the request fails closed with the SCIM
+`503` envelope only after the SCIM failed-auth lockout and request ceiling have
+been enforced, so throttling still applies during a store outage. The stored
+override is Fernet-encrypted data like the other encrypted stores: a Fernet key
+rotation re-encrypts it (the rotation's `system_config` step), and reads fall
+back to `FERNET_KEY_OLD` during the rotation window. Clearing the override
+deletes the persisted value and reverts every process to the boot-time
+environment token; update the environment value as well for a permanent
+rotation. The token value is never logged or written into an audit payload. The
+full variable table and rotation steps are in the SCIM section of
 [`docs/configuration-reference.md`](../configuration-reference.md).
 
 ## Endpoint base and front-door routing
@@ -100,10 +144,10 @@ so an IdP request is never answered `200 text/html`:
 
 - The nginx family (`deploy/nginx/default.conf`, `deploy/nginx/all-in-one.conf`,
   `deploy/fly/nginx.conf`, `deploy/helm/farna-control/templates/frontend-nginx-configmap.yaml`)
-  has an exact `location = /scim` returning a `308` redirect to the relative
-  `/scim/` path, and a prefix `location ^~ /scim/` proxying to the backend. The
-  `^~` prevents the SPA catch-all and the static-extension regex from capturing
-  SCIM paths.
+  proxies both an exact `location = /scim` and the prefix `location ^~ /scim/`
+  to the backend, so bare `/scim` and `/scim/` answer the backend's SCIM `404`
+  error envelope instead of redirecting. The `^~` prevents the SPA catch-all
+  and the static-extension regex from capturing SCIM paths.
 - Caddy (`deploy/caddy/Caddyfile`) matches both the bare `/scim` path and the
   `/scim/*` subtree in a dedicated `handle @scim` block placed before the
   installer and SPA catch-all.
@@ -210,6 +254,8 @@ The conformance matrix records the full capability set. Summary:
   `WWW-Authenticate: Bearer`. Non-ASCII credentials produce the same clean
   `401`, never an uncaught server error.
 - `FARNA_CONTROL_SCIM_TOKEN` unset: `501` `SCIM is not configured`.
+- An invalid, expired, revoked or rotated OAuth access token: `401`
+  `Invalid or expired SCIM access token`.
 - `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` missing when SCIM is enabled: `500` with
   the explicit configuration message. A malformed UUID is also `500`.
 - Plan without the `scim` entitlement: `402` with the SCIM error envelope
@@ -239,14 +285,19 @@ when `emails` is explicitly unassigned.
 
 ### Pagination
 
-- `startIndex` is 1-based, default `1`.
-- `count` is bounded `1` to `100`, default `20`, never larger than
-  `filter.maxResults`.
+- `startIndex` is 1-based, default `1`; values below `1` are normalized to `1`.
+- `count` defaults to `20` and is clamped to `0` through `100` (never larger
+  than `filter.maxResults`). A negative or zero `count` returns an empty page
+  with the truthful `totalResults`; values above `100` are clamped to `100`.
 - `totalResults` is the exact unpaged count of matching visible resources;
   `itemsPerPage` is the number of resources actually returned in the page.
 - SCIM-deleted memberships, service principals and break-glass accounts are
   excluded before paging; a deactivated (`active=false`) membership stays
   listed.
+- `sortBy` / `sortOrder` are advertised unsupported and are rejected with `400`
+  `invalidValue` when supplied, never silently ignored. `If-Match` and
+  `If-None-Match` are likewise advertised unsupported (`etag.supported=false`)
+  and are rejected with `412` when supplied.
 
 ### PATCH grammar
 
@@ -255,12 +306,17 @@ when `emails` is explicitly unassigned.
   `name.givenName`), a multi-valued attribute with a value filter (for example
   `members[value eq "<user-id>"]`), or the exact enterprise extension schema
   URN for the whole extension object. Schema URN prefixes are parsed.
-- An operation may omit `path` and carry a value object.
+- An operation may omit `path` and carry a value object. In an `add` or
+  `replace` value object, an `id` equal to the target resource's own id (Okta
+  sends it on group updates) is ignored; a different `id`, or `id` as an
+  explicit `path`, returns `400` with `scimType: mutability`.
+- A `display` on a `members` entry in a PATCH is accepted and ignored.
 - Unknown paths return `400` with `scimType: invalidPath`; read-only or required
   attributes targeted by PATCH remove return `400` with `scimType: mutability`.
   An unsupported operation verb returns `400` with
   `scimType: invalidSyntax`. An invalid value returns `400` with
-  `scimType: invalidValue`. No path is silently ignored.
+  `scimType: invalidValue`. No path is silently ignored, apart from the
+  echoed `id` described above.
 - PATCH remove of a writable optional User attribute unassigns it: top-level
   `displayName`, `name`, `emails` and `active` are omitted from the response and
   later reads (a removed `name` sub-attribute renders as `null` within the
@@ -315,8 +371,9 @@ Group attributes:
 
 - `displayName` (required, server-unique within the organisation).
 - `members`: `value` (required), `$ref` and `type` are returned; `display` is
-  not returned.
-- `externalId` and `meta`.
+  accepted on writes but neither stored nor returned.
+- `externalId` and `meta`. A group's `meta.lastModified` advances when its
+  `displayName` changes and when a member is added or removed.
 
 ### `externalId` idempotency
 
@@ -385,10 +442,15 @@ In plain terms:
 - **Deactivate** (`active=false`) revokes the person's organisation membership
   access without SCIM-deleting the resource: the account record and membership
   row are kept (`deactivated_at` set), the person cannot use the organisation,
-  and SCIM still reads the resource with `active=false` and lists it.
+  and SCIM still reads the resource with `active=false` and lists it. Every
+  live API key owned by the person in the organisation is revoked in the same
+  transaction with the `account_decommissioned` reason, tying the revocation to
+  the identity-provider deprovisioning event.
 - **Delete** removes the SCIM resource: the membership row is kept and both
   `deactivated_at` and `scim_deleted_at` are set, so the person loses access
-  and disappears from SCIM reads and lists (`GET` returns `404`).
+  and disappears from SCIM reads and lists (`GET` returns `404`). Live API keys
+  owned by the person in the organisation are revoked with
+  `account_decommissioned` in the same transaction.
 - **Reactivate** (`active=true`) restores a deactivated membership. Because the
   membership row is kept rather than hard-deleted, an IdP delete-then-recreate
   is reversible: a POST with the same `externalId` or `userName` revives the
@@ -426,6 +488,69 @@ In plain terms:
   - it can never serve more than the one configured organisation, and per-tenant
     tokens are not built.
 
+## Request audit and correlation
+
+Every authenticated SCIM response with status `400` or above is recorded in the
+organisation audit log with the request's correlation id (`request_id`, also
+returned as the `X-Request-ID` response header). This includes an authenticated
+`429` from the SCIM request ceiling. A route that already wrote its own
+resource-specific event (for example a failed `scim_user_created` or
+`scim_user_updated`) is not duplicated by the middleware; otherwise an unknown
+path (including `/Bulk`), wrong method, malformed body, or refusal without a
+resource target writes one `scim_request_rejected` event on the `scim` channel
+with `outcome: "error"` and the HTTP status in the payload.
+
+The guarantee is deliberately exact: it covers responses produced after
+authentication succeeds. Requests refused before authentication succeeds are not
+attributed to an organisation and are not audited by this path: a missing or
+invalid bearer, a failed-auth lockout (which is keyed to the invalid credential),
+and a configuration-store read failure that fails closed with `503`.
+
+## Rejected changes and possibly wrong memberships
+
+SCIM is push only. If a create, update or delete fails, your identity provider
+may never send that change again, and a later successful sync does not prove it
+did. A person can then keep access that was removed in the directory.
+
+Farna Control records every `POST`, `PUT`, `PATCH` or `DELETE` on a User or
+Group that carried the valid SCIM token and was answered with an error. Org
+admins see the warning at the top of the Users
+page (`/admin/users`), or through
+`GET /api/v1/admin/scim/rejected-writes`. They also get an in-app notification
+whenever no earlier one of these is still unexpired and undismissed, so dismissing
+it means the next failure notifies again. To check a warning:
+
+1. Open the named user or group in your identity provider.
+2. Compare its members (or the user's status and groups) with Farna Control.
+3. Fix any difference, then mark the warning as checked. Only an admin clears it.
+
+Throttled requests, and requests refused because SCIM is not included in your
+plan, do not name each user or group. They raise one warning for the whole
+organisation, so check all memberships. After it is written, further such refusals
+are only written to the server log for a minute. If you mark that warning as
+checked within that minute, a refusal that follows can be missing from the list.
+
+**An empty list is not proof that you are in sync.** Nothing is recorded for:
+
+- a change your identity provider never sends;
+- a request stopped before it reaches Farna Control, by a proxy or an outage;
+- a request refused during shutdown, by a request timeout or by a size limit;
+- a connection the provider drops before Farna Control answers;
+- any failure while the database is unreachable or too slow to save the warning;
+- a request that fails authentication, including when
+  `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID` is missing or invalid.
+
+No automatic resync method has been verified against a live identity provider.
+
+### What a warning stores
+
+A warning can hold personal data: the `userName` (often an email address),
+`externalId` and `displayName` from the request. It never holds the token or the
+request body. An open warning is kept until an admin checks it. A checked warning
+is deleted 90 days later. Warnings are included in the organisation data export
+and deleted with the organisation. Deactivating or deleting a user over SCIM does
+not remove them sooner.
+
 ## Non-goals
 
 The following RFC 7644 capabilities are deliberately not implemented and are
@@ -434,8 +559,8 @@ advertised as unsupported in `ServiceProviderConfig`:
 | Capability | Status |
 |---|---|
 | Bulk operations (`/Bulk`) | Not implemented; `bulk.supported` is `false`. |
-| Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false`. |
-| ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`. |
+| Sorting (`sortBy`, `sortOrder`) | Not implemented; `sort.supported` is `false` and supplied sorting parameters return `400 invalidValue`. |
+| ETag and conditional requests (`If-Match`, `If-None-Match`, `meta.version`) | Not implemented; `etag.supported` is `false`, no `meta.version` is emitted, and conditional request headers return `412`. |
 | `/Me` authenticated-subject alias | Not implemented; SCIM authenticates as an organisation-scoped machine principal. |
 | `POST /.search` | Authenticated and returns `501 Not Implemented` in the SCIM error envelope; filtering remains available only through GET query parameters. |
 | Password change | Not implemented; `changePassword.supported` is `false` and SCIM never writes a local password. |
@@ -455,9 +580,10 @@ conformance runs pass.
 
 ## Conformance status
 
-No live Okta or Microsoft Entra conformance run has been performed yet; every
-criterion in [baseline.md](baseline.md) is recorded as **blocked**. The IdP
-setup guides ([okta-setup.md](okta-setup.md) and
-[entra-setup.md](entra-setup.md)) are drafts pending the FAR-3239 runs. Do not
+Partial live recordings of Okta and Microsoft Entra traffic exist under
+[evidence/](evidence/), but no conformance run has passed: every criterion in
+[baseline.md](baseline.md) is still **blocked**. The IdP setup guides
+([okta-setup.md](okta-setup.md) and [entra-setup.md](entra-setup.md)) remain
+drafts. Do not
 present SCIM as validated or available until those runs pass and the external
 claim flip is approved.

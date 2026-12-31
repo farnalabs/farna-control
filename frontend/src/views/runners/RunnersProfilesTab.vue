@@ -1,5 +1,7 @@
 <template>
   <div class="space-y-6">
+    <WorkspaceFoldersPanel />
+
     <LoadingSpinner v-if="store.isLoading" />
 
     <ErrorAlert v-else-if="store.error" :message="store.error" :on-retry="store.fetchProfiles" />
@@ -242,6 +244,7 @@ import Notice from '../../components/shared/Notice.vue'
 import EmptyState from '../../components/shared/EmptyState.vue'
 import BaseCard from '../../components/ui/BaseCard.vue'
 import Input from '../../components/ui/Input.vue'
+import WorkspaceFoldersPanel from '../../components/runners/WorkspaceFoldersPanel.vue'
 import { useEnvironmentProfilesStore, type EnvironmentProfileSummary } from '../../stores/environmentProfiles'
 import { getAuthHeaders, api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'

@@ -25,11 +25,11 @@ from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.api.constants import MSG_DATABASE_ERROR_OCCURRED_PLEASE, MSG_RUN_NOT_FOUND
-from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error
+from farna.api.db_error_handling import handle_db_errors, mint_refusal_http, raise_session_contract_error, snapshot_mismatch_http
 from farna.api.dependencies import get_db_session, require_permission
 from farna.api.pagination_params import validate_page
 from farna.api.routes.checks import _PERMISSION_GATE_CREATE, _require_gate_action_permission
-from farna.api.routes.runs import pipeline_not_runnable_http
+from farna.api.routes.runs import budget_reservation_http, pipeline_not_runnable_http
 from farna.api.run_scope import load_run_in_scope
 from farna.api.team_scope import enforce_run_start_team_gate
 from farna.auth.dependencies import get_current_tenant_user
@@ -37,7 +37,7 @@ from farna.auth.jwt import TenantPrincipal
 from farna.core.audit_coverage import audited
 from farna.core.audit_logger import append_audit_event_isolated
 from farna.core.check_engine import CheckDefinition as CheckDefinitionDTO
-from farna.core.exceptions import PipelineNotRunnableError
+from farna.core.exceptions import PipelineNotRunnableError, SnapshotPipelineMismatchError
 from farna.core.feedback_manager import (
     ConcurrentModificationError,
     FeedbackManager,
@@ -46,6 +46,7 @@ from farna.core.feedback_manager import (
     InvalidTransitionError,
     spawns_correction_run,
 )
+from farna.db.crud.daily_run_count import BudgetReservationExceededError
 from farna.db.crud.run import get_run
 from farna.db.models.check import Check
 from farna.db.models.feedback_record import FeedbackRecord
@@ -53,6 +54,7 @@ from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org, set_rls_user_context
+from farna.floor_components import FloorComponentAbsentError
 from farna.ports import BindingRefusedError, UnboundSlotError
 
 _CODE_FEEDBACK_CREATE_FEEDBACK = "feedback.create_feedback"
@@ -225,6 +227,8 @@ async def create_feedback(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_ERROR_OCCURRED_PLEASE,
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the auto-spawned correction run goes through the create_run
         # choke point — an archived/soft-deleted pipeline is refused with 409
@@ -235,7 +239,9 @@ async def create_feedback(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     except HTTPException:
         raise
@@ -1043,6 +1049,8 @@ async def _spawn_correction_run(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except SnapshotPipelineMismatchError as exc:
+        raise snapshot_mismatch_http(exc) from None
     except PipelineNotRunnableError as exc:
         # FAR-1528: the correction run goes through the create_run choke point
         # — an archived/soft-deleted pipeline is refused with 409 Conflict,
@@ -1053,7 +1061,9 @@ async def _spawn_correction_run(
             exc.state,
         )
         raise pipeline_not_runnable_http(exc) from None
-    except (UnboundSlotError, BindingRefusedError) as exc:
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
+    except (UnboundSlotError, BindingRefusedError, FloorComponentAbsentError) as exc:
         raise mint_refusal_http(exc) from None
     return str(new_run_id), "correcting"
 
@@ -1174,6 +1184,8 @@ async def review_feedback(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=str(exc),
         ) from exc
+    except BudgetReservationExceededError as exc:
+        raise budget_reservation_http(exc) from None
     except HTTPException:
         raise
     except Exception:

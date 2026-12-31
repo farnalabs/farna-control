@@ -81,12 +81,29 @@ def test_bundle_api_payload_exposes_the_bundle_without_commerce_fields() -> None
     assert payload["identifier"] == bundle.identifier
     assert payload["kind"] == BUNDLE_KIND_RUNTIME
     assert payload["digest"] == bundle_digest(bundle)
-    assert payload["target_stack_tuple"] == "python-uv-pytest"
+    assert payload["compatible_stack_tuples"] == ["python-uv-pytest"]
+    assert payload["compatible_stack_names"] == ["Python with uv and pytest"]
     assert payload["required_capabilities"] == [
         "workspace.create",
         "workspace.exec",
         "workspace.file.read",
         "workspace.teardown",
+    ]
+    assert payload["deprecated"] is False
+    assert payload["deprecation_notice"] is None
+    assert payload["replaced_by_version"] is None
+    assert payload["available_versions"] == [
+        {
+            "version": bundle.version,
+            "digest": bundle_digest(bundle),
+            "description": bundle.description,
+            "required_environment_capabilities": ["git"],
+            "compatible_stack_tuples": ["python-uv-pytest"],
+            "compatible_stack_names": ["Python with uv and pytest"],
+            "deprecated": False,
+            "deprecation_notice": None,
+            "replaced_by_version": None,
+        }
     ]
     for forbidden in ("rating", "average_rating", "review_count", "download_count", "price"):
         assert forbidden not in payload

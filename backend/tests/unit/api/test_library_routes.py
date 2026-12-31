@@ -2073,3 +2073,52 @@ def test_convert_template_nodes_and_edges_carry_live_fields() -> None:
     edges = _convert_template_edges(content["edges"], node_map)
     conditional = next(edge for edge in edges if edge["edge_type"] == "conditional")
     assert conditional["condition_expression"] == "status == 'ok'"
+
+
+def test_confirm_import_threads_effective_secret_use_permission(client: TestClient) -> None:
+    from farna.auth.permissions import PermissionDenied
+
+    materialized = {
+        "pipeline_id": uuid.uuid4(),
+        "pipeline_name": "Imported",
+        "primitive_id": uuid.uuid4(),
+        "agent_count": 1,
+        "edge_count": 0,
+        "schema_count": 0,
+        "warnings": [],
+    }
+    allowed = AsyncMock(return_value=materialized)
+    with (
+        patch("farna.api.routes.library.materialize_import", allowed),
+        patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.library.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.post("/api/v1/libraries/import/confirm", json={"bundle_json": "{}"})
+    assert resp.status_code == 200, resp.text
+    assert allowed.await_args.kwargs["secret_use_allowed"] is True
+
+    restricted_client, _ = _build_client(
+        _principal(org_role="operator", key_grants=frozenset({"library.manage"})),
+    )
+    denied_grant = AsyncMock(return_value=materialized)
+    with (
+        patch("farna.api.routes.library.materialize_import", denied_grant),
+        patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.library.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = restricted_client.post("/api/v1/libraries/import/confirm", json={"bundle_json": "{}"})
+    assert resp.status_code == 200, resp.text
+    assert denied_grant.await_args.kwargs["secret_use_allowed"] is False
+
+    with (
+        patch(
+            "farna.api.routes.library.materialize_import",
+            new_callable=AsyncMock,
+            side_effect=PermissionDenied(permission="secret.use", required_role="operator", actual_role=None, reason="not_granted"),
+        ),
+        patch("farna.api.routes.library.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.library.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        denied = client.post("/api/v1/libraries/import/confirm", json={"bundle_json": "{}"})
+    assert denied.status_code == 403
+    assert "secret.use" in denied.json()["detail"]

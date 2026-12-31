@@ -215,6 +215,23 @@ describe('FirstRunWizardModal - driven phase branches', () => {
     wrapper.unmount()
   })
 
+  it('announces every terminal failure status through the derived failed outcome', async () => {
+    const wrapper = mountShell()
+    await settle(5)
+    await click('first-run-wizard-run')
+    await settle(3)
+
+    for (const status of ['check_failed', 'stalled', 'budget_exceeded', 'cost_ceiling_exceeded', 'router_no_match', 'compensation_failed']) {
+      state.phase.value = 'done'
+      state.runRecord.value = { status, error_detail: `reason for ${status}` }
+      await settle(3)
+      expect(el('[data-testid="first-run-wizard-failure"]')).toBeTruthy()
+      expect(el('[data-testid="first-run-wizard-failure-reason"]').textContent).toBe(`reason for ${status}`)
+      expect(el('[data-testid="first-run-wizard-error-announcer"]').textContent).toBe(`reason for ${status}`)
+    }
+    wrapper.unmount()
+  })
+
   it('announces terminal failed details and clears the error once no failure text remains', async () => {
     const pinia = createPinia()
     const wrapper = mountShell(pinia)

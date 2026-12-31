@@ -22,7 +22,7 @@ from farna.core.audit_logger.labels import SYSTEM_ACTOR
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
 from farna.core.pipeline_engine.error_codes import CHECK_BLOCKED_RAW_CODES, is_check_blocked_code
 from farna.core.run_provenance import run_provenance_fields
-from farna.db.crud.run import POLICY_GATE_PIN_MISMATCH_MARKER, _input_hash, get_run
+from farna.db.crud.run import POLICY_GATE_PIN_MISMATCH_MARKER, _input_hash, _scrub_run_input_payload, get_run
 from farna.db.crud.run_node_outputs import read_run_blobs
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -545,8 +545,12 @@ async def _apply_recovery_markers(session: AsyncSession, run: Run, node_id: str,
     inherited_telemetry = dict(telemetry)
 
     if input_data is not None:
-        outputs[node_id] = input_data
-        telemetry[node_id] = {"recovered": True, "recovery_input": input_data}
+        # Scrub credentials before the recovery replay is persisted onto either
+        # blob side: the operator-supplied recovery input is durable evidence on
+        # both ``outputs`` and ``telemetry`` (OBS-02).
+        scrubbed_input = _scrub_run_input_payload(input_data)
+        outputs[node_id] = scrubbed_input
+        telemetry[node_id] = {"recovered": True, "recovery_input": scrubbed_input}
     else:
         telemetry[node_id] = {"skipped": True}
 
@@ -821,13 +825,18 @@ async def guardrail_override(
         # discriminate the flip.
         run.guardrail_override_resume_pending = True
     run.error_code = None
-    run.input_payload = outcome.payload
+    # The guardrail interception pass only applies guardrail redaction; it does
+    # not scrub credential-shaped values, so scrub BEFORE the durable write and
+    # the hash derivation (OBS-02) — the stored hash must always match the
+    # post-scrub payload actually stored.
+    scrubbed_payload = _scrub_run_input_payload(outcome.payload)
+    run.input_payload = scrubbed_payload
     # The stored payload changed on override, so the persisted ``input_hash``
     # (computed from the original blocked payload at create) must be recomputed
     # from the post-redaction payload actually stored — the stored hash must
     # always match the stored payload. The block-time ``completed_at`` stamp is
     # cleared because the run is no longer terminal.
-    run.input_hash = _input_hash(run.input_payload)
+    run.input_hash = _input_hash(scrubbed_payload)
     run.completed_at = None
     run.is_replay = True
     await session.flush()

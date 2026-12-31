@@ -19,6 +19,7 @@ import {
   type RoleTierOutcome,
   type RoleTierPlanFacts,
 } from './roleTierVisibility'
+import { agentsRoutes } from './agentsRoutes'
 export type { LockedRouteReason } from './roleTierVisibility'
 declare module 'vue-router' {
   interface RouteMeta {
@@ -59,6 +60,7 @@ const VariantCompareView = () => import('../views/VariantCompareView.vue')
 const VariantBatchCompareView = () => import('../views/VariantBatchCompareView.vue')
 const RunsListView = () => import('../views/RunsListView.vue')
 const RunDetailView = () => import('../views/RunDetailView.vue')
+const RunAgentActivityView = () => import('../views/RunAgentActivityView.vue')
 const AgentOutputDiffView = () => import('../views/AgentOutputDiffView.vue')
 const EvidenceView = () => import('../views/EvidenceView.vue')
 const RiskAssessmentView = () => import('../views/RiskAssessmentView.vue')
@@ -67,7 +69,7 @@ const AdminFeaturesView = () => import('../views/AdminFeaturesView.vue')
 const PersonalFeaturesView = () => import('../views/PersonalFeaturesView.vue')
 const AdminPluginsView = () => import('../views/AdminPluginsView.vue')
 const PipelineEditorView = () => import('../views/PipelineEditorView.vue')
-const AgentEditorView = () => import('../views/AgentEditorView.vue')
+const AgentVersionView = () => import('../views/AgentVersionView.vue')
 const CompositeEditorView = () => import('../views/pipeline/CompositeEditorView.vue')
 const CopyPipelineWizard = () => import('../views/CopyPipelineWizard.vue')
 // removed: PipelineTemplateGallery — merged into /library
@@ -422,10 +424,8 @@ const router = createRouter({
       name: 'run-detail',
       component: RunDetailView,
     },
-    {
-      path: '/admin',
-      redirect: '/admin/assistant',
-    },
+    { path: '/runs/:id/activity', name: 'run-agent-activity', component: RunAgentActivityView },
+    { path: '/admin', redirect: '/admin/assistant' },
     {
       path: '/admin/my-profile',
       name: 'my-profile',
@@ -604,22 +604,11 @@ const router = createRouter({
       name: 'pipeline-copy',
       component: CopyPipelineWizard,
     },
+    ...agentsRoutes,
     {
-      path: '/agents',
-      name: 'agent-catalogue',
-      component: () => import('../views/AgentCatalogueView.vue'),
-    },
-    {
-      // FAR-2901: agents were API-only. One form view serves both the create
-      // and the edit route; the route name selects the mode.
-      path: '/agents/new',
-      name: 'agent-create',
-      component: AgentEditorView,
-    },
-    {
-      path: '/agents/:id/edit',
-      name: 'agent-edit',
-      component: AgentEditorView,
+      path: '/agents/:id/version',
+      name: 'agent-version',
+      component: AgentVersionView,
     },
     {
       path: '/pipelines',
