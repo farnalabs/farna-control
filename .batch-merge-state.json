@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "380a972b2bac5553eb4135e4355e143162f8bc7e",
-  "batch_head_sha": "0f3ad2f78a08617a3b02b2388d4e665100ecc0d7",
+  "batch_head_sha": "34e838cfd0b9e34567b4038b088e940d939c72fc",
   "batch_id": "1798754435-0f671e92",
   "branch": "batch/1798754435-0f671e92",
-  "checkpointed_at": "2026-12-31T22:00:59Z",
+  "checkpointed_at": "2026-12-31T22:01:03Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -20,6 +20,13 @@
       "included_count": 2,
       "pending_count": 1,
       "pr_number": 5043
+    },
+    {
+      "checkpointed_at": "2026-12-31T22:01:03Z",
+      "head_sha": "34e838cfd0b9e34567b4038b088e940d939c72fc",
+      "included_count": 3,
+      "pending_count": 0,
+      "pr_number": 5044
     }
   ],
   "created_at": "2026-12-31T22:00:36Z",
@@ -195,13 +202,7 @@
       ],
       "number": 5043,
       "title": "fix(FAR-3593): harden the schema pin clearing and validation edges"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "docs/far-3768-agent-trace",
       "head_sha": "ddb7f68cf86b93517e37ae75fd18dd8ddfda1546",
@@ -214,8 +215,13 @@
       "title": "docs(FAR-3768): document the agent trace reference and Langfuse wiring"
     }
   ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T22:00:59Z",
+  "updated_at": "2026-12-31T22:01:03Z",
   "version": 1
 }
