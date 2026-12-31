@@ -46,7 +46,12 @@ async def _seed_org(engine: AsyncEngine, limit: Decimal, *, with_run_context: bo
             seed.pipeline_id = uuid.uuid4()
             seed.snapshot_id = uuid.uuid4()
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :org, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json)"),
+                text(
+                    "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, "
+                    "lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, "
+                    "workspace_id) VALUES (:id, :org, :name, :aid, 10, 30, 300, '{}'::json, '[]'::json, "
+                    "test_default_workspace(:org))"
+                ),
                 {"id": str(seed.pipeline_id), "org": str(seed.org_id), "name": "Budget Prune Pipeline", "aid": str(seed.account_id)},
             )
             await conn.execute(
