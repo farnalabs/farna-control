@@ -714,7 +714,7 @@ def _bdd_create_pipeline(name: str, client, request) -> None:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": name})
+        resp = client.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name})
     request.node._resp = resp
 
 

@@ -387,6 +387,7 @@ import OwnershipPicker from '../components/OwnershipPicker.vue'
 import type { OwnershipValue } from '../components/OwnershipPicker.vue'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { formatDateShort } from '../lib/formatDate'
 import { shortId } from '../utils/format'
 
@@ -483,12 +484,13 @@ async function executeCopy() {
   progressStep.value = 'preparing'
 
   try {
+    const workspaceId = await resolveDefaultWorkspaceId()
     await new Promise(r => setTimeout(r, 300))
     progressStep.value = 'cloning'
 
     const { data } = await api.POST('/api/v1/pipelines/{pipeline_id}/clone', {
       params: { path: { pipeline_id: selectedPipeline.value.id } },
-      body: { name: displayName.value || undefined },
+      body: { name: displayName.value, workspace_id: workspaceId },
     })
     if (!data) throw new Error(t('views.CopyPipelineWizard.failed_to_copy_pipeline'))
     result.value = data

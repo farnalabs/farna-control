@@ -53,6 +53,7 @@ from farna.core.hitl_manager.evidence import (
     gate_decision_evidence_payload,
     resolve_actor_display_name,
 )
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.core.hitl_manager.sweep_alarm import maybe_alarm_approve_sweep
 from farna.credential_redaction import scrub_credentials
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
@@ -60,6 +61,7 @@ from farna.db.crud.run import unpark_parked_run
 from farna.db.crud.team_scope import account_team_scope_clause
 from farna.db.models.hitl_claim import HitlClaim
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.team_membership import TeamMembership
 from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES, HITL_CLAIMABLE_RUN_STATUSES, TERMINAL_STATUSES
@@ -275,16 +277,17 @@ class HITLManager:
         ``expires_at + grace`` fallback in the sweep. Same idempotent
         contract: a replay never restamps the first fire's deadline.
 
-        ``revision`` (FAR-2837) is the code revision this gate is raised for
-        and its approval is bound to — the run's ``input_hash`` (the work-item
-        content hash gate coalescing already treats as the "entity SHA"). It is
-        stamped here so the resume path can refuse a decision given for a
-        revision the run has since left (``node_runner``:
-        ``_validate_approved_revision``). When not supplied the run row is read;
-        a missing run (or legacy replay) leaves it ``None``, which the resume
-        check treats as "cannot validate" and skips rather than fabricating a
-        revision. Same idempotent contract: a replay never restamps the first
-        fire's revision.
+        ``revision`` (FAR-2837, FAR-3694) is the governance revision this gate
+        is raised for and its approval is bound to — the composite digest of
+        the run's ``input_hash`` and the governance-content fingerprint of its
+        frozen snapshot, computed by the shared ``revision_for_snapshot``.
+        It is stamped here so gate coalescing and the resume path can compare
+        the same value. When not supplied the run and snapshot rows are read;
+        a missing row leaves it ``None``, which the resume check treats as
+        "cannot validate" and skips rather than fabricating a revision. The
+        explicit ``revision`` parameter is an internal/test seam; no production
+        caller passes it. Same idempotent contract: a replay never restamps the
+        first fire's revision.
         """
         # Check for existing row first (unique constraint: run_id + review_id).
         # Race: a concurrent caller may insert between our check and flush.
@@ -1274,19 +1277,31 @@ class HITLManager:
         org_id: uuid.UUID,
         explicit: str | None,
     ) -> str | None:
-        """Resolve the revision a gate is raised for (FAR-2837).
+        """Resolve the revision a gate is raised for (FAR-2837, FAR-3694).
 
-        An explicit ``revision`` (a caller that already has it) wins. Otherwise
-        the run's ``input_hash`` — the work-item content hash that gate
-        coalescing already treats as the "entity SHA" — is read from the run
-        row. A missing run (defensive: a gate is always raised for a live run)
-        yields ``None``; the resume check treats ``None`` as "cannot validate"
-        and skips, so a legacy/edge row is never retro-invalidated.
+        An explicit ``revision`` (an internal/test seam) wins. Otherwise the
+        revision is the composite digest of the run's ``input_hash`` and the
+        governance-content fingerprint of its frozen snapshot
+        (``revision_for_snapshot``). A missing run or snapshot (defensive: a
+        gate is always raised for a live run) yields ``None``; the resume check
+        treats ``None`` as "cannot validate" and skips, so a legacy/edge row is
+        never retro-invalidated.
         """
         if explicit is not None:
             return explicit
-        result = await session.execute(select(Run.input_hash).where(Run.id == run_id, Run.organisation_id == org_id))
-        return result.scalar_one_or_none()
+        result = await session.execute(
+            select(Run.input_hash, PipelineSnapshot)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .where(
+                Run.id == run_id,
+                Run.organisation_id == org_id,
+                PipelineSnapshot.organisation_id == org_id,
+            )
+        )
+        row = result.one_or_none()
+        if row is None:
+            return None
+        return revision_for_snapshot(row[0], row[1])
 
     async def _decide(
         self,

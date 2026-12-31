@@ -254,6 +254,7 @@ def test_create_api_key_rejects_admin_role(client: TestClient) -> None:
 
 def test_create_api_key_with_expires_at(client: TestClient) -> None:
     key = _make_key()
+    future = (datetime.now(UTC) + timedelta(days=30)).isoformat()
     with (
         patch("farna.api.routes.api_keys.create_api_key", return_value=(key, "mk_key")),
         patch("farna.api.routes.api_keys.set_rls_org"),
@@ -261,7 +262,7 @@ def test_create_api_key_with_expires_at(client: TestClient) -> None:
     ):
         resp = client.post(
             "/api/v1/api-keys",
-            json={"name": "k", "role": "runner", "expires_at": "2026-12-31T00:00:00"},
+            json={"name": "k", "role": "runner", "expires_at": future},
         )
     assert resp.status_code == 201
     assert resp.json()["key_value"] == "mk_key"
@@ -787,6 +788,7 @@ def test_update_api_key_with_team_id_requires_admin(operator_client: TestClient)
 def test_update_api_key_with_expires_at(client: TestClient) -> None:
     key = _make_key()
     key.name = "Expiring Key"
+    future = (datetime.now(UTC) + timedelta(days=30)).isoformat()
     with (
         patch("farna.api.routes.api_keys.update_api_key", return_value=key),
         patch("farna.api.routes.api_keys.set_rls_org"),
@@ -794,7 +796,7 @@ def test_update_api_key_with_expires_at(client: TestClient) -> None:
     ):
         resp = client.put(
             f"/api/v1/api-keys/{_KEY_ID}",
-            json={"name": "Expiring Key", "expires_at": "2026-12-31T00:00:00"},
+            json={"name": "Expiring Key", "expires_at": future},
         )
     assert resp.status_code == 200
     assert resp.json()["name"] == "Expiring Key"

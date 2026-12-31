@@ -343,7 +343,7 @@ class TestPipelineEndpointSchemas:
             patch("farna.api.routes.pipelines.set_rls_org"),
             patch("farna.api.routes.pipelines.set_rls_user_context"),
         ):
-            resp = client.post("/api/v1/pipelines", json={"name": "Test"})
+            resp = client.post("/api/v1/pipelines", json={"name": "Test", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
 
         assert resp.status_code == 201
         from farna.api.routes.pipelines import PipelineResponse

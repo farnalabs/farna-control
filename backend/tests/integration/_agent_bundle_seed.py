@@ -149,8 +149,9 @@ async def seed_pipeline_snapshot_run(
         await conn.execute(
             text(
                 "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
-                "node_timeout_seconds, max_duration_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :aid, 10, 30, 300, 3600, '{}'::json, CAST(:graph AS json), 'manual_approval', 'org')"
+                "node_timeout_seconds, max_duration_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, vi"
+                "sibility, workspace_id) VALUES (:id, :oid, :name, :aid, 10, 30, 300, 3600, '{}'::json, CAST(:graph AS json), '"
+                "manual_approval', 'org', test_default_workspace(:oid))"
             ),
             {"id": str(pipeline_id), "oid": str(org_id), "name": f"bundle-grant-pipeline-{pipeline_id.hex[:8]}", "aid": str(account_id), "graph": json.dumps([node_payload])},
         )

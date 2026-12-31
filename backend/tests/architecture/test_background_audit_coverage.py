@@ -319,6 +319,9 @@ INVENTORY: dict[str, PathRecord] = {
     "boot:cost_components": _exempt("boot_default_config"),
     "boot:demo_orgs": _exempt("demo_fixture"),
     "boot:demo_user": _exempt("demo_fixture"),
+    # ADR 077 §1 / FAR-3678: idempotent per-org Default workspace creation at
+    # boot; re-runs every cold boot, no actor and grants no privilege.
+    "boot:default_workspaces": _exempt("boot_default_config"),
 }
 
 

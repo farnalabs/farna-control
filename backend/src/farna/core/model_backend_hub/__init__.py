@@ -124,6 +124,32 @@ class BackendCredentialsMissingError(BackendDecryptError):
         self.args = (detail,)
 
 
+class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
+    def __init__(
+        self,
+        *,
+        backend_id: uuid.UUID,
+        backend_name: str | None,
+        reason: str,
+        credentials_failed: bool,
+    ) -> None:
+        self.backend_id = backend_id
+        self.backend_name = backend_name
+        self.reason = reason
+        label = f"Model backend {backend_id}"
+        if backend_name:
+            label = f"{label} ({backend_name!r})"
+        problem = "its credentials could not be resolved or decrypted" if credentials_failed else "hub initialisation failed"
+        Exception.__init__(self, f"{label} exists but could not be initialised: {problem} ({reason})")
+
+
+@dataclass(frozen=True)
+class _BackendInitFailure:
+    backend_name: str | None
+    reason: str
+    credentials_failed: bool
+
+
 class ModelBackendHub:
     """Registry of model backends; manages decryption, health checks, and rotation.
 
@@ -145,6 +171,7 @@ class ModelBackendHub:
         # a backend_id).
         self._providers: dict[uuid.UUID, str] = {}
         self._names: dict[uuid.UUID, str] = {}
+        self._init_failures: dict[uuid.UUID, _BackendInitFailure] = {}
 
     async def __aenter__(self) -> Self:
         return self
@@ -178,6 +205,7 @@ class ModelBackendHub:
         self._creds.clear()
         self._providers.clear()
         self._names.clear()
+        self._init_failures.clear()
 
     def creds_for(self, backend_id: uuid.UUID) -> dict[str, Any] | None:
         """Return the decrypted credential JSON for a registered backend.
@@ -258,6 +286,11 @@ class ModelBackendHub:
             creds = await _resolve_backend_credentials(row, secrets_backend)
             if creds is None:
                 # Already logged and skipped (timeout / malformed secret).
+                self._record_init_failure(
+                    row,
+                    reason="credentials could not be fetched from the secrets backend or were malformed",
+                    credentials_failed=True,
+                )
                 return False
             self._creds[row.id] = creds
             backend = _instantiate_backend(row, creds)
@@ -271,7 +304,13 @@ class ModelBackendHub:
             fallback_ids = _parse_fallback_ids(row)
             if fallback_ids is not None:
                 self._fallbacks[row.id] = fallback_ids
-        except (AttributeError, TypeError, ValueError, KeyError):
+        except (AttributeError, TypeError, ValueError, KeyError) as exc:
+            if not registered:
+                self._record_init_failure(
+                    row,
+                    reason=f"{type(exc).__name__}: {exc}",
+                    credentials_failed=isinstance(exc, BackendDecryptError),
+                )
             # FAR-1526: hub.initialise() runs at the start of EVERY run, so
             # a permanently-broken backend row used to log a full traceback
             # on every run (observed as a KeyError hot-loop every ~40-70s).
@@ -287,6 +326,24 @@ class ModelBackendHub:
                 _INIT_FAILURE_WARNED.add(row.id)
                 logger.exception("Failed to initialise backend %s", row.id)
         return registered
+
+    def _record_init_failure(self, row: Any, *, reason: str, credentials_failed: bool) -> None:
+        self._init_failures[row.id] = _BackendInitFailure(
+            backend_name=_row_name(row),
+            reason=reason,
+            credentials_failed=credentials_failed,
+        )
+
+    def _init_failure_error(self, backend_id: uuid.UUID) -> BackendInitialisationError | None:
+        failure = self._init_failures.get(backend_id)
+        if failure is None:
+            return None
+        return BackendInitialisationError(
+            backend_id=backend_id,
+            backend_name=failure.backend_name,
+            reason=failure.reason,
+            credentials_failed=failure.credentials_failed,
+        )
 
     def _find_healthy_fallback(self, backend_id: uuid.UUID) -> uuid.UUID | None:
         """Return the first usable fallback ID, or None if none are healthy.
@@ -388,6 +445,9 @@ class ModelBackendHub:
         with a dict containing event_type, primary_id, fallback_id.
         """
         if backend_id not in self._backends:
+            init_error = self._init_failure_error(backend_id)
+            if init_error is not None:
+                raise init_error
             raise BackendNotFoundError(backend_id)
         if self._healthy.get(backend_id, False):
             self._assert_air_gap_allows(backend_id)
@@ -422,6 +482,9 @@ class ModelBackendHub:
         with a dict containing event_type, primary_id, fallback_id.
         """
         if backend_id not in self._backends:
+            init_error = self._init_failure_error(backend_id)
+            if init_error is not None:
+                raise init_error
             raise BackendUnavailableError(backend_id)
         if self._healthy.get(backend_id, False):
             self._assert_air_gap_allows(backend_id)
@@ -580,6 +643,13 @@ async def _resolve_backend_credentials(row: Any, secrets_backend: SecretsBackend
 def _row_provider(row: Any) -> str:
     """Return the row's provider name, normalised for comparison and logging."""
     return str(getattr(row, "provider", "") or "").lower()
+
+
+def _row_name(row: Any) -> str | None:
+    name = getattr(row, "name", None)
+    if isinstance(name, str) and name.strip():
+        return name.strip()
+    return None
 
 
 def _backend_provider_hint(backend: ModelBackendBase) -> str | None:

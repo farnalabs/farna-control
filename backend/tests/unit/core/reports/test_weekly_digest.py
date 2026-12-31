@@ -126,6 +126,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
                 name="Delivery",
                 account_id=_ACCOUNT,
                 graph_nodes_json=[],
+                workspace_id=uuid.uuid4(),
             )
         )
         await s.flush()

@@ -101,6 +101,7 @@ async def _seed(engine: AsyncEngine, *, baseline: bool) -> None:
                 account_id=_USER_ID,
                 collection_install_id=_INSTALL_ID,
                 graph_nodes_json=PIPELINE["graph_nodes"],
+                workspace_id=uuid.uuid4(),
             )
         )
         if baseline:

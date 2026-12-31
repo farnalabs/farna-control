@@ -309,6 +309,7 @@ async def append_audit_event_isolated(
     event_type: str,
     payload: dict[str, Any],
     log_key: str,
+    request_id: str | None = None,
 ) -> None:
     """Append an audit event in a fresh post-commit transaction, failure-isolated.
 
@@ -333,6 +334,7 @@ async def append_audit_event_isolated(
                 resource_type=resource_type,
                 resource_id=resource_id,
                 payload_json=payload,
+                request_id=request_id,
             )
     except asyncio.CancelledError:
         raise

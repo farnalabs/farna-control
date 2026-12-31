@@ -508,7 +508,11 @@ async def test_soft_deleted_agent_backend_reference_parity_between_guard_and_ref
     pipeline_id = uuid.uuid4()
     async with db_engine.begin() as conn:
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeout_seconds, run_context_defaults, graph_nodes_json) VALUES (:id, :oid, :name, :aid, 'org', 1, 30, '{}'::json, CAST(:nodes AS json))"),
+            text(
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, visibility, max_concurrent_runs, lock_wait_timeo"
+                "ut_seconds, run_context_defaults, graph_nodes_json, workspace_id) VALUES (:id, :oid, :name, :aid, 'org', 1, 30"
+                ", '{}'::json, CAST(:nodes AS json), test_default_workspace(:oid))"
+            ),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),

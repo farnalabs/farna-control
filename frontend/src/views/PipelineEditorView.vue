@@ -3926,21 +3926,21 @@ async function triggerRun() {
       presentRunSaveFailure(saveGraphError.value)
       return
     }
-    const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {
-      body: {
-        pipeline_id: pipelineId,
-        input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {},
-      },
+    const runResponse = await withTimeout((signal) => api.POST('/api/v1/runs', {
+      body: { pipeline_id: pipelineId, input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {} },
       signal,
     }))
-    showRunDialog.value = false
     // RunResponse's id field is run_id (POST /api/v1/runs) — reading `.id`
     // navigated to /runs/undefined (FAR-1246). Typed off the generated schema
     // so a field rename fails vue-tsc instead of silently breaking the nav.
-    if (data) {
-      track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
-      router.push({ name: 'run-detail', params: { id: data.run_id } })
+    const data = throwOnError(runResponse)
+    if (!data?.run_id) {
+      runError.value = t('views.PipelineEditorView.failed_to_start_run')
+      return
     }
+    showRunDialog.value = false
+    track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
+    router.push({ name: 'run-detail', params: { id: data.run_id } })
   } catch (e: unknown) {
     runErrorNeedsModelBackend.value = false
     runError.value = formatApiError(e)

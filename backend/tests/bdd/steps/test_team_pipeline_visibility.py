@@ -80,7 +80,7 @@ def create_team_pipeline(name: str, visibility: str, team_name: str, request, ct
     ):
         resp = client.post(
             "/api/v1/pipelines",
-            json={"name": name, "visibility": visibility, "owner_team_id": str(team_id)},
+            json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name, "visibility": visibility, "owner_team_id": str(team_id)},
         )
     request.node._resp = resp
 
