@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc",
-  "batch_head_sha": "f077c3ad6155e36362e416cbb56daa4fc743c9f7",
+  "batch_head_sha": "778dc15c1deb44cfebb26f2b98e958db9e5dd83e",
   "batch_id": "1798759531-9a6d47c7",
   "branch": "batch/1798759531-9a6d47c7",
   "checkpointed_at": "2026-12-31T23:25:44Z",
@@ -173,13 +173,7 @@
       ],
       "number": 5034,
       "title": "feat(FAR-3764): opt-in Langfuse trace destination and farna trace tags at boot"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3797-api-error-guard",
       "head_sha": "07c14676dd8bb92700897f3b85c985a0724407dc",
@@ -203,8 +197,22 @@
       "title": "fix(FAR-3717): recognise staging_modulo as a legacy checkpointer owner"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "core/guardrails/tool_event_ingest.py"
+      ],
+      "job": "lock_inventory",
+      "message": "FAR-1825 row-lock inventory out of date: files with row locks missing from _ROW_LOCK_FILES: core/guardrails/tool_event_ingest.py"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-31T23:38:04Z",
+  "updated_at": "2026-12-31T23:39:33Z",
   "version": 1
 }
