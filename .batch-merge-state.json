@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "13930275ca15f0e2c2700ed225ec444333d5d434",
+  "batch_head_sha": "199cde7afb1811313ce4473edeb056f36c7dfc1c",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -519,9 +519,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "13930275ca15f0e2c2700ed225ec444333d5d434"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 20,
+      "group_key": "file:src/__tests__/components/SourceForgeTargetPicker.spec.ts",
+      "group_total": 21,
+      "partial": false,
+      "sha": "199cde7afb1811313ce4473edeb056f36c7dfc1c"
     }
   ],
-  "repair_commit": "13930275ca15f0e2c2700ed225ec444333d5d434",
+  "repair_commit": "199cde7afb1811313ce4473edeb056f36c7dfc1c",
   "repair_progress": {
     "groups": [
       {
@@ -988,12 +997,13 @@
       "file:src/__tests__/SettingsLicenseView.spec.ts",
       "file:src/__tests__/SettingsSsoView.spec.ts",
       "file:src/__tests__/SystemMapDetailView.spec.ts",
-      "file:src/__tests__/components/OnboardingSourceStep.spec.ts"
+      "file:src/__tests__/components/OnboardingSourceStep.spec.ts",
+      "file:src/__tests__/components/SourceForgeTargetPicker.spec.ts"
     ],
     "run_id": 52942563908
   },
   "run_id": 52942563908,
-  "updated_at": "2026-12-31T12:29:00Z",
+  "updated_at": "2026-12-31T12:31:37Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
