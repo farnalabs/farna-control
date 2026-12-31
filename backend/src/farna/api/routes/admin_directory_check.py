@@ -28,7 +28,7 @@ from farna.api.dependencies import (
     require_permission,
     require_permission_any_credential,
 )
-from farna.auth.dependencies import get_current_tenant_user
+from farna.auth.dependencies import get_current_tenant_user, set_rls_credential_scope_for_principal
 from farna.auth.jwt import TenantPrincipal
 from farna.auth.secret_storage import encrypt_stored_secret
 from farna.core.audit_coverage import audited, bind_audit_details, bind_audit_resource
@@ -185,6 +185,7 @@ async def get_directory_connection(
 ) -> DirectoryConnectionResponse:
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
+        await set_rls_credential_scope_for_principal(session, current_user)
         return _connection_response(await crud.get_connection(session, current_user.organisation_id))
 
 
@@ -279,6 +280,7 @@ async def list_directory_group_links(
 ) -> DirectoryGroupLinksResponse:
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
+        await set_rls_credential_scope_for_principal(session, current_user)
         links = await crud.list_group_links(session, current_user.organisation_id)
         return DirectoryGroupLinksResponse(items=[DirectoryGroupLinkItem(team_id=link.team_id, group_id=link.group_id) for link in links])
 
@@ -328,6 +330,7 @@ async def get_latest_directory_check(
     org_id = current_user.organisation_id
     async with session.begin():
         await set_rls_org(session, org_id)
+        await set_rls_credential_scope_for_principal(session, current_user)
         await crud.fail_stale_runs(session, org_id)
         await crud.purge_expired_runs(session, org_id)
         run = await crud.latest_run(session, org_id)

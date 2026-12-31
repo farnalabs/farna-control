@@ -2322,5 +2322,6 @@ def test_route_run_refuses_when_required_capability_binding_is_missing(missing_b
 
 
 def test_reference_stack_routes_use_the_canonical_pipeline_create_permission() -> None:
-    assert onboarding_reference.PIPELINE_CREATE_PERMISSION == PIPELINE_CREATE_PERMISSION == "pipeline.create"
+    assert onboarding_reference.PIPELINE_CREATE_PERMISSION == PIPELINE_CREATE_PERMISSION
+    assert PIPELINE_CREATE_PERMISSION == "pipeline.create"
     assert not hasattr(onboarding_reference, "_PIPELINE_CREATE_PERMISSION")
