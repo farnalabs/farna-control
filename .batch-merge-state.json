@@ -297,8 +297,20 @@
     "max_batch_size": 12
   },
   "pending_prs": [],
-  "phase": "conflict_pending",
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py",
+        "backend/src/farna/db/migrations/versions/0413_directory_checks.py",
+        "backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py",
+        "backend/src/farna/db/migrations/versions/0413_workspaces.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0412_pipeline_run_queue_priority (backend/src/farna/db/migrations/versions/0412_pipeline_run_queue_priority.py), 0413_directory_checks (backend/src/farna/db/migrations/versions/0413_directory_checks.py), 0413_run_budget_reservations_terminal_prune_index (backend/src/farna/db/migrations/versions/0413_run_budget_reservations_terminal_prune_index.py), 0413_workspaces (backend/src/farna/db/migrations/versions/0413_workspaces.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2026-12-31T01:56:19Z",
+  "updated_at": "2026-12-31T01:57:30Z",
   "version": 1
 }
