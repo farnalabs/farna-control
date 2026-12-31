@@ -51,7 +51,7 @@ from farna.core.library.risk_tiered_review import (
     entry_declares_tier_backend_mapping,
 )
 from farna.core.library_service import get_primitive, get_primitive_by_slug
-from farna.core.library_service._seed_data import BUILTIN_ORG_ID
+from farna.core.library_service._seed_data import _BUILTIN_BY_SLUG, BUILTIN_ORG_ID
 from farna.core.licence_gate.baseline import BaselineError, capture_baseline
 from farna.core.licence_gate.content import entry_declares_licence_gate_baseline
 from farna.core.licence_gate.policy import LicencePolicy, default_policy
@@ -67,6 +67,7 @@ from farna.core.workflow_import_export import (
     resolve_connector_type,
 )
 from farna.db.models.agent import Agent
+from farna.db.models.agent_version import AgentVersion
 from farna.db.models.check import CHECK_TYPE_VALUES, Check
 from farna.db.models.collection_install import CollectionInstall, CollectionInstallEntity
 from farna.db.models.library_primitive import LibraryPrimitive
@@ -1461,6 +1462,228 @@ def _append_workflow_pin_entities(
         redacted_credentials.extend(entry for entry in embedded_redactions if isinstance(entry, dict))
 
 
+@dataclass(frozen=True)
+class _TemplateAgentResolution:
+    """How one template node's library-agent reference is satisfied at install.
+
+    Either an existing org agent version is reused (``existing_agent_id`` and
+    ``existing_version_id`` set, ``chain_pins`` empty) or the agent's published
+    parent chain is materialised from these agent primitives (``chain_pins``
+    ordered ancestor-before-child, existing ids unset).
+    """
+
+    slug: str
+    version_no: int
+    chain_pins: tuple[LibraryPrimitive, ...] = ()
+    existing_agent_id: uuid.UUID | None = None
+    existing_version_id: uuid.UUID | None = None
+
+
+def _template_node_agent_ref(node: Mapping[str, Any], *, pin_name: str) -> tuple[str, int] | None:
+    """Return ``(slug, version_no)`` for a node's library-agent reference, if any."""
+    raw_slug = node.get("agent_slug")
+    if not isinstance(raw_slug, str) or not raw_slug.strip():
+        return None
+    slug = raw_slug.strip()
+    raw_version = node.get("agent_version", 1)
+    if isinstance(raw_version, bool) or not isinstance(raw_version, int) or raw_version < 1:
+        raise CollectionInstallError(f"Pipeline template '{pin_name}' node '{node.get('id', '?')}' declares an invalid agent_version {raw_version!r}; expected a positive integer")
+    return slug, raw_version
+
+
+def _template_agent_refs_in_pin(pin: LibraryPrimitive) -> list[tuple[str, int]]:
+    """Return every ``(slug, version_no)`` a pipeline-template pin references."""
+    if pin.primitive_type != "pipeline_template":
+        return []
+    content = pin.content_json or {}
+    raw_nodes = content.get("graph_nodes") if isinstance(content, Mapping) else None
+    if not isinstance(raw_nodes, list):
+        return []
+    refs: list[tuple[str, int]] = []
+    for node in raw_nodes:
+        if not isinstance(node, dict):
+            continue
+        ref = _template_node_agent_ref(node, pin_name=pin.name)
+        if ref is not None:
+            refs.append(ref)
+    return refs
+
+
+async def _find_reusable_org_agent(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    slug: str,
+    version_no: int,
+) -> tuple[uuid.UUID, uuid.UUID] | None:
+    """Return ``(agent_id, version_id)`` of a published executable org agent, if any."""
+    agent = (await session.execute(select(Agent).where(Agent.organisation_id == org_id, Agent.slug == slug))).scalars().first()
+    if agent is None or getattr(agent, "is_executable", True) is False:
+        return None
+    version = (
+        (
+            await session.execute(
+                select(AgentVersion).where(
+                    AgentVersion.organisation_id == org_id,
+                    AgentVersion.agent_id == agent.id,
+                    AgentVersion.version_no == version_no,
+                    AgentVersion.status == "published",
+                )
+            )
+        )
+        .scalars()
+        .first()
+    )
+    if version is None or getattr(version, "kind", None) != "harness":
+        return None
+    return agent.id, version.id
+
+
+async def _resolve_agent_chain_primitives(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    slug: str,
+    version_no: int,
+    seen: frozenset[tuple[str, int]] = frozenset(),
+) -> list[LibraryPrimitive]:
+    """Resolve one library agent and its published parents, ancestor first."""
+    ref = (slug, version_no)
+    if ref in seen:
+        raise CollectionInstallError(f"Agent reference '{slug}' v{version_no} forms a parent cycle")
+    primitive = await get_primitive_by_slug(session, org_id, "agent", slug, explicit_org_filter=org_id)
+    if primitive is None or primitive.deleted_at is not None:
+        raise CollectionInstallError(f"Agent reference '{slug}' v{version_no} does not resolve to a visible library agent")
+    content = primitive.content_json or {}
+    declared_version = content.get("agent_version", 1) if isinstance(content, Mapping) else 1
+    if declared_version != version_no:
+        raise CollectionInstallError(f"Agent reference '{slug}' v{version_no} does not match the visible library agent version {declared_version}")
+    chain: list[LibraryPrimitive] = []
+    raw_extends = content.get("extends") if isinstance(content, Mapping) else None
+    if isinstance(raw_extends, Mapping):
+        parent_slug = str(raw_extends.get("agent") or "").strip()
+        raw_parent_version = raw_extends.get("version", 1)
+        if not parent_slug:
+            raise CollectionInstallError(f"Agent '{slug}' declares extends without a parent agent slug")
+        if isinstance(raw_parent_version, bool) or not isinstance(raw_parent_version, int) or raw_parent_version < 1:
+            raise CollectionInstallError(f"Agent '{slug}' declares extends with an invalid version {raw_parent_version!r}")
+        chain.extend(await _resolve_agent_chain_primitives(session, org_id, parent_slug, raw_parent_version, seen | {ref}))
+    chain.append(primitive)
+    return chain
+
+
+async def _expand_template_agent_reference_pins(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    resolved_pins: list[LibraryPrimitive],
+) -> tuple[list[LibraryPrimitive], dict[tuple[str, int], _TemplateAgentResolution]]:
+    """Resolve template-agent references to reusable versions or agent chains."""
+    resolutions: dict[tuple[str, int], _TemplateAgentResolution] = {}
+    refs_per_pin: list[list[tuple[str, int]]] = []
+    for pin in resolved_pins:
+        refs = _template_agent_refs_in_pin(pin)
+        refs_per_pin.append(refs)
+        for slug, version_no in refs:
+            if (slug, version_no) in resolutions:
+                continue
+            reusable = await _find_reusable_org_agent(session, org_id, slug, version_no)
+            if reusable is not None:
+                agent_id, version_id = reusable
+                resolutions[(slug, version_no)] = _TemplateAgentResolution(
+                    slug=slug,
+                    version_no=version_no,
+                    existing_agent_id=agent_id,
+                    existing_version_id=version_id,
+                )
+                continue
+            chain = await _resolve_agent_chain_primitives(session, org_id, slug, version_no)
+            resolutions[(slug, version_no)] = _TemplateAgentResolution(slug=slug, version_no=version_no, chain_pins=tuple(chain))
+
+    original_keys = {(p.primitive_type, p.slug, p.version) for p in resolved_pins}
+    inserted_keys = set(original_keys)
+    expanded: list[LibraryPrimitive] = []
+    for pin, refs in zip(resolved_pins, refs_per_pin, strict=True):
+        for ref in refs:
+            resolution = resolutions[ref]
+            if resolution.existing_agent_id is not None:
+                continue
+            for chain_pin in resolution.chain_pins:
+                key = (chain_pin.primitive_type, chain_pin.slug, chain_pin.version)
+                if key in inserted_keys:
+                    continue
+                expanded.append(chain_pin)
+                inserted_keys.add(key)
+        expanded.append(pin)
+    return expanded, resolutions
+
+
+def _builtin_agent_chain_primitives(
+    slug: str,
+    version_no: int,
+    seen: frozenset[tuple[str, int]] = frozenset(),
+) -> list[LibraryPrimitive]:
+    """Resolve a built-in agent and its parents from the in-code registry."""
+    ref = (slug, version_no)
+    if ref in seen:
+        raise CollectionInstallError(f"Agent reference '{slug}' v{version_no} forms a parent cycle")
+    primitive = _BUILTIN_BY_SLUG.get(("agent", slug))
+    if primitive is None:
+        raise CollectionInstallError(f"Pipeline template references agent '{slug}' v{version_no}, which is not available to this install")
+    content = primitive.content_json or {}
+    declared_version = content.get("agent_version", 1) if isinstance(content, Mapping) else 1
+    if declared_version != version_no:
+        raise CollectionInstallError(f"Agent reference '{slug}' v{version_no} does not match the built-in library agent version {declared_version}")
+    chain: list[LibraryPrimitive] = []
+    raw_extends = content.get("extends") if isinstance(content, Mapping) else None
+    if isinstance(raw_extends, Mapping):
+        parent_slug = str(raw_extends.get("agent") or "").strip()
+        raw_parent_version = raw_extends.get("version", 1)
+        if not parent_slug:
+            raise CollectionInstallError(f"Agent '{slug}' declares extends without a parent agent slug")
+        if isinstance(raw_parent_version, bool) or not isinstance(raw_parent_version, int) or raw_parent_version < 1:
+            raise CollectionInstallError(f"Agent '{slug}' declares extends with an invalid version {raw_parent_version!r}")
+        chain.extend(_builtin_agent_chain_primitives(parent_slug, raw_parent_version, seen | {ref}))
+    chain.append(primitive)
+    return chain
+
+
+def _template_fallback_agent_pins(
+    resolved_pins: list[LibraryPrimitive],
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
+) -> list[LibraryPrimitive]:
+    """Resolve built-in agent chains for direct bundle builds with no org session."""
+    agent_keys: set[tuple[str, int]] = set()
+    for pin in resolved_pins:
+        if pin.primitive_type != "agent":
+            continue
+        content = pin.content_json or {}
+        agent_keys.add((str(content.get("slug") or pin.slug), content.get("agent_version", 1)))
+    fallback: list[LibraryPrimitive] = []
+    seen_refs: set[tuple[str, int]] = set()
+    for pin in resolved_pins:
+        for ref in _template_agent_refs_in_pin(pin):
+            if ref in seen_refs:
+                continue
+            seen_refs.add(ref)
+            if ref in agent_keys:
+                continue
+            resolution = template_agent_resolutions.get(ref) if template_agent_resolutions else None
+            if resolution is not None and resolution.existing_agent_id is not None:
+                continue
+            chain = list(resolution.chain_pins) if resolution is not None and resolution.chain_pins else _builtin_agent_chain_primitives(*ref)
+            for chain_pin in chain:
+                content = chain_pin.content_json or {}
+                key = (str(content.get("slug") or chain_pin.slug), content.get("agent_version", 1))
+                if key in agent_keys:
+                    continue
+                fallback.append(chain_pin)
+                agent_keys.add(key)
+    return fallback
+
+
+def _referenced_template_agent_keys(resolved_pins: list[LibraryPrimitive]) -> set[tuple[str, int]]:
+    """Collect the agent ``(slug, agent_version)`` keys template nodes reference."""
+    return {ref for pin in resolved_pins for ref in _template_agent_refs_in_pin(pin)}
+
+
 def _apply_pipeline_template_pin(
     pin: LibraryPrimitive,
     content: dict[str, Any],
@@ -1471,8 +1694,19 @@ def _apply_pipeline_template_pin(
     edges: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
     connector_requirements: list[dict[str, Any]],
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None = None,
 ) -> None:
-    pipeline_config.update(_append_pipeline_template_pin(pin, content, agents, graph_nodes, edges, schema_ids_by_slug))
+    pipeline_config.update(
+        _append_pipeline_template_pin(
+            pin,
+            content,
+            agents,
+            graph_nodes,
+            edges,
+            schema_ids_by_slug,
+            template_agent_resolutions=template_agent_resolutions,
+        )
+    )
     raw_requirements = content.get("connector_requirements")
     if isinstance(raw_requirements, list):
         connector_requirements.extend(item for item in raw_requirements if isinstance(item, dict))
@@ -1480,16 +1714,21 @@ def _apply_pipeline_template_pin(
 
 def _build_bundle_from_pins(
     resolved_pins: list[LibraryPrimitive],
+    *,
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None = None,
 ) -> dict[str, Any]:
     """Build a ``materialize_import``-compatible bundle from resolved primitives.
 
     Each pin contributes its content to the appropriate bundle section:
     - ``schema`` pins → ``schemas`` list
-    - ``agent`` pins → ``agents`` list (+ one agent graph node)
+    - ``agent`` pins → ``agents`` list (+ one agent graph node, unless a
+      template node references that agent by slug/version, in which case the
+      template node binds it)
     - ``workflow`` pins → agents/schemas/nodes from the embedded bundle
     - ``pipeline_template`` pins → embedded template agents/nodes/edges
       (template agents are materialised as real agents and the template's
-      ``agent_index``-referenced graph is emitted as real pipeline nodes)
+      ``agent_index``- or ``agent_slug``-referenced graph is emitted as real
+      pipeline nodes)
     - ``check`` pins → nothing in the bundle; they are materialised SEPARATELY
       after the import, because an check binds to the installed pipeline id
       (FAR-2971). They are still accepted here so a collection that pins an
@@ -1509,8 +1748,10 @@ def _build_bundle_from_pins(
     connector_requirements: list[dict[str, Any]] = []
 
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
+    referenced_agent_keys = _referenced_template_agent_keys(resolved_pins)
+    fallback_agent_pins = _template_fallback_agent_pins(resolved_pins, template_agent_resolutions)
 
-    for pin in resolved_pins:
+    for pin in [*fallback_agent_pins, *resolved_pins]:
         ptype = pin.primitive_type
         content = pin.content_json or {}
         triggers.extend(collect_trigger_declarations(content, owner=pin.name))
@@ -1535,9 +1776,13 @@ def _build_bundle_from_pins(
                 edges=edges,
                 schema_ids_by_slug=schema_ids_by_slug,
                 connector_requirements=connector_requirements,
+                template_agent_resolutions=template_agent_resolutions,
             )
         elif ptype == "agent":
-            _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug)
+            agent_slug = str(content.get("slug") or pin.slug) if isinstance(content, Mapping) else pin.slug
+            agent_version = content.get("agent_version", 1) if isinstance(content, Mapping) else 1
+            include_node = (agent_slug, agent_version) not in referenced_agent_keys
+            _append_agent_pin(pin, agents, graph_nodes, schema_ids_by_slug, include_node=include_node)
         elif ptype == "check":
             # FAR-2971: validated and materialised against the installed
             # pipeline by ``_materialise_install``; it contributes no bundle
@@ -1865,11 +2110,18 @@ def _append_agent_pin(
     agents: list[dict[str, Any]],
     graph_nodes: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
+    *,
+    include_node: bool = True,
 ) -> None:
-    """Contribute a standalone ``agent`` pin's definition and graph node."""
+    """Contribute a standalone ``agent`` pin's definition and graph node.
+
+    ``include_node=False`` keeps the agent entry as a dependency of a template
+    node that references it by slug/version, without emitting a second,
+    unrelated standalone graph node for the same agent.
+    """
     entry = _agent_bundle_entry(pin, schema_ids_by_slug)
     agents.append(entry)
-    if entry["is_executable"] is False:
+    if entry["is_executable"] is False or not include_node:
         return
 
     node_id = str(uuid.uuid4())
@@ -1891,14 +2143,19 @@ def _append_pipeline_template_pin(
     graph_nodes: list[dict[str, Any]],
     edges: list[dict[str, Any]],
     schema_ids_by_slug: dict[str, str],
+    *,
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None = None,
 ) -> dict[str, Any]:
     """Contribute a ``pipeline_template`` pin to the bundle.
 
     The template's embedded agents become bundle agent entries (with fresh
     export ids), the template's graph nodes reference them via
     ``agent_index`` → the export id (which ``materialize_import`` rewires),
-    and the template's edges are emitted as real pipeline edges with their
-    live graph fields (HITL gate config, condition expression, ports) preserved.
+    or reference a library agent by ``agent_slug``/``agent_version`` → the
+    matching bundle agent entry (or an existing org agent version when
+    ``template_agent_resolutions`` names one), and the template's edges are
+    emitted as real pipeline edges with their live graph fields (HITL gate
+    config, condition expression, ports preserved).
 
     Any triggers the template declares are collected separately at the pin
     level (:func:`collect_trigger_declarations`) and materialised after import.
@@ -1908,7 +2165,15 @@ def _append_pipeline_template_pin(
     template_edges = content.get("edges", [])
 
     export_agent_ids = _append_template_agents(template_agents, agents, schema_ids_by_slug)
-    node_id_map = _append_template_nodes(template_nodes, graph_nodes, export_agent_ids, schema_ids_by_slug)
+    node_id_map = _append_template_nodes(
+        template_nodes,
+        graph_nodes,
+        export_agent_ids,
+        schema_ids_by_slug,
+        agents=agents,
+        template_agent_resolutions=template_agent_resolutions,
+        pin=pin,
+    )
     _append_template_edges(template_edges, edges, node_id_map)
     return _template_pipeline_config(pin, content)
 
@@ -1996,11 +2261,51 @@ def _append_template_nodes(
     graph_nodes: list[dict[str, Any]],
     export_agent_ids: list[str],
     schema_ids_by_slug: dict[str, str],
+    *,
+    agents: list[dict[str, Any]] | None = None,
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None = None,
+    pin: LibraryPrimitive | None = None,
 ) -> dict[str, str]:
     """Append the template's graph nodes; return the old->new node id map."""
     node_id_map = {node.get("id", ""): str(uuid.uuid4()) for node in template_nodes}
-    graph_nodes.extend(_template_node_entry(node, node_id_map, export_agent_ids, schema_ids_by_slug) for node in template_nodes)
+    graph_nodes.extend(
+        _template_node_entry(
+            node,
+            node_id_map,
+            export_agent_ids,
+            schema_ids_by_slug,
+            agents=agents,
+            template_agent_resolutions=template_agent_resolutions,
+            pin=pin,
+        )
+        for node in template_nodes
+    )
     return node_id_map
+
+
+def _bind_template_agent_reference(
+    node: Mapping[str, Any],
+    new_node: dict[str, Any],
+    agents: list[dict[str, Any]] | None,
+    resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None,
+    pin: LibraryPrimitive | None,
+) -> bool:
+    """Bind a node's ``agent_slug`` reference; return True when one was present."""
+    if not isinstance(node, dict) or not isinstance(node.get("agent_slug"), str) or not node.get("agent_slug", "").strip():
+        return False
+    ref = _template_node_agent_ref(node, pin_name=pin.name if pin is not None else "Pipeline template")
+    if ref is None:
+        return False
+    resolution = resolutions.get(ref) if resolutions else None
+    if resolution is not None and resolution.existing_agent_id is not None and resolution.existing_version_id is not None:
+        new_node["agent_id"] = str(resolution.existing_agent_id)
+        new_node["agent_version_id"] = str(resolution.existing_version_id)
+        return True
+    for entry in agents or []:
+        if entry.get("slug") == ref[0] and entry.get("agent_version") == ref[1]:
+            new_node["agent_id"] = str(entry["id"])
+            return True
+    raise CollectionInstallError(f"Pipeline template node '{node.get('id', '?')}' references agent '{ref[0]}' v{ref[1]}, which is not available to this install")
 
 
 def _template_node_entry(
@@ -2008,6 +2313,10 @@ def _template_node_entry(
     node_id_map: dict[str, str],
     export_agent_ids: list[str],
     schema_ids_by_slug: dict[str, str],
+    *,
+    agents: list[dict[str, Any]] | None = None,
+    template_agent_resolutions: Mapping[tuple[str, int], _TemplateAgentResolution] | None = None,
+    pin: LibraryPrimitive | None = None,
 ) -> dict[str, Any]:
     """Build one bundle graph node from a template graph node.
 
@@ -2024,9 +2333,10 @@ def _template_node_entry(
     new_node.setdefault("node_type", "agent")
     new_node.setdefault("position", {"x": 0, "y": 0})
     new_node.setdefault("label", "")
-    agent_index = node.get("agent_index")
-    if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(export_agent_ids):
-        new_node["agent_id"] = export_agent_ids[agent_index]
+    if not _bind_template_agent_reference(node, new_node, agents, template_agent_resolutions, pin):
+        agent_index = node.get("agent_index")
+        if isinstance(agent_index, int) and not isinstance(agent_index, bool) and 0 <= agent_index < len(export_agent_ids):
+            new_node["agent_id"] = export_agent_ids[agent_index]
     # The template names its output schema by slug; only a slug the install
     # actually materialised a schema for can be persisted. A raw slug is not a
     # UUID and a foreign/org-absent id would make the graph unsavable, so an
@@ -2893,10 +3203,11 @@ async def install_collection(
 
     # 2. Resolve manifest pins
     resolved_pins = await _resolve_manifest_pins(session, org_id, collection)
+    expanded_pins, template_agent_resolutions = await _expand_template_agent_reference_pins(session, org_id, resolved_pins)
 
     # 3. Build the materialize_import bundle. A collection may declare triggers
     # on its own content in addition to those on its pins; both are installed.
-    bundle = _build_bundle_from_pins(resolved_pins)
+    bundle = _build_bundle_from_pins(expanded_pins, template_agent_resolutions=template_agent_resolutions)
     bundle["triggers"] = [*collect_trigger_declarations(collection.content_json or {}, owner=collection.name), *bundle["triggers"]]
     _enforce_bundle_secret_use(bundle, secret_use_allowed)
 
@@ -2968,7 +3279,7 @@ async def install_collection(
         created_by=created_by,
         primitive=collection,
         collection_row_id=collection_row_id,
-        resolved_pins=resolved_pins,
+        resolved_pins=expanded_pins,
         bundle=bundle,
         pipeline_name_override=f"Collection: {collection.name}",
         tier_backend_mapping=tier_mapping,
@@ -2994,6 +3305,28 @@ async def _resolve_install_primitive(session: AsyncSession, org_id: uuid.UUID, p
     return primitive, pins
 
 
+async def _prepare_install_bundle(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    primitive: LibraryPrimitive,
+    resolved_pins: list[LibraryPrimitive],
+) -> tuple[dict[str, Any], list[LibraryPrimitive]]:
+    """Build the install bundle and return the expanded pins it installed."""
+    if primitive.primitive_type == "library_collection":
+        expanded_pins, resolutions = await _expand_template_agent_reference_pins(session, org_id, resolved_pins)
+        bundle = _build_bundle_from_pins(expanded_pins, template_agent_resolutions=resolutions)
+        # The collection's own content may declare triggers in addition to its pins.
+        bundle["triggers"] = [
+            *collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name),
+            *bundle["triggers"],
+        ]
+        return bundle, expanded_pins
+    if primitive.primitive_type == "pipeline_template":
+        expanded_pins, resolutions = await _expand_template_agent_reference_pins(session, org_id, [primitive])
+        return _build_bundle_from_pins(expanded_pins, template_agent_resolutions=resolutions), expanded_pins
+    return await _build_bundle_from_legacy_workflow(session, org_id, primitive), resolved_pins
+
+
 async def _build_install_bundle(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -3001,17 +3334,8 @@ async def _build_install_bundle(
     resolved_pins: list[LibraryPrimitive],
 ) -> dict[str, Any]:
     """Build the install bundle for an installable primitive."""
-    if primitive.primitive_type == "library_collection":
-        bundle = _build_bundle_from_pins(resolved_pins)
-        # The collection's own content may declare triggers in addition to its pins.
-        bundle["triggers"] = [
-            *collect_trigger_declarations(primitive.content_json or {}, owner=primitive.name),
-            *bundle["triggers"],
-        ]
-        return bundle
-    if primitive.primitive_type == "pipeline_template":
-        return _build_bundle_from_pins([primitive])
-    return await _build_bundle_from_legacy_workflow(session, org_id, primitive)
+    bundle, _expanded_pins = await _prepare_install_bundle(session, org_id, primitive, resolved_pins)
+    return bundle
 
 
 async def _check_existing_install(
@@ -3131,7 +3455,7 @@ async def install_library_item(
     if already_installed is not None:
         return already_installed
 
-    bundle = await _build_install_bundle(session, org_id, primitive, resolved_pins)
+    bundle, resolved_pins = await _prepare_install_bundle(session, org_id, primitive, resolved_pins)
     _enforce_bundle_secret_use(bundle, secret_use_allowed)
     # FAR-2841: apply the caller's trigger choices BEFORE validation, so a
     # suppressed trigger is neither validated nor materialised and a preset is
