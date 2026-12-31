@@ -153,6 +153,47 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
+  "failed_at": "2026-12-31T06:44:39Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163817116850,
+      "name": "Validation: frontend checks and build"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163828661879,
+      "name": "Validation: sonarcloud"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163831000348,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 6,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163817116850,
+        "name": "Validation: frontend checks and build"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163828661879,
+        "name": "Validation: sonarcloud"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163831000348,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52913740372
+  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -308,7 +349,7 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52884005678,
     52892808496,
@@ -666,7 +707,8 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T06:10:45Z",
+  "updated_at": "2026-12-31T06:44:39Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
 }
