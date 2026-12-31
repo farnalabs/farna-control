@@ -1311,3 +1311,38 @@ async def test_otel_rotation_preserves_a_concurrent_writer_other_keys(db_engine:
     assert final["export_interval_seconds"] == 12345, f"the concurrent operator save must survive the rotation — pre-F5 the whole-column write clobbered it: {final!r}"
     assert final["otlp_endpoint"] == "http://old:4317"
     assert new_fernet.decrypt(final["langsmith_api_key_ciphertext"].encode()) == b"langsmith-secret"
+
+
+async def test_otel_agent_trace_block_round_trips_without_touching_otel_keys(db_engine: AsyncEngine) -> None:
+    """FAR-3764: the agent_trace block is stored as one top-level otel_config_json key."""
+    from farna.db.crud.observability import update_otel_config
+
+    org_id = await _create_org(db_engine, f"org-{uuid.uuid4().hex[:8]}")
+    factory = async_sessionmaker(db_engine, expire_on_commit=False)
+    trace_block = {
+        "enabled": True,
+        "provider": "langfuse",
+        "host": "https://langfuse.example.com",
+        "project_id": "proj-1",
+        "public_key_ref": "secretref://langfuse-public",
+        "secret_key_ref": "secretref://langfuse-secret",
+    }
+
+    session = factory()
+    await session.begin()
+    await set_rls_org(session, org_id)
+    first = await update_otel_config(session, org_id, {"otlp_endpoint": "http://x:4317", "langsmith_enabled": True})
+    await session.commit()
+
+    await session.begin()
+    await set_rls_org(session, org_id)
+    second = await update_otel_config(session, org_id, {"agent_trace": trace_block})
+    await session.commit()
+    await session.close()
+
+    assert first["otlp_endpoint"] == "http://x:4317"
+    assert second["otlp_endpoint"] == "http://x:4317"
+    assert second["langsmith_enabled"] is True
+    assert second["agent_trace"] == trace_block
+    stored = await _read_otel(db_engine, org_id)
+    assert stored["agent_trace"] == trace_block

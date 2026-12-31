@@ -13896,6 +13896,54 @@ export interface components {
              */
             updated_at: string;
         };
+        /** AgentTraceSettingsResponse */
+        AgentTraceSettingsResponse: {
+            /**
+             * Enabled
+             * @default false
+             */
+            enabled: boolean;
+            /**
+             * Provider
+             * @default
+             */
+            provider: string;
+            /**
+             * Host
+             * @default
+             */
+            host: string;
+            /**
+             * Project Id
+             * @default
+             */
+            project_id: string;
+            /**
+             * Has Public Key Ref
+             * @default false
+             */
+            has_public_key_ref: boolean;
+            /**
+             * Has Secret Key Ref
+             * @default false
+             */
+            has_secret_key_ref: boolean;
+        };
+        /** AgentTraceSettingsUpdate */
+        AgentTraceSettingsUpdate: {
+            /** Enabled */
+            enabled?: boolean | null;
+            /** Provider */
+            provider?: string | null;
+            /** Host */
+            host?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Public Key Ref */
+            public_key_ref?: string | null;
+            /** Secret Key Ref */
+            secret_key_ref?: string | null;
+        };
         /** AgentUpdate */
         AgentUpdate: {
             /** Name */
@@ -21719,6 +21767,7 @@ export interface components {
             effective_otlp_endpoint: string;
             /** Env Override Active */
             env_override_active: boolean;
+            agent_trace: components["schemas"]["AgentTraceSettingsResponse"];
         };
         /** OtelSettingsUpdate */
         OtelSettingsUpdate: {
@@ -21734,6 +21783,7 @@ export interface components {
             langsmith_enabled?: boolean | null;
             /** Langsmith Api Key */
             langsmith_api_key?: string | null;
+            agent_trace?: components["schemas"]["AgentTraceSettingsUpdate"] | null;
         };
         /** OverdueClaimItem */
         OverdueClaimItem: {
