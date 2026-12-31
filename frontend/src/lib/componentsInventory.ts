@@ -30,7 +30,10 @@ function isStackTuple(value: unknown): boolean {
   if (typeof value.name !== 'string') return false
   if (typeof value.milestone !== 'string') return false
   if (!['supported', 'not_yet_supported', 'planned'].includes(String(value.status))) return false
-  if (value.versions !== undefined && !isRecord(value.versions)) return false
+  if (value.versions !== undefined) {
+    if (!isRecord(value.versions)) return false
+    if (!Object.values(value.versions).every(isStringOrNull)) return false
+  }
   return true
 }
 
@@ -61,7 +64,7 @@ function isCapabilityDelta(value: unknown): boolean {
     'reference',
     'source_identity',
   ]
-  return fields.every((field) => value[field] === undefined || typeof value[field] === 'string')
+  return fields.every((field) => typeof value[field] === 'string')
 }
 
 function isCompatibilityDeclaration(value: unknown): boolean {
@@ -122,14 +125,29 @@ function isCompatibilityDecision(value: unknown): boolean {
   if (typeof value.component_id !== 'string') return false
   if (typeof value.component_name !== 'string') return false
   if (typeof value.compatible !== 'boolean') return false
-  return true
+  if (value.reason !== undefined && !isStringOrNull(value.reason)) return false
+  if (value.code !== undefined && !isStringOrNull(value.code)) return false
+  if (!Array.isArray(value.declared_versions)) return false
+  if (!value.declared_versions.every((version) => typeof version === 'string')) return false
+  if (typeof value.reference !== 'string') return false
+  return value.provenance === 'declared'
 }
 
 export function isCompatibilityReport(data: unknown): data is ComponentCompatibilityReport {
   if (!isRecord(data)) return false
   if (typeof data.stack_tuple !== 'string') return false
+  if (data.stack_name !== undefined && !isStringOrNull(data.stack_name)) return false
+  if (data.stack_status !== undefined && data.stack_status !== null) {
+    if (typeof data.stack_status !== 'string') return false
+    if (!['supported', 'not_yet_supported', 'planned'].includes(data.stack_status)) return false
+  }
   if (typeof data.version !== 'string') return false
   if (typeof data.selection_allowed !== 'boolean') return false
   if (!Array.isArray(data.components)) return false
-  return data.components.every(isCompatibilityDecision)
+  if (!data.components.every(isCompatibilityDecision)) return false
+  const stackSupported = data.stack_status === 'supported'
+  return !data.components.some((decision) => {
+    const compatible = isRecord(decision) && decision.compatible === true
+    return compatible && !stackSupported
+  })
 }

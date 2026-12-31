@@ -30,6 +30,7 @@ const invalidInventories: Array<[string, unknown]> = [
   ['supported-stack-milestone', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, milestone: 1 }] }],
   ['supported-stack-status', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, status: 'unknown' }] }],
   ['supported-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: 'bad' }] }],
+  ['supported-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: { language: 5 } }] }],
   ['declared-stack-tuples', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: null }],
   ['declared-stack-entry-not-record', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [null] }],
   ['components-not-array', { ...MOCK_COMPONENTS_INVENTORY, components: null }],
@@ -68,6 +69,27 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: 1 }] }] }],
 ]
 
+const deltaFields = [
+  'port',
+  'contract_version',
+  'adapter_identifier',
+  'adapter_version',
+  'capability',
+  'requirement',
+  'reason',
+  'effect',
+  'reference',
+  'source_identity',
+]
+for (const field of deltaFields) {
+  const brokenDelta: Record<string, unknown> = { ...delta }
+  delete brokenDelta[field]
+  invalidInventories.push([
+    `capability-delta-missing-${field}`,
+    { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [brokenDelta] },
+  ])
+}
+
 const validReport = mockCompatibilityReport('typescript-pnpm-vitest', '6.0.2')
 const decision = (validReport.components as Array<Record<string, unknown>>)[0]
 
@@ -75,6 +97,9 @@ const invalidReports: Array<[string, unknown]> = [
   ['null', null],
   ['array', []],
   ['stack-tuple', { ...validReport, stack_tuple: 1 }],
+  ['stack-name', { ...validReport, stack_name: 1 }],
+  ['stack-status-type', { ...validReport, stack_status: 1 }],
+  ['stack-status-value', { ...validReport, stack_status: 'unknown' }],
   ['version', { ...validReport, version: 1 }],
   ['selection-allowed', { ...validReport, selection_allowed: 'yes' }],
   ['components-not-array', { ...validReport, components: null }],
@@ -82,6 +107,14 @@ const invalidReports: Array<[string, unknown]> = [
   ['decision-component-id', { ...validReport, components: [{ ...decision, component_id: 1 }] }],
   ['decision-component-name', { ...validReport, components: [{ ...decision, component_name: 1 }] }],
   ['decision-compatible', { ...validReport, components: [{ ...decision, compatible: 'yes' }] }],
+  ['decision-reason', { ...validReport, components: [{ ...decision, reason: 1 }] }],
+  ['decision-code', { ...validReport, components: [{ ...decision, code: 1 }] }],
+  ['decision-declared-versions', { ...validReport, components: [{ ...decision, declared_versions: null }] }],
+  ['decision-declared-version-type', { ...validReport, components: [{ ...decision, declared_versions: [1] }] }],
+  ['decision-reference', { ...validReport, components: [{ ...decision, reference: 1 }] }],
+  ['decision-provenance', { ...validReport, components: [{ ...decision, provenance: 'inferred' }] }],
+  ['decision-compatible-on-unsupported-stack', { ...validReport, stack_status: 'not_yet_supported' }],
+  ['decision-compatible-on-null-status', { ...validReport, stack_status: null }],
 ]
 
 describe('Components E2E mock fixture and route matcher', () => {
@@ -104,6 +137,12 @@ describe('Components E2E mock fixture and route matcher', () => {
         ...MOCK_COMPONENTS_INVENTORY,
         supported_stack_tuples: [minimalTuple],
         components: [{ ...component, licence_links: [{ licence: 'MIT', url: null }] }],
+      }),
+    ).toBe(true)
+    expect(
+      isComponentsInventory({
+        ...MOCK_COMPONENTS_INVENTORY,
+        supported_stack_tuples: [{ ...supportedStack, versions: { language: null } }],
       }),
     ).toBe(true)
   })

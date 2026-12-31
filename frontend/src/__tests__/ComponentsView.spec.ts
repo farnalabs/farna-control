@@ -702,7 +702,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               reason: 'Worker does not declare compatibility with the TypeScript with pnpm and vitest (typescript-pnpm-vitest) stack.',
               code: 'component_compatibility.declaration_incompatible',
               declared_versions: [],
-              reference: null,
+              reference: '',
             }),
           ],
         }),
@@ -730,7 +730,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
             reason: `The stack tuple '${stackTuple}' is not declared in the pinned version manifest.`,
             code: 'component_compatibility.stack_not_declared',
             declared_versions: [],
-            reference: null,
+            reference: '',
           }),
         ],
       }),
@@ -881,6 +881,30 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     expect(wrapper.get('[data-testid="components-compatibility-error"]').text()).toContain('Compatibility could not be checked: compat down')
     expect(wrapper.find('[data-testid="components-list"]').exists()).toBe(true)
+  })
+
+  it('clears previously loaded compatibility results when a later load fails', async () => {
+    let compatibilityCalls = 0
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/components/compatibility') {
+        compatibilityCalls += 1
+        if (compatibilityCalls === 1) return Promise.resolve(ok(compatibilityReport()))
+        return Promise.resolve({ data: undefined, error: 'compat down', response: { status: 500 } })
+      }
+      return Promise.resolve(ok(inventory()))
+    })
+
+    const wrapper = await mountView()
+    expect(wrapper.findAll('[data-testid="components-compatibility-result"]').length).toBeGreaterThan(0)
+
+    await wrapper.get('[data-testid="components-compatibility-version-input"]').setValue('9.9.9')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="components-compatibility-result"]').exists()).toBe(false)
+    const alert = wrapper.get('[data-testid="components-compatibility-error"]')
+    expect(alert.text()).toContain('Compatibility could not be checked: compat down')
+    expect(alert.attributes('role')).toBe('alert')
+    expect(alert.attributes('aria-live')).toBe('assertive')
   })
 
   it('announces a compatibility load error assertively and retries on demand', async () => {

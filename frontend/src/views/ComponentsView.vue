@@ -202,8 +202,8 @@
                 data-testid="components-compatibility-result"
               >
                 <span class="font-medium" data-testid="components-compatibility-result-name">{{ result.component_name }}</span>
-                <Badge :variant="result.compatible ? 'success' : 'warning'" data-testid="components-compatibility-result-status">
-                  {{ result.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
+                <Badge :variant="reportResultCompatible(result) ? 'success' : 'warning'" data-testid="components-compatibility-result-status">
+                  {{ reportResultCompatible(result) ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
                 </Badge>
                 <span v-if="result.reason" class="text-xs text-muted-foreground" data-testid="components-compatibility-result-reason">
                   {{ result.reason }}
@@ -537,6 +537,10 @@ function componentCompatibility(component: ComponentItem): ComponentCompatibilit
 // badge.
 function declarationCompatible(declaration: ComponentCompatibility): boolean {
   return declaration.compatible === true && declaration.stack_status === 'supported'
+}
+
+function reportResultCompatible(result: ComponentCompatibilityReport['components'][number]): boolean {
+  return result.compatible === true && compatibilityReport.value?.stack_status === 'supported'
 }
 
 function declarationVersionText(declaration: ComponentCompatibility): string {
