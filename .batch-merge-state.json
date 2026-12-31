@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "79b2ab9a1dc8edad4ae7c87c665252fa02fd64b0",
+  "batch_head_sha": "05ca8cdccf07f322d730cc0fb958672f08ed9025",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -469,9 +469,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "79b2ab9a1dc8edad4ae7c87c665252fa02fd64b0"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 18,
+      "group_key": "file:tests/unit/api/test_analytics_triage_fallback_route.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "05ca8cdccf07f322d730cc0fb958672f08ed9025"
     }
   ],
-  "repair_commit": "79b2ab9a1dc8edad4ae7c87c665252fa02fd64b0",
+  "repair_commit": "05ca8cdccf07f322d730cc0fb958672f08ed9025",
   "repair_progress": {
     "groups": [
       {
@@ -782,12 +791,13 @@
       "file:tests/unit/api/test_admin_system_config.py",
       "file:tests/unit/api/test_agent_activity_endpoint.py",
       "file:tests/unit/api/test_agent_prompts.py",
-      "file:tests/unit/api/test_agents_routes_coverage.py"
+      "file:tests/unit/api/test_agents_routes_coverage.py",
+      "file:tests/unit/api/test_analytics_triage_fallback_route.py"
     ],
     "run_id": 52999857883
   },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T18:02:54Z",
+  "updated_at": "2026-12-31T18:06:24Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
