@@ -771,6 +771,25 @@ def test_service_install_renders_result_and_warnings(monkeypatch: pytest.MonkeyP
     assert "sudo loginctl enable-linger" in result.output
 
 
+def test_service_install_renders_not_applicable_linger(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import farna.launcher.service as service_module
+
+    def fake_install() -> service_module.ServiceInstallResult:
+        return service_module.ServiceInstallResult(
+            unit_path=tmp_path / service_module.WINDOWS_TASK_XML_FILENAME,
+            executable=tmp_path / "bin" / "farna-control.exe",
+            enabled=True,
+            started=True,
+            linger_enabled=None,
+        )
+
+    monkeypatch.setattr(service_module, "install", fake_install)
+    result = CliRunner().invoke(cli_main.cli, ["service", "install"])
+
+    assert result.exit_code == 0
+    assert "linger: not_applicable" in result.output
+
+
 def test_service_status_renders_state(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     import farna.launcher.service as service_module
 

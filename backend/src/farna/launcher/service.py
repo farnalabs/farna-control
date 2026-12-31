@@ -61,10 +61,10 @@ Remaining facts this module encodes:
   ``$FARNA_CONTROL_INSTALL_ROOT/current/launcher`` — falling back to the
   ``farna-control`` shim, then the legacy ``modulo`` script on PATH. On Windows
   the resolved executable must be an installed ``.exe``: ``sys.argv[0]`` when
-  it is an ``.exe``, otherwise
-  ``%FARNA_CONTROL_INSTALL_ROOT%\\bin\\modulo.exe`` from the bundle launcher
-  environment, then ``farna-control.exe`` and ``modulo.exe`` on PATH. A Python
-  script or ``-m`` argument is never accepted as the task command.
+  it is an ``.exe``, otherwise the bundle launcher under
+  ``%FARNA_CONTROL_INSTALL_ROOT%\\bin``, then ``farna-control.exe`` and the
+  legacy console script on PATH. A Python script or ``-m`` argument is never
+  accepted as the task command.
   Frozen/zipapp deployments would need a different resolution; not supported
   here.
 * Linger: ``loginctl enable-linger`` typically requires privileges — this
@@ -131,8 +131,8 @@ SYSTEMD_MARKER_PATH = Path("/run/systemd/system")
 WINDOWS_TASK_NAME = "Farna Control Launcher"
 WINDOWS_TASK_XML_FILENAME = "farna-control-launcher.xml"
 WINDOWS_SERVICE_SUBDIR = "service"
-WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH = Path("bin") / "modulo.exe"
-WINDOWS_CONSOLE_SCRIPT_NAMES = ("farna-control.exe", "modulo.exe")
+WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH = Path("bin") / f"{CONSOLE_SCRIPT_NAME}.exe"
+WINDOWS_CONSOLE_SCRIPT_NAMES = (f"{CONSOLE_SCRIPT_NAME_CURRENT}.exe", f"{CONSOLE_SCRIPT_NAME}.exe")
 WINDOWS_TASK_NOT_FOUND_SENTINEL = "__FARNA_TASK_NOT_FOUND__"
 SCHTASKS_EXE = "schtasks.exe"
 WINDOWS_POWERSHELL_EXE = "powershell.exe"
@@ -180,13 +180,17 @@ class ServiceError(RuntimeError):
 
 @dataclass
 class ServiceInstallResult:
-    """Outcome of ``farna-control service install``."""
+    """Outcome of ``farna-control service install``.
+
+    ``linger_enabled`` is ``None`` when enable-linger is not applicable to the
+    platform (Windows Task Scheduler).
+    """
 
     unit_path: Path
     executable: Path
     enabled: bool
     started: bool
-    linger_enabled: bool
+    linger_enabled: bool | None
     warnings: list[str] = field(default_factory=list)
 
 
@@ -306,7 +310,11 @@ def _resolve_windows_executable(argv0: str | None) -> Path:
         if found:
             return Path(found).resolve()
     raise ServiceError(
-        f"could not resolve the installed `farna-control` Windows launcher: sys.argv[0] is not an .exe file, no {INSTALL_ROOT_ENV} bin\\modulo.exe launcher resolved and neither `farna-control.exe` nor `modulo.exe` is on PATH - install the farna-control native Windows bundle and retry"
+        f"could not resolve the installed `farna-control` Windows launcher: "
+        f"sys.argv[0] is not an .exe file, no {INSTALL_ROOT_ENV} "
+        f"{WINDOWS_BUNDLE_LAUNCHER_RELATIVE_PATH} launcher resolved and neither "
+        f"`{WINDOWS_CONSOLE_SCRIPT_NAMES[0]}` nor `{WINDOWS_CONSOLE_SCRIPT_NAMES[1]}` "
+        "is on PATH - install the farna-control native Windows bundle and retry"
     )
 
 
@@ -325,9 +333,10 @@ def resolve_executable(argv0: str | None = None) -> Path:
       real executable.
 
     On Windows only a real ``.exe`` is accepted: ``sys.argv[0]`` when it is an
-    executable file, otherwise ``<FARNA_CONTROL_INSTALL_ROOT>\\bin\\modulo.exe``
-    or a ``farna-control.exe`` / ``modulo.exe`` on PATH. A Python script or
-    ``-m`` invocation is never used as the task command.
+    executable file, otherwise the bundle launcher under
+    ``<FARNA_CONTROL_INSTALL_ROOT>\\bin``, then ``farna-control.exe`` or the
+    legacy console script on PATH. A Python script or ``-m`` invocation is never
+    used as the task command.
 
     When neither the argv0 candidate nor the install-root launcher resolves,
     fall back to PATH: the current ``farna-control`` shim first, then the legacy
@@ -748,7 +757,7 @@ def _install_windows_task(
         executable=executable,
         enabled=enabled,
         started=started,
-        linger_enabled=True,
+        linger_enabled=None,
         warnings=warnings,
     )
 

@@ -97,9 +97,9 @@ manifest `features:` registry.
 ## Windows service mode (user scope)
 
 On Windows, `farna-control service install` resolves the installed launcher to
-a real `.exe`: `sys.argv[0]` when it is an `.exe`, otherwise
-`<FARNA_CONTROL_INSTALL_ROOT>\bin\modulo.exe`, then `farna-control.exe` or
-`modulo.exe` on PATH. A Python script or `-m` invocation is rejected. It then
+a real `.exe`: `sys.argv[0]` when it is an `.exe`, otherwise the bundle launcher
+under `<FARNA_CONTROL_INSTALL_ROOT>\bin`, then `farna-control.exe` or the legacy
+console script on PATH. A Python script or `-m` invocation is rejected. It then
 registers a per-user Task Scheduler task named `Farna Control Launcher` from a
 Task Scheduler XML definition under
 `%LOCALAPPDATA%\Farna Control\service\farna-control-launcher.xml`. The XML
@@ -112,7 +112,8 @@ deliberately has no scheduler `RestartOnFailure`: the in-app supervisor owns
 child restart and the launcher's crash cap, so a terminal-degraded exit 75
 leaves the task process stopped until the operator runs `farna-control start
 --clear-degraded` or starts the task again. Install refuses an elevated process
-(the per-user ACL-poisoning guard). A failed `schtasks /Create` removes the
+(the per-user ACL-poisoning guard). Install reports `linger: not_applicable`
+because Task Scheduler needs no linger. A failed `schtasks /Create` removes the
 rendered XML as best-effort cleanup and warns if that removal fails; a failed
 `schtasks /Run` leaves the task registered and reports `started=false` with a
 warning.
@@ -661,7 +662,7 @@ install, while the `.deb` postinst prints the equivalent
 ## QA History
 
 - 2026-12-31: FAR-2347 hardened the Windows service slice before PR: install
-  resolves only a real `.exe` (`<install root>\bin\modulo.exe` or PATH), names
+  resolves only a real `.exe` (the install-root `bin` launcher or PATH), names
   the task principal as `%USERDOMAIN%\%USERNAME%`, clears the XML on a failed
   `/Create`, surfaces a failed `/Run` without rollback, reports cleanly missing
   tasks separately from failed/empty/unrecognised status queries (`state_error`),

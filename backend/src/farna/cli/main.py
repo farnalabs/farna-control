@@ -934,7 +934,10 @@ def _service_install_callback() -> None:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"installed {result.unit_path} (exec: {result.executable})")
     click.echo(f"unit enabled: {str(result.enabled).lower()}; started: {str(result.started).lower()}")
-    click.echo(f"linger: {str(result.linger_enabled).lower()}")
+    if result.linger_enabled is None:
+        click.echo("linger: not_applicable")
+    else:
+        click.echo(f"linger: {str(result.linger_enabled).lower()}")
     for warning in result.warnings:
         click.echo(f"warning: {warning}")
 

@@ -1129,7 +1129,7 @@ def test_windows_install_writes_xml_registers_and_starts(windows_only: None, tmp
     assert result.executable == executable
     assert result.enabled is True
     assert result.started is True
-    assert result.linger_enabled is True
+    assert result.linger_enabled is None
     assert not result.warnings
     content = target.read_text(encoding="utf-8")
     assert "<UserId>TESTDOMAIN\\tester</UserId>" in content
