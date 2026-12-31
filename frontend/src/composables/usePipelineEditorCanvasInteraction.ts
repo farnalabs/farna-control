@@ -88,8 +88,8 @@ export function usePipelineEditorCanvasInteraction({
       clearKeyboardConnectSourceId()
     }
     const backendNode = inspectSourceNodes().find((n) => n.id === node.id)
-    selectedNodeData.value = backendNode || null
-    loadConnectorNodeFields(backendNode || null)
+    selectedNodeData.value = backendNode ?? null
+    loadConnectorNodeFields(backendNode ?? null)
     const scope = backendNode?.capability_scope
     nodeCapabilityScope.allowed_connectors = Array.isArray(scope?.allowed_connectors) ? [...scope.allowed_connectors] : []
     nodeCapabilityScope.allowed_tools = Array.isArray(scope?.allowed_tools) ? [...scope.allowed_tools] : []
