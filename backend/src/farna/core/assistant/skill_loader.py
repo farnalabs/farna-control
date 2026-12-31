@@ -215,9 +215,11 @@ class SkillLoader:
         user_id: uuid.UUID,
         page_context: str | None = None,
         system_prompt_override: str | None = None,
+        ctx_sources: dict[str, str] | None = None,
     ) -> str:
         config = await self._load_config(org_id)
-        ctx_sources = await self._load_ctx_sources(org_id, user_id)
+        resolved_sources = ctx_sources if ctx_sources is not None else await self._load_ctx_sources(org_id, user_id)
+        ctx_sources = resolved_sources
 
         parts: list[str] = []
 

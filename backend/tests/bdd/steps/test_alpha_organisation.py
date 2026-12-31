@@ -28,6 +28,7 @@ def _make_mock_pipeline_full(name: str = "Test Pipeline") -> MagicMock:
     p.description = None
     p.visibility = "org"
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}

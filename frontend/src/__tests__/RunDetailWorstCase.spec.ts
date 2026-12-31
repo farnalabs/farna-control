@@ -31,6 +31,7 @@ const runResponse = {
   pipeline_id: 'test-pipeline',
   snapshot_id: 'snapshot-1',
   status: 'failed',
+  queue_priority: 5,
   claim_count: 2,
   started_at: '2026-10-21T10:00:00Z',
   dispatched_at: '2026-10-21T10:55:00Z',

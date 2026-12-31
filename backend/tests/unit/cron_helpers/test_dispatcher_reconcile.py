@@ -69,6 +69,7 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
       hitl_expired         ``_terminalize_expired_hitl_reviews`` (FAR-648)
       hitl_missing         ``_terminalize_hitl_review_missing`` (FAR-721)
       hitl_guard           F6a guard SELECTs (``{oid, rid}`` params) — FIFO pop
+      queue_expire         ``expire_timed_out_queue_runs`` UPDATE (``{oid, detail}``, FAR-3739)
 
     Anything else raises AssertionError — the router never guesses.
     """
@@ -107,6 +108,8 @@ def _classify_statement(stmt: Any, params: dict[str, Any]) -> str:
         raise AssertionError(f"Unrouted HITL terminalizer code: {params.get('code')!r}")
     if {"oid", "rid"} <= keys:
         return "hitl_guard"
+    if {"oid", "detail"} <= keys and "queue.expired" in raw:
+        return "queue_expire"
     bindparams = getattr(stmt, "_bindparams", {})
     if not keys and {"rid", "code"} <= set(bindparams) and bindparams["code"].value == ERROR_CODE_PIPELINE_CAPACITY:
         return "capacity_mark"
@@ -184,6 +187,10 @@ class _MockSession:
             r.all.return_value = []
             r.rowcount = 1
             return r
+        if kind == "queue_expire":
+            r.all.return_value = []
+            r.rowcount = 0
+            return r
         rows_key = {
             "clear_dispatch_marker": "dispatch_failed",
             "dispatch_failed": "dispatch_failed",
@@ -248,6 +255,7 @@ def _run_row(
         # row recheck fails closed on a row source that omits the column, so
         # this fixture simulates the product's actual row shape.
         dispatch_phase=None,
+        queue_priority=5,
         started_at=datetime.now(UTC) - timedelta(minutes=60) if nodeless else datetime.now(UTC) - timedelta(minutes=1),
         error_code=error_code,
         dispatcher=dispatcher,

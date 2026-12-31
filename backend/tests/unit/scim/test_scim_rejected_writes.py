@@ -12,7 +12,6 @@ import logging
 import uuid
 from collections.abc import AsyncGenerator, Callable, Coroutine, Generator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,6 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, update
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import StaticPool
 from starlette.types import Message, Receive, Scope, Send
 
 from farna.api.dependencies import _get_engine, get_db_session
@@ -141,8 +141,12 @@ def _fresh_throttle_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def database(tmp_path: Path) -> Generator[_Database, None, None]:
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'scim-rejected.db'}")
+def database() -> Generator[_Database, None, None]:
+    engine = create_async_engine(
+        "sqlite+aiosqlite://",
+        poolclass=StaticPool,
+        connect_args={"check_same_thread": False},
+    )
     asyncio.run(_seed(engine))
     yield _Database(engine)
     asyncio.run(engine.dispose())

@@ -275,6 +275,7 @@ class TestApplyApiKeyAuth:
         pipeline.visibility = "org"
         pipeline.owner_team_id = None
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.lock_wait_timeout_seconds = 300
         pipeline.node_timeout_seconds = 300
         pipeline.run_context_defaults = {}
@@ -341,6 +342,7 @@ class TestApplyApiKeyAuth:
         target_pipeline_id = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
         pipeline_row = MagicMock()
         pipeline_row.max_concurrent_runs = 5
+        pipeline_row.queue_priority = 5
         # FAR-1513: the pipeline team gate resolves an org-visible, ownerless
         # pipeline row (both the dependency resolver and the in-txn re-read).
         pipeline_row.owner_team_id = None

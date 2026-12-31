@@ -46,8 +46,16 @@ async def create_team(
     return team
 
 
-async def get_team(session: AsyncSession, team_id: uuid.UUID) -> Team | None:
-    result = await session.execute(select(Team).where(Team.id == team_id, Team.deleted_at.is_(None)))
+async def get_team(
+    session: AsyncSession,
+    team_id: uuid.UUID,
+    *,
+    organisation_id: uuid.UUID | None = None,
+) -> Team | None:
+    stmt = select(Team).where(Team.id == team_id, Team.deleted_at.is_(None))
+    if organisation_id is not None:
+        stmt = stmt.where(Team.organisation_id == organisation_id)
+    result = await session.execute(stmt)
     return result.scalar_one_or_none()
 
 
