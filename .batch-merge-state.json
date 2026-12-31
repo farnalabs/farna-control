@@ -1,7 +1,7 @@
 {
   "attempt": 6,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "bbf12c65221fd983deeaeb900ee9c66df27cfc69",
+  "batch_head_sha": "6f712207fb99b2a9285123380190d63adaffbd22",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -25,14 +25,14 @@
   "continuation_run_id": "c36bbb38-356f-438c-a13a-eacaf12ea698",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
-    "at": "2026-12-31T06:03:13Z",
-    "attempt": 5,
+    "at": "2026-12-31T06:45:21Z",
+    "attempt": 6,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
     "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend checks and build')",
-    "run_id": 52910378973,
+    "run_id": 52913740372,
     "status": "fallback",
     "transforms": []
   },
@@ -691,9 +691,44 @@
       "group_total": 2,
       "partial": false,
       "sha": "bbf12c65221fd983deeaeb900ee9c66df27cfc69"
+    },
+    {
+      "attempt": 6,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:src/__tests__/FeedbackInboxView.spec.ts",
+      "group_total": 2,
+      "partial": false,
+      "sha": "6f712207fb99b2a9285123380190d63adaffbd22"
     }
   ],
-  "repair_commit": "bbf12c65221fd983deeaeb900ee9c66df27cfc69",
+  "repair_commit": "6f712207fb99b2a9285123380190d63adaffbd22",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "file:src/__tests__/FeedbackInboxView.spec.ts",
+        "kind": "test_file",
+        "paths": [
+          "src/__tests__/FeedbackInboxView.spec.ts"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: sonarcloud"
+        ],
+        "key": "job:Validation: sonarcloud",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "file:src/__tests__/FeedbackInboxView.spec.ts"
+    ],
+    "run_id": 52913740372
+  },
   "run_id": 52913740372,
   "sonar_exceptions": [
     {
@@ -707,7 +742,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T06:44:39Z",
+  "updated_at": "2026-12-31T06:49:14Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
