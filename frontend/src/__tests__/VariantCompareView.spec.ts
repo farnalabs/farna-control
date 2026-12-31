@@ -1172,7 +1172,9 @@ describe('VariantCompareView — defensive payload edges', () => {
         : Promise.resolve({ data: null, error: undefined })
     )
     return run().finally(() => {
-      if (original) getMock.mockImplementation(original)
+      getMock.mockImplementation(
+        original ?? (() => Promise.resolve({ data: null, error: undefined }))
+      )
     })
   }
 
