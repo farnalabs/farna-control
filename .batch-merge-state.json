@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "batch_head_sha": "41d34211af6b52b09589442408d310796183636e",
+  "batch_head_sha": "b84db41845d4817dfe31546351300dd2a516cfdf",
   "batch_id": "1798745130-1676c885",
   "branch": "batch/1798745130-1676c885",
   "checkpointed_at": "2026-12-31T19:25:49Z",
@@ -194,13 +194,7 @@
       ],
       "number": 5015,
       "title": "fix(FAR-3762): surface model-backend initialisation failures in model-judge check details"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3794-assistant-rename",
       "head_sha": "a3a62d7521c8338b07ce6870d896b1a0a09d4af0",
@@ -213,7 +207,13 @@
       ],
       "number": 5019,
       "title": "fix(FAR-3794): finish Assistant rename cleanup and remove legacy redirects"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/schema-freshness-main",
       "head_sha": "b9ddd8475c1280628d732303e7aacc27f7629a6b",
@@ -279,6 +279,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T19:33:24Z",
+  "updated_at": "2026-12-31T19:37:12Z",
   "version": 1
 }
