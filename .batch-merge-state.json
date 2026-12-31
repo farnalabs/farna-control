@@ -153,6 +153,37 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
+  "failed_at": "2026-12-31T08:44:16Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163865367393,
+      "name": "Validation: frontend checks and build"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163882071284,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 9,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163865367393,
+        "name": "Validation: frontend checks and build"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163882071284,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52928519531
+  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -308,7 +339,7 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [
     52884005678,
     52892808496,
@@ -741,7 +772,8 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T08:07:03Z",
+  "updated_at": "2026-12-31T08:44:16Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
 }
