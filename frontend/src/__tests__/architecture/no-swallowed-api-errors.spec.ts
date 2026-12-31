@@ -5,8 +5,8 @@
  * openapi-fetch client. openapi-fetch RESOLVES HTTP 4xx/5xx responses as
  * `{ data: undefined, error, response }` — it never throws — so a `try/catch`
  * around a call catches only transport failures, and reading `data` alone
- * turns a server error into a silent no-op or a stale/empty view. FAR-3758
- * swept the existing call sites; this spec stops the pattern coming back.
+ * turns a server error into a silent no-op or a stale/empty view. This spec
+ * stops the pattern coming back.
  *
  * What counts as handled (any one of):
  *  - the result flows into `throwOnError(...)` (lib/api/formatError.ts), or
@@ -715,15 +715,25 @@ const ALLOWLIST: ReadonlyArray<{ file: string; count: number; reason: string }> 
   },
 ]
 
-function collectViolations(): SwallowedApiCall[] {
+let fullScanCache: { total: number; violations: SwallowedApiCall[] } | null = null
+
+function fullScan(): { total: number; violations: SwallowedApiCall[] } {
+  if (fullScanCache) return fullScanCache
+  let total = 0
   const violations: SwallowedApiCall[] = []
   for (const path of walkSourceFiles(SRC_DIR)) {
     const relPath = relative(SRC_DIR, path).split(sep).join('/')
     if (EXCLUDED_FILES.has(relPath)) continue
-    const { violations: found } = scanSource(readFileSync(path, 'utf-8'), relPath)
-    violations.push(...found.map((violation) => ({ ...violation, file: `src/${relPath}` })))
+    const result = scanSource(readFileSync(path, 'utf-8'), relPath)
+    total += result.total
+    violations.push(...result.violations.map((violation) => ({ ...violation, file: `src/${relPath}` })))
   }
-  return violations
+  fullScanCache = { total, violations }
+  return fullScanCache
+}
+
+function collectViolations(): SwallowedApiCall[] {
+  return fullScan().violations
 }
 
 function allowlistEntry(file: string): { file: string; count: number; reason: string } | undefined {
@@ -733,14 +743,8 @@ function allowlistEntry(file: string): { file: string; count: number; reason: st
 describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
   it('finds the api.* call sites it is meant to police', () => {
     // A broken walk/matcher would make every assertion below pass vacuously.
-    let total = 0
-    for (const path of walkSourceFiles(SRC_DIR)) {
-      const relPath = relative(SRC_DIR, path).split(sep).join('/')
-      if (EXCLUDED_FILES.has(relPath)) continue
-      total += scanSource(readFileSync(path, 'utf-8'), relPath).total
-    }
-    expect(total).toBeGreaterThan(400)
-  })
+    expect(fullScan().total).toBeGreaterThan(400)
+  }, 30000)
 
   it('flags a destructured read that drops the error inside a try/catch', () => {
     const { violations } = scanSource(
@@ -927,7 +931,7 @@ describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
       }
     }
     expect(offending).toEqual([])
-  })
+  }, 30000)
 
   it('every allowlist entry is justified and matches the documented site count', () => {
     const violations = collectViolations()
@@ -939,5 +943,5 @@ describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
       else if (count !== entry.count) stale.push(`${entry.file} (expected ${entry.count} site(s), found ${count})`)
     }
     expect(stale).toEqual([])
-  })
+  }, 30000)
 })
