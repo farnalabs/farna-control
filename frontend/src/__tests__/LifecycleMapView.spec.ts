@@ -516,8 +516,8 @@ describe('LifecycleMapView journey flag gating (FAR-654)', () => {
     } as JourneyDetail
     await flushPromises()
 
-    expect(wrapper.text()).toContain('Capture degraded - not complete')
-    expect(wrapper.text()).toContain('Complete')
+    const badgeTexts = wrapper.findAll('ul.divide-y > li span.badge').map(badge => badge.text())
+    expect(badgeTexts).toEqual(['Capture degraded - not complete', 'Completed', 'Capture degraded - not complete'])
   })
 
   it('flag flipping on after mount alone does not fetch; the checkbox completes the gate', async () => {

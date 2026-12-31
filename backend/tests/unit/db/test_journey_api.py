@@ -1219,6 +1219,47 @@ class TestRoutes:
         # dispatched run — FAR-1693 composes only ``execution_origin`` here.
         assert resp.json()["runs"][0]["provenance"] == "manual"
 
+    def test_detail_run_history_carries_capture_degraded_marker(self, mock_session: AsyncMock) -> None:
+        """OBS-07: a degraded complete journey run carries the marker on the wire."""
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        app = _make_app()
+
+        async def override_session() -> AsyncGenerator[AsyncSession, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        journey = _make_journey_mock()
+        run = MagicMock()
+        run.id = uuid.uuid4()
+        run.status = "complete"
+        run.completed_at = datetime(2026, 1, 5, tzinfo=UTC)
+        run.trigger_type = "manual"
+        run.execution_origin = None
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+        with (
+            patch(
+                "farna.api.routes.lifecycle_maps.get_lifecycle_map",
+                new=AsyncMock(return_value=_make_map_mock()),
+            ),
+            patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
+            patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={run.id: summary}),
+            ),
+            TestClient(app) as c,
+        ):
+            resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")
+        app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        assert resp.json()["runs"][0]["capture_degraded"] is True
+
     def test_detail_empty_run_history(self, mock_session: AsyncMock) -> None:
         app = _make_app()
 

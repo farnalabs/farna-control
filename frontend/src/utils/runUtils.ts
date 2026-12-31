@@ -100,7 +100,7 @@ export function captureDegradedStatusLabel(
   qualifyNonComplete = true,
 ): string {
   if (captureDegraded !== true) return plainLabel
-  if (status === 'complete') return degradedLabel
+  if (status === 'complete' || !plainLabel) return degradedLabel
   return qualifyNonComplete ? `${plainLabel} (${degradedLabel})` : plainLabel
 }
 

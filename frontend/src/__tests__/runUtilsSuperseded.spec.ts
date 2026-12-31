@@ -134,6 +134,7 @@ describe('capture-degraded run labelling (OBS-07)', () => {
   it('negative control: a clean complete run reads plain Complete', () => {
     expect(captureDegradedStatusLabel('complete', 'complete', false, degradedLabel)).toBe('complete')
     expect(captureDegradedStatusLabel('complete', 'complete', undefined, degradedLabel)).toBe('complete')
+    expect(captureDegradedStatusLabel('', null, true, degradedLabel)).toBe(degradedLabel)
   })
 
   it('switches a degraded complete badge to warning and leaves clean/failed badges alone', () => {
