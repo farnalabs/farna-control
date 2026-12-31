@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "e8786ffa339b5df30231ee74ff5d928594c1324d",
+  "batch_head_sha": "9e5f99eb832ae9dd29635e161be8af2760b079dd",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -241,13 +241,7 @@
       ],
       "number": 4987,
       "title": "fix(FAR-3700): prune terminal run budget reservations and clean them up on run purge"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/main-import-cycle",
       "head_sha": "9c060766d330ec01287735f85d8e4413c517d509",
@@ -258,7 +252,13 @@
       ],
       "number": 4988,
       "title": "fix(FAR-1833): move org cost-state advisory lock into the db layer (import-linter)"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "slop/FAR-3175-pipeline-editor-mobile-fit-spec",
       "head_sha": "052e3522b7ddd3bf52cb7ecb235186df28b49a67",
@@ -300,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:41:14Z",
+  "updated_at": "2026-12-31T01:42:24Z",
   "version": 1
 }
