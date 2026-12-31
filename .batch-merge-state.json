@@ -1,5 +1,5 @@
 {
-  "attempt": 4,
+  "attempt": 5,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
   "batch_head_sha": "b794862680c5f755fd7de82ea0a3f6b29046af3f",
   "batch_id": "1798678658-c2e5d54e",
@@ -22,7 +22,6 @@
       "pr_number": 4981
     }
   ],
-  "continuation_run_id": "09d83f5a-560d-4209-8788-7bd65e2abf64",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
     "at": "2026-12-31T05:35:45Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T05:03:45Z",
+  "dispatched_at": "2026-12-31T05:42:06Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -153,47 +152,6 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T05:35:07Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163790930775,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163801291399,
-      "name": "Validation: sonarcloud"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163803258394,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 4,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163790930775,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163801291399,
-        "name": "Validation: sonarcloud"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163803258394,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52905721056
-  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -349,11 +307,12 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52884005678,
     52892808496,
-    52900663973
+    52900663973,
+    52905721056
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -674,36 +633,8 @@
     }
   ],
   "repair_commit": "b794862680c5f755fd7de82ea0a3f6b29046af3f",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "file:src/__tests__/AdminAssistantView.spec.ts",
-        "kind": "test_file",
-        "paths": [
-          "src/__tests__/AdminAssistantView.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: sonarcloud"
-        ],
-        "key": "job:Validation: sonarcloud",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "file:src/__tests__/AdminAssistantView.spec.ts",
-      "job:Validation: sonarcloud"
-    ],
-    "run_id": 52905721056
-  },
-  "run_id": 52905721056,
-  "updated_at": "2026-12-31T05:42:02Z",
-  "validation_conclusion": "failure",
+  "run_id": 52910378973,
+  "updated_at": "2026-12-31T05:42:37Z",
   "validation_pr_number": 5007,
   "version": 1
 }
