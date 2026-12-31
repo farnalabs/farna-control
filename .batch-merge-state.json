@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "5ea40bc420e16eef164fdbf71d9b8573eb794517",
+  "batch_head_sha": "7b362dd523aff3bc46d63e7542931fc99c8ff715",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -25,13 +25,13 @@
   "continuation_run_id": "68264819-9b8b-4b00-a618-5536de882c5f",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
-    "at": "2026-12-31T02:31:56Z",
+    "at": "2026-12-31T02:53:09Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend unit (shard 1/2)')",
+    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
     "run_id": 52884005678,
     "status": "fallback",
     "transforms": []
@@ -523,9 +523,18 @@
       "group_total": 14,
       "partial": true,
       "sha": "5ea40bc420e16eef164fdbf71d9b8573eb794517"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 8,
+      "group_key": "job:Validation: frontend checks and build",
+      "group_total": 14,
+      "partial": false,
+      "sha": "7b362dd523aff3bc46d63e7542931fc99c8ff715"
     }
   ],
-  "repair_commit": "5ea40bc420e16eef164fdbf71d9b8573eb794517",
+  "repair_commit": "7b362dd523aff3bc46d63e7542931fc99c8ff715",
   "repair_progress": {
     "groups": [
       {
@@ -654,30 +663,13 @@
       "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
       "job:Validation: backend lint",
       "job:Validation: backend non-unit suites",
-      "job:Validation: bdd (full suite)"
+      "job:Validation: bdd (full suite)",
+      "job:Validation: frontend checks and build"
     ],
     "run_id": 52884005678
   },
-  "repair_retries": {
-    "52884005678::job:Validation: frontend checks and build": {
-      "agent_returncode": 1,
-      "attempts": 1,
-      "checkpointed": true,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "=========\\n--- /tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\\n+++ /tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\\n@@ -415,9 +415,9 @@\\n })\\n \\n it('clears providers on catch block (network failure)', async () => {\\n   const { api } = await import('../lib/api/client')\\n-  vi.mocked(api.GET).mockImplementation((path: string) => {\\n+  vi.mocked(api.GET).mockImplementation(((path: string) => {\\n     if (path === '/api/v1/admin/assistant/config') {\\n       return Promise.resolve({ data: mockAssistantConfig, error: undefined })\\n     }\\n     if (path === '/api/v1/admin/assistant/available-providers') {\\n\",\"additions\":1,\"deletions\":1},\"truncated\":false},\"title\":\"tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\",\"time\":{\"start\":1798685455501,\"end\":1798685455534}},\"id\":\"prt_2ca01f242001AWMlahdJhVW3Lc\",\"sessionID\":\"ses_d35ff48bbffeME70Iv8Fo744DR\",\"messageID\":\"msg_2ca01dbd0001JeAhXva2gYvAEn\"}}\n{\"type\":\"error\",\"timestamp\":1798685456090,\"sessionID\":\"ses_d35ff48bbffeME70Iv8Fo744DR\",\"error\":{\"name\":\"MessageAbortedError\",\"data\":{\"message\":\"Aborted\"}}}\n"
-      },
-      "forbidden_paths": [],
-      "group_key": "job:Validation: frontend checks and build",
-      "last_failure_at": "2026-12-31T02:50:57Z",
-      "last_reason": "repair_failed_agent_exit",
-      "run_id": 52884005678,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
-    }
-  },
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:51:00Z",
+  "updated_at": "2026-12-31T02:58:20Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
