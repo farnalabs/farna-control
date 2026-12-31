@@ -51,7 +51,7 @@ Set environment variables in `.env`:
 ```env
 DATABASE_URL=postgresql+asyncpg://farna_control_app:farna_control@localhost:5434/farna_control
 DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control
-FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control
+FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:farna_control@localhost:5434/farna_control
 SECRET_KEY=<random-64-char-string>
 FERNET_KEY=<random-44-char-base64>
 ```

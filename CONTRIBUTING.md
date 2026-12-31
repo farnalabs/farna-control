@@ -85,7 +85,7 @@ with the following defaults:
 | `POSTGRES_DB` | `farna_control` |
 | `DATABASE_URL` | `postgresql+asyncpg://farna_control_app:changeme@localhost:5434/farna_control` |
 | `DATABASE_ADMIN_URL` | `postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control` |
-| `FARNA_CONTROL_SYSTEM_DATABASE_URL` | `postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control` |
+| `FARNA_CONTROL_SYSTEM_DATABASE_URL` | `postgresql+asyncpg://farna_control_system:changeme@localhost:5434/farna_control` |
 | `REDIS_URL` | `redis://localhost:6380/0` |
 
 `POSTGRES_PASSWORD` defaults to `changeme`. `docs/quickstart.md` sets
@@ -139,7 +139,7 @@ $env:SECRET_KEY = "dev-secret-key-32-bytes-at-least-here!"
 $env:FERNET_KEY = "<generate-your-own-fernet-key>"
 $env:DATABASE_URL = "postgresql+asyncpg://farna_control_app:changeme@localhost:5434/farna_control"
 $env:DATABASE_ADMIN_URL = "postgresql+asyncpg://farna_control:changeme@localhost:5434/farna_control"
-$env:FARNA_CONTROL_SYSTEM_DATABASE_URL = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+$env:FARNA_CONTROL_SYSTEM_DATABASE_URL = "postgresql+asyncpg://farna_control_system:changeme@localhost:5434/farna_control"
 $env:REDIS_URL = "redis://localhost:6380/0"
 $env:FARNA_CONTROL_USERS = "admin:admin"
 ```

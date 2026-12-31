@@ -1355,7 +1355,7 @@ SECRET_KEY=<random-64-char-string>
 FERNET_KEY=<random-44-char-base64>
 
 # System worker (cross-org cron jobs, including dispatcher_reconcile)
-FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control
+FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:farna_control@localhost:5434/farna_control
 
 # Server
 FARNA_CONTROL_PUBLIC_URL=https://farna-control.example.com
