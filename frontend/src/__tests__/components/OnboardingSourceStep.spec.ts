@@ -1082,6 +1082,7 @@ describe('OnboardingSourceStep', () => {
 
     await connectNew(wrapper)
 
+    expect(deleteMock).toHaveBeenCalledTimes(1)
     expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
       params: { path: { connector_id: 'conn-new' } },
     })
