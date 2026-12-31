@@ -807,6 +807,25 @@ describe('ParameterSchemasView — picker preload', () => {
     expect(urls).toContain('/api/v1/schemas')
   })
 
+  it('walks every model-backends page for the picker options', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => ({ id: `mb-${i}`, name: `Backend ${i}` }))
+    mockGet((url, opts) => {
+      const page = (opts as { params?: { query?: { page?: number } } } | undefined)?.params?.query?.page ?? 1
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') {
+        return page === 1
+          ? { data: { items: firstPage, total: 101 }, error: undefined }
+          : { data: { items: [{ id: 'mb-100', name: 'Backend 100' }], total: 101 }, error: undefined }
+      }
+      if (url === '/api/v1/schemas') return listPayload()
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[] }
+    expect(vm.modelBackends).toHaveLength(101)
+  })
+
   it('still loads the schemas picker when the model-backends read fails', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     mockGet((url) => {
