@@ -16,6 +16,8 @@ type ComponentCompatibilityReport = components['schemas']['ComponentCompatibilit
 
 const COMPONENTS_INVENTORY_SCHEMA_VERSION = 3
 const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
+const TUPLE_VERSION_KEYS = ['language', 'toolchain', 'package_manager', 'test', 'lint'] as const
+const STACK_TUPLE_OPTIONAL_STRING_FIELDS = ['support_window', 'repository_probe', 'declined_outcome', 'proof_cell', 'pending_reason']
 
 const COMPATIBILITY_RECORD_FIELD_PROVENANCE: Record<string, string> = {
   stack_tuple: 'declared',
@@ -79,6 +81,9 @@ function isStackTuple(value: unknown): value is { id: string; name: string; stat
   if (typeof value.milestone !== 'string') return false
   if (!['Beta', 'v1', 'Later'].includes(value.milestone)) return false
   if (!['supported', 'not_yet_supported', 'planned'].includes(String(value.status))) return false
+  for (const field of STACK_TUPLE_OPTIONAL_STRING_FIELDS) {
+    if (value[field] !== undefined && !isStringOrNull(value[field])) return false
+  }
   if (value.versions !== undefined) {
     if (!isRecord(value.versions)) return false
     if (!Object.values(value.versions).every(isStringOrNull)) return false
@@ -222,10 +227,10 @@ export function isComponentsInventory(data: unknown): data is ComponentsInventor
       if (stack === undefined) return false
       if (stack.status !== declaration.stack_status) return false
       if (stack.name !== declaration.stack_name) return false
-      const declaredVersionKeys = Object.keys(declaration.stack_versions)
-      const stackVersionKeys = Object.keys(stack.versions)
-      if (declaredVersionKeys.length !== stackVersionKeys.length) return false
-      if (!declaredVersionKeys.every((key) => declaration.stack_versions[key] === stack.versions[key])) return false
+      for (const key of TUPLE_VERSION_KEYS) {
+        if (declaration.stack_versions[key] !== (stack.versions[key] ?? null)) return false
+      }
+      if (Object.keys(declaration.stack_versions).length !== TUPLE_VERSION_KEYS.length) return false
     }
     if (declaredStacks.size !== stackTuples.size) return false
   }

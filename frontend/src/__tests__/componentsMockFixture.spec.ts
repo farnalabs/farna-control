@@ -104,6 +104,7 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-blank-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: ' ' }, compatibleDeclaration] }] }],
   ['declaration-stack-versions-mismatch', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { ...declaration.stack_versions, language: '9.9.9' } }, compatibleDeclaration] }] }],
   ['declaration-stack-versions-keys', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { language: '3.12.4' } }, compatibleDeclaration] }] }],
+  ['declaration-stack-versions-extra-key', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { ...declaration.stack_versions, extra: '1.0.0' } }, compatibleDeclaration] }] }],
   ['declaration-stack-versions-missing', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: undefined }, compatibleDeclaration] }] }],
   ['declaration-unknown-stack-tuple', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_tuple: 'unknown-stack' }, compatibleDeclaration] }] }],
   ['declaration-compatible-empty-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [declaration, { ...compatibleDeclaration, versions: [] }] }] }],
@@ -127,6 +128,13 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { language: 5 } }] }] }],
   ['declaration-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: 1 }] }] }],
 ]
+
+for (const field of ['support_window', 'repository_probe', 'declined_outcome', 'proof_cell', 'pending_reason']) {
+  invalidInventories.push([
+    `supported-stack-${field}-type`,
+    { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, [field]: 123 }] },
+  ])
+}
 
 const deltaFields = [
   'port',

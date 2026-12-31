@@ -407,6 +407,10 @@ def test_loaded_inventory_model_rejects_schema_version_licence_duplicate_and_dec
     mismatched_stack_versions["components"][0]["compatibility"][1]["stack_versions"]["language"] = "9.9.9"
     assert_rejected(mismatched_stack_versions, "stack_versions must match")
 
+    extra_stack_version_key = copy.deepcopy(base)
+    extra_stack_version_key["components"][0]["compatibility"][1]["stack_versions"]["extra"] = "1.0.0"
+    assert_rejected(extra_stack_version_key, "stack_versions must match")
+
     duplicate_component = copy.deepcopy(base)
     duplicate_component["components"].append(copy.deepcopy(duplicate_component["components"][0]))
     assert_rejected(duplicate_component, "component ids must be unique")
