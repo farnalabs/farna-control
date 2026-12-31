@@ -45,6 +45,7 @@ from helm_runner_replicas_driver import (
     observe_peer_orphans_and_cleanup,
     probe_denied_proxy_path,
     probe_engine_identity,
+    seed_topology,
     validate_crash_evidence,
     validate_distinct_engines_evidence,
     validate_evidence,
@@ -881,6 +882,25 @@ def test_run_preserves_create_error_when_teardown_fails(monkeypatch: pytest.Monk
     assert "create failed" in matrix["error"]
     assert "cluster survivor" in matrix["error"]
     assert matrix["teardown"] == "failed"
+
+
+class _RecordingConnection:
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, statement: str, *args: Any) -> None:
+        self.calls.append((statement, args))
+
+
+def test_seed_topology_assigns_a_default_workspace_to_the_pipeline() -> None:
+    conn = _RecordingConnection()
+    topology = asyncio.run(seed_topology(conn, cap=2, run_count=1, workspace_network="proof-net"))
+    workspace_call = next(call for call in conn.calls if "INSERT INTO workspaces" in call[0])
+    pipeline_call = next(call for call in conn.calls if "INSERT INTO pipelines" in call[0])
+    assert workspace_call[1][1] == topology.org_id
+    assert "workspace_id" in pipeline_call[0]
+    assert pipeline_call[1][-1] == workspace_call[1][0]
+    assert workspace_call[1][0] != pipeline_call[1][0]
 
 
 def test_write_evidence_redacts_error_secrets(tmp_path: Path) -> None:
