@@ -116,8 +116,9 @@ Group and enterprise user extension schemas; `/ResourceTypes` lists User
   per-identity lockout and a `429` with `Retry-After`; a request presenting the
   configured token bypasses the failed-auth lockout but still consumes the
   request ceiling.
-- The request ceiling is 60 requests per 60 seconds by default, keyed by the
-  presented token's digest. The front door also has its own SCIM rate limit
+- The request ceiling is 60 requests per 60 seconds by default, keyed by a
+  digest of a static bearer token (an OAuth access token is keyed by client id
+  and secret generation instead). The front door also has its own SCIM rate limit
   (nginx: 50 requests per second, burst 100; Caddy: 3000 events per minute) and
   a 2 MB body cap. An ordinary full cycle sits well below both.
 - The SCIM surface is not anonymous: discovery endpoints require the token.

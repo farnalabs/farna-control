@@ -70,7 +70,7 @@ describe('AdminAssistantView branches — custom providers', () => {
   it('shows empty message when customProviderStatus is empty', async () => {
     // Override available-providers to have no customTypes
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -90,7 +90,7 @@ describe('AdminAssistantView branches — custom providers', () => {
         return Promise.resolve({ data: { items: [] }, error: undefined })
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
     const customSection = wrapper.find('[data-testid="assistant-custom-backends"]')
@@ -114,7 +114,7 @@ describe('AdminAssistantView branches — providersLoading', () => {
   it('shows loading in the configured providers section while providers load', async () => {
     const { api } = await import('../lib/api/client')
     // Mock all endpoints except model-backends (which provides provider data)
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -134,7 +134,7 @@ describe('AdminAssistantView branches — providersLoading', () => {
         return new Promise(() => {}) // never resolves — providersLoading stays true
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
     // When providersLoading is true, the main loading computed is true,
@@ -380,7 +380,7 @@ describe('AdminAssistantView branches — primer-regenerate control removed', ()
 describe('AdminAssistantView branches — loadProviders error', () => {
   it('clears providerStatus and customProviderStatus on API error', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -400,7 +400,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
         return Promise.resolve({ data: null, error: { detail: 'providers error' } } as any)
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
     // When model-backends errors, providerStatus is cleared, so the
@@ -416,7 +416,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
 
   it('clears providers on catch block (network failure)', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -436,7 +436,7 @@ describe('AdminAssistantView branches — loadProviders error', () => {
         return Promise.reject(new Error('connection refused'))
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
     // No crash, providerStatus is cleared on the catch path, so the
@@ -555,7 +555,7 @@ describe('AdminAssistantView branches — inactive skill toggle', () => {
 describe('AdminAssistantView branches — model-backends payload shape', () => {
   it('treats a missing model-backends payload as an empty backend list', async () => {
     const { api } = await import('../lib/api/client')
-    vi.mocked(api.GET).mockImplementation((path: string) => {
+    vi.mocked(api.GET).mockImplementation(((path: string) => {
       if (path === '/api/v1/admin/assistant/config') {
         return Promise.resolve({ data: mockAssistantConfig, error: undefined })
       }
@@ -575,7 +575,7 @@ describe('AdminAssistantView branches — model-backends payload shape', () => {
         return Promise.resolve({ data: null, error: undefined })
       }
       return Promise.resolve({ data: null, error: undefined })
-    })
+    }) as never)
     const wrapper = await mountAssistantRaw()
     await flushPromises()
 

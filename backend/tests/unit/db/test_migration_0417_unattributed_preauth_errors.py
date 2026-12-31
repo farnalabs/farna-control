@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from alembic import op
 from sqlalchemy import CheckConstraint
+from sqlalchemy.dialects import postgresql
 
 from farna.db.models.error_event import (
     ATTRIBUTION_ORGANISATION,
@@ -20,11 +21,11 @@ from farna.db.models.error_event import (
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0413_unattributed_preauth_errors.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0417_unattributed_preauth_errors.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0413_unattributed_preauth_errors", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0417_unattributed_preauth_errors", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -128,18 +129,26 @@ def test_upgrade_creates_table_only_when_absent(monkeypatch: pytest.MonkeyPatch)
     migration = _load_migration()
     executed: list[str] = []
     created: list[str] = []
+    created_columns: list[Any] = []
 
     fake_bind = type("_FakeBind", (), {"dialect": type("_D", (), {"name": "postgresql"})()})()
     fake_bind.execute = lambda *_a, **_k: type("_Res", (), {"scalar": lambda self: None})()  # type: ignore[attr-defined]
 
     monkeypatch.setattr(op, "get_bind", lambda: fake_bind)
     monkeypatch.setattr(op, "execute", executed.append)
-    monkeypatch.setattr(op, "create_table", lambda name, *_a, **_k: created.append(name))
+
+    def _create_table(name: str, *args: Any, **kwargs: Any) -> None:
+        created.append(name)
+        created_columns.extend(args)
+
+    monkeypatch.setattr(op, "create_table", _create_table)
     monkeypatch.setattr(op, "create_index", lambda *_a, **_k: None)
 
     migration.upgrade()
 
     assert created == [migration._AGGREGATE_TABLE]
+    context_column = next(column for column in created_columns if column.name == "context_json")
+    assert isinstance(context_column.type, postgresql.JSONB)
     assert migration._DROP_ORG_NOT_NULL_SQL in executed
     assert migration._ADD_ATTRIBUTION_COLUMN_SQL in executed
     assert migration._VALIDATE_ATTRIBUTION_CHECK_SQL in executed

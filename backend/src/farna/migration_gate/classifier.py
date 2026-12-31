@@ -61,6 +61,7 @@ _NON_VOLATILE_DEFAULT_RE = re.compile(
     r"(?:" + _TYPE_CAST + r")*$",
     re.IGNORECASE | re.DOTALL,
 )
+_NULL_DEFAULT_RE = re.compile(r"^null(?:\s*::.*)?$", re.IGNORECASE | re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -383,23 +384,40 @@ def _classify_add_column(op: RecordedOp, created_tables: set[str]) -> Violation 
     if column is None:
         return _unresolved(op, "add_column has no column argument")
     nullable = getattr(column, "nullable", True)
-    if nullable is not True and not _is_created_table(table, created_tables):
+    server_default = getattr(column, "server_default", None)
+    if nullable is not True and not _is_created_table(table, created_tables) and server_default is None:
         return Violation(
             path=Path(op.filename).name,
             revision="",
             operation="add_column",
-            detail="adds a NOT NULL column to an existing table; the previous release cannot insert without it and existing rows have no value",
-            remedy="add the column nullable, backfill in bounded batches, and add NOT NULL in a later release",
+            detail="adds a NOT NULL column with no server default to an existing table; the previous release cannot insert without it and existing rows have no value",
+            remedy="add the column nullable (or with a constant server default), backfill in bounded batches, and add NOT NULL in a later release",
             lineno=op.lineno,
         )
-
-    server_default = getattr(column, "server_default", None)
     if server_default is None:
         return None
+    return _classify_add_column_default(op, table, nullable is not True and not _is_created_table(table, created_tables), server_default)
+
+
+def _classify_add_column_default(
+    op: RecordedOp,
+    table: str | None,
+    not_null_existing: bool,
+    server_default: object,
+) -> Violation | None:
     raw_default = getattr(server_default, "arg", server_default)
     default_sql = _sql_text(raw_default) if not isinstance(raw_default, str) else raw_default
     if default_sql is None:
         default_sql = str(raw_default)
+    if not_null_existing and _NULL_DEFAULT_RE.match(default_sql.strip()):
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation="add_column",
+            detail="adds a NOT NULL column with a NULL server default to an existing table; inserts still have no value",
+            remedy="add the column nullable, backfill in bounded batches, and add NOT NULL in a later release",
+            lineno=op.lineno,
+        )
     if _VOLATILE_DEFAULT_RE.search(default_sql):
         return Violation(
             path=Path(op.filename).name,
@@ -461,6 +479,76 @@ def _classify_create_constraint(op: RecordedOp, created_tables: set[str]) -> Vio
     )
 
 
+_CREATE_INDEX_NAME_RE = re.compile(
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+NOT\s+EXISTS\s+)?(?P<name>[A-Z_][\w$.]*)",
+    re.IGNORECASE,
+)
+_DROP_INDEX_NAME_RE = re.compile(
+    r"\bDROP\s+INDEX\s+(?:CONCURRENTLY\s+)?(?:IF\s+EXISTS\s+)?(?P<name>[A-Z_][\w$.]*)",
+    re.IGNORECASE,
+)
+
+
+def _index_name_key(raw: str) -> str:
+    return raw.rsplit(".", maxsplit=1)[-1].strip('"').lower()
+
+
+def _sql_texts_of(ops: list[RecordedOp]) -> list[str]:
+    texts: list[str] = []
+    for op in ops:
+        if op.name not in {"execute", _BIND_EXECUTE} or not op.args:
+            continue
+        sql = _sql_text(op.args[0])
+        if sql is not None:
+            texts.append(sql)
+    return texts
+
+
+def _recreated_index_names(ops: list[RecordedOp]) -> set[str]:
+    names: set[str] = set()
+    for op in ops:
+        if op.name == "create_index":
+            raw = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("index_name")
+            if isinstance(raw, str):
+                names.add(_index_name_key(raw))
+    for sql in _sql_texts_of(ops):
+        for match in _CREATE_INDEX_NAME_RE.finditer(sql):
+            names.add(_index_name_key(match.group("name")))
+    return names
+
+
+def _dropped_index_name(op: RecordedOp) -> str | None:
+    if op.name != "drop_index":
+        return None
+    raw = op.args[0] if op.args and isinstance(op.args[0], str) else op.kwargs.get("index_name")
+    return _index_name_key(raw) if isinstance(raw, str) else None
+
+
+def _execute_only_replaces_indexes(sql: str, recreated_index_names: set[str]) -> bool:
+    if not recreated_index_names:
+        return False
+    found_contraction = False
+    for pattern in _CONTRACTION_PATTERNS:
+        for match in pattern.finditer(sql):
+            token = " ".join(match.group(0).split()).upper()
+            if token != "DROP INDEX":
+                return False
+            found_contraction = True
+    if not found_contraction:
+        return False
+    drop_matches = list(_DROP_INDEX_NAME_RE.finditer(sql))
+    if not drop_matches:
+        return False
+    for match in drop_matches:
+        tail = sql[match.end() :]
+        statement_end = tail.find(";")
+        if statement_end != -1:
+            tail = tail[:statement_end]
+        if "," in tail:
+            return False
+    return all(_index_name_key(match.group("name")) in recreated_index_names for match in drop_matches)
+
+
 def _find_contraction(sql: str) -> str | None:
     """Return the first contraction token in *sql*, or ``None``."""
     for pattern in _CONTRACTION_PATTERNS:
@@ -510,13 +598,22 @@ def _data_only_violation(op: RecordedOp, label: str, sql: str) -> Violation | No
     return None
 
 
-def _classify_execute(op: RecordedOp, created_tables: set[str], annotation_cache: dict[str, list[str]], revision: str) -> Violation | None:
+def _classify_execute(
+    op: RecordedOp,
+    created_tables: set[str],
+    annotation_cache: dict[str, list[str]],
+    revision: str,
+    recreated_index_names: set[str] | None = None,
+    replaced_index_names: set[str] | None = None,
+) -> Violation | None:
     """Classify an ``op.execute`` / bind execute statement.
 
     Annotated additive SQL is checked for contraction tokens and for a raw
     non-concurrent ``CREATE INDEX`` / ``CREATE UNIQUE INDEX`` on a table the
     migration does not itself create; a justified plain build needs a declared
-    acceptance for the migration revision.
+    acceptance for the migration revision. A same-name index replacement, a
+    raw drop recreated by the same migration or a raw create rebuilding an
+    index dropped by the same migration, is permitted.
     """
     label = "op.execute" if op.name == "execute" else op.name
     raw = op.args[0] if op.args else op.kwargs.get("sqltext")
@@ -540,6 +637,8 @@ def _classify_execute(op: RecordedOp, created_tables: set[str], annotation_cache
 
     contraction = _find_contraction(sql)
     if contraction is not None:
+        if recreated_index_names and _execute_only_replaces_indexes(sql, recreated_index_names):
+            return None
         return Violation(
             path=Path(op.filename).name,
             revision="",
@@ -548,7 +647,7 @@ def _classify_execute(op: RecordedOp, created_tables: set[str], annotation_cache
             remedy="contraction belongs to a later release behind a declared upgrade stop; remove it from the pre-deploy path",
             lineno=op.lineno,
         )
-    return _classify_execute_statements(op, sql, created_tables, revision)
+    return _classify_execute_statements(op, sql, created_tables, revision, replaced_index_names)
 
 
 def _raw_created_tables(sql: str) -> set[str]:
@@ -592,13 +691,23 @@ def _raw_create_outcome(stripped: str, tables: set[str]) -> tuple[str | None, bo
     return index_table, False
 
 
-def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str | None]:
+def _creates_replaced_index(stripped: str, replaced_index_names: set[str]) -> bool:
+    match = _CREATE_INDEX_NAME_RE.match(stripped)
+    return match is not None and _index_name_key(match.group("name")) in replaced_index_names
+
+
+def _raw_blocking_index(
+    sql: str,
+    created_tables: set[str],
+    replaced_index_names: set[str] | None = None,
+) -> tuple[bool, str | None]:
     """Find a raw non-concurrent index build on an existing table in *sql*.
 
     Returns ``(found, table)``; *table* is ``None`` when a CREATE INDEX target
     could not be resolved. Raw ``CREATE TABLE`` statements without
     ``IF NOT EXISTS`` in the text are treated as new tables for a later index in
-    the same text without mutating the caller's set.
+    the same text without mutating the caller's set. A same-name replacement of
+    an index dropped by the same migration is not blocking.
     """
     tables = set(created_tables)
     blocking_table: str | None = None
@@ -606,6 +715,8 @@ def _raw_blocking_index(sql: str, created_tables: set[str]) -> tuple[bool, str |
     for statement in _split_sql_statements(sql):
         stripped = _strip_sql_comments(statement).strip()
         if _first_keyword(stripped) != "CREATE":
+            continue
+        if replaced_index_names and _creates_replaced_index(stripped, replaced_index_names):
             continue
         blocking, statement_unresolved = _raw_create_outcome(stripped, tables)
         if statement_unresolved:
@@ -624,8 +735,9 @@ def _classify_execute_statements(
     sql: str,
     created_tables: set[str],
     revision: str,
+    replaced_index_names: set[str] | None = None,
 ) -> Violation | None:
-    found, table = _raw_blocking_index(sql, created_tables)
+    found, table = _raw_blocking_index(sql, created_tables, replaced_index_names)
     if found and table is None:
         return Violation(
             path=Path(op.filename).name,
@@ -672,9 +784,26 @@ def _created_tables_for_ops(ops: Sequence[Any]) -> set[str]:
     return tables
 
 
+def _classify_drop_index(op: RecordedOp, recreated_index_names: set[str]) -> Violation | None:
+    recreated_name = _dropped_index_name(op)
+    if recreated_name is not None and recreated_name in recreated_index_names:
+        return None
+    return Violation(
+        path=Path(op.filename).name,
+        revision="",
+        operation=op.name,
+        detail=f"{op.name} is contraction: a running previous release still references the old shape",
+        remedy="land it in a later release behind a declared upgrade stop",
+        lineno=op.lineno,
+    )
+
+
 def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     """Classify recorded operations against the expand-only rule."""
     created_tables = _created_tables_for_ops(ops)
+    recreated_index_names = _recreated_index_names(ops)
+    dropped_index_names = {name for op in ops if (name := _dropped_index_name(op)) is not None}
+    replaced_index_names = dropped_index_names & recreated_index_names
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
@@ -690,9 +819,11 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_create_index(op, created_tables, revision)
         elif op.name in {"create_check_constraint", "create_unique_constraint", "create_foreign_key", "create_exclude_constraint", "create_primary_key"}:
             result = _classify_create_constraint(op, created_tables)
+        elif op.name == "drop_index":
+            result = _classify_drop_index(op, recreated_index_names)
         elif op.name in {"execute", _BIND_EXECUTE}:
-            result = _classify_execute(op, created_tables, annotation_cache, revision)
-        elif op.name in {"drop_column", "drop_table", "drop_index", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
+            result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
+        elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,
                 revision="",

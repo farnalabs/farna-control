@@ -224,6 +224,7 @@ class _PurgeMocks(NamedTuple):
     delete_checkpoints: AsyncMock
     delete_quarantine: AsyncMock | None  # patched ONLY when passed — see below
     delete_run_id_rows: AsyncMock
+    delete_budget_reservations: AsyncMock
     read_blobs: AsyncMock
 
 
@@ -235,6 +236,7 @@ def _purge_mocks(
     delete_checkpoints: AsyncMock | None = None,
     delete_quarantine: AsyncMock | None = None,
     delete_run_id_rows: AsyncMock | None = None,
+    delete_budget_reservations: AsyncMock | None = None,
 ) -> Iterator[_PurgeMocks]:
     """Patch the module boundaries of ``purge_terminal_runs``.
 
@@ -261,6 +263,7 @@ def _purge_mocks(
         if delete_quarantine is not None:
             del_q = stack.enter_context(patch.object(rr, "_delete_quarantine_rows", new=delete_quarantine))
         del_r = stack.enter_context(patch.object(rr, "_delete_run_id_rows", new=delete_run_id_rows or AsyncMock()))
+        del_b = stack.enter_context(patch.object(rr, "delete_run_budget_reservations_for_runs", new=delete_budget_reservations or AsyncMock()))
         blobs = stack.enter_context(patch.object(rr, "read_node_output_blob_bytes", new=AsyncMock(return_value={})))
         yield _PurgeMocks(
             page=page,
@@ -268,6 +271,7 @@ def _purge_mocks(
             delete_checkpoints=del_cp,
             delete_quarantine=del_q,
             delete_run_id_rows=del_r,
+            delete_budget_reservations=del_b,
             read_blobs=blobs,
         )
 
@@ -781,6 +785,17 @@ class TestPurgeTerminalRuns:
             await self._purge(session)
 
         delete_quarantine.assert_awaited_once_with(session, [runs[0].id])
+
+    async def test_purge_deletes_budget_reservations_for_the_batch(self) -> None:
+        session = AsyncMock()
+        session.begin_nested = MagicMock(return_value=fake_nested_cm())
+        runs = [_run("complete"), _run("failed")]
+        delete_budget = AsyncMock()
+
+        with _purge_mocks([runs], delete_budget_reservations=delete_budget):
+            await self._purge(session)
+
+        delete_budget.assert_awaited_once_with(session, run_ids=[r.id for r in runs])
 
     async def test_batches_at_batch_size(self) -> None:
         """A set larger than batch_size is processed in more than one SAVEPOINT."""

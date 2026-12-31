@@ -170,6 +170,7 @@ class TestRunStatusBase:
         run = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="completed",
             trigger_type="manual",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -187,6 +188,7 @@ class TestRunStatusBase:
         run = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="pending",
             trigger_type="manual",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -203,6 +205,7 @@ class TestRunStatusBase:
         run = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="failed",
             trigger_type="manual",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -223,6 +226,7 @@ class TestRunStatusBase:
         run = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="failed",
             trigger_type="manual",
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
@@ -314,6 +318,7 @@ class TestMcpRunItem:
         r = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="failed",
             trigger_type="manual",
             run_number=1,
@@ -332,6 +337,7 @@ class TestMcpRunItem:
         r = SimpleNamespace(
             id=uuid.uuid4(),
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="completed",
             trigger_type="manual",
             run_number=1,
@@ -353,6 +359,7 @@ class TestMcpRunItem:
         r = SimpleNamespace(
             id=rid,
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             status="completed",
             trigger_type="cron",
             run_number=5,

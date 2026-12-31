@@ -56,8 +56,9 @@ class CatchAllMiddleware(BaseHTTPMiddleware):
         try:
             try:
                 response = await call_next(request)
-            except HTTPException:
+            except HTTPException as exc:
                 _sync_request_correlation(request, request_context)
+                request_context.status_code = exc.status_code
                 await flush_request_unattributed(request_context)
                 raise
             except asyncio.CancelledError:

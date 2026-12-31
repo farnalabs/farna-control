@@ -98,6 +98,17 @@ class TestGetTeam:
         result = await get_team(mock_session, uuid.uuid4())
         assert result is None
 
+    async def test_org_scoped_read_filters_by_organisation(self, mock_session: AsyncMock) -> None:
+        team = _make_team()
+        mock_session.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=team)))
+
+        from farna.db.crud.team import get_team
+
+        result = await get_team(mock_session, _TEAM_ID, organisation_id=_ORG_ID)
+        assert result is team
+        stmt = mock_session.execute.await_args.args[0]
+        assert "organisation_id" in str(stmt)
+
 
 class TestListTeams:
     async def test_returns_paginated_teams(self, mock_session: AsyncMock) -> None:

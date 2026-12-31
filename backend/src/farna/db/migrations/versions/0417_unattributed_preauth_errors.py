@@ -2,9 +2,10 @@ from __future__ import annotations
 
 import sqlalchemy as sa
 from alembic import op
+from sqlalchemy.dialects import postgresql
 
-revision: str = "0413_unattributed_preauth_errors"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0417_unattributed_preauth_errors"
+down_revision: str | None = "0416_run_budget_reservations_terminal_prune_index"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 
@@ -124,7 +125,7 @@ def upgrade() -> None:
             sa.Column("version", sa.String(length=64), nullable=True),
             sa.Column("message", sa.Text(), nullable=False),
             sa.Column("stacktrace", sa.Text(), nullable=True),
-            sa.Column("context_json", sa.JSON(), nullable=True),
+            sa.Column("context_json", postgresql.JSONB(), nullable=True),
             sa.Column("window_start", sa.DateTime(timezone=True), nullable=False),
             sa.Column("occurrence_count", sa.Integer(), server_default=sa.text("1"), nullable=False),
             sa.Column("first_seen", sa.DateTime(timezone=True), nullable=False),

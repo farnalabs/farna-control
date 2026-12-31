@@ -256,7 +256,7 @@ the `error_forwarders` feature flag.
       counter distinguishes persisted, discarded, suppressed and rate-limited
       outcomes. The dedicated admin UI list is not yet
       built; operators read the system-admin API surface
-      (`db/migrations/versions/0413_unattributed_preauth_errors.py`,
+      (`db/migrations/versions/0417_unattributed_preauth_errors.py`,
       `db/models/error_event.py`, `db/crud/error_tracking.py`,
       `core/logging_config.py`, `api/middleware/catch_all.py`,
       `api/routes/errors.py`, `unit/error_tracking/test_unattributed_errors.py`)

@@ -198,10 +198,12 @@ store cannot be read the request fails closed with `503` only after the SCIM
 failed-auth lockout and request ceiling have been enforced. A Fernet key
 rotation re-encrypts the persisted override and reads fall back to
 `FERNET_KEY_OLD` during the rotation window. Clearing the override deletes the
-persisted value and reverts to the boot-time environment token. The rate limiter keys its bucket
-by a SHA-256 digest of the presented token, never the raw credential, and stores
-no raw token in a cache key or log line. Audit events carry the HTTP method,
-path, outcome, request id and provenance markers, not the token or a raw request
+persisted value and reverts to the boot-time environment token. The rate limiter
+keys a static bearer token's bucket by a SHA-256 digest of the presented
+credential, never the raw value (an OAuth access token is keyed by client id and
+secret generation instead), and stores no raw token in a cache key or log line.
+Audit events carry the HTTP method, path, outcome, request id and provenance
+markers, not the token or a raw request
 body. The conformance harness redacts `Authorization`, `Cookie` and related
 headers to `[REDACTED]` and refuses to write a fixture containing the live
 token.
@@ -219,10 +221,13 @@ rotation); `docs/scim/acceptance-contract.md` (AC11 and AC14);
 A: The SCIM surface has its own limiter, separate from the API and auth
 limiters:
 
-- Request ceiling: 60 requests per 60 seconds by default, keyed by a digest of
-  the presented bearer token (or by source IP when no bearer credential is
-  presented). Exceeding it returns `429` with `Retry-After` and the SCIM error
-  envelope (`scimType: tooMany`).
+- Request ceiling: 60 requests per 60 seconds by default. A static bearer token
+  is keyed by a digest of the credential; an OAuth access token is keyed by its
+  client id and secret generation, so another token for the same secret shares
+  the bucket, a rotation starts a new generation's bucket, and older generations
+  share one `:stale` bucket. A request with no bearer credential is keyed by
+  source IP. Exceeding the ceiling returns `429` with `Retry-After` and the SCIM
+  error envelope (`scimType: tooMany`).
 - Failed-auth lockout: 10 failed authentications per 60 seconds per identity
   (presented token and source IP tracked separately), with escalating backoff
   from 60 seconds, doubling per strike and capped at one hour. The strike count

@@ -252,6 +252,7 @@ class TestDispatch:
             await middleware.dispatch(_request(), boom)
 
         assert len(flushed) == 1
+        assert flushed[0].status_code == 404
 
     async def test_http_exception_is_re_raised_untouched(self, caplog: pytest.LogCaptureFixture) -> None:
         middleware = CatchAllMiddleware(app=object())

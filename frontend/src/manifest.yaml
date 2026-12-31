@@ -4645,6 +4645,105 @@ elements:
       - testid: admin-invitations-confirm-revoke
         type: button
         dynamic_testid: false
+      - testid: directory-check-panel
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-load-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-connection-summary
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-provider
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-domain
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-tenant-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-client-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-key-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-match-attribute
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-credential
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-save
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-delete-confirm
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-connection-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-links-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-links
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-link-row
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-link-remove
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-link-team
+        type: select
+        dynamic_testid: false
+      - testid: directory-check-link-team-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-link-group-id
+        type: input
+        dynamic_testid: false
+      - testid: directory-check-link-add
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-links-save
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-run-start
+        type: button
+        dynamic_testid: false
+      - testid: directory-check-run-error
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-status
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-error-code
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-counts
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-slow
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-run-truncated
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-no-findings
+        type: element
+        dynamic_testid: false
+      - testid: directory-check-finding
+        type: element
+        dynamic_testid: false
       - testid: lock-icon
         type: element
         dynamic_testid: false
@@ -6688,6 +6787,15 @@ elements:
       - testid: pipeline-editor-queue-timeout
         type: input
         dynamic_testid: false
+      - testid: pipeline-editor-queue-priority
+        type: input
+        dynamic_testid: false
+      - testid: pipeline-editor-queue-priority-band
+        type: element
+        dynamic_testid: false
+      - testid: pipeline-editor-queue-priority-error
+        type: element
+        dynamic_testid: false
       - testid: pipeline-editor-node-worst-case
         type: element
         dynamic_testid: false
@@ -7577,6 +7685,9 @@ elements:
         type: link
         dynamic_testid: false
       - testid: run-detail-dispatched
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-queue-priority
         type: element
         dynamic_testid: false
       - testid: run-detail-copy-run-id
@@ -10820,8 +10931,8 @@ features:
             # FAR-1175: earned autonomy + manual promote/demote (ADR 043 slice S1)
             - "[x] Behind the default-off autonomy_gating flag, each HITL gate resolves its base level from the pipeline's runtime earned autonomy level (pipelines.earned_autonomy_level, stored outside the snapshot, NULL until set): a demotion is read LIVE and bites an in-flight run at its next gate, while a promotion never loosens an in-flight run because the gate resolves min(pinned-at-run-start, live earned); the ceiling always clamps the earned base, and with the flag off resolution is byte-identical to S0; when the flag or the live earned level cannot be read, the gate requires a human and records the reason (autonomy.py, test_autonomy_earned_reads.py, test_node_runner_hitl.py)"
             - "[x] Manual autonomy changes ship on REST and MCP: POST /api/v1/pipelines/{id}/autonomy/demote and .../promote (and the MCP demote_pipeline_autonomy / promote_pipeline_autonomy tools) are admin/owner gated (org admin, or a member of the pipeline's owner team), promote is capped at max_autonomy_level, and each writes a pipeline.autonomy_demoted / pipeline.autonomy_promotion_decided audit event carrying actor, previous/new level and reason (backend/tests/unit/api/test_pipeline_autonomy_endpoints.py)"
-            # FAR-1176 (ADR 062 slice S2): shadow-mode autonomy signal evaluation
-            - "[x] The shadow-mode autonomy signal evaluator (FAR-1176, ADR 062 S2) scores each pipeline behind the default-off autonomy_gating flag over a rolling window for the four defined signals (persistent guardrail violations via the corrected-pass budget_exhausted trail, evasion drift against the baseline window, escapes on bypassed gates joined to failure feedback / correction run / downstream block, and human rejection on fired gates) with no raw pass rate, treats a below-minimum sample as an explicit insufficient_evidence no-op, reads thresholds and sample minimums from the applied guardrail config-as-code autonomy_policy pin, emits pipeline.autonomy_demotion_shadowed / pipeline.autonomy_promotion_shadowed audit events with an evidence snapshot and never changes earned_autonomy_level, and runs after run terminalization plus an hourly sweep (core/run_context/autonomy_signals.py, test_autonomy_signals.py)"
+            # FAR-1176/FAR-1177 (ADR 062 slices S2+S3): autonomy signal evaluation and enforcement
+            - "[x] The autonomy signal evaluator (FAR-1176/FAR-1177, ADR 062 S2+S3) scores each pipeline behind the default-off autonomy_gating flag over a rolling window for the four defined signals (persistent guardrail violations via the corrected-pass budget_exhausted trail, evasion drift against the baseline window, escapes on bypassed gates joined to failure feedback / correction run / downstream block, and human rejection on fired gates) with no raw pass rate, treats a below-minimum sample as an explicit insufficient_evidence no-op, and reads thresholds and sample minimums from the applied guardrail config-as-code autonomy_policy pin. With the flag off it evaluates nothing. With the flag on a tripped demotion rule enforces a one-step earned_autonomy_level demotion (floor manual_approval), writes a pipeline.autonomy_demoted audit event carrying the full evidence snapshot, and notifies the pipeline's reliability owner via a user-targeted in-app notification (owner-team webhook routing with org-wide fallback when no reliability owner is assigned). Each automatic demotion records the current triggering incident identities (namespaced per signal: budget-exhausted feedback ids, current-window drifting run ids, escape run ids plus trigger category) and a monotonic covered incident-identity set (the union with prior covered identities for the same policy hash), so incidents already covered by the last demotion never cause another demotion regardless of rolling-window attrition, set shrinkage or partial signal retreat, while genuinely newer triggering evidence (a new incident or a new category on an existing escape run) demotes again and extends the covered set; a policy-hash change starts a fresh covered set, and the audit payload also carries an evidence fingerprint for evidence identity rather than as the idempotency guard, while concurrent evaluations serialize on the pipeline row lock, and a promotion decision stays a shadow-only pipeline.autonomy_promotion_shadowed event with no state change. It runs after run terminalization plus an hourly sweep (core/run_context/autonomy_signals.py, test_autonomy_signals.py, test_autonomy_signals_integration.py)"
             # FAR-1694: policy-gate escalate routes through the shared HITL escalation path
             - "[x] A policy gate accepts an `escalate` action (FAR-1694) that routes a failing check through the same HITL escalation path as an in-loop escalate guardrail: the check editor offers Escalate between Warn and Block, entering escalate from a failed run suspends the gate node to awaiting_human via interrupt, approving resumes with a one-shot exemption while rejecting fails closed, and a thin single-use exemption is keyed to the run/node/gate; hot-path enforcement order is warn < escalate < block, so raising to a higher rank requires gate.enforcement.raise while moving to a lower rank (block -> escalate or warn, escalate -> warn) requires gate.enforcement.weaken and a non-blank reason the editor demands with the weaken-reason field whenever an existing gate is weakened (backend/tests/unit/core/check_engine/test_policy_gate_escalation.py, backend/tests/unit/core/pipeline_engine/test_policy_gate_escalation_suspension.py, frontend/src/__tests__/CheckEditorViewPolicyGate.spec.ts)"
             # FAR-1696 (ADR 043 slice S5): the frontend visibility surface over that state
@@ -10837,7 +10948,7 @@ features:
             - "[x] A coalesced-supersede system rejection (a newer version of the work item replaced a still-waiting review) with no reject route ends `rejected` with error_code `hitl.superseded` (detected from the committed claim's system reason with no deciding account): silent (no failure alert), excluded from failure analytics and the human-reject count, never advances a lifecycle journey, and labelled 'Superseded by a newer version' on the run list and run detail - never 'Rejected by reviewer'"
         deferrals:
             - "The earned/ceiling/default history-with-reasons view (the audit half of ADR 043 slice S5) is not yet built - it needs a pipeline-scoped audit read that does not exist; the live-state and manual promote/demote half of S5 now ships as the progressive-autonomy panel on the pipeline editor (ProgressiveAutonomyPanel.vue), so only the per-change reason history is outstanding (REST and MCP surfaces stay live, and earned_autonomy_level / earned_autonomy_updated_at stay exposed on the pipeline response)."
-            - "Automatic demotion (S3) and promotion proposals as human_only HITL gates (S4) are not yet built; the shadow signal evaluator (S2) evaluates and records evidence only, and the earned level can only be moved manually today."
+            - "Automatic promotion (S4) and promotion proposals as human_only HITL gates are not yet built; enforced automatic demotion (S3) now ships behind the default-off autonomy_gating flag, and promotion decisions remain shadow-only (pipeline.autonomy_promotion_shadowed). The earned level can be moved manually or lowered automatically by the evidence policy."
     feat-router:
         description: Router decision nodes and branching in the execution graph (FAR-402 P1 / F2-A)
         status: covered
@@ -10981,7 +11092,7 @@ features:
             - "[x] In-app notification creation runs ALONGSIDE webhook dispatch as an independent always-executed step: an org with zero webhook endpoints still receives its in-app notification, an in-app failure never aborts webhook delivery, and webhook dispatch never silently skips in-app creation (guards the historical early-return silent-loss bug)"
 
             # Event surface
-            - "[x] 27 named event types drive the pipeline: budget_exceeded, capacity_backpressure, capacity_recovered, capacity_redis_pressure, capacity_saturation, circuit_breaker_tripped, claim_expired, check_blocked, check_regression, guardrail_enforcement_gap, guardrail_kill_switch, guardrail_unexpected_skip, hitl_approve_sweep_suspected, hitl_awaiting, hitl_deadline_warning, hitl_overdue, hitl_review_removal_denied, hitl_review_removed, org_triggers_auto_paused, provider_failure, queue_pressure_critical, queue_pressure_notice, queue_pressure_warning, run_failed, run_stalled, trigger_deactivated and trigger_streak_alert — every AVAILABLE_EVENTS entry has a NotificationEventMapper config (enforced by tests/unit/notifier/test_event_registry_consistency.py); FAR-2138 removed the five events that had no `dispatch_event(...)` call site: run_stalled, budget_exceeded and check_blocked are now dispatched from the executor shared terminalization tail, while feedback_pending and system_announcement were retired (no product signal could produce them) from the constants, render config and preferences surface)"
+            - "[x] 31 named event types drive the pipeline: audit_chain_lapse, autonomy_demoted, budget_exceeded, capacity_backpressure, capacity_recovered, capacity_redis_pressure, capacity_saturation, circuit_breaker_tripped, claim_expired, check_blocked, check_regression, guardrail_enforcement_gap, guardrail_kill_switch, guardrail_unexpected_skip, hitl_approve_sweep_suspected, hitl_awaiting, hitl_deadline_warning, hitl_overdue, hitl_review_removal_denied, hitl_review_removed, org_triggers_auto_paused, pipeline_decay, pipeline_decay_recovered, provider_failure, queue_pressure_critical, queue_pressure_notice, queue_pressure_warning, run_failed, run_stalled, trigger_deactivated and trigger_streak_alert — every AVAILABLE_EVENTS entry (the webhook-subscribable subset) has a NotificationEventMapper config (enforced by tests/unit/notifier/test_event_registry_consistency.py); FAR-2138 removed the five events that had no `dispatch_event(...)` call site: run_stalled, budget_exceeded and check_blocked are now dispatched from the executor shared terminalization tail, while feedback_pending and system_announcement were retired (no product signal could produce them) from the constants, render config and preferences surface"
             - "[x] The NotificationEventMapper turns each dispatched event into a typed in-app notification with per-event config (level, scope, category, dismiss strategy, TTL) rendered from sanitised payload fields, and GET /api/v1/admin/notifications/available-events drives the endpoint editor's event picker"
             - "[x] The approaching-deadline HITL sweep (hitl_deadline_warning cron) dispatches hitl_deadline_warning through the Notifier under the SAME once-only fire-once claim as its email leg: one Redis SET NX EX claim gates both channels so they can never double-fire, an org with email recipients and/or a subscribed endpoint is warned exactly once per gate, and an org with neither channel leaves the marker unset so a later opt-in or subscription can still warn while the band is open (tests/unit/hitl_manager/test_deadline_warning.py)"
 
@@ -11030,7 +11141,7 @@ features:
             - "[x] Scheduler-starvation detection (FAR-604): GET /api/v1/errors/scheduler-starvation reports the pipelines whose unstarted pending runs (status=pending, started_at IS NULL) carry a capacity-marker error_code older than the 10-minute threshold, so a pipeline wedged at its concurrency cap is visible even though pre-terminal runs never produce an error event; the age anchor is the run's earliest trigger-event receipt (MIN(trigger_events.received_at), falling back to created_at) so a coalescing re-delivery cannot reset a days-long wedge, the aggregate is one row per starved pipeline (pending count + oldest age) and is tenant-RLS-pinned, and the /admin/errors banner polls it every 60s, is suppressed in instance scope, and fails open (no banner) when the fetch fails (backend/src/farna/api/routes/errors.py, backend/src/farna/db/crud/error_tracking.py, backend/tests/unit/error_tracking/test_error_dashboard.py, frontend/src/views/AdminErrorsView.vue, frontend/src/__tests__/AdminErrorsView.spec.ts)"
             # OTLP export preview endpoint
             - "[x] The OTLP settings surface ships GET /api/v1/settings/observability/preview: it returns a sample span plus the effective config with sensitive headers masked, falling back to the last cache (or defaults) on a DB timeout / outage rather than failing, and is BDD-exercised alongside the read / update / test-connection legs (backend/tests/bdd/features/observability/metrics.feature, backend/src/farna/api/routes/observability.py, backend/tests/unit/api/test_observability_routes.py)"
-            - "[x] Pre-auth and unhandled no-organisation errors persist as unattributed aggregates (no error_events row; organisation_id is not borrowed), deduped by normalised route/status/error-class: UUID, long hex, trailing numeric and slug-shaped final segments collapse to {id}; the aggregate stores route, method, status, error class, level, source, environment, version, message sample capped at 2048 UTF-8 bytes, stack sample capped at 8192 bytes and context sample capped at 4096 bytes; occurrence count is cumulative, first seen fixed, last seen monotonic and a separate window start controls write rate; excluded from tenant error lists and readable only by a system admin through GET /api/v1/errors/instance and /instance/{error_id} with scope=unattributed (scope defaults to organisation and keeps the existing sentinel view), with exact numeric HTTP status, exact level/source/environment and case-insensitive message search filters; counted as persisted/discarded/suppressed/rate_limited by modulo_unattributed_error_events_total; a hard 1000-row cap evicts the oldest aggregates, identical failures are suppressed for 5 seconds, distinct-key admissions are globally capped at 120 per 60 seconds and writes lock per dedupe key; rows written with an organisation set attribution='organisation', existing NULL-marker rows remain legal, both attribution CHECK constraints are validated. The dedicated admin viewer UI list is not yet built (backend/src/farna/db/migrations/versions/0413_unattributed_preauth_errors.py, backend/src/farna/db/models/error_event.py, backend/src/farna/db/crud/error_tracking.py, backend/src/farna/core/logging_config.py, backend/src/farna/api/middleware/catch_all.py, backend/src/farna/api/routes/errors.py, backend/tests/unit/error_tracking/test_unattributed_errors.py)"
+            - "[x] Pre-auth and unhandled no-organisation errors persist as unattributed aggregates (no error_events row; organisation_id is not borrowed), deduped by normalised route/status/error-class: UUID, long hex, trailing numeric and slug-shaped final segments collapse to {id}; the aggregate stores route, method, status, error class, level, source, environment, version, message sample capped at 2048 UTF-8 bytes, stack sample capped at 8192 bytes and context sample capped at 4096 bytes; occurrence count is cumulative, first seen fixed and last seen monotonic; window start is stored for the aggregate window but does not gate writes; excluded from tenant error lists and readable only by a system admin through GET /api/v1/errors/instance and /instance/{error_id} with scope=unattributed (scope defaults to organisation and keeps the existing sentinel view), with exact numeric HTTP status, exact level/source/environment and case-insensitive message search filters; counted as persisted/discarded/suppressed/rate_limited by modulo_unattributed_error_events_total; a hard 1000-row cap evicts the oldest aggregates, identical failures are suppressed for 5 seconds, distinct-key admissions are globally capped at 120 per 60 seconds and writes lock per dedupe key; rows written with an organisation set attribution='organisation', existing NULL-marker rows remain legal, both attribution CHECK constraints are validated. The dedicated admin viewer UI list is not yet built (backend/src/farna/db/migrations/versions/0417_unattributed_preauth_errors.py, backend/src/farna/db/models/error_event.py, backend/src/farna/db/crud/error_tracking.py, backend/src/farna/core/logging_config.py, backend/src/farna/api/middleware/catch_all.py, backend/src/farna/api/routes/errors.py, backend/tests/unit/error_tracking/test_unattributed_errors.py)"
     feat-onboarding:
         description: First-run onboarding wizard for new users and organizations
         status: covered
@@ -11094,6 +11205,7 @@ features:
             - "[x] Composite editor supports expand-only composite nodes"
             - "[x] Node categories are configurable for pipeline organization"
             - "[x] The pipeline editor exposes the per-pipeline capacity-queue timeout (far-1883): create/update carry `queue_timeout_seconds` (1..604800, null/empty = never) and the editor renders an editable field next to the HITL review window; on expiry a capacity-queued run ends as the `queue.expired` supersession (status `rejected`, not a failure), anchored on the run's created_at"
+            - "[x] The pipeline editor exposes per-pipeline capacity-queue priority (FAR-3739): one numeric `queue_priority` field (0..9, default 5, lower runs sooner) sits next to the queue timeout field, PATCHes a valid integer to `/api/v1/pipelines/{pipeline_id}`, refuses out-of-range, non-integer or empty input without calling the API and reverts a failed write to the stored value, and renders the derived band name (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background) from the stored number - the number is the only stored value (frontend/src/utils/queuePriority.ts, frontend/src/components/pipeline/PipelineQueuePriorityControl.vue, frontend/src/views/PipelineEditorView.vue, frontend/src/components/pipeline/PipelineQueuePriorityControl.spec.ts, frontend/src/__tests__/PipelineEditorViewQueuePriority.spec.ts)"
             - "[x] An explicit pipeline graph save records an immutable version_kind='edit' / created_kind='edit' snapshot in the SAME transaction as the write, AFTER the graph rows and the policy-gate reconciliation — on every explicit-save path (PUT /api/v1/pipelines/{pipeline_id}/graph, PATCH /api/v1/pipelines/{pipeline_id} carrying graph_json, the node-targeted PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}, the two node-conversion saves, and the MCP update_pipeline_graph tool). A save whose incoming graph is semantically identical to the live one records no snapshot (no-op suppression), and a snapshot that cannot be allocated fails the whole save closed — a save never commits without its history (backend/src/farna/db/crud/pipeline.py replace_pipeline_graph + _record_edit_snapshot_if_needed, backend/src/farna/db/crud/pipeline_snapshot.py create_snapshot_edit, backend/src/farna/api/routes/pipelines.py, backend/src/farna/api/mcp_server.py)"
             - "[x] Pipeline graphs are written against a canonical node/edge contract (FAR-2457): the editor validates the graph payload on every whole-graph and edge save (and the auto-layout input) through validateCanonicalGraph so an unknown top-level, node or edge field fails the save with a visible error instead of being silently dropped by the API extra=ignore model; build_graph_from_json rejects the same unknown keys for imported graphs and stored run snapshots that bypass the API while underscore-prefixed engine keys and the legacy compiler-read aliases (source/target/type, model_backend_id, prompt_template, routing_prompt, manual_prompt, allowed_hosts, input_schema_json, output_schema_version, loop_intercept, prompt) stay accepted so historical snapshots compile; a frontend graph write that bypasses the canonical helper is rejected by scripts/run_validate_graph_schema.py and the .semgrep/canonical-graph-write.yml rule in pre-commit and CI (backend/src/farna/core/pipeline_engine/graph_cache.py, frontend/src/types/pipeline-graph.ts, backend/tests/unit/core/test_graph_cache.py, frontend/src/__tests__/graph-schema.spec.ts)"
             - "[x] Snapshots carry a channel tag (none/stable/canary) set on explicit save; the trigger release-channel resolver hook (resolve_channel_binding / resolve_snapshot_for_channel / resolve_snapshot_id_for_trigger) exists and is unit-tested but no trigger fire path calls it, and the trigger write gate rejects release_channel as an unrecognised config_json key, so a trigger cannot bind a channel through the API and the pin-capable types (cron, polling, ongoing, agent_signal) can pin a concrete snapshot_id instead (backend/src/farna/core/release_channels.py, backend/src/farna/db/crud/pipeline_snapshot_versioning.py, backend/src/farna/core/trigger_engine/__init__.py, backend/src/farna/core/trigger_validation.py)"
@@ -11159,6 +11271,7 @@ features:
             - "[x] System administrators manage the capability tier on the admin Features page (/admin/features, AdminFeaturesView.vue) through GET and PUT /api/v1/admin/feature-flags/assistant-capability (system.config.manage): GET returns the stored tier, effective tier, hard_disabled flag, capabilities and the full server-driven tier catalogue; PUT validates the tier (422 for unknown), refuses a non-disabled tier with 409 while the Alpha hard-disable applies, persists the policy via SystemConfig update_config, invalidates every feature-flag cache and emits the assistant_capability_tier_updated audit event; the page shows the four plain-English tiers, disables the control while hard-disabled with an explanation, and reports loading, error and saved states"
             - "[x] Capability tiers gate behaviour server-side: the assistant router and every feature-gated /me/assistant route require the chat capability (denials keep the 402 feature_required problem shape with instance assistant; higher capability denials answer 403 naming the capability and tier); below ui_read the model system prompt ignores page_context and navigation tools are excluded from the tools parameter and refused if emitted; below edit MCP tool definitions are omitted and emitted MCP tool calls are refused with a denied tool_call event; GET /api/v1/me/assistant/capabilities is authenticated-only (not feature-gated) and returns tier, enabled, capabilities, ui_read and edits, consumed by the useAssistantCapabilities() composable (canReadUi/canEdit)"
             - "[x] System-wide model backend configuration: the admin assistant config carries an optional model_backend_id (validated as a UUID belonging to the caller's organisation on PUT, empty string clears it), the admin assistant view offers a System model backend select populated from the model-backends list, and session provider/model resolution prefers the configured backend before falling back to the first configured backend"
+            - "[x] Assistant screen context is a typed, bounded, versioned (schema_version 1) page_context payload sent with every chat message to POST /api/v1/assistant/sessions/{id}/stream: real-router route params/entities (pipeline-editor -> pipeline; run-detail/run-agent-activity -> run; page/team entities merged from the registry and data-assistant-entity), browser_observed visible state from rendered headings, user_typed drafts from safe form controls and (entity, field)-keyed dirty metadata captured at send time by frontend/src/composables/usePageContextCollector.ts (safe default DOM collection plus explicit registry and opt-in data-assistant-context elements; sensitive field names/values and hidden/sensitive controls excluded before truncation; route, params and entities filtered; whole-object 16 KiB byte bound preserving dirty entries first and always flagging truncated). POST /sessions/{id}/messages is storage-only and accepts no page_context; product chat sends via /stream. A shared capability state resolves once before the first stream (ui_read first message carries context; below ui_read the collector never reads the DOM; collection errors fail open with a log), and collection is captured for every message. The backend model in backend/src/farna/core/assistant/page_context.py rejects control characters/newlines/U+2028/U+2029, validates bounds and rejects invalid/oversized input with 422, gates on ui_read and checks the always_on context-source mode before any reads, isolates each referenced pipeline/run/team entity read in a savepoint with team reads organisation-filtered and RLS user context set, bounds reads to five entities, quotes entity/field/values in the prompt, reserves the changed/dirty delta ahead of budget-trimmed summaries, and renders per-field provenance (browser_observed, user_typed, backend_persisted), unavailable reasons and untrusted-data framing. Verified by backend/tests/unit/assistant/test_page_context.py, backend/tests/unit/api/test_assistant_routes.py, backend/tests/unit/api/test_assistant_feature_gate.py, frontend/src/__tests__/usePageContextCollector.spec.ts, frontend/src/__tests__/assistantPageContextContract.spec.ts, frontend/src/__tests__/useAssistantStream.spec.ts and frontend/src/__tests__/assistantPageContextProduction.spec.ts"
     feat-core-workspace-rules:
         description: Read-only Instance rules surface showing the compiled rule artefact, repository source, named drift states and reported detection-only provenance
         status: covered
@@ -11225,6 +11338,7 @@ features:
             # Run -> pipeline-version link (FAR-1813)
             - "[x] The runs list row and the run detail render the pipeline NAME as a real focusable link to the version that run executed (/pipelines/{pipeline_id}/editor?snapshot={snapshot_id}), built ONLY from that run's own snapshot_id so a rerun links to the source snapshot it re-executed and never to the pipeline head; a legacy run with snapshot_id NULL links to the live editor with a title stating the run has no recorded version, a deleted pipeline (pipeline_name NULL) renders plain text instead of a dead link, and the list row keeps a separate 'View run' link so run detail stays reachable now the name opens the version (frontend/src/components/runs/RunPipelineVersionLink.vue, RunsListView.vue, RunDetailView.vue, RunPipelineVersionLink.spec.ts)"
             - "[x] The same run surfaces show WHICH pipeline version the run executed as a compact `v{n}` chip beside the pipeline name (RunResponse.snapshot_version, forwarded by RunsListView/RunDetailView): the chip renders only for a positive integer version (a bool, numeric string, non-integer, NaN/Infinity or 0 renders no chip; a legacy run with snapshot_version NULL renders NO chip at all — absence, never `v0`/`vnull`/placeholder), and it sits INSIDE the pipeline link when a link target exists so the pipeline-name control (name + chip, not the whole row) stays ONE tab stop with ONE accessible name ('my-pipeline v3'), while a deleted pipeline (no link target) still shows the chip as plain non-interactive content because the version describes the RUN — never a second focusable element and never a dead link; label/tooltip are locale keys under components.RunPipelineVersionLink (frontend/src/components/runs/RunPipelineVersionLink.vue, RunsListView.vue, RunDetailView.vue, locales/en-US.js, RunPipelineVersionLink.spec.ts, RunsListView.spec.ts, RunDetailView.spec.ts)"
+            - "[x] The runs list and the run detail show each run's stored capacity-queue priority snapshot (FAR-3739) as its rendered band name (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background) with the numeric value and ordering in the badge title and aria-label; a missing or out-of-range value raises naming the run and field rather than rendering a fallback band (frontend/src/utils/queuePriority.ts, frontend/src/views/RunsListView.vue, frontend/src/components/runs/RunTimestamps.vue, frontend/src/views/RunDetailView.vue, frontend/src/__tests__/queuePriority.spec.ts, frontend/src/__tests__/RunsListView.spec.ts, frontend/src/__tests__/RunDetailView.spec.ts)"
             # Durable per-attempt execution history (FAR-2078)
             - "[x] Every execution ATTEMPT of a run is recorded durably, not only the final one (FAR-2078): run_attempts (migration 0329, org-scoped with the rls_org_isolation policy, run_id + organisation_id FKs ON DELETE CASCADE so retention inherits the parent run — no separate sweep) carries a 0-based, per-run contiguous and monotonic attempt_index (unique with run_id; the COALESCE(MAX, -1) + 1 allocator is serialised on Postgres by a transaction-scoped per-run advisory lock so concurrent starters cannot collide), started_at, nullable ended_at, model_used, error_code and a CLOSED terminal_reason vocabulary (deadline / stall / guard_cap / worker_lost / provider_error / completed / reset — NULL means the attempt is OPEN, enforced by ck_run_attempts_terminal_reason and rejected pre-write by the closer); the executor opens a row on admission (a demoted claim or a fence-rejected budget bump opens none, and an attempt-row write failure never fails admission) and closes the latest open row on a terminal outcome — an awaiting-human attempt stays OPEN, a retry/watchdog re-dispatch and a handed-back worker loss close as reset, and a fenced-out terminal write closes nothing — so the intermediate attempts that previously left no durable record are diagnosable (backend/src/farna/db/models/run_attempt.py, backend/src/farna/db/crud/run_attempts.py, backend/src/farna/db/migrations/versions/0329_run_attempts.py, backend/src/farna/core/pipeline_execution.py, backend/src/farna/core/pipeline_engine/executor.py, test_run_attempts.py, test_migration_0329_run_attempts.py, test_far2078_attempt_instrumentation.py)"
             - "[x] GET /api/v1/runs/{run_id}/attempts returns the run's attempt history ordered by attempt_index ascending, gated on the SAME viewer-level run.status permission as run detail (require_permission_any_credential, so JWT and org API-key callers both work, deliberately not a new permission key): the run is loaded org-scoped behind set_rls_org, so a missing run AND another organisation's run both answer 404 — never an empty list, which would leak existence semantics; items is capped at 100 while total carries the run's true attempt count so a truncated page is visible rather than silently reported as complete, and the route follows the shared database-error convention (backend/src/farna/api/routes/runs.py, test_run_attempts_endpoint.py)"
@@ -11360,7 +11474,10 @@ features:
             - "[x] Supported-subset gaps closed (FAR-3554): emails.value filters every stored SCIM email value (falling back to the account userName only when no list is stored and matching nothing when unassigned); manager.$ref is echoed as the manager User resource URI and accepted on write; mixed-case write attribute keys are persisted and rendered in canonical attribute-name case while values keep their case; and the native single-port SPA fallback excludes the /scim path space so an unmatched /scim path is a 404 rather than index.html whether SCIM is enabled or disabled"
             - "[x] Rejected writes are visible (FAR-3656): an authenticated POST/PUT/PATCH/DELETE on a SCIM User or Group answered with an error is recorded outside the rolled-back request (identifiers, status, scimType and truncated detail only; coalesced per target and method and capped per organisation), raises one admin notification while any warning is open, and is listed on /admin/users until an org admin acknowledges it (one at a time or all shown, with checked warnings viewable); throttling and unavailability become one organisation-wide warning; an empty list is not proof of sync; a later successful request never clears it (backend/src/farna/api/scim/rejected_writes.py, backend/src/farna/api/routes/admin_scim_sync.py, backend/tests/unit/scim/test_scim_rejected_writes.py, frontend/src/components/ScimRejectedWritesPanel.vue)"
             - "[ ] Live Okta and Microsoft Entra conformance runs are pending (FAR-3239); the record/replay fixture harness exists but no live IdP conformance run has been executed, and passing those runs is required before SCIM is offered"
+            - "[x] Report-only directory membership check (FAR-3735): an admin connects a read-only Okta or Entra directory credential which is write-only and stored encrypted, links teams explicitly to directory groups (no name matching), and runs an on-demand check that compares linked team membership with directory group members and lists findings without changing any team, membership or account; the panel hides itself when not entitled, and the check is not verified against real tenants (backend/src/farna/api/routes/admin_directory_check.py, backend/src/farna/core/directory_check/compare.py, frontend/src/components/DirectoryCheckPanel.vue, frontend/src/__tests__/DirectoryCheckPanel.spec.ts)"
         deferrals:
+            - "Directory check slice 1 only (FAR-3735): scheduled checks and alerts are not built; a check runs only when an admin clicks Check now"
+            - "Directory check slice 1 only (FAR-3735): opt-in removal of extra members is not built; the check only reports and changes nothing"
             - "Disabled by default and not offered: the /scim/v2 router mounts only when FARNA_CONTROL_SCIM_ENABLED=true; re-enabling is planned for Beta, scoped to a self-hosted single-organisation install, and needs the pending Okta/Entra conformance runs"
             - "The SCIM surface is a supported subset of RFC 7643 and RFC 7644: non-goals (bulk, sorting, ETag/conditional requests, /Me, POST /.search, password change, per-tenant tokens) and unimplemented RFC 7643 attributes stay outside it; the conformance matrix records no known gaps"
             - "Shared-secret single-organisation auth only: per-tenant tokens are not built; there is no PATCH role-update path (ADR 047 leaves SCIM role updates unwired)"

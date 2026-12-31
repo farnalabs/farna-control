@@ -27,7 +27,7 @@ segments collapse to `{id}`), method, status, error class, level, source,
 environment, version, a UTF-8 message sample capped at 2048 bytes, a stack
 sample capped at 8192 bytes and a context sample capped at 4096 bytes.
 Occurrence count is cumulative, first seen stays fixed and last seen is
-monotonic; a separate window start controls write-rate. The table has a hard
+monotonic; window start is stored for the aggregate window but does not gate writes. The table has a hard
 1000-row cap: when an insert exceeds it the oldest aggregates are evicted.
 Identical failures within 5 seconds are suppressed in process; distinct-key
 admissions are globally bounded to 120 per 60 seconds. Database writes lock

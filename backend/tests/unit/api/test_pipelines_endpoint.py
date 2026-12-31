@@ -67,6 +67,7 @@ def _make_pipeline() -> MagicMock:
     p.environment_profile_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}
@@ -4383,3 +4384,76 @@ def test_update_pipeline_graph_and_owner_transfer_validates_with_effective_owner
     kwargs = validate_definition.await_args.kwargs
     assert kwargs["pipeline_owner_team_id"] == team_b
     assert kwargs["org_id"] == _ORG_ID
+
+
+@pytest.mark.parametrize("bad_priority", [-1, 10], ids=["below-range", "above-range"])
+def test_create_pipeline_rejects_out_of_range_queue_priority(client: TestClient, bad_priority: int) -> None:
+    with patch("farna.api.routes.pipelines.create_pipeline_idempotent") as create:
+        resp = client.post("/api/v1/pipelines", json={"name": "Test", "queue_priority": bad_priority})
+    assert resp.status_code == 422
+    create.assert_not_awaited()
+
+
+@pytest.mark.parametrize("bad_priority", [-1, 10], ids=["below-range", "above-range"])
+def test_update_pipeline_rejects_out_of_range_queue_priority(client: TestClient, bad_priority: int) -> None:
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline") as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock()) as get_pipeline,
+    ):
+        resp = client.patch(f"/api/v1/pipelines/{_PIPELINE_ID}", json={"queue_priority": bad_priority})
+    assert resp.status_code == 422
+    update.assert_not_called()
+    get_pipeline.assert_not_awaited()
+
+
+def test_update_pipeline_rejects_null_queue_priority(client: TestClient) -> None:
+    with patch("farna.api.routes.pipelines.update_pipeline") as update:
+        resp = client.patch(f"/api/v1/pipelines/{_PIPELINE_ID}", json={"queue_priority": None})
+    assert resp.status_code == 422
+    update.assert_not_called()
+
+
+def test_create_pipeline_persists_queue_priority_and_records_it_in_audit(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+    pipeline.queue_priority = 7
+    with (
+        patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)) as create,
+        patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": "Test Pipeline",
+                "queue_priority": 7,
+            },
+        )
+
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["queue_priority"] == 7
+    assert create.await_args.kwargs["queue_priority"] == 7
+    payload = emit.await_args.kwargs["payload"]
+    assert payload["queue_priority"] == 7
+
+
+def test_update_pipeline_persists_queue_priority_and_records_it_in_audit(client: TestClient) -> None:
+    before = _make_pipeline()
+    before.queue_priority = 5
+    after = _make_pipeline()
+    after.queue_priority = 8
+    with (
+        patch("farna.api.routes.pipelines.update_pipeline", return_value=after) as update,
+        patch("farna.api.routes.pipelines.get_pipeline", new=AsyncMock(return_value=before)),
+        patch("farna.core.audit_coverage._emit", new_callable=AsyncMock) as emit,
+        patch("farna.api.routes.pipelines.set_rls_org"),
+        patch("farna.api.routes.pipelines.set_rls_user_context"),
+    ):
+        resp = client.patch(f"/api/v1/pipelines/{_PIPELINE_ID}", json={"queue_priority": 8})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["queue_priority"] == 8
+    assert update.await_args.args[2]["queue_priority"] == 8
+    payload = emit.await_args.kwargs["payload"]
+    assert payload["queue_priority"] == 8
