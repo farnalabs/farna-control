@@ -265,8 +265,8 @@
       "title": "docs(FAR-3786): align the pnpm pin with package.json and document FERNET_KEY generation"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T16:13:41Z",
+  "updated_at": "2026-12-31T16:13:46Z",
   "version": 1
 }
