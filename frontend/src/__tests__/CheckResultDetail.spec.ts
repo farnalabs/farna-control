@@ -137,6 +137,50 @@ describe('CheckResultDetail (ADR 066 D19)', () => {
     expect(wrapper.find('.check-result-outcome').text()).toBe('ERROR')
     expect(wrapper.find('.check-result-aggregate').exists()).toBe(false)
   })
+
+  it('renders null identifiers and confidence provenance with neutral fallbacks', () => {
+    const wrapper = mountResult({
+      confidence: null,
+      confidence_kind: 'unavailable',
+      confidence_label: 'Unavailable',
+      questions: [
+        {
+          question_id: null,
+          answer: null,
+          passed: null,
+          confidence: null,
+          pass_confidence: null,
+          probabilities: null,
+          vetoed: false,
+          detail: '',
+        },
+      ],
+      rungs: [
+        {
+          rung: null,
+          judge: null,
+          judge_display: null,
+          outcome: null,
+          score: null,
+          confidence: null,
+          confidence_kind: null,
+          confidence_label: null,
+          latency_ms: null,
+          usage: null,
+          cost_basis: 'unpriced',
+          estimated_cost_usd: null,
+          vetoed: false,
+          error_code: null,
+        },
+      ],
+    })
+    expect(wrapper.find('.check-result-question').exists()).toBe(true)
+    expect(wrapper.find('.check-result-question-confidence').exists()).toBe(false)
+    expect(wrapper.find('.check-result-distribution').exists()).toBe(false)
+    expect(wrapper.find('.check-result-confidence').classes()).toContain('bg-muted')
+    expect(wrapper.find('.check-result-rung').attributes('data-confidence-kind')).toBe('none')
+    expect(wrapper.find('.check-result-rung').text()).toContain('Rung 1')
+  })
 })
 
 describe('results UI never composes confidence labels (ADR 066 §0/D19)', () => {

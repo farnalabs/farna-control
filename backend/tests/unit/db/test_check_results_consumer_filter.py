@@ -25,14 +25,16 @@ from sqlalchemy import Table
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
-from farna.api.routes.admin import _check_by_type, _check_summary
-from farna.api.routes.dashboard import _check_rate_window
+from farna.api.routes.admin import _check_by_type, _check_summary, _check_trend
+from farna.api.routes.dashboard import _check_rate_window, _load_daily_trend, _load_trend_check_rates
 from farna.api.routes.variant_batches import _batch_load_check_stats
+from farna.core.check_engine.okr import _extract_trend_counts
 from farna.db.crud.check_run import get_run_checks
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
+from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -51,6 +53,7 @@ _TABLES: list[Table] = cast(
         Run.__table__,
         Check.__table__,
         CheckResult.__table__,
+        OrgDailyRunCount.__table__,
     ],
 )
 
@@ -275,6 +278,50 @@ async def test_variant_batch_check_stats_exclude_error_rows(session: AsyncSessio
 
     stats = await _batch_load_check_stats(session, [run_id])
     assert stats[run_id] == (2, 1)
+
+
+async def test_admin_check_trend_and_okr_extractor_cover_error_counts():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    trend_row = SimpleNamespace(bucket="2026-12-31", total=2, passed=1, failed=1, error_count=1)
+    result = SimpleNamespace(all=lambda: [trend_row])
+    session = SimpleNamespace(execute=AsyncMock(return_value=result))
+    trend = await _check_trend(session, _ORG)
+    assert len(trend) == 1
+    assert trend[0].total == 2
+    assert trend[0].passed == 1
+    assert trend[0].failed == 1
+    assert trend[0].error_count == 1
+
+    empty = _extract_trend_counts(None)
+    assert empty["error_all"] == 0
+    assert empty["total_all"] == 0
+
+
+async def test_dashboard_daily_and_trend_check_rates_include_error_counts():
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    today = datetime.now(UTC).date()
+    rate_row = SimpleNamespace(check_date=today.isoformat(), total=2, passed=1, error_count=1)
+    rate_result = SimpleNamespace(all=lambda: [rate_row])
+    session = SimpleNamespace(execute=AsyncMock(return_value=rate_result))
+    rates = await _load_trend_check_rates(session, _ORG, today - timedelta(days=1))
+    assert len(rates) == 1
+    assert rates[0]["total_checks"] == 2
+    assert rates[0]["passed_checks"] == 1
+    assert rates[0]["error_count"] == 1
+    assert rates[0]["error_rate"] == pytest.approx(33.3)
+
+    daily_empty = SimpleNamespace(all=list)
+    daily_check_row = SimpleNamespace(check_date=today, total=2, passed=1, error_count=1)
+    daily_check_result = SimpleNamespace(all=lambda: [daily_check_row])
+    daily_session = SimpleNamespace(execute=AsyncMock(side_effect=[daily_empty, daily_check_result]))
+    daily = await _load_daily_trend(daily_session, _ORG)
+    today_entry = next(entry for entry in daily if entry["date"] == today.isoformat())
+    assert today_entry["check_error_count"] == 1
+    assert today_entry["check_pass_rate"] == 50.0
 
 
 async def test_the_stage_two_contract_rejects_a_null_outcome(session: AsyncSession):

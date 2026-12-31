@@ -128,3 +128,26 @@ def test_non_dict_result_json_and_invalid_labels_degrade_to_none() -> None:
     assert payload["question_set_hash"] is None
     assert not payload["questions"]
     assert not payload["rungs"]
+
+
+def test_unsupported_judge_mechanism_and_invalid_confidence_kind_degrade_to_none() -> None:
+    unsupported = serialize_result_display(
+        _row(
+            judge_result_json={
+                "confidence_kind": "vendor_claimed_calibrated",
+                "judge": {"mechanism": "legacy_prompt", "vendor": "jev"},
+            }
+        )
+    )
+    assert unsupported["judge_display"] is None
+
+    invalid_kind = serialize_result_display(
+        _row(
+            judge_confidence_kind="not-a-confidence-kind",
+            judge_result_json={
+                "confidence_kind": "not-a-confidence-kind",
+                "judge": {"mechanism": "decision_model", "vendor": "jev"},
+            },
+        )
+    )
+    assert invalid_kind["judge_display"] is None

@@ -10,9 +10,11 @@ from typing import Any
 
 import pytest
 
-from farna.core.check_engine import CheckDefinition, CheckType
+from farna.core.check_engine import CheckDefinition, CheckType, suite_run_judge
 from farna.core.check_engine import typed_judge as typed_judge_pkg
+from farna.core.check_engine import typed_judge_backends as backing_mod
 from farna.core.check_engine.typed_judge import (
+    CascadeRung,
     CostBasis,
     JudgeConfidenceKind,
     JudgeErrorCode,
@@ -23,6 +25,8 @@ from farna.core.check_engine.typed_judge import (
 )
 from farna.core.check_engine.typed_judge.cascade import (
     NOMINAL_RUNG_COST_USD,
+    _aggregate_cost,
+    _run_escalation_rung,
     cascade_reservation_units,
     cascade_settings,
     question_set_hash,
@@ -33,6 +37,11 @@ from farna.core.check_engine.typed_judge.cascade import (
     should_escalate,
     stamp_verdict_cost,
 )
+from farna.core.check_engine.typed_judge.envelope import (
+    _pass_confidence_from_distribution,
+    _question_distribution,
+)
+from farna.core.model_backend_hub import BackendInitialisationError, BackendNotFoundError
 from farna.core.pipeline_engine import llm_judge
 
 _VENDOR = JudgeIdentity(mechanism="decision_model", judge_backend_id="dm-1", vendor="jev")
@@ -461,3 +470,256 @@ class TestModelBackendCascadeWiring:
     def test_exported_typed_judge_symbols_include_cascade_types(self) -> None:
         assert typed_judge_pkg.CostBasis is CostBasis
         assert typed_judge_pkg.CascadeRung is not None
+
+
+class TestCascadeEdgeBranches:
+    def test_aggregate_cost_of_no_rungs_is_unpriced(self) -> None:
+        assert _aggregate_cost([]) == (CostBasis.UNPRICED, None)
+
+    def test_escalation_rung_reraises_keyboard_interrupt(self) -> None:
+        async def _interrupt() -> JudgeVerdict:
+            raise KeyboardInterrupt
+
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(_run_escalation_rung(_interrupt))
+
+    def test_cascade_rung_error_state_validation(self) -> None:
+        with pytest.raises(ValueError, match="error_code"):
+            CascadeRung(rung=0, outcome=JudgeOutcome.ERROR)
+        with pytest.raises(ValueError, match="must not carry a score"):
+            CascadeRung(rung=0, outcome=JudgeOutcome.ERROR, error_code=JudgeErrorCode.JUDGE_UNAVAILABLE, score=0.0)
+        with pytest.raises(ValueError, match="only an error rung"):
+            CascadeRung(rung=0, outcome=JudgeOutcome.PASS, error_code=JudgeErrorCode.JUDGE_UNAVAILABLE)
+
+    def test_distribution_helpers_cover_score_and_unsupported_types(self) -> None:
+        question = {"id": "q", "type": "score", "levels": [{"score": 0}, {"score": 1}], "pass_from": 1}
+        normalised = _question_distribution(question, "q", {"0": 0.2, "1": 0.8})
+        assert normalised == {"0": pytest.approx(0.2), "1": pytest.approx(0.8)}
+        assert _pass_confidence_from_distribution(question, "q", True, normalised) == pytest.approx(0.8)
+
+        with pytest.raises(JudgeExecutionError) as distribution_exc:
+            _question_distribution({"id": "q", "type": "unsupported"}, "q", {"x": 1.0})
+        assert distribution_exc.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+        with pytest.raises(JudgeExecutionError) as confidence_exc:
+            _pass_confidence_from_distribution({"id": "q", "type": "unsupported"}, "q", True, {"x": 1.0})
+        assert confidence_exc.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+
+class TestEscalationConfigHelpers:
+    def test_escalation_backend_uuid_requires_settings_and_valid_uuid(self) -> None:
+        with pytest.raises(JudgeExecutionError) as missing_exc:
+            backing_mod._escalation_backend_uuid({})
+        assert missing_exc.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+        bad_config = {"cascade": {"enabled": True, "escalate_to": {"kind": "model_backend", "model_backend_id": "not-a-uuid"}}}
+        with pytest.raises(JudgeExecutionError) as invalid_exc:
+            backing_mod._escalation_backend_uuid(bad_config)
+        assert invalid_exc.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+    def test_llm_judge_escalation_backend_id_requires_effective_cascade(self) -> None:
+        with pytest.raises(JudgeExecutionError) as exc:
+            llm_judge._escalation_backend_id({})
+        assert exc.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+
+class TestDecisionModelCascadeWiring:
+    def _definition(self) -> CheckDefinition:
+        config = _config(enabled=True)
+        return CheckDefinition(
+            id=uuid.uuid4(),
+            org_id=uuid.uuid4(),
+            node_id="node-1",
+            name="judge",
+            check_type=CheckType.MODEL_JUDGE,
+            config=config,
+            failure_behaviour="warn",
+        )
+
+    def _patch_primary(self, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+        calls: list[dict[str, Any]] = []
+
+        async def _fake_primary(**kwargs: Any) -> JudgeVerdict:
+            calls.append(kwargs)
+            return JudgeVerdict(
+                outcome=JudgeOutcome.FAIL,
+                score=0.2,
+                confidence=0.2,
+                confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+                judge=kwargs["identity"],
+            )
+
+        monkeypatch.setattr("farna.core.check_engine.typed_judge_jev.judge_questions_with_jev", _fake_primary)
+        return calls
+
+    def _patch_resolution(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        row = backing_mod.DecisionModelBackendRow(
+            id=uuid.uuid4(),
+            vendor="jev",
+            model_class="system_one",
+            base_url=None,
+        )
+
+        async def _fake_load(org_id: uuid.UUID, backing: Any) -> tuple[Any, str]:
+            return row, "sk-secret"
+
+        async def _enabled(org_id: uuid.UUID) -> bool:
+            return True
+
+        monkeypatch.setattr(backing_mod, "load_decision_model_credentials", _fake_load)
+        monkeypatch.setattr(backing_mod, "resolve_typed_judge", _enabled)
+
+    def test_decision_model_escalation_uses_the_supplied_hub(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        definition = self._definition()
+        self._patch_resolution(monkeypatch)
+        self._patch_primary(monkeypatch)
+        hub = object()
+        escalation_calls: list[tuple[Any, uuid.UUID, Any, Any]] = []
+
+        async def _fake_escalation(active_hub: Any, escalation_id: uuid.UUID, output: Any, check_def: Any) -> JudgeVerdict:
+            escalation_calls.append((active_hub, escalation_id, output, check_def))
+            return JudgeVerdict(
+                outcome=JudgeOutcome.PASS,
+                score=0.95,
+                confidence=0.95,
+                confidence_kind=JudgeConfidenceKind.MODEL_SELF_REPORTED,
+                judge=JudgeIdentity(mechanism="model_backend", judge_backend_id=str(escalation_id)),
+            )
+
+        monkeypatch.setattr(llm_judge, "judge_model_backend_rung", _fake_escalation)
+        verdict = asyncio.run(backing_mod._run_decision_model_judge_verdict(definition.config["backing"], definition.org_id, {"output": "value"}, definition, hub=hub))
+
+        assert verdict.escalated is True
+        assert verdict.outcome is JudgeOutcome.PASS
+        assert len(escalation_calls) == 1
+        assert escalation_calls[0][0] is hub
+        assert str(escalation_calls[0][1]) == "11111111-1111-1111-1111-111111111111"
+
+    def test_decision_model_escalation_without_a_hub_is_a_configuration_error(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        definition = self._definition()
+        self._patch_resolution(monkeypatch)
+        self._patch_primary(monkeypatch)
+        monkeypatch.setattr("farna.core.pipeline_engine.decorator.get_model_backend_hub", lambda: None)
+
+        verdict = asyncio.run(backing_mod._run_decision_model_judge_verdict(definition.config["backing"], definition.org_id, {"output": "value"}, definition, hub=None))
+
+        assert verdict.outcome is JudgeOutcome.ERROR
+        assert verdict.error_code is JudgeErrorCode.JUDGE_CONFIGURATION
+        assert verdict.rungs[1].error_code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+
+class TestSuiteRunJudgeAsyncWiring:
+    def test_decision_model_async_twin_awaits_and_falls_back_to_sync(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        check_def = SimpleNamespace(id=uuid.uuid4(), org_id=uuid.uuid4(), config={})
+        backing = {"kind": "decision_model", "vendor": "jev", "model_class": "system_one", "allow_hosted_egress": False}
+        monkeypatch.setattr(backing_mod, "require_hosted_egress_opt_in", lambda backing, **kwargs: None)
+
+        async_judge = SimpleNamespace(calls=[])
+
+        async def _ajudge(output: Any, definition: Any) -> dict[str, Any]:
+            async_judge.calls.append((output, definition.id))
+            return {"path": "async"}
+
+        async_judge.ajudge = _ajudge
+        cache: dict[tuple[str, str, str, bool], Any] = {}
+        monkeypatch.setattr(backing_mod, "build_decision_model_judge_callable", lambda *args, **kwargs: async_judge)
+
+        first = asyncio.run(suite_run_judge._decision_model_judge_async({"output": "x"}, check_def, backing, cache))
+        second = asyncio.run(suite_run_judge._decision_model_judge_async({"output": "y"}, check_def, backing, cache))
+
+        assert first == {"path": "async"}
+        assert second == {"path": "async"}
+        assert len(async_judge.calls) == 2
+
+        def _sync_judge(output: Any, definition: Any) -> dict[str, Any]:
+            return {"path": "sync", "output": output}
+
+        monkeypatch.setattr(backing_mod, "build_decision_model_judge_callable", lambda *args, **kwargs: _sync_judge)
+        sync_backing = {**backing, "vendor": "other"}
+        assert asyncio.run(suite_run_judge._decision_model_judge_async({"output": "x"}, check_def, sync_backing, cache)) == {"path": "sync", "output": {"output": "x"}}
+
+    def test_model_backend_async_twin_awaits_sync_falls_back_and_maps_errors(self) -> None:
+        key = "backend-id"
+        config = {"model_backend_id": key}
+        check_def = SimpleNamespace(id=uuid.uuid4(), org_id=uuid.uuid4(), config=config)
+
+        class _AsyncJudge:
+            async def ajudge(self, output: Any, definition: Any) -> dict[str, Any]:
+                return {"path": "async"}
+
+        result = asyncio.run(
+            suite_run_judge._model_backend_judge_async(
+                {"output": "x"},
+                check_def,
+                config,
+                SimpleNamespace(),
+                {key: _AsyncJudge()},
+            )
+        )
+        assert result == {"path": "async"}
+
+        def _sync(output: Any, definition: Any) -> dict[str, Any]:
+            return {"path": "sync"}
+
+        result = asyncio.run(
+            suite_run_judge._model_backend_judge_async(
+                {"output": "x"},
+                check_def,
+                config,
+                SimpleNamespace(),
+                {key: _sync},
+            )
+        )
+        assert result == {"path": "sync"}
+
+        backend_id = uuid.uuid4()
+
+        class _RaisingJudge:
+            def __init__(self, exc: Exception) -> None:
+                self._exc = exc
+
+            async def ajudge(self, output: Any, definition: Any) -> dict[str, Any]:
+                raise self._exc
+
+        init_exc = BackendInitialisationError(backend_id=backend_id, backend_name="judge", reason="bad credentials", credentials_failed=True)
+        with pytest.raises(JudgeExecutionError) as init_exc_info:
+            asyncio.run(
+                suite_run_judge._model_backend_judge_async(
+                    {"output": "x"},
+                    check_def,
+                    config,
+                    SimpleNamespace(),
+                    {key: _RaisingJudge(init_exc)},
+                )
+            )
+        assert init_exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+        with pytest.raises(JudgeExecutionError) as missing_exc_info:
+            asyncio.run(
+                suite_run_judge._model_backend_judge_async(
+                    {"output": "x"},
+                    check_def,
+                    config,
+                    SimpleNamespace(),
+                    {key: _RaisingJudge(BackendNotFoundError(backend_id))},
+                )
+            )
+        assert missing_exc_info.value.code is JudgeErrorCode.JUDGE_CONFIGURATION
+
+    def test_suite_run_judge_ajudge_dispatches_decision_and_backend_paths(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(backing_mod, "decision_model_backing", lambda config: {"kind": "decision_model"} if config.get("dm") else None)
+
+        async def _dm_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"path": "decision"}
+
+        async def _backend_async(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            return {"path": "backend"}
+
+        monkeypatch.setattr(suite_run_judge, "_decision_model_judge_async", _dm_async)
+        monkeypatch.setattr(suite_run_judge, "_model_backend_judge_async", _backend_async)
+        judge = suite_run_judge._SuiteRunJudge(SimpleNamespace())
+
+        dm_def = SimpleNamespace(config={"dm": True})
+        backend_def = SimpleNamespace(config={})
+        assert asyncio.run(judge.ajudge({}, dm_def)) == {"path": "decision"}
+        assert asyncio.run(judge.ajudge({}, backend_def)) == {"path": "backend"}
