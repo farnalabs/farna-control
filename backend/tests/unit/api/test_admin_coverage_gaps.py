@@ -680,7 +680,7 @@ def test_deactivate_membership_missing_after_lock_404(api: tuple[TestClient, Asy
     client, _ = api
     monkeypatch.setattr(admin, "get_account_by_id", AsyncMock(return_value=_account()))
     monkeypatch.setattr(admin, "get_membership_by_account_and_org", AsyncMock(return_value=_membership()))
-    lock_memberships = AsyncMock()
+    lock_memberships = AsyncMock(return_value=([], set()))
     monkeypatch.setattr(admin, "_lock_deactivation_target_memberships", lock_memberships)
     monkeypatch.setattr(admin, "get_membership_for_update", AsyncMock(return_value=None))
     resp = client.post(f"/api/v1/admin/users/{_TARGET_USER_ID}/deactivate")
