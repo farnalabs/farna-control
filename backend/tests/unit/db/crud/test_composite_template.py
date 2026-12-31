@@ -20,6 +20,7 @@ def mock_session() -> AsyncMock:
 
 
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _TEMPLATE_ID = uuid.UUID("00000000-0000-0000-0000-000000000003")
 
@@ -50,6 +51,7 @@ class TestCreateCompositeTemplate:
             result = await create_composite_template(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 account_id=_ACCOUNT_ID,
                 name="Devil's Advocate",
                 sub_pipeline_graph_json={"nodes": [], "edges": []},
@@ -57,6 +59,8 @@ class TestCreateCompositeTemplate:
             )
             mock_model.assert_called_once_with(
                 organisation_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
+                visibility="org",
                 account_id=_ACCOUNT_ID,
                 name="Devil's Advocate",
                 description=None,
@@ -82,6 +86,7 @@ class TestCreateCompositeTemplate:
             result = await create_composite_template(
                 mock_session,
                 org_id=_ORG_ID,
+                workspace_id=_WORKSPACE_ID,
                 account_id=_ACCOUNT_ID,
                 name="Test",
                 description="A composite",

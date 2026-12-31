@@ -36,6 +36,7 @@ from farna.api.mcp_server import (
     _MSG_TOKEN_REVOKED,
     _RETRY_DB,
     _log_tool_failure,
+    _parse_optional_uuid,
     _tool_auth_error,
     _tool_exception_error,
     _tool_session_contract_error,
@@ -45,6 +46,7 @@ from farna.api.mcp_server import (
 from farna.api.mcp_tools._patch_surface import (
     _check_agent_tool_scope,
     _ctx_org_id_val,
+    _ctx_role_val,
     _ctx_user_id_val,
     _log,
     _session,
@@ -61,19 +63,32 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 async def list_parameter_schemas(
     cursor: str | None = None,
     limit: int = 20,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("list_parameter_schemas")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
 
         from farna.db.crud.parameter_schema import list_schemas as db_list_parameter_schemas
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         lim = max(1, min(limit, 100))
 
         async with _session(org_id) as s:
-            result = await db_list_parameter_schemas(s, org_id=org_id, cursor=cursor, limit=lim)
+            if parsed_workspace_id is not None:
+                await require_workspace_open(
+                    s,
+                    workspace_id=parsed_workspace_id,
+                    org_id=org_id,
+                    account_id=_ctx_user_id_val(),
+                    org_role=_ctx_role_val(),
+                )
+            result = await db_list_parameter_schemas(s, org_id=org_id, workspace_id=parsed_workspace_id, cursor=cursor, limit=lim)
 
         return {
             "data": [
@@ -108,6 +123,9 @@ def _schema_to_dict(schema: Any, *, include_updated: bool = True) -> dict[str, A
         "description": schema.description,
         "version": schema.version,
         "parameters": schema.parameters or [],
+        "visibility": schema.visibility,
+        "owner_team_id": str(schema.owner_team_id) if schema.owner_team_id else None,
+        "workspace_id": str(schema.workspace_id) if schema.workspace_id else None,
         "created_at": schema.created_at.isoformat() if schema.created_at else None,
     }
     if include_updated:
@@ -140,21 +158,36 @@ async def create_parameter_schema(
     name: str,
     description: str | None = None,
     parameters: list[dict[str, Any]] | None = None,
+    workspace_id: str | None = None,
 ) -> dict[str, Any]:
     try:
         if not await validate_current_auth():
             return _tool_auth_error(_MSG_TOKEN_REVOKED)
         _check_agent_tool_scope("create_parameter_schema")
+        parsed_workspace_id, workspace_err = _parse_optional_uuid(workspace_id, "workspace_id")
+        if workspace_err is not None:
+            return workspace_err
+        if parsed_workspace_id is None:
+            return {"error": "workspace_required", "detail": "workspace_id is required"}
 
         from farna.db.crud.parameter_schema import create_schema as db_create_ps
+        from farna.db.crud.workspace import require_workspace_open
 
         org_id = _ctx_org_id_val()
         account_id = _ctx_user_id_val()
 
         async with _session(org_id) as s:
+            await require_workspace_open(
+                s,
+                workspace_id=parsed_workspace_id,
+                org_id=org_id,
+                account_id=account_id,
+                org_role=_ctx_role_val(),
+            )
             schema = await db_create_ps(
                 s,
                 org_id=org_id,
+                workspace_id=parsed_workspace_id,
                 name=name,
                 description=description,
                 parameters=parameters or [],

@@ -1,0 +1,227 @@
+"""Definition workspace containment for the Phase 1 item slice (ADR 077 / FAR-3679).
+
+Adds ``workspace_id`` (containment FK, ON DELETE RESTRICT) to the definition
+item tables in this slice and backfills every existing row to its
+organisation's ``Default`` workspace. ``parameter_schemas`` and
+``composite_templates`` — which carried no team-visibility pair — also acquire
+``visibility`` (default ``'org'``) and ``owner_team_id`` (NULL, org-visible)
+with the house CHECK constraints. No ceiling or team-private workspace
+behaviour is introduced in Phase 1.
+
+Expand-only shape
+-----------------
+Each table's ``workspace_id`` is added NULLABLE, backfilled in bounded keyset
+batches, then protected against NULL with a ``CHECK (workspace_id IS NOT NULL)``
+constraint added NOT VALID and validated, and its FK added NOT VALID and
+validated. The final ``NOT NULL`` column rewrite belongs to the contract
+release, matching the repository's expand-only migration gate (the 0413
+pipeline pattern).
+
+Verification
+------------
+The migration captures each table's row count before the change and fails
+(rolling the whole migration back) if any row is left without a workspace, any
+live organisation lacks a Default workspace, or any table's row count changed.
+
+Downgrade
+---------
+Drops the added constraints, indexes and columns. **DATA LOSS**: workspace
+assignments written or backfilled here are discarded.
+
+Revision ID: 0417_definition_workspace_scope
+Revises: 0416_run_budget_reservations_terminal_prune_index
+Create Date: 2026-12-31
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Sequence
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "0417_definition_workspace_scope"
+down_revision: str | None = "0416_run_budget_reservations_terminal_prune_index"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
+
+_IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+_BATCH_SIZE = 500
+_MIN_UUID = "00000000-0000-0000-0000-000000000000"
+_EXISTING_VISIBILITY_TABLES: tuple[str, ...] = ("external_agents", "mcp_servers")
+_NEW_VISIBILITY_TABLES: tuple[str, ...] = ("parameter_schemas", "composite_templates")
+_WORKSPACE_TABLES: tuple[str, ...] = _EXISTING_VISIBILITY_TABLES + _NEW_VISIBILITY_TABLES
+
+_SEED_DEFAULT_WORKSPACES_SQL = """
+INSERT INTO public.workspaces (organisation_id, name, description, visibility)
+SELECT o.id, 'Default', 'Default workspace', 'org'
+FROM public.organisations AS o
+WHERE NOT EXISTS (
+    SELECT 1 FROM public.workspaces AS w
+    WHERE w.organisation_id = o.id
+      AND lower(w.name) = 'default'
+      AND w.deleted_at IS NULL
+)
+"""
+
+_BACKFILL_BATCH_SQL = """
+WITH batch AS (
+    SELECT t.id
+    FROM public.{table} AS t
+    WHERE t.id > CAST(:after_id AS uuid)
+      AND t.workspace_id IS NULL
+      AND EXISTS (
+          SELECT 1 FROM public.workspaces AS w
+          WHERE w.organisation_id = t.organisation_id
+            AND lower(w.name) = 'default'
+            AND w.deleted_at IS NULL
+      )
+    ORDER BY t.id
+    LIMIT CAST(:batch AS integer)
+)
+UPDATE public.{table} AS t
+SET workspace_id = (
+    SELECT w.id
+    FROM public.workspaces AS w
+    WHERE w.organisation_id = t.organisation_id
+      AND lower(w.name) = 'default'
+      AND w.deleted_at IS NULL
+    LIMIT 1
+)
+FROM batch
+WHERE t.id = batch.id
+  AND t.workspace_id IS NULL
+RETURNING t.id
+"""
+
+
+def _validate_identifier(value: str) -> str:
+    if not _IDENTIFIER_RE.match(value):
+        raise ValueError(f"0417: unsafe SQL identifier {value!r}")
+    return value
+
+
+def _backfill_table(bind: sa.Connection, table: str) -> int:
+    if table not in _WORKSPACE_TABLES:
+        raise ValueError(f"0417: unknown backfill table {table!r}")
+    table = _validate_identifier(table)
+    statement = sa.text(_BACKFILL_BATCH_SQL.format(table=table))
+    total = 0
+    after_id = _MIN_UUID
+    while True:
+        rows = bind.execute(statement, {"after_id": after_id, "batch": _BATCH_SIZE}).all()  # migration-gate: data-only
+        if not rows:
+            return total
+        total += len(rows)
+        after_id = str(max(str(row[0]) for row in rows))
+
+
+def _table_counts(bind: sa.Connection) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for table in _WORKSPACE_TABLES:
+        sql = f"SELECT count(*) FROM public.{_validate_identifier(table)}"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
+        counts[table] = int(bind.execute(sa.text(sql)).scalar_one())  # migration-gate: data-only
+    return counts
+
+
+def _add_visibility_columns() -> None:
+    for raw_table in _NEW_VISIBILITY_TABLES:
+        table = _validate_identifier(raw_table)
+        op.add_column(table, sa.Column("visibility", sa.String(length=10), nullable=False, server_default=sa.text("'org'")))
+        op.add_column(table, sa.Column("owner_team_id", sa.Uuid(), nullable=True))
+        op.create_check_constraint(f"ck_{table}_visibility", table, "visibility IN ('org', 'team')", postgresql_not_valid=True)
+        sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT ck_{table}_visibility"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        op.create_check_constraint(f"ck_{table}_team_owner", table, "visibility = 'org' OR owner_team_id IS NOT NULL", postgresql_not_valid=True)
+        sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT ck_{table}_team_owner"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        sql = f"CREATE INDEX IF NOT EXISTS ix_{table}_owner_team_id ON public.{table} (owner_team_id)"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        sql = f"ALTER TABLE public.{table} ADD CONSTRAINT {table}_owner_team_id_fkey FOREIGN KEY (owner_team_id) REFERENCES public.teams (id) ON DELETE RESTRICT NOT VALID"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT {table}_owner_team_id_fkey"
+        # migration-gate: additive-sql
+        op.execute(sql)
+
+
+def _add_workspace_columns(bind: sa.Connection) -> None:
+    for raw_table in _WORKSPACE_TABLES:
+        table = _validate_identifier(raw_table)
+        op.add_column(table, sa.Column("workspace_id", sa.Uuid(), nullable=True))
+        sql = f"CREATE INDEX IF NOT EXISTS ix_{table}_workspace_id ON public.{table} (workspace_id)"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        _backfill_table(bind, table)
+        sql = f"ALTER TABLE public.{table} ADD CONSTRAINT {table}_workspace_id_fkey FOREIGN KEY (workspace_id) REFERENCES public.workspaces (id) ON DELETE RESTRICT NOT VALID"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT {table}_workspace_id_fkey"
+        # migration-gate: additive-sql
+        op.execute(sql)
+        op.create_check_constraint(
+            f"ck_{table}_workspace_id_required",
+            table,
+            "workspace_id IS NOT NULL",
+            postgresql_not_valid=True,
+        )
+        sql = f"ALTER TABLE public.{table} VALIDATE CONSTRAINT ck_{table}_workspace_id_required"
+        # migration-gate: additive-sql
+        op.execute(sql)
+
+
+def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
+    for raw_table in _WORKSPACE_TABLES:
+        table = _validate_identifier(raw_table)
+        missing_sql = f"SELECT count(*) FROM public.{table} WHERE workspace_id IS NULL"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
+        missing = int(bind.execute(sa.text(missing_sql)).scalar_one())  # migration-gate: data-only
+        if missing:
+            raise RuntimeError(f"0417_definition_workspace_scope: {missing} {table} row(s) left without a workspace")
+        count_sql = f"SELECT count(*) FROM public.{table}"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
+        after = int(bind.execute(sa.text(count_sql)).scalar_one())  # migration-gate: data-only
+        if after != before[table]:
+            raise RuntimeError(f"0417_definition_workspace_scope: {table} row count changed from {before[table]} to {after}")
+    orgs_without_default = sa.text(
+        """
+        SELECT count(*)
+        FROM public.organisations AS o
+        WHERE NOT EXISTS (
+            SELECT 1 FROM public.workspaces AS w
+            WHERE w.organisation_id = o.id
+              AND lower(w.name) = 'default'
+              AND w.deleted_at IS NULL
+        )
+        """
+    )
+    missing_orgs = int(bind.execute(orgs_without_default).scalar_one())  # migration-gate: data-only
+    if missing_orgs:
+        raise RuntimeError(f"0417_definition_workspace_scope: {missing_orgs} organisation(s) left without a Default workspace")
+
+
+def upgrade() -> None:
+    bind = op.get_bind()
+    before = _table_counts(bind)
+    # migration-gate: additive-sql
+    op.execute(_SEED_DEFAULT_WORKSPACES_SQL)
+    _add_visibility_columns()
+    _add_workspace_columns(bind)
+    _verify(bind, before)
+
+
+def downgrade() -> None:
+    for table in _WORKSPACE_TABLES:
+        op.drop_constraint(f"ck_{table}_workspace_id_required", table, type_="check")
+        op.drop_constraint(f"{table}_workspace_id_fkey", table, type_="foreignkey")
+        op.drop_index(f"ix_{table}_workspace_id", table_name=table)
+        op.drop_column(table, "workspace_id")
+    for table in _NEW_VISIBILITY_TABLES:
+        op.drop_constraint(f"{table}_owner_team_id_fkey", table, type_="foreignkey")
+        op.drop_index(f"ix_{table}_owner_team_id", table_name=table)
+        op.drop_constraint(f"ck_{table}_team_owner", table, type_="check")
+        op.drop_constraint(f"ck_{table}_visibility", table, type_="check")
+        op.drop_column(table, "owner_team_id")
+        op.drop_column(table, "visibility")

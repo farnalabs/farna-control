@@ -101,7 +101,7 @@ async def test_schema_folder_crud_all_paths() -> None:
 
 @pytest.mark.asyncio
 async def test_parameter_schema_crud_all_paths() -> None:
-    schema = await parameter_schema.create_schema(session(), org_id=ORG, name="schema", description="d", parameters=[{"name": "x"}], account_id=ACCOUNT)
+    schema = await parameter_schema.create_schema(session(), org_id=ORG, workspace_id=uuid.UUID("00000000-0000-0000-0000-0000000000d1"), name="schema", description="d", parameters=[{"name": "x"}], account_id=ACCOUNT)
     assert isinstance(schema, ParameterSchema)
     assert await parameter_schema.get_schema(session(result(one=schema)), schema.id) is schema
 

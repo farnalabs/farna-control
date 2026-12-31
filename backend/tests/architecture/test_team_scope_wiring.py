@@ -290,6 +290,11 @@ class TestTeamScopeWiring:
             "system_maps",
             # FAR-3678: workspaces carry the ADR 038 visibility pair (ADR 077 §1).
             "workspaces",
+            # FAR-3679: parameter schemas and composite templates acquire the
+            # visibility pair with workspace containment; registered for
+            # completeness, enforced by DB RLS alone.
+            "parameter_schemas",
+            "composite_templates",
         }
         actual = set(TEAM_SCOPED_RESOLVERS)
         assert actual == expected, f"TEAM_SCOPED_RESOLVERS mismatch:\n  unexpected: {actual - expected}\n  missing: {expected - actual}"

@@ -131,6 +131,7 @@ class TestParameterSchemaCRUD:
         schema = await create_schema(
             mock_session,
             org_id=org_id,
+            workspace_id=uuid.UUID("00000000-0000-0000-0000-0000000000d1"),
             name="Test Schema",
             description="A test",
             parameters=[],

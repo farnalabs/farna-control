@@ -43,6 +43,7 @@ from farna.db.soft_delete import register_soft_delete_filter
 register_soft_delete_filter()
 
 _ORG_A = uuid.UUID("00000000-0000-0000-0000-00000000000a")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ORG_B = uuid.UUID("00000000-0000-0000-0000-00000000000b")
 _AGENT_B = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _SERVER_B = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
@@ -121,13 +122,14 @@ async def test_soft_delete_external_agent_hides_row(session: AsyncSession) -> No
 async def test_team_visibility_requires_owner_team(session: AsyncSession) -> None:
     # Team-private without an owning team violates ck_external_agents_team_owner.
     with pytest.raises(IntegrityError):
-        await create_external_agent(session, org_id=_ORG_A, name="bad", runtime_kind="other", visibility="team", owner_team_id=None)
+        await create_external_agent(session, org_id=_ORG_A, workspace_id=_WORKSPACE_ID, name="bad", runtime_kind="other", visibility="team", owner_team_id=None)
 
 
 async def test_create_external_agent_persists_provenance(session: AsyncSession) -> None:
     created = await create_external_agent(
         session,
         org_id=_ORG_A,
+        workspace_id=_WORKSPACE_ID,
         name="claude",
         runtime_kind="claude-code",
         host_descriptor="workstation-1",
@@ -197,6 +199,7 @@ async def test_mcp_server_pinning_fields_persist(session: AsyncSession) -> None:
     created = await create_mcp_server(
         session,
         org_id=_ORG_A,
+        workspace_id=_WORKSPACE_ID,
         name="pinned",
         transport="sse",
         endpoint="https://mcp.example/sse",
@@ -226,7 +229,7 @@ async def test_mcp_server_pinning_fields_persist(session: AsyncSession) -> None:
 
 async def test_mcp_server_transport_constraint(session: AsyncSession) -> None:
     with pytest.raises(IntegrityError):
-        await create_mcp_server(session, org_id=_ORG_A, name="bad", transport="carrier-pigeon")
+        await create_mcp_server(session, org_id=_ORG_A, workspace_id=_WORKSPACE_ID, name="bad", transport="carrier-pigeon")
 
 
 async def test_soft_delete_mcp_server_hides_row(session: AsyncSession) -> None:

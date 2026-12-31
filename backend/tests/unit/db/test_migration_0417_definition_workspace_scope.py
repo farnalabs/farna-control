@@ -1,0 +1,280 @@
+"""Migration 0417 scopes the definition item slice to workspaces, expand-only (FAR-3679)."""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import os
+import re
+import sys
+import uuid
+from collections.abc import Iterator
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+import sqlalchemy as sa
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
+from sqlalchemy.engine import make_url
+
+from farna.migration_gate import classify_file
+from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
+
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0417_definition_workspace_scope.py"
+_PG_URL_ENV = "FARNA_0417_TEST_PG_URL"
+_TABLES = ("external_agents", "mcp_servers", "parameter_schemas", "composite_templates")
+
+
+def _load_migration() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("migration_0417_definition_workspace_scope", _MIGRATION_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_revision_is_the_single_linear_head_and_expand_only() -> None:
+    assert assert_single_linear_head(script_directory()) == "0417_definition_workspace_scope"
+    assert not classify_file(_MIGRATION_PATH)
+
+
+def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
+    source = _MIGRATION_PATH.read_text(encoding="utf-8")
+    module = _load_migration()
+    assert module.revision == "0417_definition_workspace_scope"
+    assert module.down_revision == "0416_run_budget_reservations_terminal_prune_index"
+    assert module._WORKSPACE_TABLES == _TABLES
+    assert module._NEW_VISIBILITY_TABLES == ("parameter_schemas", "composite_templates")
+    assert "'Default', 'Default workspace', 'org'" in source
+    assert "workspace_id IS NULL" in source
+    assert "ck_{table}_workspace_id_required" in source
+    assert "ck_{table}_team_owner" in source
+
+
+def test_backfill_cursor_uses_the_max_returned_id_not_return_order() -> None:
+    module = _load_migration()
+    first = "00000000-0000-0000-0000-000000000002"
+    second = "00000000-0000-0000-0000-000000000009"
+
+    class _FakeResult:
+        def __init__(self, rows: list[tuple[Any, ...]]) -> None:
+            self._rows = rows
+
+        def all(self) -> list[tuple[Any, ...]]:
+            return self._rows
+
+    class _FakeBind:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self._batches = [[(second,), (first,)], []]
+
+        def execute(self, statement: Any, params: dict[str, Any]) -> _FakeResult:
+            self.calls.append({"sql": str(statement), "params": dict(params)})
+            return _FakeResult(self._batches.pop(0))
+
+    bind = _FakeBind()
+    changed = module._backfill_table(bind, "external_agents")
+
+    assert changed == 2
+    assert bind.calls[1]["params"]["after_id"] == second
+
+
+def test_backfill_rejects_an_unknown_table_name() -> None:
+    module = _load_migration()
+
+    with pytest.raises(ValueError, match="unknown backfill table"):
+        module._backfill_table(object(), "not_a_table")
+
+
+class _ScalarResult:
+    def __init__(self, value: int) -> None:
+        self._value = value
+
+    def scalar_one(self) -> int:
+        return self._value
+
+
+class _VerifyBind:
+    def __init__(self, *, missing: int = 0, after: int = 2, missing_orgs: int = 0) -> None:
+        self.missing = missing
+        self.after = after
+        self.missing_orgs = missing_orgs
+
+    def execute(self, statement: Any) -> _ScalarResult:
+        sql = str(statement)
+        if "workspace_id IS NULL" in sql:
+            return _ScalarResult(self.missing)
+        if "FROM public.organisations" in sql:
+            return _ScalarResult(self.missing_orgs)
+        return _ScalarResult(self.after)
+
+
+def test_verify_fails_on_missing_workspace_count_change_or_missing_default() -> None:
+    module = _load_migration()
+    before = dict.fromkeys(module._WORKSPACE_TABLES, 2)
+
+    module._verify(_VerifyBind(), before)
+
+    with pytest.raises(RuntimeError, match="without a workspace"):
+        module._verify(_VerifyBind(missing=1), before)
+    with pytest.raises(RuntimeError, match="row count changed"):
+        module._verify(_VerifyBind(after=3), before)
+    with pytest.raises(RuntimeError, match="without a Default workspace"):
+        module._verify(_VerifyBind(missing_orgs=1), before)
+
+
+def _sync_url(raw: str) -> str:
+    return re.sub(r"^postgresql(\+[a-z0-9]+)?://", "postgresql+psycopg://", raw, flags=re.IGNORECASE)
+
+
+def _docker_daemon_socket_present() -> bool:
+    if os.environ.get("DOCKER_HOST"):
+        return True
+    candidates = [Path("/var/run/docker.sock"), Path("~/.docker/run/docker.sock").expanduser()]
+    xdg_runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if xdg_runtime:
+        candidates.append(Path(xdg_runtime) / "docker.sock")
+    return any(path.exists() for path in candidates)
+
+
+@pytest.fixture(scope="module")
+def pg_url() -> Iterator[str]:
+    env_url = os.environ.get(_PG_URL_ENV)
+    if env_url:
+        yield _sync_url(env_url)
+        return
+    if not _docker_daemon_socket_present():
+        pytest.skip("testcontainers Postgres unavailable (no Docker daemon socket reachable)")
+    try:
+        from testcontainers.community.postgres import PostgresContainer
+    except Exception as exc:
+        pytest.skip(f"testcontainers Postgres unavailable (driver missing): {exc}")
+    container = None
+    try:
+        container = PostgresContainer("postgres:16-alpine")
+        container.start()
+    except Exception as exc:
+        if container is not None:
+            with contextlib.suppress(Exception):
+                container.stop()
+        pytest.skip(f"testcontainers Postgres unavailable: {exc}")
+    try:
+        yield _sync_url(container.get_connection_url())
+    finally:
+        container.stop()
+
+
+@pytest.fixture
+def engine(pg_url: str) -> Iterator[sa.Engine]:
+    base_url = make_url(pg_url)
+    admin = sa.create_engine(base_url, isolation_level="AUTOCOMMIT")
+    database = f"m0417_{uuid.uuid4().hex[:12]}"
+    with admin.connect() as conn:
+        conn.exec_driver_sql(f'CREATE DATABASE "{database}"')
+    test_engine = sa.create_engine(base_url.set(database=database))
+    try:
+        yield test_engine
+    finally:
+        test_engine.dispose()
+        with admin.connect() as conn:
+            conn.exec_driver_sql(f'DROP DATABASE IF EXISTS "{database}" WITH (FORCE)')
+        admin.dispose()
+
+
+_PRE_0417_DDL = """
+CREATE TABLE public.organisations (
+    id uuid PRIMARY KEY
+);
+CREATE TABLE public.teams (
+    id uuid PRIMARY KEY
+);
+CREATE TABLE public.workspaces (
+    id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    description varchar(2000),
+    visibility varchar(10) NOT NULL DEFAULT 'org',
+    deleted_at timestamptz,
+    created_at timestamptz DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE public.external_agents (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    visibility varchar(10) NOT NULL DEFAULT 'org',
+    owner_team_id uuid
+);
+CREATE TABLE public.mcp_servers (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    visibility varchar(10) NOT NULL DEFAULT 'org',
+    owner_team_id uuid
+);
+CREATE TABLE public.parameter_schemas (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    account_id uuid NOT NULL
+);
+CREATE TABLE public.composite_templates (
+    id uuid PRIMARY KEY,
+    organisation_id uuid NOT NULL,
+    name varchar(255) NOT NULL,
+    account_id uuid NOT NULL
+)
+"""
+
+
+def _insert_row(conn: sa.Connection, table: str, row_id: uuid.UUID, org_id: uuid.UUID) -> None:
+    params: dict[str, Any] = {"id": row_id, "org": org_id, "name": f"row-{row_id.hex[:6]}"}
+    if table in ("parameter_schemas", "composite_templates"):
+        params["account"] = uuid.uuid4()
+        conn.execute(
+            sa.text(f"INSERT INTO {table} (id, organisation_id, account_id, name) VALUES (:id, :org, :account, :name)"),  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            params,
+        )
+        return
+    conn.execute(
+        sa.text(f"INSERT INTO {table} (id, organisation_id, name) VALUES (:id, :org, :name)"),  # noqa: S608  # nosec B608 - identifiers come from the test table list
+        params,
+    )
+
+
+def test_upgrade_backfills_all_definition_rows_and_constraints(engine: sa.Engine) -> None:
+    module = _load_migration()
+    org_a, org_b = uuid.uuid4(), uuid.uuid4()
+    rows: dict[str, list[tuple[uuid.UUID, uuid.UUID]]] = {
+        "external_agents": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_a), (uuid.uuid4(), org_a)],
+        "mcp_servers": [(uuid.uuid4(), org_a)],
+        "parameter_schemas": [(uuid.uuid4(), org_a), (uuid.uuid4(), org_b)],
+        "composite_templates": [(uuid.uuid4(), org_b)],
+    }
+    with engine.begin() as conn:
+        conn.exec_driver_sql(_PRE_0417_DDL)
+        conn.execute(sa.text("INSERT INTO organisations (id) VALUES (:a), (:b)"), {"a": org_a, "b": org_b})
+        for table, entries in rows.items():
+            for row_id, org_id in entries:
+                _insert_row(conn, table, row_id, org_id)
+        with Operations.context(MigrationContext.configure(conn)):
+            module.upgrade()
+
+        defaults = {row.organisation_id: row.id for row in conn.execute(sa.text("SELECT id, organisation_id FROM workspaces WHERE lower(name) = 'default'")).all()}
+        assert set(defaults) == {org_a, org_b}
+        for table, entries in rows.items():
+            assignments = conn.execute(sa.text(f"SELECT id, organisation_id, workspace_id FROM {table}")).all()  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            assert len(assignments) == len(entries)
+            assert all(row.workspace_id == defaults[row.organisation_id] for row in assignments)
+        for table in module._NEW_VISIBILITY_TABLES:
+            visibility_values = conn.execute(sa.text(f"SELECT DISTINCT visibility FROM {table}")).scalars().all()  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            assert visibility_values == ["org"]
+            owned = conn.execute(sa.text(f"SELECT count(*) FROM {table} WHERE owner_team_id IS NOT NULL")).scalar_one()  # noqa: S608  # nosec B608 - identifiers come from the test table list
+            assert owned == 0
+        checked = conn.execute(sa.text("SELECT conname, convalidated FROM pg_constraint WHERE conname LIKE 'ck_%_workspace_id_required' OR conname LIKE '%_workspace_id_fkey' ORDER BY conname")).all()
+        required_names = {f"ck_{table}_workspace_id_required" for table in module._WORKSPACE_TABLES}
+        assert len([row for row in checked if row.conname in required_names]) == 4
+        assert all(row.convalidated is True for row in checked if row.conname in required_names)

@@ -47,6 +47,7 @@ _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _AGENT_ID = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
 _SERVER_ID = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _TEAM_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
 _FERNET_KEY = base64.urlsafe_b64encode(b"0" * 32).decode()
 
@@ -135,7 +136,11 @@ def client() -> Generator[TestClient, None, None]:
     # made ``async with session.begin()`` orphan a never-awaited coroutine on
     # every audited request (PytestUnraisableExceptionWarning flood).
     try:
-        yield TestClient(app)
+        with (
+            patch.object(ext_mod, "require_workspace_open", AsyncMock()),
+            patch.object(mcp_mod, "require_workspace_open", AsyncMock()),
+        ):
+            yield TestClient(app)
     finally:
         app.dependency_overrides.clear()
 
@@ -153,6 +158,7 @@ def _agent(**over: Any) -> ExternalAgent:
         last_seen=over.get("last_seen"),
         visibility=over.get("visibility", "org"),
         owner_team_id=over.get("owner_team_id"),
+        workspace_id=over.get("workspace_id", _WORKSPACE_ID),
         created_at=over.get("created_at", _NOW),
         updated_at=over.get("updated_at", _NOW),
     )
@@ -178,6 +184,7 @@ def _server(**over: Any) -> McpServer:
         last_observed_at=over.get("last_observed_at"),
         visibility=over.get("visibility", "org"),
         owner_team_id=over.get("owner_team_id"),
+        workspace_id=over.get("workspace_id", _WORKSPACE_ID),
         created_at=over.get("created_at", _NOW),
         updated_at=over.get("updated_at", _NOW),
     )
@@ -213,7 +220,7 @@ def test_create_external_agent_success(client: TestClient) -> None:
         patch.object(ext_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(ext_mod, "create_external_agent", AsyncMock(return_value=_agent(name="claude"))),
     ):
-        resp = client.post(AGENTS, json={"name": "claude", "runtime_kind": "claude-code"})
+        resp = client.post(AGENTS, json={"name": "claude", "runtime_kind": "claude-code", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     assert resp.json()["name"] == "claude"
 
@@ -224,7 +231,7 @@ def test_create_external_agent_team_visibility(client: TestClient) -> None:
         patch.object(ext_mod, "validate_owner_team_for_create", AsyncMock()) as validate,
         patch.object(ext_mod, "create_external_agent", create),
     ):
-        resp = client.post(AGENTS, json={"name": "team-agent", "visibility": "team", "owner_team_id": str(_TEAM_ID)})
+        resp = client.post(AGENTS, json={"name": "team-agent", "visibility": "team", "owner_team_id": str(_TEAM_ID), "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     validate.assert_awaited_once()
 
@@ -258,7 +265,7 @@ def test_create_external_agent_applies_documented_defaults(client: TestClient) -
         patch.object(ext_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(ext_mod, "create_external_agent", create),
     ):
-        resp = client.post(AGENTS, json={"name": "claude"})
+        resp = client.post(AGENTS, json={"name": "claude", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     kwargs = create.await_args.kwargs
     assert kwargs["runtime_kind"] == "other"
@@ -273,7 +280,7 @@ def test_create_external_agent_error_arms(client: TestClient, exc: Exception, st
         patch.object(ext_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(ext_mod, "create_external_agent", AsyncMock(side_effect=exc)),
     ):
-        resp = client.post(AGENTS, json={"name": "x"})
+        resp = client.post(AGENTS, json={"name": "x", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == status
 
 
@@ -396,7 +403,7 @@ def test_create_mcp_server_success_without_credentials(client: TestClient) -> No
         patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(mcp_mod, "create_mcp_server", AsyncMock(return_value=_server(name="plain"))),
     ):
-        resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
+        resp = client.post(SERVERS, json={"name": "plain", "transport": "http", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     assert resp.json()["has_credentials"] is False
 
@@ -407,7 +414,7 @@ def test_create_mcp_server_success_with_credentials(client: TestClient) -> None:
         patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(mcp_mod, "create_mcp_server", create),
     ):
-        resp = client.post(SERVERS, json={"name": "secret", "transport": "http", "credentials": "s3cr3t"})
+        resp = client.post(SERVERS, json={"name": "secret", "transport": "http", "credentials": "s3cr3t", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     assert resp.json()["has_credentials"] is True
     # The credential is encrypted before it reaches the CRUD layer and never echoed.
@@ -421,7 +428,7 @@ def test_create_mcp_server_error_arms(client: TestClient, exc: Exception, status
         patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(mcp_mod, "create_mcp_server", AsyncMock(side_effect=exc)),
     ):
-        resp = client.post(SERVERS, json={"name": "x", "transport": "http"})
+        resp = client.post(SERVERS, json={"name": "x", "transport": "http", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == status
 
 
@@ -455,7 +462,7 @@ def test_create_mcp_server_applies_defaults_and_stamps_owner(client: TestClient)
         patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
         patch.object(mcp_mod, "create_mcp_server", create),
     ):
-        resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
+        resp = client.post(SERVERS, json={"name": "plain", "transport": "http", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 201
     kwargs = create.call_args.kwargs
     assert not kwargs["declared_scopes"]
@@ -837,3 +844,86 @@ def test_download_refuses_integration_without_connector_type_when_air_gap_on(cli
     assert resp.status_code == 422
     assert "none declared" in resp.json()["detail"]
     create_mock.assert_not_awaited()
+
+
+def test_create_external_agent_requires_workspace_id(client: TestClient) -> None:
+    with patch.object(ext_mod, "create_external_agent", AsyncMock()) as create:
+        resp = client.post(AGENTS, json={"name": "claude"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_external_agent_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    open_mock = AsyncMock()
+    with (
+        patch.object(ext_mod, "validate_owner_team_for_create", AsyncMock()),
+        patch.object(ext_mod, "require_workspace_open", open_mock),
+        patch.object(ext_mod, "create_external_agent", AsyncMock(return_value=_agent())) as create,
+    ):
+        resp = client.post(AGENTS, json={"name": "claude", "workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    assert open_mock.await_count == 1
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_external_agents_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page = PageResult(items=[_agent()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch.object(ext_mod, "require_workspace_open", open_mock),
+        patch.object(ext_mod, "list_external_agents", AsyncMock(return_value=page)) as list_mock,
+    ):
+        resp = client.get(AGENTS, params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_external_agents_refused_when_workspace_not_open(client: TestClient) -> None:
+    denied = HTTPException(status_code=403, detail={"error": "workspace_access_denied"})
+    with (
+        patch.object(ext_mod, "require_workspace_open", AsyncMock(side_effect=denied)),
+        patch.object(ext_mod, "list_external_agents", AsyncMock()) as list_mock,
+    ):
+        resp = client.get(AGENTS, params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 403
+    list_mock.assert_not_awaited()
+
+
+def test_create_mcp_server_requires_workspace_id(client: TestClient) -> None:
+    with patch.object(mcp_mod, "create_mcp_server", AsyncMock()) as create:
+        resp = client.post(SERVERS, json={"name": "plain", "transport": "http"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_mcp_server_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    open_mock = AsyncMock()
+    with (
+        patch.object(mcp_mod, "validate_owner_team_for_create", AsyncMock()),
+        patch.object(mcp_mod, "require_workspace_open", open_mock),
+        patch.object(mcp_mod, "create_mcp_server", AsyncMock(return_value=_server())) as create,
+    ):
+        resp = client.post(SERVERS, json={"name": "plain", "transport": "http", "workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    assert open_mock.await_count == 1
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_mcp_servers_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page = PageResult(items=[_server()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch.object(mcp_mod, "require_workspace_open", open_mock),
+        patch.object(mcp_mod, "list_mcp_servers", AsyncMock(return_value=page)) as list_mock,
+    ):
+        resp = client.get(SERVERS, params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

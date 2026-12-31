@@ -27,6 +27,7 @@ _VALID_32 = "a" * 32
 _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _NOW = datetime(2025, 1, 1, tzinfo=UTC)
+_WORKSPACE_ID = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 
 
 def _make_settings() -> Settings:
@@ -84,7 +85,8 @@ def client() -> Generator[TestClient, None, None]:
     app.dependency_overrides[get_plan_context] = lambda: mock_plan
     test_client = TestClient(app)
     test_client.mock_session = mock_session  # type: ignore[attr-defined]
-    yield test_client
+    with patch("farna.api.routes.parameter_schemas.require_workspace_open", new_callable=AsyncMock):
+        yield test_client
     app.dependency_overrides.clear()
 
 
@@ -99,6 +101,9 @@ def _make_schema(organisation_id: uuid.UUID = _ORG_ID, **overrides: Any) -> Magi
     s.account_id = _USER_ID
     s.created_at = _NOW
     s.updated_at = _NOW
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = _WORKSPACE_ID
     for key, value in overrides.items():
         setattr(s, key, value)
     return s
@@ -154,7 +159,7 @@ def test_list_schemas_forwards_page_and_returns_page(client: TestClient) -> None
     body = resp.json()
     assert body["page"] == 2
     assert body["total"] == 150
-    assert list_mock.await_args.kwargs == {"org_id": _ORG_ID, "page": 2, "limit": 100}
+    assert list_mock.await_args.kwargs == {"org_id": _ORG_ID, "workspace_id": None, "page": 2, "limit": 100}
 
 
 def test_list_schemas_missing_table_returns_501(client: TestClient) -> None:
@@ -189,7 +194,7 @@ def test_create_schema_returns_201(client: TestClient) -> None:
     ):
         resp = client.post(
             "/api/v1/parameter-schemas",
-            json={"name": "Created", "parameters": [{"name": "p1", "type": "string"}]},
+            json={"name": "Created", "workspace_id": str(_WORKSPACE_ID), "parameters": [{"name": "p1", "type": "string"}]},
         )
     assert resp.status_code == 201, resp.text
     assert resp.json()["name"] == "Created"
@@ -202,20 +207,20 @@ def test_create_schema_duplicate_name_returns_409(client: TestClient) -> None:
         patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock),
         patch("farna.api.routes.parameter_schemas.set_rls_user_context", new_callable=AsyncMock),
     ):
-        resp = client.post("/api/v1/parameter-schemas", json={"name": "Dup"})
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "Dup", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 409
 
 
 def test_create_schema_invalid_param_type_rejected(client: TestClient) -> None:
     resp = client.post(
         "/api/v1/parameter-schemas",
-        json={"name": "Bad", "parameters": [{"name": "p1", "type": "float"}]},
+        json={"name": "Bad", "workspace_id": str(_WORKSPACE_ID), "parameters": [{"name": "p1", "type": "float"}]},
     )
     assert resp.status_code == 422
 
 
 def test_create_schema_blank_name_rejected(client: TestClient) -> None:
-    resp = client.post("/api/v1/parameter-schemas", json={"name": ""})
+    resp = client.post("/api/v1/parameter-schemas", json={"name": "", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 422
 
 
@@ -742,7 +747,7 @@ def test_create_schema_programming_error_returns_501(client: TestClient) -> None
         new_callable=AsyncMock,
         side_effect=err,
     ):
-        resp = client.post("/api/v1/parameter-schemas", json={"name": "X"})
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "X", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 501
 
 
@@ -752,7 +757,7 @@ def test_create_schema_sqlalchemy_error_returns_503(client: TestClient) -> None:
         new_callable=AsyncMock,
         side_effect=SQLAlchemyError(),
     ):
-        resp = client.post("/api/v1/parameter-schemas", json={"name": "X"})
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "X", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 503
 
 
@@ -762,7 +767,7 @@ def test_create_schema_unexpected_error_returns_500(client: TestClient) -> None:
         new_callable=AsyncMock,
         side_effect=RuntimeError("kaboom"),
     ):
-        resp = client.post("/api/v1/parameter-schemas", json={"name": "X"})
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "X", "workspace_id": str(_WORKSPACE_ID)})
     assert resp.status_code == 500
 
 
@@ -1414,3 +1419,44 @@ def test_parameter_set_references_unexpected_error_returns_500(client: TestClien
     ):
         resp = client.get(f"/api/v1/parameter-sets/{uuid.uuid4()}/references")
     assert resp.status_code == 500
+
+
+def test_create_schema_requires_workspace_id(client: TestClient) -> None:
+    with patch("farna.api.routes.parameter_schemas.create_schema", new_callable=AsyncMock) as create:
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "No workspace"})
+    assert resp.status_code == 422
+    assert resp.json()["code"] == "workspace_required"
+    create.assert_not_awaited()
+
+
+def test_create_schema_forwards_workspace_and_validates_open(client: TestClient) -> None:
+    schema = _make_schema(name="Scoped")
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.parameter_schemas.require_workspace_open", open_mock),
+        patch("farna.api.routes.parameter_schemas.create_schema", new_callable=AsyncMock, return_value=schema) as create,
+        patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.parameter_schemas.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.post("/api/v1/parameter-schemas", json={"name": "Scoped", "workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["workspace_id"] == str(_WORKSPACE_ID)
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert create.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+
+
+def test_list_schemas_workspace_filter_validates_open_and_forwards(client: TestClient) -> None:
+    page = PageResult(items=[_make_schema()], total=1, page=1, page_size=20)
+    open_mock = AsyncMock()
+    with (
+        patch("farna.api.routes.parameter_schemas.require_workspace_open", open_mock),
+        patch("farna.api.routes.parameter_schemas.list_schemas", new_callable=AsyncMock, return_value=page) as list_mock,
+        patch("farna.api.routes.parameter_schemas.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.parameter_schemas.set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = client.get("/api/v1/parameter-schemas", params={"workspace_id": str(_WORKSPACE_ID)})
+    assert resp.status_code == 200, resp.text
+    open_mock.assert_awaited_once()
+    assert open_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID
+    assert list_mock.await_args.kwargs["workspace_id"] == _WORKSPACE_ID

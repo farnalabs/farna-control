@@ -3,7 +3,7 @@
 import logging
 import uuid
 from datetime import datetime
-from typing import Any, Literal, TypeGuard
+from typing import Annotated, Any, Literal, TypeGuard
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -51,6 +51,7 @@ from farna.db.crud.composite_template import (
     soft_delete_composite_template,
     update_composite_template,
 )
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.rls import set_rls_org
 
@@ -123,6 +124,7 @@ class ParameterPort(BaseModel):
 
 class CompositeTemplateCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this composite template belongs to (required).")
     description: str | None = Field(None, max_length=2000)
     sub_pipeline_graph_json: dict[str, Any]
     parameter_ports_json: list[ParameterPort] = Field(default_factory=list)
@@ -155,6 +157,9 @@ class CompositeTemplateResponse(BaseModel):
     parameter_schema_id: uuid.UUID | None
     version: str
     created_by: uuid.UUID = Field(validation_alias="account_id")
+    visibility: str = "org"
+    owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -203,6 +208,7 @@ def _template_visible_to(
 async def list_composite_templates_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_PERM_COMPOSITE_READ),
 ) -> CompositeTemplateListResponse:
@@ -211,9 +217,18 @@ async def list_composite_templates_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_credential_scope_for_principal(session, principal)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
             result = await list_composite_templates(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 page=page,
                 page_size=page_size,
             )
@@ -324,9 +339,17 @@ async def create_composite_template_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("pipeline.create"),
 ) -> CompositeTemplateResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             # FAR-1374: resolve masked echoes first (a graph copied from a
             # masked read has nothing to resolve against on create), then fail
             # closed with 422 on any sentinel the resolve could not map — the
@@ -352,6 +375,7 @@ async def create_composite_template_endpoint(
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 account_id=principal.account_id,
                 name=req.name,
                 description=req.description,

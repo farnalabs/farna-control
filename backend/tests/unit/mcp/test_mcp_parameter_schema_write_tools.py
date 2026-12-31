@@ -26,6 +26,7 @@ from tests.unit.api.mock_session import make_session_scope
 from tests.unit.mcp.helpers import ORG_ID, USER_ID, AuthContext, make_session_context
 
 NOW = datetime(2026, 9, 8, 12, 0, 0, tzinfo=UTC)
+_WORKSPACE_ID = "00000000-0000-0000-0000-0000000000d1"
 
 
 def _make_mock_schema(
@@ -44,6 +45,9 @@ def _make_mock_schema(
     s.created_at = NOW
     s.updated_at = NOW
     s.account_id = USER_ID
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = uuid.UUID(_WORKSPACE_ID)
     return s
 
 
@@ -77,7 +81,7 @@ def _make_mock_set(
 class TestCreateParameterSchema(AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=False)
     async def test_returns_auth_error_on_revoked_token(self, mock_validate: AsyncMock) -> None:
-        result = await create_parameter_schema(name="test")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         assert result["error"] == "auth_expired"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -94,7 +98,7 @@ class TestCreateParameterSchema(AuthContext):
             "farna.api.mcp_server.check_tool_scope",
             side_effect=MCPAuthorizationError("Insufficient scope"),
         ):
-            result = await create_parameter_schema(name="test")
+            result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         assert result["error"] == "insufficient_scope"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -110,6 +114,7 @@ class TestCreateParameterSchema(AuthContext):
         mock_create.return_value = schema
         mock_session.return_value = make_session_context(make_session_scope())
         result = await create_parameter_schema(
+            workspace_id=_WORKSPACE_ID,
             name="deploy-params",
             description="Deployment parameters",
             parameters=[{"name": "region", "type": "string", "required": True}],
@@ -129,7 +134,7 @@ class TestCreateParameterSchema(AuthContext):
     ) -> None:
         mock_create.side_effect = IntegrityError("dup", {}, Exception())
         mock_session.return_value = make_session_context(make_session_scope())
-        result = await create_parameter_schema(name="duplicate")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="duplicate")
         assert result["error"] == "conflict"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -143,7 +148,7 @@ class TestCreateParameterSchema(AuthContext):
     ) -> None:
         mock_create.side_effect = ProgrammingError("SELECT 1", {}, Exception("relation does not exist"))
         mock_session.return_value = make_session_context(make_session_scope())
-        result = await create_parameter_schema(name="test")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         assert result["error"] == "migration_required"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -157,8 +162,37 @@ class TestCreateParameterSchema(AuthContext):
     ) -> None:
         mock_create.side_effect = RuntimeError("boom")
         mock_session.return_value = make_session_context(make_session_scope())
-        result = await create_parameter_schema(name="test")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         assert result["error"] == "server_error"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_requires_workspace_id(self, mock_validate: AsyncMock) -> None:
+        result = await create_parameter_schema(name="no-workspace")
+        assert result["error"] == "workspace_required"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_invalid_workspace_id_rejected(self, mock_validate: AsyncMock) -> None:
+        result = await create_parameter_schema(name="bad-workspace", workspace_id="not-a-uuid")
+        assert result["error"] == "invalid_id"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.parameter_schema.create_schema")
+    async def test_forwards_workspace_and_validates_open(
+        self,
+        mock_create: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        schema = _make_mock_schema()
+        mock_create.return_value = schema
+        mock_session.return_value = make_session_context(make_session_scope())
+        with patch("farna.db.crud.workspace.require_workspace_open", new_callable=AsyncMock) as open_mock:
+            result = await create_parameter_schema(name="scoped", workspace_id=_WORKSPACE_ID)
+        assert result["data"]["workspace_id"] == _WORKSPACE_ID
+        open_mock.assert_awaited_once()
+        assert str(open_mock.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
+        assert str(mock_create.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
 
 
 # ---------------------------------------------------------------------------
@@ -633,3 +667,25 @@ class TestRestoreParameterSet(AuthContext):
         )
         assert result["data"]["id"] == str(restored.id)
         assert result["data"]["version"] == 1
+
+
+class TestListParameterSchemasWorkspace(AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    @patch("farna.db.crud.parameter_schema.list_schemas")
+    async def test_forwards_workspace_filter_and_validates_open(
+        self,
+        mock_list: AsyncMock,
+        mock_session: AsyncMock,
+        mock_validate: AsyncMock,
+    ) -> None:
+        from farna.api.mcp_server import list_parameter_schemas
+        from farna.db.crud.base import PageResult
+
+        mock_list.return_value = PageResult(items=[_make_mock_schema()], total=1, page=1, page_size=20)
+        mock_session.return_value = make_session_context(make_session_scope())
+        with patch("farna.db.crud.workspace.require_workspace_open", new_callable=AsyncMock) as open_mock:
+            result = await list_parameter_schemas(workspace_id=_WORKSPACE_ID)
+        assert result["total"] == 1
+        open_mock.assert_awaited_once()
+        assert str(mock_list.await_args.kwargs["workspace_id"]) == _WORKSPACE_ID
