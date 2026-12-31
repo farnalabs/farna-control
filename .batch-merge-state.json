@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
   "batch_head_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
   "batch_id": "1798733608-65f5a7d7",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2026-12-31T16:13:41Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "7751401c-9097-4ae0-8a91-77b5c8b6b1fe",
   "created_at": "2026-12-31T16:13:28Z",
   "deterministic_repair": {
     "at": "2026-12-31T18:44:46Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T18:17:35Z",
+  "dispatched_at": "2026-12-31T18:54:17Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -180,47 +179,6 @@
       "title": "build(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T18:44:06Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164155681512,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164155681633,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164168070950,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164155681512,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164155681633,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164168070950,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53015538696
-  },
   "included": [
     {
       "head_ref": "deliver/far-3761-source-picker-watcher",
@@ -313,9 +271,10 @@
     "batch_size": 8,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52999857883
+    52999857883,
+    53015538696
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -537,53 +496,8 @@
     }
   ],
   "repair_commit": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "file:backend/tests/unit/api/routes/test_admin_system_config.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/unit/api/routes/test_admin_system_config.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "file:tests/architecture/test_brand_consistency.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/architecture/test_brand_consistency.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": [
-          "backend/tests/architecture/test_brand_consistency.py",
-          "backend/tests/architecture/test_test_suite_quality.py",
-          "backend/tests/unit/api/routes/test_admin_system_config.py",
-          "tests/architecture/test_brand_consistency.py",
-          "tests/architecture/test_test_suite_quality.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/unit/api/routes/test_admin_system_config.py",
-      "file:tests/architecture/test_brand_consistency.py",
-      "job:Validation: backend non-unit suites"
-    ],
-    "run_id": 53015538696
-  },
-  "run_id": 53015538696,
-  "updated_at": "2026-12-31T18:54:14Z",
-  "validation_conclusion": "failure",
+  "run_id": 53020694749,
+  "updated_at": "2026-12-31T18:54:48Z",
   "validation_pr_number": 5031,
   "version": 1
 }
