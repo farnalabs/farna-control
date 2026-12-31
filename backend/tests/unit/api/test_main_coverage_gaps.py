@@ -1323,7 +1323,7 @@ async def test_run_bootstrap_admin_url_falls_back_to_app_url(tmp_path: Path, mon
 
 @pytest.mark.anyio
 async def test_run_bootstrap_exports_env_file_role_urls_for_bootstrap(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    system_url = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+    system_url = "postgresql+asyncpg://farna_control_system:farna_control@localhost:5434/farna_control"
     admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
     env_file = tmp_path / ".env"
     env_file.write_text(
@@ -1345,6 +1345,23 @@ async def test_run_bootstrap_exports_env_file_role_urls_for_bootstrap(tmp_path: 
     assert observed["admin"] == admin_url
     assert "FARNA_CONTROL_SYSTEM_DATABASE_URL" not in os.environ
     assert "DATABASE_ADMIN_URL" not in os.environ
+
+
+@pytest.mark.anyio
+async def test_run_bootstrap_fails_open_when_env_file_read_fails(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    monkeypatch.delenv("DATABASE_ADMIN_URL", raising=False)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("dotenv unavailable")
+
+    monkeypatch.setattr("farna.db.migrations.env.load_env_file", _boom)
+    bootstrap_roles = AsyncMock()
+    monkeypatch.setattr("farna.db.bootstrap_role.bootstrap_roles", bootstrap_roles)
+    settings = _make_settings()
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._run_bootstrap(settings)
+    bootstrap_roles.assert_awaited_once_with(settings.database_url, settings.database_url)
+    assert "startup.role_bootstrap_env_file_failed" in caplog.text
 
 
 @pytest.mark.anyio
@@ -1385,7 +1402,7 @@ async def test_run_bootstrap_ignores_ambient_dotenv_without_opt_in(tmp_path: Pat
 @pytest.mark.anyio
 async def test_run_bootstrap_treats_empty_process_env_as_unset(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     admin_url = "postgresql+asyncpg://farna_control:farna_control@localhost:5434/farna_control"
-    system_url = "postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control"
+    system_url = "postgresql+asyncpg://farna_control_system:farna_control@localhost:5434/farna_control"
     env_file = tmp_path / ".env"
     env_file.write_text(
         f"DATABASE_ADMIN_URL={admin_url}\nFARNA_CONTROL_SYSTEM_DATABASE_URL={system_url}\n",

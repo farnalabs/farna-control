@@ -383,10 +383,15 @@ async def _run_bootstrap(settings: Settings) -> None:
     """
     from farna.db.bootstrap_role import bootstrap_roles
 
-    env_urls = _env_file_role_urls()
-    admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip() or env_urls.get("DATABASE_ADMIN_URL", "") or settings.database_url
-    previous_env = {key: os.environ.get(key) for key in env_urls}
     try:
+        env_urls = _env_file_role_urls()
+    except Exception:
+        logger.warning("startup.role_bootstrap_env_file_failed -- continuing without env-file URLs", exc_info=True)
+        env_urls = {}
+    admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip() or env_urls.get("DATABASE_ADMIN_URL", "") or settings.database_url
+    previous_env: dict[str, str | None] = {}
+    try:
+        previous_env = {key: os.environ.get(key) for key in env_urls}
         for key, value in env_urls.items():
             if not os.environ.get(key, "").strip():
                 os.environ[key] = value
