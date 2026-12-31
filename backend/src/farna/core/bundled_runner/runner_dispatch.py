@@ -1919,6 +1919,11 @@ class _SandboxEnvSetupRequest:
     mediated_egress: MediatedEgress | None = None
 
 
+def _trace_node_id(node_def: dict[str, Any]) -> str:
+    """The node id used for the farna:node_id trace tag."""
+    return str(node_def.get("node_id") or node_def.get("id") or "")
+
+
 async def _resolve_sandbox_envs_with_script_setup(
     request: _SandboxEnvSetupRequest,
 ) -> tuple[dict[str, str], bool]:
@@ -2000,7 +2005,7 @@ async def _resolve_sandbox_envs_with_script_setup(
         session_factory=session_factory,
         org_id=org_id,
         run_id=run_id,
-        node_id=str(node_def.get("node_id") or node_def.get("id") or ""),
+        node_id=_trace_node_id(node_def),
         attempt_key=attempt_key,
         node_def=node_def,
         sandbox_mode=sandbox_mode,

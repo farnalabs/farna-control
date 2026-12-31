@@ -219,6 +219,63 @@ def _validate_agent_trace_secret_ref(value: str, field_name: str) -> str:
     return value.strip()
 
 
+def _agent_trace_merge_base(existing: Any) -> dict[str, Any]:
+    """Start a merged agent_trace block from the stored one (or the defaults)."""
+    base = existing if isinstance(existing, dict) else {}
+    return {
+        "enabled": bool(base.get("enabled", False)),
+        "provider": str(base.get("provider") or "").strip().lower(),
+        "host": str(base.get("host") or "").strip(),
+        "project_id": str(base.get("project_id") or "").strip(),
+        "public_key_ref": str(base.get("public_key_ref") or "").strip(),
+        "secret_key_ref": str(base.get("secret_key_ref") or "").strip(),
+    }
+
+
+def _apply_agent_trace_update(merged: dict[str, Any], update: AgentTraceSettingsUpdate) -> None:
+    """Overlay the fields the caller supplied onto *merged*."""
+    for field_name in ("enabled", "provider", "host", "project_id", "public_key_ref", "secret_key_ref"):
+        supplied = getattr(update, field_name)
+        if supplied is None:
+            continue
+        if isinstance(supplied, str):
+            value = supplied.strip()
+            merged[field_name] = value.lower() if field_name == "provider" else value
+        else:
+            merged[field_name] = supplied
+
+
+async def _validate_enabled_agent_trace(merged: dict[str, Any]) -> None:
+    """Validate an enabled destination: provider, required fields, refs, host."""
+    if merged["provider"] != AGENT_TRACE_PROVIDER_LANGFUSE:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="agent_trace.provider must be 'langfuse' when agent tracing is enabled",
+        )
+    missing = [name for name in ("host", "project_id", "public_key_ref", "secret_key_ref") if not merged[name]]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace is enabled but missing required field(s): {', '.join(missing)}",
+        )
+    merged["public_key_ref"] = _validate_agent_trace_secret_ref(str(merged["public_key_ref"]), "public_key_ref")
+    merged["secret_key_ref"] = _validate_agent_trace_secret_ref(str(merged["secret_key_ref"]), "secret_key_ref")
+    try:
+        await validate_outbound_url_async(str(merged["host"]))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=f"agent_trace.host is not an allowed outbound URL: {exc}",
+        ) from None
+
+
+def _validate_disabled_agent_trace_refs(merged: dict[str, Any]) -> None:
+    """A disabled block still may not store a raw secret in either ref field."""
+    for field_name in ("public_key_ref", "secret_key_ref"):
+        if merged[field_name]:
+            merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+
+
 async def _merge_and_validate_agent_trace_settings(
     existing: Any,
     update: AgentTraceSettingsUpdate,
@@ -229,55 +286,17 @@ async def _merge_and_validate_agent_trace_settings(
     enabled, host + project_id + both secret refs are required, host passes the
     module's outbound URL validation, and the refs are ``secretref://`` tokens.
     """
-    base = existing if isinstance(existing, dict) else {}
-    merged: dict[str, Any] = {
-        "enabled": bool(base.get("enabled", False)),
-        "provider": str(base.get("provider") or "").strip().lower(),
-        "host": str(base.get("host") or "").strip(),
-        "project_id": str(base.get("project_id") or "").strip(),
-        "public_key_ref": str(base.get("public_key_ref") or "").strip(),
-        "secret_key_ref": str(base.get("secret_key_ref") or "").strip(),
-    }
-    for field_name in ("enabled", "provider", "host", "project_id", "public_key_ref", "secret_key_ref"):
-        supplied = getattr(update, field_name)
-        if supplied is None:
-            continue
-        if isinstance(supplied, str):
-            value = supplied.strip()
-            merged[field_name] = value.lower() if field_name == "provider" else value
-        else:
-            merged[field_name] = supplied
-    provider = str(merged["provider"])
-    if provider not in ("", AGENT_TRACE_PROVIDER_LANGFUSE):
+    merged = _agent_trace_merge_base(existing)
+    _apply_agent_trace_update(merged, update)
+    if merged["provider"] not in ("", AGENT_TRACE_PROVIDER_LANGFUSE):
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="agent_trace.provider must be 'langfuse' (or empty when disabled)",
         )
     if merged["enabled"]:
-        if provider != AGENT_TRACE_PROVIDER_LANGFUSE:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail="agent_trace.provider must be 'langfuse' when agent tracing is enabled",
-            )
-        missing = [name for name in ("host", "project_id", "public_key_ref", "secret_key_ref") if not merged[name]]
-        if missing:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"agent_trace is enabled but missing required field(s): {', '.join(missing)}",
-            )
-        merged["public_key_ref"] = _validate_agent_trace_secret_ref(str(merged["public_key_ref"]), "public_key_ref")
-        merged["secret_key_ref"] = _validate_agent_trace_secret_ref(str(merged["secret_key_ref"]), "secret_key_ref")
-        try:
-            await validate_outbound_url_async(str(merged["host"]))
-        except ValueError as exc:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-                detail=f"agent_trace.host is not an allowed outbound URL: {exc}",
-            ) from None
+        await _validate_enabled_agent_trace(merged)
     else:
-        for field_name in ("public_key_ref", "secret_key_ref"):
-            if merged[field_name]:
-                merged[field_name] = _validate_agent_trace_secret_ref(str(merged[field_name]), field_name)
+        _validate_disabled_agent_trace_refs(merged)
     return merged
 
 
