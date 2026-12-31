@@ -55,6 +55,7 @@ class _ExpiredPipeline:
         self.description = None
         self.visibility = "org"
         self.max_concurrent_runs = 5
+        self.queue_priority = 5
         self.lock_wait_timeout_seconds = 300
         self.node_timeout_seconds = 300
         self.run_context_defaults = {}

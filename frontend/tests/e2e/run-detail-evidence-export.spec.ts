@@ -38,6 +38,7 @@ function runDetail(): Record<string, unknown> {
     pipeline_id: 'p-1',
     pipeline_name: 'Evidence Export Test',
     status: 'complete',
+    queue_priority: 5,
     trigger_type: 'manual',
     created_at: '2026-08-01T10:00:00Z',
     started_at: '2026-08-01T10:00:05Z',

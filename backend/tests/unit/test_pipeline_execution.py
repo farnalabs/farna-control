@@ -1104,6 +1104,9 @@ class TestStaleRunRecoverySweep:
                 if "SELECT id FROM organisations" in str(stmt):
                     r._is_org = True
                     r._rows = [org_row]
+                elif "queue.expired" in str(stmt):
+                    r._is_org = True
+                    r._rows = [(uuid.uuid4(),)]
                 else:
                     r._is_org = False
                     r._rows = []

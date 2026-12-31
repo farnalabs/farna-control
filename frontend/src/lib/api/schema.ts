@@ -22209,6 +22209,12 @@ export interface components {
              */
             max_concurrent_runs: number;
             /**
+             * Queue Priority
+             * @description Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Snapshotted onto each new run at creation; later edits do not change queued runs. A child run inherits its parent run's value.
+             * @default 5
+             */
+            queue_priority: number;
+            /**
              * Lock Wait Timeout Seconds
              * @default 300
              */
@@ -22893,6 +22899,8 @@ export interface components {
             visibility: string;
             /** Max Concurrent Runs */
             max_concurrent_runs: number;
+            /** Queue Priority */
+            queue_priority: number;
             /** Lock Wait Timeout Seconds */
             lock_wait_timeout_seconds: number;
             /** Node Timeout Seconds */
@@ -23038,6 +23046,11 @@ export interface components {
             description?: string | null;
             /** Max Concurrent Runs */
             max_concurrent_runs?: number | null;
+            /**
+             * Queue Priority
+             * @description Capacity-queue priority (0..9, lower runs sooner; 5 = Normal). Omit to leave unchanged; null is rejected (the column is never null).
+             */
+            queue_priority?: number | null;
             /** Lock Wait Timeout Seconds */
             lock_wait_timeout_seconds?: number | null;
             /** Node Timeout Seconds */
@@ -25351,6 +25364,8 @@ export interface components {
             pipeline_id: string;
             /** Run Number */
             run_number?: number | null;
+            /** Queue Priority */
+            queue_priority: number;
             /** Pipeline Name */
             pipeline_name?: string | null;
             /** Langgraph Thread Id */

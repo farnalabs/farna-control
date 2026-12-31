@@ -24,10 +24,20 @@ from farna.vocab_compat import storage_status_sql_in_list
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0408_runs_reconcile_candidate_page_index.py"
+_MIGRATION_0412_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0412_pipeline_run_queue_priority.py"
 
 
 def _load_migration() -> ModuleType:
     spec = importlib.util.spec_from_file_location("migration_0408_runs_reconcile_candidate_page_index", _MIGRATION_PATH)
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _load_migration_0412() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("migration_0412_pipeline_run_queue_priority", _MIGRATION_0412_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -45,7 +55,7 @@ def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     assert migration.revision == "0408_runs_reconcile_candidate_page_index"
     assert migration.down_revision == "0407_runs_family_child_owner_unresolved"
-    assert assert_single_linear_head(script_directory()) == "0413_workspaces"
+    assert assert_single_linear_head(script_directory()) == "0414_pipeline_run_queue_priority"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 
@@ -86,7 +96,7 @@ def test_downgrade_drops_the_index(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_model_declares_the_same_index_columns_and_predicate() -> None:
     migration = _load_migration()
     index = _model_index(migration.INDEX_NAME)
-    assert [column.name for column in index.columns] == ["organisation_id", "created_at", "id"]
+    assert [column.name for column in index.columns] == ["organisation_id", "queue_priority", "created_at", "id"]
     expected_predicate = migration.STATUS_PREDICATE_SQL
     assert index.dialect_options["postgresql"]["where"].text == expected_predicate
     assert index.dialect_options["sqlite"]["where"].text == expected_predicate
@@ -96,14 +106,20 @@ def test_model_declares_the_same_index_columns_and_predicate() -> None:
 def test_candidate_page_query_filters_on_the_indexed_status_vocabulary() -> None:
     migration = _load_migration()
     compiled = str(
-        ch._reconcile_row_candidate_page(uuid.uuid4(), 5, None).compile(
+        ch._reconcile_row_candidate_page(
+            uuid.uuid4(),
+            5,
+            None,
+            re_dispatch_predicate=Run.status == "pending",
+            capacity_admissible=sa.true(),
+        ).compile(
             dialect=postgresql.dialect(),
             compile_kwargs={"literal_binds": True},
         )
     )
     assert migration.STATUS_PREDICATE_SQL in compiled
     assert "runs.organisation_id" in compiled
-    assert "ORDER BY runs.created_at, runs.id" in compiled
+    assert "ORDER BY runs.queue_priority, runs.created_at, runs.id" in compiled
 
 
 _RUNS_DDL = """
@@ -111,6 +127,7 @@ CREATE TABLE public.runs (
     id uuid PRIMARY KEY,
     organisation_id uuid NOT NULL,
     status varchar(50) NOT NULL,
+    queue_priority integer NOT NULL DEFAULT 5,
     created_at timestamp with time zone NOT NULL
 )
 """
@@ -195,30 +212,33 @@ def test_index_builds_on_postgres_with_the_model_predicate(engine: sa.Engine, mo
 
 def test_postgres_planner_uses_the_partial_index_for_the_candidate_page(
     engine: sa.Engine,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    migration = _load_migration()
-    executed: list[str] = []
-    monkeypatch.setattr(op, "execute", executed.append)
-    migration.upgrade()
+    migration = _load_migration_0412()
     org_id = uuid.uuid4()
     with engine.begin() as conn:
         conn.execute(sa.text(_RUNS_DDL))
-        conn.execute(sa.text(executed[0]))
+        conn.execute(sa.text(migration.CREATE_INDEX_SQL))
         conn.execute(
-            sa.text("INSERT INTO public.runs (id, organisation_id, status, created_at) VALUES (:id, :org, :status, :created_at)"),
+            sa.text("INSERT INTO public.runs (id, organisation_id, status, queue_priority, created_at) VALUES (:id, :org, :status, :priority, :created_at)"),
             [
                 {
                     "id": uuid.uuid4(),
                     "org": org_id,
                     "status": status,
+                    "priority": 5,
                     "created_at": f"2026-01-01T00:00:{index:02d}+00:00",
                 }
                 for index, status in enumerate(sorted(REDISPATCHABLE_STATUSES))
             ],
         )
         conn.exec_driver_sql("SET LOCAL enable_seqscan = off")
-        page = ch._reconcile_row_candidate_page(org_id, 5, None)
+        page = ch._reconcile_row_candidate_page(
+            org_id,
+            5,
+            None,
+            re_dispatch_predicate=sa.true(),
+            capacity_admissible=sa.true(),
+        )
         compiled = str(
             sa.select(page).compile(
                 dialect=postgresql.dialect(),

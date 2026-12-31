@@ -28,6 +28,7 @@ _EXPECTED_PARAMS = {
     "description",
     "visibility",
     "max_concurrent_runs",
+    "queue_priority",
     "lock_wait_timeout_seconds",
     "node_timeout_seconds",
     "hitl_review_window_seconds",

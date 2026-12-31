@@ -54,6 +54,7 @@ from farna.db.models.snapshot_schema_pin import SnapshotSchemaPin
 from farna.db.pipeline_ownership import restamp_pipeline_children
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
+from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, read_pipeline_queue_priority, validate_queue_priority
 from farna.settings import get_settings
 from farna.util import sanitise_log_value as _sanitise_log_value
 
@@ -295,6 +296,7 @@ class CreatePipelineOptions(TypedDict, total=False):
     node_timeout_seconds: int
     hitl_review_window_seconds: int | None
     queue_timeout_seconds: int | None
+    queue_priority: int
     run_context_defaults: dict[str, Any] | None
     default_autonomy_level: str
     max_autonomy_level: str | None
@@ -329,6 +331,7 @@ async def create_pipeline(
     node_timeout_seconds = options.get("node_timeout_seconds", 300)
     hitl_review_window_seconds = options.get("hitl_review_window_seconds")
     queue_timeout_seconds = options.get("queue_timeout_seconds")
+    queue_priority = options.get("queue_priority", QUEUE_PRIORITY_DEFAULT)
     run_context_defaults = options.get("run_context_defaults")
     default_autonomy_level = options.get("default_autonomy_level", "manual_approval")
     max_autonomy_level = options.get("max_autonomy_level")
@@ -352,6 +355,7 @@ async def create_pipeline(
         if folder.scalar_one_or_none() is None:
             raise ValueError(f"Folder not found in this organisation: {folder_id}")
     max_concurrent_runs = validate_max_concurrent_runs(max_concurrent_runs)
+    queue_priority = validate_queue_priority(queue_priority, field="queue_priority")
     threshold = normalize_circuit_breaker_threshold(circuit_breaker_threshold)
     # FAR-1161: fail-closed eligibility check on every owner assignment
     # (HTTPException 422 propagates through the route's handle_db_errors).
@@ -389,6 +393,7 @@ async def create_pipeline(
         business_owner_id=business_owner_id,
         reliability_owner_id=reliability_owner_id,
         max_concurrent_runs=max_concurrent_runs,
+        queue_priority=queue_priority,
         lock_wait_timeout_seconds=lock_wait_timeout_seconds,
         node_timeout_seconds=node_timeout_seconds,
         hitl_review_window_seconds=hitl_review_window_seconds,
@@ -844,6 +849,8 @@ async def update_pipeline(
         return None
     if updates.get("max_concurrent_runs") is not None:
         validate_max_concurrent_runs(updates["max_concurrent_runs"])
+    if "queue_priority" in updates:
+        validate_queue_priority(updates["queue_priority"], field="queue_priority")
     updates, previous_threshold, threshold_changing = _validate_circuit_breaker_change(pipeline, updates)
     owner_updates, previous_owners = await _reassign_pipeline_owners(session, pipeline, updates, org_id=org_id)
     old_team_id = pipeline.owner_team_id
@@ -1040,6 +1047,7 @@ class _CloneSourceSnapshot:
     visibility: str
     owner_team_id: uuid.UUID | None
     max_concurrent_runs: int
+    queue_priority: int
     lock_wait_timeout_seconds: int
     node_timeout_seconds: int
     # FAR-1257: nullable per-pipeline review-window override (NULL = inherit
@@ -1213,6 +1221,7 @@ async def _clone_pipeline_config(
         owner_team_id=snapshot.owner_team_id,
         workspace_id=workspace_id,
         max_concurrent_runs=snapshot.max_concurrent_runs,
+        queue_priority=snapshot.queue_priority,
         lock_wait_timeout_seconds=snapshot.lock_wait_timeout_seconds,
         node_timeout_seconds=snapshot.node_timeout_seconds,
         hitl_review_window_seconds=snapshot.hitl_review_window_seconds,
@@ -1700,6 +1709,7 @@ async def _read_clone_source_snapshot(
                 owner_team_id=source.owner_team_id,
                 workspace_id=getattr(source, "workspace_id", None),
                 max_concurrent_runs=source.max_concurrent_runs,
+                queue_priority=read_pipeline_queue_priority(source),
                 lock_wait_timeout_seconds=source.lock_wait_timeout_seconds,
                 node_timeout_seconds=source.node_timeout_seconds,
                 config_json=copy.deepcopy(source_config) if source_config is not None else {},

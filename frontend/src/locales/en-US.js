@@ -2154,6 +2154,11 @@ export default {
       "queue_timeout_help": "How long a run may wait in the capacity queue before it is dropped. Anchored on the time the run was queued. Leave empty (never) by default: the run waits indefinitely and the queue-state alert is the escalation path. Allowed range 1 to 604800 seconds. On expiry the run ends as a supersession (queue.expired), not a failure. Cron pipelines should set this to their period (a 1h cron to 3600) so a stale fire self-drops; webhook, manual and MCP pipelines should leave it empty.",
       "queue_timeout_out_of_range": "The queue timeout must be a whole number of seconds between {min} and {max}.",
       "queue_timeout_update_failed": "Failed to update the queue timeout: {error}",
+      "queue_priority_label": "Queue priority",
+      "queue_priority_help": "Capacity-queue priority from 0 to 9; lower numbers run sooner. Bands: 0-1 Urgent, 2-4 High, 5 Normal, 6-8 Low, 9 Background. Snapshotted onto each new run at creation, so later edits do not change queued runs. Set a queue timeout on non-urgent pipelines so a low priority cannot wait indefinitely.",
+      "queue_priority_out_of_range": "The queue priority must be a whole number between {min} and {max}.",
+      "queue_priority_update_failed": "Failed to update the queue priority: {error}",
+      "queue_priority_band_aria": "Queue priority band: {band}",
       "ownerless_gate_advisory": "This gate is human-only and has no required team, and this pipeline has no owner. Nobody is assigned to review it, so it will time out at the review window and the run will be cancelled. Set a required team or a pipeline owner to avoid this.",
       "autonomy_manual_approval": "Manual approval",
       "autonomy_notify_on_complete": "Notify on complete",
@@ -2519,6 +2524,7 @@ export default {
       "search_by_pipeline_name": "Search by pipeline name...",
       "pipeline": "Pipeline",
       "status": "Status",
+      "priority": "Priority",
       "error": "Error",
       "trigger": "Trigger",
       "input": "Input",
@@ -3471,6 +3477,7 @@ export default {
       "breadcrumb": "Breadcrumb",
       "pipeline_label": "Pipeline:",
       "run_id_label": "Run ID:",
+      "queue_priority_label": "Queue priority",
       "total_label": "Total:",
       "final_output": "Final Output",
       "no_node_data": "No node data available for this run.",
@@ -7715,6 +7722,14 @@ export default {
     "queue": {
       "waiting_slot": "Queued — waiting for a free slot ({active} active / {limit} limit)",
       "starting_soon": "Queued — starting soon"
+    },
+    "queue_priority": {
+      "band_urgent": "Urgent",
+      "band_high": "High",
+      "band_normal": "Normal",
+      "band_low": "Low",
+      "band_background": "Background",
+      "title": "Queue priority {priority} of 9 ({band}). Lower numbers run sooner."
     },
     "execution_origin": {
       "dispatched": "Dispatched",

@@ -70,6 +70,7 @@ def _make_run(**overrides: object) -> MagicMock:
     run.pipeline_id = _PIPELINE_ID
     run.pipeline = None
     run.run_number = 1
+    run.queue_priority = 5
     run.langgraph_thread_id = "thread-1"
     run.snapshot_id = _SNAPSHOT_ID
     run.error_detail = None
@@ -105,6 +106,7 @@ def _make_orm_run(snapshot_id: uuid.UUID | None = _SNAPSHOT_ID) -> Run:
         organisation_id=_ORG_ID,
         pipeline_id=_PIPELINE_ID,
         status="complete",
+        queue_priority=5,
         langgraph_thread_id="thread-orm",
         snapshot_id=snapshot_id,
         created_at=datetime(2026, 8, 1, 10, 0, 0, tzinfo=UTC),
