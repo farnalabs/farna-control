@@ -1075,7 +1075,7 @@ describe('OnboardingSourceStep', () => {
       connectors: fail(500, 'list down'),
       health: ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' }),
     })
-    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
+    deleteMock.mockResolvedValue(fail(500, 'delete down'))
     const wrapper = mountStep()
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
@@ -1086,6 +1086,7 @@ describe('OnboardingSourceStep', () => {
       params: { path: { connector_id: 'conn-new' } },
     })
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').exists()).toBe(false)
     const connectionError = wrapper.find('[data-testid="first-run-wizard-source-connection-error"]')
     expect(connectionError.exists()).toBe(true)
     expect(connectionError.text()).toContain('rejected these credentials')
