@@ -888,6 +888,33 @@ _HEX_DIGIT_RE = re.compile(r"[0-9A-Fa-f]+")
 _OCTAL_DIGITS = frozenset("01234567")
 
 
+def _decode_octal_escape(sql: str, i: int) -> tuple[str, int]:
+    j = i + 1
+    while j < len(sql) and j < i + 4 and sql[j] in _OCTAL_DIGITS:
+        j += 1
+    return chr(int(sql[i + 1 : j], 8) & 0xFF), j
+
+
+def _decode_hex_escape(sql: str, i: int) -> tuple[str, int]:
+    j = i + 2
+    while j < len(sql) and j < i + 4 and sql[j] in _HEX_DIGITS:
+        j += 1
+    if j == i + 2:
+        return "x", i + 2
+    return chr(int(sql[i + 2 : j], 16)), j
+
+
+def _decode_unicode_escape(sql: str, i: int) -> tuple[str, int]:
+    marker = sql[i + 1]
+    width = 4 if marker == "u" else 8
+    digits = sql[i + 2 : i + 2 + width]
+    if len(digits) == width and _HEX_DIGIT_RE.fullmatch(digits) is not None:
+        code = int(digits, 16)
+        if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+            return chr(code), i + 2 + width
+    return marker, i + 2
+
+
 def _decode_escape_sequence(sql: str, i: int) -> tuple[str, int]:
     """Decode one backslash escape in a PostgreSQL ``E''`` string, from *i*.
 
@@ -901,25 +928,11 @@ def _decode_escape_sequence(sql: str, i: int) -> tuple[str, int]:
     if nxt in _SIMPLE_ESCAPES:
         return _SIMPLE_ESCAPES[nxt], i + 2
     if nxt in _OCTAL_DIGITS:
-        j = i + 1
-        while j < len(sql) and j < i + 4 and sql[j] in _OCTAL_DIGITS:
-            j += 1
-        return chr(int(sql[i + 1 : j], 8) & 0xFF), j
+        return _decode_octal_escape(sql, i)
     if nxt == "x":
-        j = i + 2
-        while j < len(sql) and j < i + 4 and sql[j] in _HEX_DIGITS:
-            j += 1
-        if j > i + 2:
-            return chr(int(sql[i + 2 : j], 16)), j
-        return nxt, i + 2
+        return _decode_hex_escape(sql, i)
     if nxt in ("u", "U"):
-        width = 4 if nxt == "u" else 8
-        digits = sql[i + 2 : i + 2 + width]
-        if len(digits) == width and _HEX_DIGIT_RE.fullmatch(digits) is not None:
-            code = int(digits, 16)
-            if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
-                return chr(code), i + 2 + width
-        return nxt, i + 2
+        return _decode_unicode_escape(sql, i)
     return nxt, i + 2
 
 
