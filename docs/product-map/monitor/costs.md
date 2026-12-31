@@ -308,7 +308,7 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   than the 90-day retention window (`RUN_BUDGET_RESERVATION_RETENTION_DAYS`,
   aligned with the run-retention and trigger-event cleanup windows), in bounded
   locks-skipping batches, never touching `active` rows; migration
-  `0413_run_budget_reservations_terminal_prune_index` adds the matching partial
+  `0416_run_budget_reservations_terminal_prune_index` adds the matching partial
   expression index. Run-retention purges (`purge_runs`,
   `batch_delete_old_terminal_runs`) release any still-active reservation for the
   purged run ids and delete those runs' reservation rows before deleting the

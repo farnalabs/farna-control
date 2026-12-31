@@ -12,15 +12,15 @@ from farna.db.models.budget_reservation import RunBudgetReservation
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0413_run_budget_reservations_terminal_prune_index.py"
-_EXPECTED_REVISION = "0413_run_budget_reservations_terminal_prune_index"
-_EXPECTED_DOWN_REVISION = "0412_scim_oauth_clients"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0416_run_budget_reservations_terminal_prune_index.py"
+_EXPECTED_REVISION = "0416_run_budget_reservations_terminal_prune_index"
+_EXPECTED_DOWN_REVISION = "0415_directory_checks"
 _EXPECTED_PREDICATE = "state IN ('settled', 'released')"
 _EXPECTED_EXPRESSION = "COALESCE(settled_at, created_at)"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0413_run_budget_reservations_terminal_prune_index", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0416_run_budget_reservations_terminal_prune_index", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)

@@ -4,8 +4,8 @@ Adds ``directory_connections``, ``directory_group_links`` and
 ``directory_check_runs``, each with org-isolation RLS (FORCE) and the
 application role grants.
 
-Revision ID: 0413_directory_checks
-Revises: 0412_scim_oauth_clients
+Revision ID: 0415_directory_checks
+Revises: 0414_pipeline_run_queue_priority
 Create Date: 2026-12-29
 """
 
@@ -17,8 +17,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0413_directory_checks"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0415_directory_checks"
+down_revision: str | None = "0414_pipeline_run_queue_priority"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

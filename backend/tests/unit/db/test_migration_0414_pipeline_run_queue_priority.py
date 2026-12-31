@@ -1,4 +1,4 @@
-"""FAR-3739: migration 0412 adds queue_priority and replaces the candidate index."""
+"""FAR-3739: migration 0414 adds queue_priority and replaces the candidate index."""
 
 from __future__ import annotations
 
@@ -27,11 +27,11 @@ from farna.migration_gate import classify_file, classify_stop
 from farna.vocab_compat import storage_status_sql_in_list
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0412_pipeline_run_queue_priority.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0414_pipeline_run_queue_priority.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0412_pipeline_run_queue_priority", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0414_pipeline_run_queue_priority", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -41,9 +41,9 @@ def _load_migration() -> ModuleType:
 
 def test_revision_is_the_single_linear_head_and_passes_the_gate() -> None:
     migration = _load_migration()
-    assert migration.revision == "0412_pipeline_run_queue_priority"
-    assert migration.down_revision == "0411_account_sso_provider_key"
-    assert assert_single_linear_head(script_directory()) == "0412_pipeline_run_queue_priority"
+    assert migration.revision == "0414_pipeline_run_queue_priority"
+    assert migration.down_revision == "0413_workspaces"
+    assert assert_single_linear_head(script_directory()) == "0416_run_budget_reservations_terminal_prune_index"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 

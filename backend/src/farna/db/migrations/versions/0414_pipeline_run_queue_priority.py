@@ -1,4 +1,4 @@
-"""0412 - pipeline and run queue priority for the capacity queue.
+"""0414 - pipeline and run queue priority for the capacity queue.
 
 Adds ``queue_priority`` (integer 0..9, NOT NULL, default 5, lower runs sooner)
 to ``pipelines`` and ``runs`` with named CHECK constraints, and replaces the
@@ -14,8 +14,8 @@ the house pattern (the single-transaction Alembic environment cannot run
 Existing rows take the server default 5 (no data rewrite on PostgreSQL 11+);
 no backfill is needed. No new table, so RLS is inherited unchanged.
 
-Revision ID: 0412_pipeline_run_queue_priority
-Revises: 0411_account_sso_provider_key
+Revision ID: 0414_pipeline_run_queue_priority
+Revises: 0413_workspaces
 """
 
 from __future__ import annotations
@@ -29,8 +29,8 @@ from farna.lifecycle import REDISPATCHABLE_STATUSES
 from farna.queue_priority import QUEUE_PRIORITY_DEFAULT, QUEUE_PRIORITY_MAX, QUEUE_PRIORITY_MIN
 from farna.vocab_compat import storage_status_sql_in_list
 
-revision: str = "0412_pipeline_run_queue_priority"
-down_revision: str | None = "0411_account_sso_provider_key"
+revision: str = "0414_pipeline_run_queue_priority"
+down_revision: str | None = "0413_workspaces"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

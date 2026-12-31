@@ -36,8 +36,8 @@ migrations 0378, 0380, 0381, 0408 and 0412; it should be revisited with an
 online build path if ``run_budget_reservations`` grows enough for the lock
 window to matter.
 
-Revision ID: 0413_run_budget_reservations_terminal_prune_index
-Revises: 0412_scim_oauth_clients
+Revision ID: 0416_run_budget_reservations_terminal_prune_index
+Revises: 0415_directory_checks
 """
 
 from __future__ import annotations
@@ -46,8 +46,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0413_run_budget_reservations_terminal_prune_index"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0416_run_budget_reservations_terminal_prune_index"
+down_revision: str | None = "0415_directory_checks"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

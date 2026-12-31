@@ -536,7 +536,7 @@ negatives; 0 would silently wedge admission forever; pausing admission is the
 org triggers pause). Capacity-queued runs are ordered by a static priority:
 `pipelines.queue_priority` and the run's snapshotted `runs.queue_priority`
 (integer 0..9, default 5, lower runs sooner; migration
-`0412_pipeline_run_queue_priority`). `create_run` copies the pipeline's value
+`0414_pipeline_run_queue_priority`). `create_run` copies the pipeline's value
 and a child run inherits its parent run's snapshotted value; later pipeline
 edits never change queued runs. The reconciler's budgeted candidate page and
 Redis keyset cursor order by `(queue_priority, created_at, id)` ascending, and

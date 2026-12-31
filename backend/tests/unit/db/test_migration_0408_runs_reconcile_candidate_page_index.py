@@ -24,7 +24,7 @@ from farna.vocab_compat import storage_status_sql_in_list
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
 _MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0408_runs_reconcile_candidate_page_index.py"
-_MIGRATION_0412_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0412_pipeline_run_queue_priority.py"
+_MIGRATION_0414_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0414_pipeline_run_queue_priority.py"
 
 
 def _load_migration() -> ModuleType:
@@ -36,8 +36,8 @@ def _load_migration() -> ModuleType:
     return module
 
 
-def _load_migration_0412() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0412_pipeline_run_queue_priority", _MIGRATION_0412_PATH)
+def _load_migration_0414() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("migration_0414_pipeline_run_queue_priority", _MIGRATION_0414_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -55,7 +55,7 @@ def test_revision_continues_the_current_head_and_passes_the_gate() -> None:
     migration = _load_migration()
     assert migration.revision == "0408_runs_reconcile_candidate_page_index"
     assert migration.down_revision == "0407_runs_family_child_owner_unresolved"
-    assert assert_single_linear_head(script_directory()) == "0414_pipeline_run_queue_priority"
+    assert assert_single_linear_head(script_directory()) == "0416_run_budget_reservations_terminal_prune_index"
     assert not classify_file(_MIGRATION_PATH)
     assert classify_stop(_MIGRATION_PATH) is None
 
@@ -213,7 +213,7 @@ def test_index_builds_on_postgres_with_the_model_predicate(engine: sa.Engine, mo
 def test_postgres_planner_uses_the_partial_index_for_the_candidate_page(
     engine: sa.Engine,
 ) -> None:
-    migration = _load_migration_0412()
+    migration = _load_migration_0414()
     org_id = uuid.uuid4()
     with engine.begin() as conn:
         conn.execute(sa.text(_RUNS_DDL))
