@@ -831,6 +831,17 @@ _DO_FORBIDDEN_BODY_RE = re.compile(
     r"ANALY[SZ]E|LOAD)(?!\w)",
     re.IGNORECASE,
 )
+#: A ``LOCK`` command can only start a PL/pgSQL statement, but PostgreSQL
+#: accepts many relation-list spellings (``TABLE``, per-element ``ONLY``,
+#: ``ONLY (name)``, ``*``, comma-separated lists). Match ``LOCK`` at a
+#: statement boundary instead of enumerating that grammar, so every valid
+#: ``LOCK`` form is rejected while a ``lock`` column/table read after SELECT,
+#: FROM, WHERE or SET stays allowed. Conservative: a variable or column named
+#: ``lock`` at a statement boundary fails closed.
+_DO_FORBIDDEN_LOCK_RE = re.compile(
+    r"(?:^|;|\b(?:BEGIN|THEN|ELSE|LOOP|EXCEPTION)\b)\s*LOCK\b",
+    re.IGNORECASE,
+)
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"(?:GRANT|REVOKE)\s+\S[\s\S]*", re.IGNORECASE),
     re.compile(
@@ -1059,7 +1070,9 @@ def _do_body_is_resolvable_additive(body: str) -> bool:
     if scanned is None:
         return False
     code, _found_execute = scanned
-    return _DO_FORBIDDEN_BODY_RE.search(code) is None
+    if _DO_FORBIDDEN_BODY_RE.search(code) is not None:
+        return False
+    return _DO_FORBIDDEN_LOCK_RE.search(code) is None
 
 
 def _raw_unresolved_block(sql: str) -> str | None:
