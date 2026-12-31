@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "2d7e424ae2818852d4e5cf22e420f91e6dadf912",
+  "batch_head_sha": "911aab3ebb97da6514c84eae4943ca67d8112135",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -447,9 +447,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "2d7e424ae2818852d4e5cf22e420f91e6dadf912"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 12,
+      "group_key": "file:src/__tests__/PipelineEditorHistoricVersion.spec.ts",
+      "group_total": 21,
+      "partial": false,
+      "sha": "911aab3ebb97da6514c84eae4943ca67d8112135"
     }
   ],
-  "repair_commit": "2d7e424ae2818852d4e5cf22e420f91e6dadf912",
+  "repair_commit": "911aab3ebb97da6514c84eae4943ca67d8112135",
   "repair_progress": {
     "groups": [
       {
@@ -908,12 +917,13 @@
       "file:src/__tests__/CollectionDetailView.spec.ts",
       "file:src/__tests__/DashboardView.spec.ts",
       "file:src/__tests__/DirectoryCheckPanel.spec.ts",
-      "file:src/__tests__/ParameterSchemasView.spec.ts"
+      "file:src/__tests__/ParameterSchemasView.spec.ts",
+      "file:src/__tests__/PipelineEditorHistoricVersion.spec.ts"
     ],
     "run_id": 52942563908
   },
   "run_id": 52942563908,
-  "updated_at": "2026-12-31T11:20:56Z",
+  "updated_at": "2026-12-31T11:26:40Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5020,
   "version": 1
