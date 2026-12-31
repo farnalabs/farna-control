@@ -378,11 +378,32 @@ def test_resolve_executable_windows_skips_empty_argv0_and_uses_bundle_launcher(
     assert resolve_executable() == launcher.resolve()
 
 
+def _stub_windows_which(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Emulate the Windows ``shutil.which`` on a host without ``_winapi``.
+
+    ``shutil.which`` reaches for ``_winapi`` whenever ``sys.platform`` is faked
+    to ``"win32"`` on Linux, so the PATH lookup is replaced with an exact-name
+    scan (the console-script names already carry their ``.exe`` suffix).
+    """
+    from farna.launcher import service as service_module
+
+    def which(name: str, mode: int = os.F_OK | os.X_OK, path: str | None = None) -> str | None:
+        search = os.environ.get("PATH", "") if path is None else path
+        for entry in search.split(os.pathsep):
+            candidate = Path(entry) / name
+            if entry and candidate.is_file() and os.access(candidate, mode):
+                return str(candidate)
+        return None
+
+    monkeypatch.setattr(service_module.shutil, "which", which)
+
+
 def test_resolve_executable_windows_path_fallback_accepts_only_exe(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    _stub_windows_which(monkeypatch)
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
@@ -405,6 +426,7 @@ def test_resolve_executable_windows_missing_bundle_exe_raises_clearly(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    _stub_windows_which(monkeypatch)
     root = tmp_path / "install-root"
     legacy_launcher = root / "current" / "launcher"
     legacy_launcher.parent.mkdir(parents=True)
