@@ -66,6 +66,16 @@ _ALLOWLISTED_DOMAIN = KC_USER_EMAIL_DOMAIN
 # ---------------------------------------------------------------------------
 
 
+def test_app_composes_onboarding_reference_routes_with_canonical_permission() -> None:
+    from farna.api.main import app
+    from farna.api.routes import onboarding_reference
+    from farna.auth.permissions import PIPELINE_CREATE_PERMISSION
+
+    assert onboarding_reference.PIPELINE_CREATE_PERMISSION == PIPELINE_CREATE_PERMISSION
+    paths = {getattr(route, "path", "") for route in app.routes}
+    assert "/api/v1/onboarding/reference-stack/run" in paths
+
+
 async def _create_org(engine: AsyncEngine) -> uuid.UUID:
     org_id = uuid.uuid4()
     async with engine.begin() as conn:
