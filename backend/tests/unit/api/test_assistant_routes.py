@@ -382,6 +382,8 @@ def test_append_message_is_storage_only_and_does_not_accept_page_context() -> No
     assert "page_context" not in append_schema.get("properties", {})
     assert "page_context" in stream_schema["properties"]
     assert "does not run a model turn" in (assistant_routes.append_message.__doc__ or "")
+    schema_ts = Path(__file__).resolve().parents[4] / "frontend" / "src" / "lib" / "api" / "schema.ts"
+    assert "Persist a transcript message only; it does not run a model turn." in schema_ts.read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize(
