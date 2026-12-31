@@ -60,3 +60,9 @@ def test_every_contract_exception_is_documented() -> None:
         if ignored and "#" not in raw_sections[section]:
             undocumented.append(f"{section}: ignored imports require a nearby explanatory comment")
     assert not undocumented, "Every import-linter exception must be explicit and documented:\n" + "\n".join(undocumented)
+
+
+def test_db_layer_import_contract_does_not_ignore_removed_runner_capacity_import() -> None:
+    parser = _config()
+    ignored = {line.strip() for line in parser.get("importlinter:contract:db-does-not-import-core", "ignore_imports", fallback="").splitlines() if line.strip() and not line.strip().startswith("#") and " -> " in line.strip()}
+    assert "farna.db.crud.daily_run_count -> farna.core.runner_capacity" not in ignored

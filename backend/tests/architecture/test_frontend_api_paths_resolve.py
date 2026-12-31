@@ -236,6 +236,12 @@ def test_openapi_schema_paths_parse():
     assert "/api/v1/pipelines" in schema_paths, f"{SCHEMA_REL} no longer contains /api/v1/pipelines — the paths-interface scanner is broken"
 
 
+def test_generated_schema_reflects_backend_append_message_description():
+    """The committed schema must include the append_message endpoint description."""
+    schema_text = SCHEMA_FILE.read_text(encoding="utf-8")
+    assert "Persist a transcript message only; it does not run a model turn." in schema_text
+
+
 def test_frontend_api_paths_resolve_against_openapi_schema():
     """Every ``/api/`` literal in frontend product code resolves against the schema."""
     _, offenders, _ = _scan()
