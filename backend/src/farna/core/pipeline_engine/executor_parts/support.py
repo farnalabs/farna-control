@@ -488,7 +488,6 @@ class _ResumeStreamRequest:
     check_defs_by_node: dict[str, list[CheckDefDTO]]
     node_type_map: dict[str, str]
     model_backend_hub: ModelBackendHub | None
-    block_check_owned_nodes: frozenset[str] = field(default_factory=frozenset)
 
 
 @dataclass(frozen=True)

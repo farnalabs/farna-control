@@ -882,7 +882,6 @@ class StreamingMixin(_ExecutorHost):
         node_token_budgets: dict[str, int] | None = None,
         check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
         node_type_map: dict[str, str] | None = None,
-        block_check_owned_nodes: frozenset[str] = frozenset(),
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream graph execution, mapping events to broker publishes.
 
@@ -919,7 +918,7 @@ class StreamingMixin(_ExecutorHost):
             check_definitions_by_node=check_definitions_by_node,
             node_type_map=node_type_map,
             checkpoint_post_node=_checkpoint_post_node,
-            block_check_owned_nodes=block_check_owned_nodes,
+            block_check_owned_nodes=_ref("block_check_owned_node_ids")(node_ids, check_definitions_by_node),
         )
         lg_config = {**config, "callbacks": [self._otel_bridge]}
         # FAR-198: seed the OTel context with the run's deterministic trace id

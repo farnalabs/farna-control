@@ -25,7 +25,7 @@ import json
 import threading
 import uuid
 from collections import OrderedDict, defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from typing import Annotated, Any, cast
 
 import jmespath
@@ -351,6 +351,23 @@ def check_barrier_owned_node_ids(
     # forwarding routes, HITL gates included). The post-node path never
     # evaluates it a second time.
     return frozenset(_block_check_node_ids(nodes, check_definitions_by_node))
+
+
+def block_check_owned_node_ids(
+    node_ids: Iterable[str],
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
+) -> frozenset[str]:
+    """Node ids whose automatic block checks are barrier-owned, scoped to *node_ids*.
+
+    The stream path already holds the graph's node-id set and its node-scoped
+    check definitions, so it can derive the same barrier ownership without
+    threading a separate ``block_check_owned_nodes`` argument through every
+    stream seam (SonarQube S107: too many parameters).
+    """
+    if not check_definitions_by_node:
+        return frozenset()
+    scoped = {str(node_id) for node_id in node_ids}
+    return frozenset(str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in scoped and any(is_blocking_check_dto(dto) for dto in defs))
 
 
 # ---------------------------------------------------------------------------
@@ -681,7 +698,7 @@ def _make_join_wait_fn(
     dispatched_key = f"__join_wait_dispatched_{wait_id}"
     signal_key = f"__join_wait_signal_{wait_id}"
 
-    async def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
+    def _join_wait(state: dict[str, Any]) -> dict[str, Any]:
         sequence = _completed_sequence(state)
         target_completions = sequence.count(target)
         raw_dispatched = state.get(dispatched_key)
@@ -738,7 +755,7 @@ def _join_graph_adjacencies(
     trace: _CompileTrace,
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, list[str]], dict[str, list[str]]]:
     raw_parents: dict[str, list[str]] = {}
-    for source, target in list(graph.edges):
+    for source, target in graph.edges:
         if END in (source, target):
             continue
         raw_parents.setdefault(target, []).append(source)
