@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "ac24a57873c35dc4d860c9aa819a23d757846165",
+  "batch_head_sha": "cc16a6efbf66f901525881a4759dc9d198013c41",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -505,9 +505,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "ac24a57873c35dc4d860c9aa819a23d757846165"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 7,
+      "group_key": "job:Validation: bdd (full suite)",
+      "group_total": 14,
+      "partial": false,
+      "sha": "cc16a6efbf66f901525881a4759dc9d198013c41"
     }
   ],
-  "repair_commit": "ac24a57873c35dc4d860c9aa819a23d757846165",
+  "repair_commit": "cc16a6efbf66f901525881a4759dc9d198013c41",
   "repair_progress": {
     "groups": [
       {
@@ -635,12 +644,13 @@
       "file:frontend/src/__tests__/RunsListLegibility.spec.ts",
       "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
       "job:Validation: backend lint",
-      "job:Validation: backend non-unit suites"
+      "job:Validation: backend non-unit suites",
+      "job:Validation: bdd (full suite)"
     ],
     "run_id": 52884005678
   },
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:43:02Z",
+  "updated_at": "2026-12-31T02:49:30Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
