@@ -669,7 +669,7 @@ describe('usePipelineEditorRunFlow — triggerRun', () => {
     expect(pushSpy).toHaveBeenCalledWith({ name: 'run-detail', params: { id: 'run-1' } })
   })
 
-  it('skips tracking and navigation when the run response carries no data', async () => {
+  it('reports a missing run and keeps the dialog open when the run response carries no data', async () => {
     const { flow, track, pushSpy } = setup({ canEditGraph: false })
     flow.showRunDialog.value = true
     flow.runPrompt.value = 'go'
@@ -679,8 +679,25 @@ describe('usePipelineEditorRunFlow — triggerRun', () => {
 
     expect(track).not.toHaveBeenCalled()
     expect(pushSpy).not.toHaveBeenCalled()
-    expect(flow.showRunDialog.value).toBe(false)
-    expect(flow.runError.value).toBeNull()
+    expect(flow.showRunDialog.value).toBe(true)
+    expect(flow.runError.value).toBe('views.PipelineEditorView.failed_to_start_run')
+  })
+
+  it('keeps the dialog open and surfaces the problem detail when the run POST returns an error response', async () => {
+    const { flow, track, pushSpy } = setup({ canEditGraph: false })
+    flow.showRunDialog.value = true
+    flow.runPrompt.value = 'go'
+    postMock.mockResolvedValueOnce({
+      data: undefined,
+      error: { type: 'about:blank', title: 'Conflict', status: 409, detail: 'server detail' },
+    })
+
+    await flow.triggerRun()
+
+    expect(track).not.toHaveBeenCalled()
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(flow.showRunDialog.value).toBe(true)
+    expect(flow.runError.value).toBe('server detail')
   })
 
   it('sets runError and clears the model-backend flag when the run POST fails', async () => {
