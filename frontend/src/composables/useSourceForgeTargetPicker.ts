@@ -126,6 +126,15 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
   let branchesToken = 0
   let prToken = 0
 
+  function clearPullRequests(): void {
+    prToken += 1
+    prLoading.value = false
+    pullRequests.value = []
+    pullRequestsLoaded.value = false
+    prError.value = null
+    selectedPrNumber.value = null
+  }
+
   function resetRepositorySelection(): void {
     selectedRepoKey.value = null
     selectedRepository.value = null
@@ -135,10 +144,7 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     selectedRef.value = ''
     branchManual.value = false
     manualSelectedRef.value = ''
-    pullRequests.value = []
-    pullRequestsLoaded.value = false
-    prError.value = null
-    selectedPrNumber.value = null
+    clearPullRequests()
   }
 
   function currentPickedRef(): string {
@@ -213,10 +219,7 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     selectedRef.value = ''
     branchManual.value = false
     manualSelectedRef.value = ''
-    pullRequests.value = []
-    pullRequestsLoaded.value = false
-    prError.value = null
-    selectedPrNumber.value = null
+    clearPullRequests()
     void loadBranches()
     if (usesPullRequest.value) void loadPullRequests()
   }
@@ -384,7 +387,18 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
       return
     }
     mode.value = 'pick'
-    if (!repositoriesLoaded.value) void loadRepositories()
+    if (!repositoriesLoaded.value) {
+      void loadRepositories()
+      return
+    }
+    if (
+      usesPullRequest.value
+      && selectedRepository.value
+      && !pullRequestsLoaded.value
+      && !prLoading.value
+    ) {
+      void loadPullRequests()
+    }
   }
 
   function openPullRequestFallback(): void {
@@ -396,21 +410,12 @@ export function useSourceForgeTargetPicker(options: UseSourceForgeTargetPickerOp
     if (mode.value === 'pick' && !needsOwnerContext.value) void loadRepositories()
   }
 
-  function clearPullRequests(): void {
-    prToken += 1
-    prLoading.value = false
-    pullRequests.value = []
-    pullRequestsLoaded.value = false
-    prError.value = null
-    selectedPrNumber.value = null
-  }
-
   watch(usesPullRequest, (wantsPullRequest) => {
-    if (wantsPullRequest) {
-      if (selectedRepository.value) void loadPullRequests()
+    if (!wantsPullRequest) {
+      clearPullRequests()
       return
     }
-    clearPullRequests()
+    if (mode.value === 'pick' && selectedRepository.value) void loadPullRequests()
   })
 
   watch(
