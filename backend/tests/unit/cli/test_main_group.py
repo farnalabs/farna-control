@@ -710,6 +710,12 @@ def test_logs_rotate_when_stopped_rotates(tmp_path: Path, monkeypatch: pytest.Mo
 # ---------------------------------------------------------------------------
 
 
+def test_normalise_argv0_sets_program_name_for_dash_c(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli_main.sys, "argv", ["-c"])
+    cli_main._normalise_argv0()
+    assert cli_main.sys.argv == ["farna-control"]
+
+
 def test_service_group_help_lists_subcommands() -> None:
     result = CliRunner().invoke(cli_main.cli, ["service", "--help"])
     assert result.exit_code == 0

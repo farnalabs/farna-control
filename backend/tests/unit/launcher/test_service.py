@@ -337,6 +337,11 @@ def test_resolve_executable_skips_a_missing_install_root_launcher(monkeypatch: p
 # ---------------------------------------------------------------------------
 
 
+def test_install_refuses_a_relative_executable(linux_only: None, tmp_path: Path) -> None:
+    with pytest.raises(ServiceError, match="must be absolute"):
+        install(runner=FakeRunner(), unit_path=tmp_path / "u" / "farna-control.service", executable=Path("relative") / "modulo")
+
+
 def test_install_round_trip_writes_enables_and_enables_linger(linux_only: None, tmp_path: Path) -> None:
     executable = _executable(tmp_path)
     unit_path = tmp_path / "systemd" / "user" / "farna-control.service"

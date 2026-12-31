@@ -1178,4 +1178,4 @@ _init_once_register_upgrade_preflight()
 
 
 if __name__ == "__main__":
-    cli(prog_name=_PACKAGE_NAME)
+    cli(prog_name="farna-control")
