@@ -332,6 +332,18 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
     connectError.value = kind
   }
 
+  function keepUnverifiedConnectionFailureVisible(
+    connectorId: string,
+    providerId: CodeSourceProviderId,
+    flowToken: number,
+  ): void {
+    if (requestToken !== flowToken || provider.value !== providerId) return
+    connectionError.value ??= 'provider_error'
+    connectionState.value = 'error'
+    connectedConnector.value = null
+    connectorChoice.value = `existing:${connectorId}`
+  }
+
   async function discardUnverifiedConnector(
     connectorId: string,
     providerId: CodeSourceProviderId,
@@ -344,6 +356,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
       })
       if (error || (typeof response?.status === 'number' && response.status >= 400)) {
         console.warn('[onboarding-source] failed to delete unverified connector', connectorId, response?.status)
+        keepUnverifiedConnectionFailureVisible(connectorId, providerId, flowToken)
         return false
       }
       connectors.value = connectors.value.filter(item => item.id !== connectorId)
@@ -356,6 +369,7 @@ export function useSourceForgeConnection(options: UseSourceForgeConnectionOption
       return true
     } catch (err: unknown) {
       console.warn('[onboarding-source] failed to delete unverified connector', connectorId, err)
+      keepUnverifiedConnectionFailureVisible(connectorId, providerId, flowToken)
       return false
     } finally {
       cleaningConnectorId.value = null
