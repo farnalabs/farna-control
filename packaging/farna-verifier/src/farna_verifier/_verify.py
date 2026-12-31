@@ -352,6 +352,10 @@ _MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 #: accepted-prefix check and the prefix length can never drift apart.
 _SHA256_PREFIX = "sha256:"
 
+#: Placeholder path used by the ``--help`` by-hand reproduction commands. It is
+#: single-quoted per shell so the printed command is runnable as printed.
+_QUOTED_FILE_PLACEHOLDER = "'<file>'"
+
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
 _MAX_BASE64_CHARS = (4 * _MAX_FILE_BYTES // 3) + 4
@@ -1952,8 +1956,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "swapped file; it does NOT prove an uncompromised build. The stronger "
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
-            "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
-            "(Get-FileHash -LiteralPath \\x27<file>\\x27 -Algorithm SHA256).Hash on Windows. "
+            f"sha256sum {_QUOTED_FILE_PLACEHOLDER} or shasum -a 256 {_QUOTED_FILE_PLACEHOLDER} on Linux and macOS; "
+            f"(Get-FileHash -LiteralPath {_QUOTED_FILE_PLACEHOLDER} -Algorithm SHA256).Hash on Windows. "
             "The path is single-quoted for each shell so a legal path containing "
             "shell metacharacters is passed through literally."
         ),

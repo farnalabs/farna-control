@@ -1652,6 +1652,7 @@ async def get_journey_endpoint(
     ``kind`` and ``ref`` are path params: refs containing ``/`` must be
     percent-encoded (``%2F``) so they survive URL routing.
     """
+    capture_by_run: dict[uuid.UUID, CaptureDegradedSummary] = {}
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
@@ -1676,6 +1677,9 @@ async def get_journey_endpoint(
                 journey=journey,
                 viewer_account_id=_viewer_account_scope_id(principal),
             )
+            journey_run_ids = [r.id for r in runs]
+            if journey_run_ids:
+                capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=journey_run_ids)
     except ValueError as exc:
         _log.exception(_CODE_LIFECYCLE_MAPS_GET_JOURNEY)
         raise HTTPException(
@@ -1703,8 +1707,6 @@ async def get_journey_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    journey_run_ids = [r.id for r in runs]
-    capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=journey_run_ids) if journey_run_ids else {}
     return JourneyDetailResponse(
         **_build_journey_summary(journey, unattributed).model_dump(),
         runs=[

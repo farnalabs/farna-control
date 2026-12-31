@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from farna.api.dependencies import get_db_session
+from farna.api.routes.lifecycle_maps import get_journey_endpoint
 from farna.api.routes.lifecycle_maps import router as lifecycle_maps_router
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -45,6 +46,7 @@ from farna.db.models.base import Base
 from farna.db.models.journey import Journey
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -72,6 +74,7 @@ _TABLES: list[Table] = cast(
         Run.__table__,
         Pipeline.__table__,
         TeamMembership.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -829,6 +832,52 @@ class TestViewerAccountTeamScope:
 
         assert await get_map_journey(session, map_id=_MAP, kind="github_issue", ref="a/b#5", viewer_account_id=_ACCOUNT) is None
         assert await get_map_journey(session, map_id=_MAP, kind="github_issue", ref="a/b#5") is not None
+
+
+class TestJourneyDetailRouteRealSession:
+    async def test_detail_reads_degraded_capture_inside_the_transaction_on_autobegin_false_session(self, engine: AsyncEngine) -> None:
+        """FAR-3427: the capture-degraded lookup must run inside the route's
+        transaction. With the production autobegin=False session factory, a
+        query issued after ``session.begin()`` exits raises InvalidRequestError
+        and turns every journey with run history into a 500."""
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        async with maker() as seed_session, seed_session.begin():
+            await _seed_org(seed_session)
+            await _seed_map(seed_session)
+            await _seed_stage(seed_session)
+            await _seed_journey(seed_session, kind="linear", ref="FAR-1", map_id=_MAP)
+            run = await _seed_run(
+                seed_session,
+                kind="linear",
+                ref="FAR-1",
+                completed_at=datetime(2026, 1, 5, tzinfo=UTC),
+            )
+            seed_session.add(
+                ObservationCapture(
+                    run_id=run.id,
+                    capture_class="approval",
+                    payload={},
+                    capture_degraded=True,
+                )
+            )
+
+        principal = TenantPrincipal(
+            username="admin",
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="admin",
+        )
+        async with maker() as route_session:
+            response = await get_journey_endpoint(
+                lifecycle_map_id=_MAP,
+                kind="linear",
+                ref="FAR-1",
+                session=route_session,
+                principal=principal,
+                _=principal,
+            )
+
+        assert response.runs[0].capture_degraded is True
 
 
 # ---------------------------------------------------------------------------
