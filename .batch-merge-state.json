@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "98337cdd69e9670fa610c3e3a408a7ebcedc0d3a",
+  "batch_head_sha": "bc10bfd3cdce1ad4839efc3003028ee597f21d79",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -396,9 +396,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "98337cdd69e9670fa610c3e3a408a7ebcedc0d3a"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 10,
+      "group_key": "file:tests/unit/api/test_admin_monitor_config.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "bc10bfd3cdce1ad4839efc3003028ee597f21d79"
     }
   ],
-  "repair_commit": "98337cdd69e9670fa610c3e3a408a7ebcedc0d3a",
+  "repair_commit": "bc10bfd3cdce1ad4839efc3003028ee597f21d79",
   "repair_progress": {
     "groups": [
       {
@@ -701,12 +710,13 @@
       "file:tests/unit/api/routes/test_health_error_org_context.py",
       "file:tests/unit/api/routes/test_schema_alignment_readiness.py",
       "file:tests/unit/api/test_admin_billing.py",
-      "file:tests/unit/api/test_admin_hitl_review_window.py"
+      "file:tests/unit/api/test_admin_hitl_review_window.py",
+      "file:tests/unit/api/test_admin_monitor_config.py"
     ],
     "run_id": 52999857883
   },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T17:25:00Z",
+  "updated_at": "2026-12-31T17:28:18Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
