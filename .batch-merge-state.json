@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "cc16a6efbf66f901525881a4759dc9d198013c41",
+  "batch_head_sha": "5ea40bc420e16eef164fdbf71d9b8573eb794517",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -514,9 +514,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "cc16a6efbf66f901525881a4759dc9d198013c41"
+    },
+    {
+      "attempt": 1,
+      "completed": false,
+      "group_index": 8,
+      "group_key": "job:Validation: frontend checks and build",
+      "group_total": 14,
+      "partial": true,
+      "sha": "5ea40bc420e16eef164fdbf71d9b8573eb794517"
     }
   ],
-  "repair_commit": "cc16a6efbf66f901525881a4759dc9d198013c41",
+  "repair_commit": "5ea40bc420e16eef164fdbf71d9b8573eb794517",
   "repair_progress": {
     "groups": [
       {
@@ -649,8 +658,26 @@
     ],
     "run_id": 52884005678
   },
+  "repair_retries": {
+    "52884005678::job:Validation: frontend checks and build": {
+      "agent_returncode": 1,
+      "attempts": 1,
+      "checkpointed": true,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "=========\\n--- /tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\\n+++ /tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\\n@@ -415,9 +415,9 @@\\n })\\n \\n it('clears providers on catch block (network failure)', async () => {\\n   const { api } = await import('../lib/api/client')\\n-  vi.mocked(api.GET).mockImplementation((path: string) => {\\n+  vi.mocked(api.GET).mockImplementation(((path: string) => {\\n     if (path === '/api/v1/admin/assistant/config') {\\n       return Promise.resolve({ data: mockAssistantConfig, error: undefined })\\n     }\\n     if (path === '/api/v1/admin/assistant/available-providers') {\\n\",\"additions\":1,\"deletions\":1},\"truncated\":false},\"title\":\"tmp/batch-merge-repair-dq9vfbcc/repo/frontend/src/__tests__/AdminAssistantView-branches.spec.ts\",\"time\":{\"start\":1798685455501,\"end\":1798685455534}},\"id\":\"prt_2ca01f242001AWMlahdJhVW3Lc\",\"sessionID\":\"ses_d35ff48bbffeME70Iv8Fo744DR\",\"messageID\":\"msg_2ca01dbd0001JeAhXva2gYvAEn\"}}\n{\"type\":\"error\",\"timestamp\":1798685456090,\"sessionID\":\"ses_d35ff48bbffeME70Iv8Fo744DR\",\"error\":{\"name\":\"MessageAbortedError\",\"data\":{\"message\":\"Aborted\"}}}\n"
+      },
+      "forbidden_paths": [],
+      "group_key": "job:Validation: frontend checks and build",
+      "last_failure_at": "2026-12-31T02:50:57Z",
+      "last_reason": "repair_failed_agent_exit",
+      "run_id": 52884005678,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:49:30Z",
+  "updated_at": "2026-12-31T02:50:57Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
