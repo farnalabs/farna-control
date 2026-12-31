@@ -1777,10 +1777,13 @@ class TestSaqWorkerSettings:
         #   rolling sample window (disabled unless the demo flag is set).
         # + autonomy_shadow_sweep (FAR-1176) — hourly shadow evaluation of the
         #   autonomy-gating signals (shadow-only, no state change).
+        # + directory_check_cleanup — hourly sweep that fails stale runs and
+        #   purges expired directory-check runs.
         cron_names = {c.function.__name__ for c in settings["cron_jobs"]}
         assert cron_names == {
             "analytics_facts_maintenance",
             "demo_daily_refresh",
+            "directory_check_cleanup",
             "fire_due_triggers",
             "dispatcher_reconcile",
             "decision_record_reconcile",
