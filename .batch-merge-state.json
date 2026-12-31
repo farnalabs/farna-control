@@ -1,10 +1,10 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "77c1c40d9546c2cc4fac7657d2d9b7e1b312c721",
+  "batch_head_sha": "21eacbb93d38175292746b5c8f0c2d3aac5c816c",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
-  "checkpointed_at": "2026-12-31T00:57:55Z",
+  "checkpointed_at": "2026-12-31T00:57:59Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [
     {
@@ -13,6 +13,13 @@
       "included_count": 1,
       "pending_count": 11,
       "pr_number": 4978
+    },
+    {
+      "checkpointed_at": "2026-12-31T00:57:59Z",
+      "head_sha": "21eacbb93d38175292746b5c8f0c2d3aac5c816c",
+      "included_count": 2,
+      "pending_count": 10,
+      "pr_number": 4981
     }
   ],
   "created_at": "2026-12-31T00:57:39Z",
@@ -142,13 +149,7 @@
       ],
       "number": 4978,
       "title": "chore(deps): update javascript dependencies"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/branch-fixer-c2fc0834-afea-4cf9-acef-d3107a53710c",
       "head_sha": "7011e62a199eec994eaaa93cc5ea130f6be230d1",
@@ -158,7 +159,13 @@
       ],
       "number": 4981,
       "title": "fix: Remove the explanatory comment added in the fixture change to satisfy the repository comment ban."
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3748-login-redis",
       "head_sha": "3157dea2f4370b30758cb09a7cc31f07a3fd832b",
@@ -292,6 +299,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T00:57:55Z",
+  "updated_at": "2026-12-31T00:57:59Z",
   "version": 1
 }
