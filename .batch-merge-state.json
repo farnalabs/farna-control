@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "e0e39c52e8551cabbbd669e2c767c8ff849a0907",
+  "batch_head_sha": "2b35a8b2a8c2827a18ce988444f97433db17551d",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -25,14 +25,14 @@
   "continuation_run_id": "3b22b0a9-3af1-46eb-a388-e61933a1c64c",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
-    "at": "2026-12-31T02:53:09Z",
-    "attempt": 1,
+    "at": "2026-12-31T03:40:54Z",
+    "attempt": 2,
     "attempted_transforms": [],
     "changed_paths": [],
     "commands": [],
     "outcome": "inapplicable",
-    "reason": "partially checkpointed repair groups are left to the existing LLM repair flow",
-    "run_id": 52884005678,
+    "reason": "failure is not an exact deterministic repair class (job 'Validation: frontend unit parity (4 workers)')",
+    "run_id": 52892808496,
     "status": "fallback",
     "transforms": []
   },
@@ -588,11 +588,136 @@
       "group_total": 14,
       "partial": false,
       "sha": "e0e39c52e8551cabbbd669e2c767c8ff849a0907"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 1,
+      "group_key": "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
+      "group_total": 13,
+      "partial": false,
+      "sha": "2b35a8b2a8c2827a18ce988444f97433db17551d"
     }
   ],
-  "repair_commit": "e0e39c52e8551cabbbd669e2c767c8ff849a0907",
+  "repair_commit": "2b35a8b2a8c2827a18ce988444f97433db17551d",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: tier1b testcontainers (light)"
+        ],
+        "key": "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
+        "kind": "test_file",
+        "paths": [
+          "backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: tier1b testcontainers (light)"
+        ],
+        "key": "file:tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
+        "kind": "test_file",
+        "paths": [
+          "tests/integration/auth/test_keycloak_oidc_real_http_flow.py"
+        ]
+      },
+      {
+        "jobs": [
+          "Validation: backend non-unit suites"
+        ],
+        "key": "job:Validation: backend non-unit suites",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 1/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 1/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 2/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 2/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: backend unit (shard 4/6)"
+        ],
+        "key": "job:Validation: backend unit (shard 4/6)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend checks and build"
+        ],
+        "key": "job:Validation: frontend checks and build",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend e2e slices"
+        ],
+        "key": "job:Validation: frontend e2e slices",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit (shard 1/2)"
+        ],
+        "key": "job:Validation: frontend unit (shard 1/2)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: frontend unit parity (4 workers)"
+        ],
+        "key": "job:Validation: frontend unit parity (4 workers)",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 1/4"
+        ],
+        "key": "job:Validation: integration shard 1/4",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 2/4"
+        ],
+        "key": "job:Validation: integration shard 2/4",
+        "kind": "job",
+        "paths": []
+      },
+      {
+        "jobs": [
+          "Validation: integration shard 4/4"
+        ],
+        "key": "job:Validation: integration shard 4/4",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py"
+    ],
+    "run_id": 52892808496
+  },
   "run_id": 52892808496,
-  "updated_at": "2026-12-31T03:40:03Z",
+  "updated_at": "2026-12-31T03:47:42Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
