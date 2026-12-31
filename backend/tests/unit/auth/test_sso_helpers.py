@@ -273,6 +273,44 @@ async def test_apply_group_mappings_updates_existing_role():
     assert upd.call_args.args[1] == existing.id
 
 
+async def test_apply_group_mappings_keeps_unchanged_existing_role():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    team_id = uuid.uuid4()
+    existing = SimpleNamespace(id=uuid.uuid4(), role="viewer")
+    with (
+        patch("farna.auth.sso.get_membership_by_team_and_account", new=AsyncMock(return_value=existing)) as get_mem,
+        patch("farna.auth.sso.update_member_role", new=AsyncMock()) as upd,
+        patch("farna.auth.sso.add_team_member", new=AsyncMock()) as add_member,
+    ):
+        await apply_group_mappings(
+            session,
+            account,
+            org_id,
+            ["team-a"],
+            [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "viewer"}],
+        )
+    get_mem.assert_awaited_once()
+    add_member.assert_not_awaited()
+    upd.assert_not_awaited()
+
+
+async def test_provision_membership_creates_a_new_member():
+    session = AsyncMock()
+    account = _account()
+    org_id = uuid.uuid4()
+    settings = SimpleNamespace(sso_default_role="runner")
+    membership = SimpleNamespace(role="runner")
+    with (
+        patch("farna.auth.sso._upsert_sso_identity", new=AsyncMock(return_value=account)),
+        patch("farna.auth.sso.get_membership_by_account_and_org", new=AsyncMock(return_value=None)),
+        patch("farna.auth.sso.create_membership", new=AsyncMock(return_value=membership)),
+    ):
+        result = await sso_mod._provision_membership(session, settings, "u@example.com", "U", MagicMock(), org_id)
+    assert result == (account, "runner", False)
+
+
 # ---------------------------------------------------------------------------
 # _decode_id_token_claims (no signature verification)
 # ---------------------------------------------------------------------------
