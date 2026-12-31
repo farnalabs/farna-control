@@ -195,15 +195,16 @@ def build_team_payload(
     :class:`LicenseSigningError` rather than silently minting the default: a
     typo must not quietly downgrade an auto-renewal licence to manual.
 
-    ``starts_at`` is the customer-chosen start of the licence window
-    (FAR-2146): the signed ``starts_at`` claim is emitted and the term runs
-    from there, so ``expires_at = starts_at + term_months``. When it is
-    OMITTED no claim is emitted and the term starts at ``issued_at`` — the
-    behaviour of every key minted before FAR-2146.
+    ``starts_at`` is the start of the licence window (FAR-2146): the signed
+    ``starts_at`` claim is emitted and the term runs from there, so
+    ``expires_at = starts_at + term_months``. When it is OMITTED no claim is
+    emitted and the term starts at ``issued_at`` — the behaviour of every key
+    minted before FAR-2146. Stripe fulfilment supplies the payment instant for
+    a first purchase and the billed period for a renewal.
 
     It is mutually exclusive with ``expires_from``: that seam expresses
     "continue where the previous licence ended" (``max(now, expires_from)``),
-    while ``starts_at`` states the window the customer chose. Combining them
+    while ``starts_at`` states an explicit window start. Combining them
     would make one of the two silently win. ``starts_at`` must be
     timezone-aware for the same reason as ``expires_from``.
 
@@ -213,14 +214,11 @@ def build_team_payload(
     ``starts_at``; ``term_months`` then only fills the ``term`` claim.
 
     The signer does NOT floor ``starts_at`` at ``now`` (unlike
-    ``expires_from``): flooring would silently move a legitimately chosen
-    same-day start into the future. The window is enforced where the date
-    enters the system — the Stripe fulfilment boundary
-    (``core.stripe_fulfilment.resolve_starts_at``) judges it on UTC. Its strict
-    default (``on_past="keep"``) rejects a past date, while the fulfilment path
-    uses ``on_past="start_now"`` to clamp a past start to the payment instant
-    rather than refuse it; either way a start beyond the 90-day horizon (plus
-    the one-day tolerance) is rejected.
+    ``expires_from``): the caller supplies the window start — Stripe
+    fulfilment passes the payment instant for a first purchase and the billed
+    period start for a renewal. A key minted elsewhere with a later
+    ``starts_at`` is VALID but not yet ACTIVE; the instance parks it and
+    activates it when that date arrives (``core.license``).
     """
     _validate_term_inputs(renewal_mode, expires_from, starts_at, period_end)
     issued = issued_at or datetime.now(UTC)
@@ -272,9 +270,9 @@ def generate_team_license(
     NOT touch ``issued_at``, which stays the true mint time — passing a forged
     ``issued_at`` to shift the expiry would falsify that claim.
 
-    ``starts_at`` is the customer-chosen start of the licence window
-    (FAR-2146) and is likewise independent of ``issued_at``: the key is minted
-    now, carries the real ``issued_at``, and becomes active at ``starts_at``.
+    ``starts_at`` is the start of the licence window (FAR-2146) and is likewise
+    independent of ``issued_at``: the key is minted now, carries the real
+    ``issued_at``, and becomes active at ``starts_at``.
     """
     key = _resolve_private_key(private_key_hex)
     payload = build_team_payload(

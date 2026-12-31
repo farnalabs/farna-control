@@ -50,8 +50,8 @@ Which invoices buy a term (FAR-2863)
     proration or usage charge is not a new term): 200 plus an operator alert to
     check it;
   * everything else (``subscription_create``, ``manual``, ``quote_accept``, the
-    legacy ``subscription``, or no value) -> a first purchase: the chosen-start
-    rules below apply and the term is 12 months.
+    legacy ``subscription``, or no value) -> a first purchase: the 12-month
+    licence starts at the payment instant (see below).
 
 Operator alerts
 ---------------
@@ -82,23 +82,25 @@ Three rules keep the alerts safe:
     substrate ``stripe_fulfilment`` uses for idempotency, under its own key
     namespace — no new table (``core.event_dedup`` is the shared helper).
 
-Chosen licence start (FAR-2146)
--------------------------------
-A first purchase may state when its licence should begin, as ``starts_at`` in
-the checkout/subscription metadata (an ISO 8601 date such as ``2027-03-12``).
-UTC is the single calendar (FAR-2876): the accepted window is
-``[UTC_today - 1 day, UTC_today + 91 days]`` — a one-day tolerance at each end
-so a buyer in any time zone can choose the same dates the checkout offered.
-The value is validated HERE, before fulfilment, and an over-eager future start
-or an unparseable value is rejected with 422 and a machine-readable ``error``
-code (``starts_at_too_far_ahead`` / ``starts_at_malformed``), never silently
-clamped. Fulfilment is asked for ``on_past="start_now"``: a chosen start at or
-before the payment instant — including an invoice paid days after the chosen
-start — is never refused, and the licence (and the email) says it is active
-now. The rules are judged at the time the payment event was created, so a
-redelivery days later reaches the same verdict as the first attempt. A refused
-event is left unclaimed, so the rejection is visible in Stripe's webhook log
-rather than becoming a licence that begins on the wrong day.
+First purchase start
+--------------------
+A first purchase always mints its 12-month licence from the payment instant:
+the reference is the event's creation time capped at now, or now when the
+event carries no usable creation time. The signed key carries ``starts_at`` at
+that instant and expires 12 months later, and the email says the licence is
+active now. A redelivery days later still starts at the payment instant,
+because the event's creation time is unchanged. A ``starts_at`` value in the
+invoice, subscription or parent metadata is IGNORED — a future, out-of-range
+or malformed value never delays the licence and never refuses the paid invoice
+(no 422, no rejection alert). The invoice amount does not gate fulfilment: a
+zero-value first invoice (a fully discounted subscription) still mints its
+12-month key, and the product offers no free trial.
+
+A renewal covers the billed line period and ignores any ``starts_at``
+metadata, exactly as before; the only 422 refusal left is an unusable renewal
+period. A key whose signed ``starts_at`` is still in the future is supported by
+the instance, which parks it and activates it when the date arrives
+(``core.license``); that covers keys minted elsewhere, not this webhook.
 """
 
 from __future__ import annotations
@@ -132,9 +134,7 @@ from farna.core.stripe_fulfilment import (
     BillingPeriod,
     FulfilmentInProgressError,
     LicenceNotDeliveredError,
-    StartsAtRejectedError,
     fulfil_team_purchase,
-    resolve_starts_at,
 )
 from farna.core.trigger_engine import TimestampExpiredError, verify_timestamp
 from farna.db.models.organisation import SYSTEM_ORG_ID
@@ -255,7 +255,7 @@ _alerted_event_ids = LocalClaimRecord()
 
 #: The inline error-path alert is bounded so a slow/retrying SMTP server cannot
 #: hold the 422 open. The normal alert runs as a background task instead; this
-#: bound is only for the refused-``starts_at`` path, which drops its queued
+#: bound is only for the refused-renewal-period path, which drops its queued
 #: task and must still alert. A timed-out send is logged and abandoned —
 #: Stripe's retry re-runs the whole path.
 _INLINE_ALERT_TIMEOUT_SECONDS = 5.0
@@ -362,8 +362,10 @@ def _metadata_sources(obj: dict[str, Any]) -> list[dict[str, Any]]:
        onto the invoice);
     3. ``parent.subscription_details.metadata`` (the newer Invoice API shape).
 
-    ONE definition, shared by the licence-start read (FAR-2146) and the operator
-    alert body, so the two can never disagree about where ``starts_at`` lives.
+    ONE definition, shared by the operator alert body and its metadata
+    renderer, so the two can never disagree about where metadata lives. The
+    licence start never reads it: ``starts_at`` metadata is ignored for
+    fulfilment.
     """
     candidates: list[Any] = [obj.get("metadata")]
     subscription_details = obj.get("subscription_details")
@@ -375,20 +377,6 @@ def _metadata_sources(obj: dict[str, Any]) -> list[dict[str, Any]]:
         if isinstance(parent_subscription_details, dict):
             candidates.append(parent_subscription_details.get("metadata"))
     return [candidate for candidate in candidates if isinstance(candidate, dict)]
-
-
-def _extract_starts_at(event: dict[str, Any]) -> str | None:
-    """Read the chosen licence start from the event's metadata (FAR-2146).
-
-    Returns the first non-blank ``starts_at`` string from any
-    :func:`_metadata_sources` location, or ``None`` when no object states one —
-    which mints from now, exactly as before FAR-2146.
-    """
-    for metadata in _metadata_sources(_event_object(event)):
-        raw = metadata.get("starts_at")
-        if isinstance(raw, str) and raw.strip():
-            return raw.strip()
-    return None
 
 
 def _purchased_at(event: dict[str, Any]) -> datetime | None:
@@ -600,10 +588,9 @@ def _metadata_entries(metadata: dict[str, Any], seen: set[str]) -> Iterator[tupl
     """Renderable ``(label, value)`` entries from one metadata dict.
 
     Marks every key it inspects in *seen*, so a key repeated on a later object
-    is skipped (the first location wins, matching ``_extract_starts_at``'s
-    precedence). Non-string/blank entries and credential-shaped KEYS are
-    dropped: the alert body leaves the process as mail, so one careless
-    ``api_key`` entry must not ride along.
+    is skipped (the first location wins). Non-string/blank entries and
+    credential-shaped KEYS are dropped: the alert body leaves the process as
+    mail, so one careless ``api_key`` entry must not ride along.
     """
     for key, value in metadata.items():
         if not isinstance(key, str) or not isinstance(value, str) or not value:
@@ -976,7 +963,7 @@ async def _fulfil_and_report(settings: Settings, event: dict[str, Any], fulfilme
     except (FulfilmentInProgressError, asyncio.CancelledError):
         raise
     except Exception as exc:
-        reason = exc.reason if isinstance(exc, LicenceNotDeliveredError | StartsAtRejectedError) else "unexpected_error"
+        reason = exc.reason if isinstance(exc, LicenceNotDeliveredError) else "unexpected_error"
         _log.exception("stripe.webhook.licence_not_delivered event_id=%s reason=%s", event.get("id"), reason)
         await _send_event_alert(
             settings,
@@ -1067,30 +1054,12 @@ async def _dispatch_fulfilment(background_tasks: BackgroundTasks, settings: Sett
             )
         fulfilment.update(renewal_mode=RENEWAL_MODE_AUTO, billing_period=period)
     else:
-        starts_at = _extract_starts_at(event)
-        purchased_at = _purchased_at(event)
-        # Validate the customer-chosen start AT THE BOUNDARY (FAR-2146), so an
-        # out-of-window or malformed date is reported to the caller. A past
-        # start is NOT a rejection under FAR-2876: on_past="start_now" resolves
-        # it to the payment instant (a late payment still gets a key), and only
-        # the forward horizon above can refuse a well-formed date.
-        try:
-            resolve_starts_at(starts_at, now=purchased_at, on_past="start_now")
-        except StartsAtRejectedError as exc:
-            _log.exception(
-                "stripe.webhook.starts_at_rejected event=%s event_id=%s reason=%s value=%r detail=%s",
-                event_type,
-                event["id"],
-                exc.reason,
-                exc.value,
-                exc.detail,
-            )
-            raise await _refuse_paid_invoice(settings, event, exc.reason, exc.detail) from exc
+        # A first purchase starts at the payment instant; any ``starts_at``
+        # metadata is ignored, so a future, out-of-range or malformed value
+        # never delays the licence and never refuses the paid invoice.
         fulfilment.update(
             renewal_mode=_renewal_mode_for(event),
-            starts_at=starts_at,
-            purchased_at=purchased_at,
-            on_past="start_now",
+            purchased_at=_purchased_at(event),
         )
 
     _log.info(
