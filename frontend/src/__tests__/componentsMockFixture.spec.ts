@@ -6,7 +6,7 @@ import {
   componentsMockBody,
   mockCompatibilityReport,
 } from '../../tests/e2e/setup/componentsMock'
-import { isCompatibilityReport, isComponentsInventory } from '../lib/componentsInventory'
+import { isCompatibilityReport, isComponentsInventory, isSafeLicenceUrl } from '../lib/componentsInventory'
 
 const component = MOCK_COMPONENTS_INVENTORY.components[0]
 const declaration = component.compatibility[0]
@@ -46,9 +46,14 @@ const invalidInventories: Array<[string, unknown]> = [
   ['component-digest-pinned', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, digest_pinned: 'yes' }] }],
   ['component-licence', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence: 1 }] }],
   ['component-licence-links', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: null }] }],
+  ['component-licence-links-empty', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [] }] }],
   ['component-licence-link-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [null] }] }],
   ['component-licence-link-licence', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 1, url: 'https://example.com' }] }] }],
   ['component-licence-link-url', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 1 }] }] }],
+  ['component-licence-link-url-null', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: null }] }] }],
+  ['component-licence-link-url-blank', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '   ' }] }] }],
+  ['component-licence-link-url-scheme', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'javascript:alert(1)' }] }] }],
+  ['component-licence-link-url-double-slash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '//evil.example' }] }] }],
   ['component-health', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: null }] }],
   ['component-health-state', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 1, reasons: [] } }] }],
   ['component-health-reasons', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'complete', reasons: null } }] }],
@@ -66,6 +71,7 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: 1 }] }] }],
   ['declaration-provenance', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, provenance: 'inferred' }] }] }],
   ['declaration-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: 'bad' }] }] }],
+  ['declaration-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { language: 5 } }] }] }],
   ['declaration-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: 1 }] }] }],
 ]
 
@@ -129,14 +135,13 @@ describe('Components E2E mock fixture and route matcher', () => {
     }
   })
 
-  it('accepts a stack tuple that omits the optional versions object and a null licence link URL', () => {
+  it('accepts a stack tuple that omits the optional versions object and null version values', () => {
     const minimalTuple = { ...supportedStack }
     delete (minimalTuple as { versions?: unknown }).versions
     expect(
       isComponentsInventory({
         ...MOCK_COMPONENTS_INVENTORY,
         supported_stack_tuples: [minimalTuple],
-        components: [{ ...component, licence_links: [{ licence: 'MIT', url: null }] }],
       }),
     ).toBe(true)
     expect(
@@ -145,6 +150,17 @@ describe('Components E2E mock fixture and route matcher', () => {
         supported_stack_tuples: [{ ...supportedStack, versions: { language: null } }],
       }),
     ).toBe(true)
+  })
+
+  it('classifies safe and unsafe licence link URLs', () => {
+    expect(isSafeLicenceUrl('https://github.com/farnalabs/farna-control/blob/main/LICENSE')).toBe(true)
+    expect(isSafeLicenceUrl('/docs/licence')).toBe(true)
+    expect(isSafeLicenceUrl(null)).toBe(false)
+    expect(isSafeLicenceUrl(undefined)).toBe(false)
+    expect(isSafeLicenceUrl('')).toBe(false)
+    expect(isSafeLicenceUrl('   ')).toBe(false)
+    expect(isSafeLicenceUrl('//evil.example')).toBe(false)
+    expect(isSafeLicenceUrl('javascript:alert(1)')).toBe(false)
   })
 
   for (const [label, candidate] of invalidInventories) {

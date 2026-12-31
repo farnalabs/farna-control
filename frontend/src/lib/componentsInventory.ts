@@ -15,6 +15,14 @@ type ComponentsInventory = components['schemas']['ComponentsInventory']
 type ComponentCompatibilityReport = components['schemas']['ComponentCompatibilityReport']
 
 const COMPONENTS_INVENTORY_SCHEMA_VERSION = 3
+const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
+
+export function isSafeLicenceUrl(url: string | null | undefined): boolean {
+  const trimmed = (url ?? '').trim()
+  if (trimmed.length === 0) return false
+  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
+  return SAFE_LICENCE_URL.test(trimmed)
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -40,7 +48,8 @@ function isStackTuple(value: unknown): boolean {
 function isLicenceLink(value: unknown): boolean {
   if (!isRecord(value)) return false
   if (typeof value.licence !== 'string') return false
-  return isStringOrNull(value.url)
+  if (typeof value.url !== 'string') return false
+  return isSafeLicenceUrl(value.url)
 }
 
 function isCuratorialHealth(value: unknown): boolean {
@@ -79,7 +88,10 @@ function isCompatibilityDeclaration(value: unknown): boolean {
   if (!value.versions.every((version) => typeof version === 'string')) return false
   if (typeof value.reference !== 'string') return false
   if (value.provenance !== 'declared') return false
-  if (value.stack_versions !== undefined && !isRecord(value.stack_versions)) return false
+  if (value.stack_versions !== undefined) {
+    if (!isRecord(value.stack_versions)) return false
+    if (!Object.values(value.stack_versions).every(isStringOrNull)) return false
+  }
   if (value.reason !== undefined && !isStringOrNull(value.reason)) return false
   return true
 }
@@ -92,6 +104,7 @@ function isComponentRecord(value: unknown): boolean {
   if (typeof value.digest_pinned !== 'boolean') return false
   if (typeof value.licence !== 'string') return false
   if (!Array.isArray(value.licence_links)) return false
+  if (value.licence_links.length === 0) return false
   if (!value.licence_links.every(isLicenceLink)) return false
   if (!isCuratorialHealth(value.curatorial_health)) return false
   if (!Array.isArray(value.compatibility)) return false

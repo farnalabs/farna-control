@@ -1073,11 +1073,12 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.get('[data-testid="components-compatibility-no-stacks"]').text()).toBe('No stack tuples are declared yet.')
   })
 
-  it('renders every safe licence link including a documented path and refuses an unsafe scheme', async () => {
+  it('renders every safe licence link including a documented path', async () => {
     mockGet.mockResolvedValue(
       ok(
         inventory({
           components: [
+            component(),
             component({
               id: 'farna_router',
               name: 'Farna Router gateway',
@@ -1087,30 +1088,6 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 { licence: 'BUSL-1.1 (wrapper)', url: '/docs/licence' },
               ],
             }),
-            component({
-              id: 'postgres',
-              name: 'PostgreSQL',
-              licence: 'PostgreSQL',
-              licence_links: [{ licence: 'PostgreSQL', url: 'javascript:alert(1)' }],
-            }),
-            component({
-              id: 'queue',
-              name: 'Queue',
-              licence: 'Queue',
-              licence_links: [{ licence: 'Queue', url: '' }],
-            }),
-            component({
-              id: 'worker',
-              name: 'Worker',
-              licence: 'Worker',
-              licence_links: [{ licence: 'Worker', url: null }],
-            }),
-            component({
-              id: 'runner_service',
-              name: 'Runner service',
-              licence: 'Runner service',
-              licence_links: [],
-            }),
           ],
         }),
       ),
@@ -1118,6 +1095,8 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
 
     const wrapper = await mountView()
 
+    const applicationLink = wrapper.get('[data-testid="components-item-control_plane"] [data-testid="components-item-licence-link"]')
+    expect(applicationLink.attributes('href')).toBe('https://github.com/farnalabs/farna-control/blob/main/LICENSE')
     const router = wrapper.get('[data-testid="components-item-farna_router"]')
     const links = router.findAll('[data-testid="components-item-licence-link"]')
     expect(links).toHaveLength(2)
@@ -1125,16 +1104,34 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(links[1].attributes('href')).toBe('/docs/licence')
     expect(router.get('[data-testid="components-item-licence"]').text()).toBe('MIT (wrapped gateway); BUSL-1.1 (wrapper)')
     expect(links.every((link) => link.attributes('rel') === 'noopener noreferrer')).toBe(true)
+  })
 
-    for (const [id, licence] of [
-      ['postgres', 'PostgreSQL'],
-      ['queue', 'Queue'],
-      ['worker', 'Worker'],
-      ['runner_service', 'Runner service'],
-    ] as const) {
-      const item = wrapper.get(`[data-testid="components-item-${id}"]`)
-      expect(item.find('[data-testid="components-item-licence-link"]').exists()).toBe(false)
-      expect(item.get('[data-testid="components-item-licence"]').text()).toBe(licence)
+  it('rejects an inventory with an unsafe, null, blank or missing licence link', async () => {
+    const invalidLinks: unknown[][] = [
+      [{ licence: 'PostgreSQL', url: 'javascript:alert(1)' }],
+      [{ licence: 'Worker', url: null }],
+      [{ licence: 'Queue', url: '' }],
+      [],
+    ]
+    for (const licenceLinks of invalidLinks) {
+      mockGet.mockResolvedValue(
+        ok(
+          inventory({
+            components: [
+              component({
+                id: 'postgres',
+                name: 'PostgreSQL',
+                licence: 'PostgreSQL',
+                licence_links: licenceLinks,
+              }),
+            ],
+          }),
+        ),
+      )
+      const wrapper = await mountView()
+      expect(wrapper.get('[data-testid="components-error"]').text()).toContain('The components inventory response was incomplete.')
+      expect(wrapper.find('[data-testid="components-list"]').exists()).toBe(false)
+      mockGet.mockReset()
     }
   })
 })

@@ -356,7 +356,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
-import { isCompatibilityReport, isComponentsInventory } from '../lib/componentsInventory'
+import { isCompatibilityReport, isComponentsInventory, isSafeLicenceUrl } from '../lib/componentsInventory'
 import { capabilityDeltaKey } from '@/components/runs/capabilityDeltas'
 import CapabilityDeltaRow from '@/components/runs/CapabilityDeltaRow.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
@@ -442,15 +442,6 @@ function versionText(component: ComponentItem): string {
   if (component.version) return component.version
   if (component.version_source) return t('views.ComponentsView.version_from_source', { source: component.version_source })
   return t('views.ComponentsView.not_recorded')
-}
-
-const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
-
-function isSafeLicenceUrl(url: string | null | undefined): boolean {
-  const trimmed = (url ?? '').trim()
-  if (trimmed.length === 0) return false
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
-  return SAFE_LICENCE_URL.test(trimmed)
 }
 
 function safeLicenceLinks(component: ComponentItem): ComponentItem['licence_links'] {
