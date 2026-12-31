@@ -264,7 +264,7 @@ def test_late_team_membership_is_locked_by_rerun_before_advisory_lock(
             await admin_routes.admin_deactivate_user(
                 _MEMBER_ID,
                 _org_admin(),
-                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]
+                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]  # wrapper forwards the real AsyncSession with a SQLite definer stub
                 settings=config["settings"],
             )
 

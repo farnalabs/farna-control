@@ -2114,10 +2114,6 @@ async def admin_deactivate_user(
             await _refuse_scim_managed_user(session, settings, current_user.organisation_id, account, membership)
             await _refuse_cross_org_scim_managed_deactivation(session, settings, current_user, user_id, account)
             await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
-            # Re-run the team lock set immediately before the advisory lock: a
-            # team membership attached after the first guard must still have its
-            # team row locked in ascending team-id order before the advisory
-            # lock, keeping memberships -> team rows -> advisory order.
             await _refuse_scim_managed_team_membership(session, settings, current_user.organisation_id, account)
 
             await assert_not_last_admin(
