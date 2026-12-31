@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "d0b2683ef030a032dd9f55b292d8d327151f0039",
+  "batch_head_sha": "301d09b8979dbf5dd44fe55980f01374515b4315",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -200,13 +200,7 @@
       ],
       "number": 4984,
       "title": "feat(FAR-3441): attach typed bounded page context to assistant messages"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "feat/far-3735-directory-check",
       "head_sha": "76c47ebe13a1f35537b0cac396f46d376ed1bcd2",
@@ -221,7 +215,13 @@
       ],
       "number": 4985,
       "title": "feat(FAR-3735) [partial]: report-only directory membership checks (Okta and Entra)"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3657-followups",
       "head_sha": "663e25ded9430b1c782a7f0623f5a13eaad5493b",
@@ -300,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:16:22Z",
+  "updated_at": "2026-12-31T01:20:52Z",
   "version": 1
 }
