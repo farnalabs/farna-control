@@ -173,7 +173,6 @@ export function useCheckPolicyGate({
             formatApiError(error),
           )
         }
-        gate = null
       } else {
         gate = data ?? null
       }

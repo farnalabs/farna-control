@@ -940,6 +940,60 @@ describe('PipelineEditorView', () => {
     wrapper.unmount()
   })
 
+  // FAR-3797: a resolved agents leg with no `items` field degrades to an empty
+  // picker while still recording the catalogue as loaded.
+  it('loadCatalog treats an agents response without items as an empty loaded catalogue', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    try {
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/api/v1/agents')) return Promise.resolve({ data: undefined, error: undefined })
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.agents).toEqual([])
+      expect(vm.agentCatalogLoaded).toBe(true)
+    } finally {
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
+  // FAR-3797: a malformed catalogue payload that breaks post-processing still
+  // lands in loadCatalog's outer catch and warns instead of rejecting the load.
+  it('loadCatalog logs when a catalogue payload breaks post-processing', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        if (String(url).includes('/snapshots')) {
+          return Promise.resolve({ data: { items: [null] }, error: undefined })
+        }
+        return defaultGet(String(url))
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load pipeline data'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
   it('names the model-backend prerequisite and links to the page when a run is refused with none configured (FAR-2891)', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
