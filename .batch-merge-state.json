@@ -297,8 +297,8 @@
       "title": "feat(FAR-1177) [partial]: enforce automatic autonomy demotion behind autonomy_gating"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T00:57:59Z",
+  "updated_at": "2026-12-31T00:58:02Z",
   "version": 1
 }
