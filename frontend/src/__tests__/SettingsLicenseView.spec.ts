@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach, type Mock } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { describe, it, expect, vi, beforeEach, afterEach, type Mock } from 'vitest'
+import { flushPromises, mount, enableAutoUnmount } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { computed, nextTick as vueNextTick, ref } from 'vue'
 import type { components } from '../lib/api/schema'
@@ -115,6 +115,10 @@ vi.mock('../lib/api/client', () => ({
 
 import SettingsLicenseView from '../views/SettingsLicenseView.vue'
 
+// Every test mounts the view and triggers the plan bootstrap; unmount each
+// wrapper so pending plan and permission reads cannot settle into another spec.
+enableAutoUnmount(afterEach)
+
 const dialogStubs = ['Dialog', 'DialogContent', 'DialogDescription', 'DialogFooter', 'DialogHeader', 'DialogTitle']
 
 // Stub FormDialog so its @confirm handler (applyKey / removeLicense) can be
@@ -143,6 +147,22 @@ const dialogStubObj = Object.fromEntries(dialogStubs.map((name) => [name, true])
 // permission list (`GET /api/v1/auth/permissions`) — the same registry the
 // licence endpoints enforce — so every mount answers that read. Default: an
 // org admin (org.license.manage), which is the page's intended audience.
+function planPayloadFor(licenseData: LicenseStatus, flagsData: FeatureFlagsFixture) {
+  return {
+    license: {
+      tier: licenseData.tier,
+      expires_at: licenseData.expires_at,
+      org_id: licenseData.org_id,
+    },
+    dev_mode: false,
+    flags: flagsData.flags.map((flag) => ({
+      name: flag.name,
+      description: flag.description,
+      currently_active: flag.currently_active,
+    })),
+  }
+}
+
 function mockApiResponses(
   apiGet: Mock<ApiMockCall>,
   licenseData: LicenseStatus,
@@ -152,6 +172,9 @@ function mockApiResponses(
   apiGet.mockImplementation((path: string) => {
     if (path === '/api/v1/admin/license') {
       return Promise.resolve({ data: licenseData, error: undefined })
+    }
+    if (path === '/api/v1/plan') {
+      return Promise.resolve({ data: planPayloadFor(licenseData, flagsData), error: undefined })
     }
     if (path === '/api/v1/auth/permissions') {
       return Promise.resolve({ data: { permissions }, error: undefined })
@@ -218,7 +241,21 @@ describe('SettingsLicenseView', () => {
   })
 
   it('shows loading spinner initially', async () => {
-    getMock.mockReturnValue(new Promise<ApiMockResult>(() => {}))
+    getMock.mockImplementation((path: string) => {
+      if (path === '/api/v1/admin/license') {
+        return new Promise<ApiMockResult>(() => {})
+      }
+      if (path === '/api/v1/plan') {
+        return Promise.resolve({
+          data: planPayloadFor(mockLicenseFree, mockFlagsFree),
+          error: undefined,
+        })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: ['org.license.manage'] }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: undefined })
+    })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
@@ -228,7 +265,18 @@ describe('SettingsLicenseView', () => {
   })
 
   it('shows error alert on API failure', async () => {
-    getMock.mockImplementation(() => Promise.resolve({ data: null, error: 'License API error' }))
+    getMock.mockImplementation((path: string) => {
+      if (path === '/api/v1/plan') {
+        return Promise.resolve({
+          data: planPayloadFor(mockLicenseFree, mockFlagsFree),
+          error: undefined,
+        })
+      }
+      if (path === '/api/v1/auth/permissions') {
+        return Promise.resolve({ data: { permissions: ['org.license.manage'] }, error: undefined })
+      }
+      return Promise.resolve({ data: null, error: 'License API error' })
+    })
 
     const wrapper = mount(SettingsLicenseView, {
       global: { plugins: [createPinia()], stubs: dialogStubs },
