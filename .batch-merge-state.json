@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "9efe8af609d2fd01012262c841a332e656d218ca",
-  "batch_head_sha": "a7a88bd24d87301ee63c0501b9d032de28a414dc",
+  "batch_head_sha": "41d34211af6b52b09589442408d310796183636e",
   "batch_id": "1798745130-1676c885",
   "branch": "batch/1798745130-1676c885",
   "checkpointed_at": "2026-12-31T19:25:49Z",
@@ -181,13 +181,7 @@
       ],
       "number": 5006,
       "title": "build(deps): bump glob from 15.0.9 to 15.0.20 in /frontend"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3762-judge-init-error",
       "head_sha": "dd996ff429b0bd60cdd99fedb74f88299a6b470d",
@@ -199,7 +193,13 @@
       ],
       "number": 5015,
       "title": "fix(FAR-3762): surface model-backend initialisation failures in model-judge check details"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3794-assistant-rename",
       "head_sha": "a3a62d7521c8338b07ce6870d896b1a0a09d4af0",
@@ -278,6 +278,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T19:25:52Z",
+  "updated_at": "2026-12-31T19:32:07Z",
   "version": 1
 }
