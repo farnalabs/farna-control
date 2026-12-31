@@ -20,7 +20,7 @@
 > branch tip, not trusted from the previous snapshot: **77**
 > `.with_for_update(` + **4** `with_for_update=` = **81** SQLAlchemy call sites
 > (+2 raw SQL = **83** runtime row-lock sites; FAR-3516 added C26 `append_published_version` and C27 `update_agent`, alongside FAR-3577 C24/C25, the composed FAR-3518 batch added C28 `create_snippet_version`, C29 `lock_agent` and C30 `lock_agent_version`, and FAR-3546 added C31 `_lock_org_settings`). The kwarg grep returns **5** lines, but one
-> (`cron_helpers.py:7947`) is the FAR-1914 docstring mention, not a call site, so 4
+> (`cron_helpers.py:7952`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:393`, `account.py:207`,
 > `cron_helpers.py:6732`, `cron_helpers.py:8089`). The prior 73-call-site snapshot
 > missed four locks already on the branch tip (D23-D26: two login-lockout locks and
@@ -641,7 +641,7 @@ re-ran §1's two commands against the branch tip before changing anything:
 | Form | At the branch tip (re-measured) | Post-FAR-1823 (D4 excluded) |
 |---|---|---|
 | `.with_for_update(` | **59** | **58** |
-| `session.get(..., with_for_update=True)` | **4** (a 5th kwarg grep hit is the FAR-1914 docstring at `cron_helpers.py:6884`) | **4** |
+| `session.get(..., with_for_update=True)` | **4** (a 5th kwarg grep hit is the FAR-1914 docstring at `cron_helpers.py:7952`) | **4** |
 | SQLAlchemy call sites | **63** | **62** |
 | raw locking `FOR UPDATE` | **2** | **2** |
 | **total** | **65** | **64** |

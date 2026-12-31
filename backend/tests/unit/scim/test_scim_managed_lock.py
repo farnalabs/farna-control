@@ -599,7 +599,7 @@ def test_system_admin_deactivation_preserves_managed_team_memberships(database: 
             return await admin_routes.admin_deactivate_user(
                 _MEMBER_ID,
                 principal,
-                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]
+                session=_SQLiteDefinerSession(session),  # type: ignore[arg-type]  # wrapper forwards the real AsyncSession with a SQLite definer stub
                 settings=config["settings"],
             )
 
@@ -1339,9 +1339,9 @@ def test_get_membership_for_update_locks_and_refreshes_the_row() -> None:
     membership = MagicMock()
     session = _RecordingSession(membership)
 
-    found = asyncio.run(get_membership_for_update(session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_membership_for_update(session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
     missing_session = _RecordingSession(None)
-    missing = asyncio.run(get_membership_for_update(missing_session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]
+    missing = asyncio.run(get_membership_for_update(missing_session, _MEMBER_ID, ORG_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert found is membership
     assert missing is None
@@ -1356,9 +1356,9 @@ def test_lock_memberships_for_account_orders_by_org_and_locks_rows() -> None:
     second = MagicMock(organisation_id=_OTHER_ORG_ID)
     session = _RecordingSession(None, rows=[first, second])
 
-    found = asyncio.run(lock_memberships_for_account(session, _MEMBER_ID, organisation_ids={ORG_ID, _OTHER_ORG_ID}))  # type: ignore[arg-type]
+    found = asyncio.run(lock_memberships_for_account(session, _MEMBER_ID, organisation_ids={ORG_ID, _OTHER_ORG_ID}))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
     empty_session = _RecordingSession(None)
-    empty = asyncio.run(lock_memberships_for_account(empty_session, _MEMBER_ID, organisation_ids=set()))  # type: ignore[arg-type]
+    empty = asyncio.run(lock_memberships_for_account(empty_session, _MEMBER_ID, organisation_ids=set()))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert found == [first, second]
     assert not empty
@@ -1376,7 +1376,7 @@ def test_get_org_member_for_update_locks_membership_row() -> None:
     session = _RecordingSession(None)
     session.result.first.return_value = (membership, account)
 
-    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID, for_update=True))  # type: ignore[arg-type]
+    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID, for_update=True))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert found == (membership, account)
     statement = session.statements[0]
@@ -1391,7 +1391,7 @@ def test_get_org_member_without_update_does_not_lock() -> None:
     session = _RecordingSession(None)
     session.result.first.return_value = (membership, account)
 
-    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_org_member(session, account_id=_MEMBER_ID, org_id=ORG_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert found == (membership, account)
     statement = session.statements[0]
@@ -1405,8 +1405,8 @@ def test_scim_membership_marks_take_the_membership_lock() -> None:
     membership = MagicMock()
     session = _RecordingSession(membership)
 
-    asyncio.run(scim_mark_user_managed(session, org_id=ORG_ID, account_id=_MEMBER_ID))  # type: ignore[arg-type]
-    asyncio.run(scim_set_user_external_id(session, org_id=ORG_ID, account_id=_MEMBER_ID, external_id="idp-lock"))  # type: ignore[arg-type]
+    asyncio.run(scim_mark_user_managed(session, org_id=ORG_ID, account_id=_MEMBER_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
+    asyncio.run(scim_set_user_external_id(session, org_id=ORG_ID, account_id=_MEMBER_ID, external_id="idp-lock"))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert len(session.statements) == 2
     for statement in session.statements:
@@ -1421,9 +1421,9 @@ def test_get_team_for_update_locks_and_refreshes_the_row() -> None:
     team = MagicMock()
     session = _RecordingSession(team)
 
-    found = asyncio.run(get_team_for_update(session, _TEAM_ID))  # type: ignore[arg-type]
+    found = asyncio.run(get_team_for_update(session, _TEAM_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
     missing_session = _RecordingSession(None)
-    missing = asyncio.run(get_team_for_update(missing_session, _TEAM_ID))  # type: ignore[arg-type]
+    missing = asyncio.run(get_team_for_update(missing_session, _TEAM_ID))  # type: ignore[arg-type]  # _RecordingSession test double stands in for AsyncSession
 
     assert found is team
     assert missing is None

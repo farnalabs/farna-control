@@ -203,7 +203,7 @@ async def test_apply_group_mappings_locks_team_and_uses_injected_settings():
             org_id,
             ["team-a"],
             [{"idp_group": "team-a", "team_id": str(team_id), "team_role": "operator"}],
-            settings=settings,  # type: ignore[arg-type]
+            settings=settings,  # type: ignore[arg-type]  # minimal settings stand-in exposing only scim_enabled
         )
     get_team.assert_awaited_once_with(session, team_id)
     locked.assert_awaited_once_with(session, settings, org_id=org_id, team=team)
