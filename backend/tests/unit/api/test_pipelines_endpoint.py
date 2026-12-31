@@ -4422,7 +4422,14 @@ def test_create_pipeline_persists_queue_priority_and_records_it_in_audit(client:
         patch("farna.api.routes.pipelines.set_rls_org"),
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test Pipeline", "queue_priority": 7})
+        resp = client.post(
+            "/api/v1/pipelines",
+            json={
+                "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+                "name": "Test Pipeline",
+                "queue_priority": 7,
+            },
+        )
 
     assert resp.status_code == 201, resp.text
     assert resp.json()["queue_priority"] == 7
