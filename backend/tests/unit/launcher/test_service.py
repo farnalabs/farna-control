@@ -10,6 +10,7 @@ PATH (real systemd integration is CI's job).
 """
 
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -296,6 +297,14 @@ def test_resolve_executable_falls_back_to_the_farna_control_shim(monkeypatch: py
     assert resolve_executable("-c") == shim.resolve()
 
 
+def _portable_which(name: str) -> str | None:
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(entry) / name
+        if candidate.is_file():
+            return str(candidate)
+    return None
+
+
 def _farna_control_shim(tmp_path: Path) -> Path:
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
@@ -383,6 +392,7 @@ def test_resolve_executable_windows_path_fallback_accepts_only_exe(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", _portable_which)
     monkeypatch.delenv("FARNA_CONTROL_INSTALL_ROOT", raising=False)
     fake_bin = tmp_path / "fakebin"
     fake_bin.mkdir()
@@ -405,6 +415,7 @@ def test_resolve_executable_windows_missing_bundle_exe_raises_clearly(
     tmp_path: Path,
 ) -> None:
     monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(shutil, "which", _portable_which)
     root = tmp_path / "install-root"
     legacy_launcher = root / "current" / "launcher"
     legacy_launcher.parent.mkdir(parents=True)
