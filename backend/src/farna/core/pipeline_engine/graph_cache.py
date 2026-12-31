@@ -302,12 +302,22 @@ def _make_check_barrier_id(source: str) -> str:
     return f"check_barrier_{source}"
 
 
+def _owned_block_check_ids(
+    node_ids: set[str],
+    check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
+) -> frozenset[str]:
+    if not check_definitions_by_node:
+        return frozenset()
+    return frozenset(str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in node_ids and any(is_blocking_check_dto(dto) for dto in defs))
+
+
 def _block_check_node_ids(
     nodes: list[dict[str, Any]],
     check_definitions_by_node: dict[str, list[CheckDefDTO]],
 ) -> list[str]:
     graph_node_ids = {str(n["id"]) for n in nodes if n.get("id") is not None}
-    return [str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in graph_node_ids and any(is_blocking_check_dto(dto) for dto in defs)]
+    owned = _owned_block_check_ids(graph_node_ids, check_definitions_by_node)
+    return [str(node_id) for node_id in check_definitions_by_node if str(node_id) in owned]
 
 
 def plan_check_barriers(
@@ -346,22 +356,15 @@ def check_barrier_owned_node_ids(
     if not isinstance(graph_json, dict) or not check_definitions_by_node:
         return frozenset()
     nodes = graph_json.get("nodes", [])
-    # Every automatic node-scoped block check is barrier-owned: the compiler
-    # inserts a barrier for every such node (node-level ownership covers all
-    # forwarding routes, HITL gates included). The post-node path never
-    # evaluates it a second time.
-    return frozenset(_block_check_node_ids(nodes, check_definitions_by_node))
+    graph_node_ids = {str(n["id"]) for n in nodes if n.get("id") is not None}
+    return _owned_block_check_ids(graph_node_ids, check_definitions_by_node)
 
 
 def block_check_owned_node_ids(
     node_ids: Iterable[str],
     check_definitions_by_node: dict[str, list[CheckDefDTO]] | None,
 ) -> frozenset[str]:
-    """Return node ids whose automatic block checks are barrier-owned."""
-    if not check_definitions_by_node:
-        return frozenset()
-    scoped = {str(node_id) for node_id in node_ids}
-    return frozenset(str(node_id) for node_id, defs in check_definitions_by_node.items() if str(node_id) in scoped and any(is_blocking_check_dto(dto) for dto in defs))
+    return _owned_block_check_ids({str(node_id) for node_id in node_ids}, check_definitions_by_node)
 
 
 # ---------------------------------------------------------------------------
