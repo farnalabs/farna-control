@@ -86,29 +86,49 @@ def _numeric(value: Any) -> float | None:
     return float(value)
 
 
-def serialize_result_display(er: Any) -> dict[str, Any]:
-    """Serialise the display/provenance fields for one persisted check result."""
-    verdict = _result_verdict_dict(er)
+def _confidence_kind(er: Any, verdict: dict[str, Any]) -> Any:
     row_kind = getattr(er, "judge_confidence_kind", None)
-    confidence_kind = row_kind if isinstance(row_kind, str) and row_kind else verdict.get("confidence_kind")
-    judge = verdict.get("judge")
-    raw_questions = verdict.get("questions")
-    questions = [payload for item in raw_questions if (payload := _question_payload(item)) is not None] if isinstance(raw_questions, list) else []
-    raw_rungs = verdict.get("rungs")
-    rungs = [payload for item in raw_rungs if (payload := _rung_payload(item)) is not None] if isinstance(raw_rungs, list) else []
+    return row_kind if isinstance(row_kind, str) and row_kind else verdict.get("confidence_kind")
+
+
+def _collect_items(raw: Any, builder: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    items: list[dict[str, Any]] = []
+    for item in raw:
+        payload = builder(item)
+        if payload is not None:
+            items.append(payload)
+    return items
+
+
+def _cost_fields(er: Any, verdict: dict[str, Any]) -> tuple[str, float | None, bool]:
     row_basis = getattr(er, "cost_basis", None)
     cost_basis = row_basis if isinstance(row_basis, str) and row_basis else verdict.get("cost_basis")
     if not isinstance(cost_basis, str) or not cost_basis:
         cost_basis = CostBasis.UNPRICED.value
-    estimated_raw = getattr(er, "estimated_cost_usd", None)
-    estimated_cost = _numeric(estimated_raw)
+    estimated_cost = _numeric(getattr(er, "estimated_cost_usd", None))
     if estimated_cost is None:
         estimated_cost = _numeric(verdict.get("estimated_cost_usd"))
     cost_available = cost_basis != CostBasis.UNPRICED.value and estimated_cost is not None
+    return cost_basis, estimated_cost, cost_available
+
+
+def _question_set_hash(er: Any, verdict: dict[str, Any]) -> str | None:
     row_hash = getattr(er, "question_set_hash", None)
-    question_set_hash = row_hash if isinstance(row_hash, str) and row_hash else verdict.get("question_set_hash")
-    if not isinstance(question_set_hash, str):
-        question_set_hash = None
+    value = row_hash if isinstance(row_hash, str) and row_hash else verdict.get("question_set_hash")
+    return value if isinstance(value, str) else None
+
+
+def serialize_result_display(er: Any) -> dict[str, Any]:
+    """Serialise the display/provenance fields for one persisted check result."""
+    verdict = _result_verdict_dict(er)
+    confidence_kind = _confidence_kind(er, verdict)
+    judge = verdict.get("judge")
+    questions = _collect_items(verdict.get("questions"), _question_payload)
+    rungs = _collect_items(verdict.get("rungs"), _rung_payload)
+    cost_basis, estimated_cost, cost_available = _cost_fields(er, verdict)
+    question_set_hash = _question_set_hash(er, verdict)
     row_outcome = getattr(er, "outcome", None)
     outcome = row_outcome if isinstance(row_outcome, str) else verdict.get("outcome")
     return {
