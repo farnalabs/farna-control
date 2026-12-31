@@ -15,5 +15,7 @@ describe('generated API schema', () => {
     expect(schema).toContain(
       '@description Persist a transcript message only; it does not run a model turn.'
     )
+    expect(schema).toContain('Persist a transcript message only; it does not run a model turn.')
+    expect(schema).toContain('Chat messages use ``POST /sessions/{id}/stream``')
   })
 })
