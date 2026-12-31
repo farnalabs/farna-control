@@ -141,6 +141,137 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
+  "failed_at": "2026-12-31T02:31:02Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 163719435389,
+      "name": "Validation: frontend unit (shard 1/2)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435744,
+      "name": "Validation: bdd (full suite)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435784,
+      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435796,
+      "name": "Validation: backend lint"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435797,
+      "name": "Validation: backend non-unit suites"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435835,
+      "name": "Validation: frontend checks and build"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435838,
+      "name": "Validation: tier1b testcontainers (light)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435863,
+      "name": "Validation: frontend unit parity (4 workers)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719435873,
+      "name": "Validation: frontend e2e slices"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719666050,
+      "name": "Validation: integration shard 2/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719666052,
+      "name": "Validation: integration shard 1/4"
+    },
+    {
+      "conclusion": "failure",
+      "id": 163719666053,
+      "name": "Validation: integration shard 3/4"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 163719435389,
+        "name": "Validation: frontend unit (shard 1/2)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435744,
+        "name": "Validation: bdd (full suite)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435784,
+        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435796,
+        "name": "Validation: backend lint"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435797,
+        "name": "Validation: backend non-unit suites"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435835,
+        "name": "Validation: frontend checks and build"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435838,
+        "name": "Validation: tier1b testcontainers (light)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435863,
+        "name": "Validation: frontend unit parity (4 workers)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719435873,
+        "name": "Validation: frontend e2e slices"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719666050,
+        "name": "Validation: integration shard 2/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719666052,
+        "name": "Validation: integration shard 1/4"
+      },
+      {
+        "conclusion": "failure",
+        "id": 163719666053,
+        "name": "Validation: integration shard 3/4"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 52884005678
+  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -296,7 +427,7 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -312,7 +443,8 @@
   ],
   "repair_commit": "b004c6c1ec8ffd91aa028f035cc33f63446ef127",
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:09:22Z",
+  "updated_at": "2026-12-31T02:31:02Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
 }
