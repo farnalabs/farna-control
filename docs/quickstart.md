@@ -103,7 +103,7 @@ DATABASE_ADMIN_URL=postgresql+asyncpg://farna_control:farna_control@localhost:54
 # the dedicated farna_control_system role; the API boot creates that role with this
 # password. Without it the system worker refuses those crons and readiness
 # never reaches "ok".
-FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:modulo@localhost:5434/farna_control
+FARNA_CONTROL_SYSTEM_DATABASE_URL=postgresql+asyncpg://farna_control_system:farna_control@localhost:5434/farna_control
 FARNA_CONTROL_DB=postgres
 SECRET_KEY=local-dev-secret-key-not-for-production
 FERNET_KEY=$FERNET_KEY
