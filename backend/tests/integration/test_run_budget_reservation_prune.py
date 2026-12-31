@@ -9,7 +9,7 @@ from decimal import Decimal
 
 import pytest
 from sqlalchemy import text
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
 from farna.db.crud.daily_run_count import (
@@ -103,6 +103,11 @@ async def _cleanup_org(engine: AsyncEngine, seed: _OrgSeed) -> None:
         await conn.execute(text("DELETE FROM pipelines WHERE organisation_id = :org"), {"org": str(seed.org_id)})
         await conn.execute(text("DELETE FROM organisations WHERE id = :org"), {"org": str(seed.org_id)})
         await conn.execute(text("DELETE FROM accounts WHERE id = :aid"), {"aid": str(seed.account_id)})
+
+
+async def _bind_org_rls_context(session: AsyncSession, org_id: uuid.UUID) -> None:
+    await session.execute(text('SET LOCAL ROLE "farna_control_app"'))
+    await session.execute(text("SELECT set_config('app.organisation_id', :oid, true)"), {"oid": str(org_id)})
 
 
 async def _reservation_run_ids(engine: AsyncEngine, seed: _OrgSeed) -> set[str]:
@@ -229,6 +234,7 @@ async def test_purge_runs_removes_reservation_rows_and_releases_counter_on_postg
                 await reserve_run_budget(session, org_id=seed.org_id, team_id=None, run_id=run_id)
 
         async with factory() as session, session.begin():
+            await _bind_org_rls_context(session, seed.org_id)
             result = await purge_runs(session, older_than=(now - timedelta(days=5)).date().isoformat())
 
         assert result == {"deleted_run_count": 1}
@@ -266,6 +272,7 @@ async def test_batch_delete_old_terminal_runs_removes_reservation_rows_on_postgr
             await reserve_run_budget(session, org_id=seed.org_id, team_id=None, run_id=old_run)
 
         async with factory() as session, session.begin():
+            await _bind_org_rls_context(session, seed.org_id)
             deleted = await batch_delete_old_terminal_runs(session, max_age_days=1)
 
         assert deleted == 1
