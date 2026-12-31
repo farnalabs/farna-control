@@ -366,14 +366,8 @@ async def _run_bootstrap(settings: Settings) -> None:
     The entrypoint already runs bootstrap before alembic; the lifespan path runs
     it BEFORE and AFTER alembic so the boundary survives every boot and is
     re-applied after the migration's grants land (ADR-047/018 amendment). The
-    role URLs are read from the process environment or the env file (like
-    env.py); a present-but-empty value counts as unset, and the admin URL falls
-    back to the app URL when unset. An env-file read failure is logged and
-    ignored (fail open, like the alignment check), so process-env URLs still
-    bootstrap. Env-file values are exported for the duration of the bootstrap
-    call and restored afterwards: the bootstrap reads them synchronously before
-    its first await, and the lifespan boot phases run sequentially, so no
-    concurrent reader observes the temporary values.
+    admin URL falls back to the app URL when DATABASE_ADMIN_URL is unset (like
+    env.py).
 
     The bootstrap emits explicit role attributes (LOGIN/NOLOGIN,
     BYPASSRLS/NOBYPASSRLS) so every boot drives the roles toward the asserted
@@ -402,10 +396,6 @@ async def _run_bootstrap(settings: Settings) -> None:
                 await bootstrap_roles(admin_url, settings.database_url)
             except Exception as exc:
                 if "Break-glass role posture assertion FAILED" in str(exc):
-                    # Non-fatal until DATABASE_ADMIN_URL + non-superuser app role are
-                    # provisioned on all envs (staging + prod both have superuser app
-                    # roles from the legacy setup; the fatal assertion blocks every
-                    # deploy). The DDL migrations still enforce the boundary.
                     logger.warning("startup.break_glass_role_posture_failed %s", exc)
                 else:
                     logger.warning("startup.role_bootstrap_failed", exc_info=True)
