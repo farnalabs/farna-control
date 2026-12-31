@@ -137,11 +137,14 @@ user membership writes take the membership row lock before checking SCIM state
 or writing, and `account_is_scim_managed_anywhere` locks every membership row
 for the account.
 Locks are acquired in one order: membership rows by ascending organisation id,
-then team rows by ascending team id, then the last-admin advisory lock. SCIM
+then team rows by ascending team id, then the last-admin advisory locks. SCIM
 user deactivation and deletion, and admin user deactivation, lock every target
-membership row in ascending organisation-id order inside the bootstrap read
-before the last-admin guard and definer, and SSO group mappings process
-their matched mappings in ascending team-id order. Removing a member re-checks
+membership row in ascending organisation-id order inside the bootstrap read and
+then acquire the last-admin advisory locks for every active target-membership
+organisation (plus the caller's or SCIM organisation) in ascending
+organisation-id order before the last-admin guard and the deactivation definer,
+which locks the same set in the same order. SSO group mappings process their
+matched mappings in ascending team-id order. Removing a member re-checks
 each team's `scim_managed` marker while holding that team's `FOR UPDATE` row
 lock before removing the team membership; if a team has become SCIM-managed
 concurrently the transaction rolls back with `409` (an exempt account instead
