@@ -414,10 +414,6 @@ async def update_observability_settings(
     try:
         async with asyncio.timeout(_DB_TIMEOUT), session.begin():
             await set_rls_org(session, principal.organisation_id)
-            # Validate the effective block (stored + supplied) without writing
-            # it back as a whole: the write below is a single atomic nested
-            # patch of only the supplied sub-fields, so concurrent partial PUTs
-            # compose under the row lock instead of clobbering each other.
             nested_patch = await _prepare_agent_trace_nested_patch(
                 session,
                 principal.organisation_id,
