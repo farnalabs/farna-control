@@ -55,6 +55,10 @@ class TestComputeBackoff:
         limiter = AuthRateLimiter(redis_client=MagicMock(), max_attempts=10, window_s=60)
         assert limiter._compute_backoff(failures) == expected
 
+    def test_requires_a_redis_client(self) -> None:
+        with pytest.raises(ValueError, match="requires a Redis client"):
+            AuthRateLimiter(redis_client=None)
+
 
 class TestAuthRateLimiterWithMockRedis:
     @pytest.fixture
@@ -230,6 +234,21 @@ class TestAuthRateLimiterRedis:
         allowed, retry_after = await limiter.check_login("1.2.3.4")
         assert allowed is False
         assert retry_after == 60
+
+    async def test_check_login_escalates_backoff_and_writes_lockout(self, limiter, mock_redis) -> None:
+        mock_redis.ttl = AsyncMock(return_value=-2)
+        mock_redis.setex = AsyncMock()
+        pipe = MagicMock()
+        pipe.zremrangebyscore = MagicMock(return_value=pipe)
+        pipe.zcard = MagicMock(return_value=pipe)
+        pipe.execute = AsyncMock(return_value=(None, 25))
+        mock_redis.pipeline = MagicMock(return_value=pipe)
+
+        allowed, retry_after = await limiter.check_login("1.2.3.4")
+
+        assert allowed is False
+        assert retry_after == 120
+        mock_redis.setex.assert_awaited_once_with("auth_ratelimit:lockout:1.2.3.4", 120, "1")
 
     async def test_active_lockout_returns_ttl(self, limiter, mock_redis) -> None:
         mock_redis.ttl = AsyncMock(return_value=45)
