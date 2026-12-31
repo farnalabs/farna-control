@@ -141,7 +141,7 @@ backend/src/farna/core/error_tracking/forwarders/datadog.py	1
 backend/src/farna/core/error_tracking/forwarders/loki.py	2
 backend/src/farna/core/error_tracking/forwarders/opsgenie.py	2
 backend/src/farna/core/error_tracking/forwarders/pagerduty.py	2
-backend/src/farna/core/error_tracking/metrics.py	8
+backend/src/farna/core/error_tracking/metrics.py	9
 backend/src/farna/core/check_engine/typed_judge/legacy.py	2
 backend/src/farna/core/events/listeners.py	2
 backend/src/farna/core/events/notification_events.py	1
@@ -730,6 +730,7 @@ docs/operations/backup.md	13
 docs/operations/bundled-runner-rented-compute.md	8
 docs/operations/far-1511-worker-event-loop-stalls.md	2
 docs/operations/far-1524-pg-connection-drops.md	1
+docs/operations/monitoring.md	1
 docs/operations/run-event-continuity.md	1
 docs/operations/self-hosted-admin.md	9
 docs/operations/upgrade-rehearsal.md	6
@@ -748,7 +749,7 @@ docs/product-map/infra/native-single-install.md	6
 docs/product-map/infra/support-diagnostics.md	2
 docs/product-map/library/library.md	4
 docs/product-map/library/primitive-registry.md	1
-docs/product-map/observability/observability.md	2
+docs/product-map/observability/observability.md	3
 docs/product-map/pipelines/system-maps.md	1
 docs/product-map/system/system-orgs.md	1
 docs/product-map/teams/org-entity.md	2

@@ -337,34 +337,44 @@ class ErrorTrackingLogHandler(logging.Handler):
         limit = getattr(self, "_backlog_limit", 20)
         request_ctx = request_context_var.get()
         if org_id is None and request_ctx is not None:
-            if request_ctx.flushed:
-                _log.warning(
-                    "ErrorTrackingLogHandler.unattributed_late_record — dropping record",
-                    extra={"error_tracking_skip": True},
-                )
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
-                return
-            if len(request_ctx.pending_records) >= limit:
-                _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
-                return
-            record.__dict__["_farna_unattributed"] = True
-            record.__dict__["_farna_correlation_id"] = correlation_id_var.get()
-            request_ctx.pending_records.append(record)
+            self._buffer_or_discard_unattributed(record, request_ctx, limit)
             return
         if self._pending_tasks >= limit:
-            _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
-            if org_id is None:
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+            self._drop_backlog(org_id)
             return
+        if org_id is not None and not self._org_write_allowed(org_id):
+            return
+        self._schedule_emit(record, org_id)
 
-        if org_id is not None:
-            now = _time.time()
-            last = self._last_write_time.get(org_id, 0.0)
-            if now - last < 5.0:
-                return
-            self._last_write_time[org_id] = now
+    def _buffer_or_discard_unattributed(self, record: logging.LogRecord, request_ctx: RequestContext, limit: int) -> None:
+        if request_ctx.flushed:
+            self._drop_unattributed("ErrorTrackingLogHandler.unattributed_late_record — dropping record")
+            return
+        if len(request_ctx.pending_records) >= limit:
+            self._drop_unattributed("ErrorTrackingLogHandler.backlog_full — dropping record")
+            return
+        record.__dict__["_farna_unattributed"] = True
+        record.__dict__["_farna_correlation_id"] = correlation_id_var.get()
+        request_ctx.pending_records.append(record)
 
+    def _drop_unattributed(self, message: str) -> None:
+        _log.warning(message, extra={"error_tracking_skip": True})
+        record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+
+    def _drop_backlog(self, org_id: str | None) -> None:
+        _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
+        if org_id is None:
+            record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+
+    def _org_write_allowed(self, org_id: str) -> bool:
+        now = _time.time()
+        last = self._last_write_time.get(org_id, 0.0)
+        if now - last < 5.0:
+            return False
+        self._last_write_time[org_id] = now
+        return True
+
+    def _schedule_emit(self, record: logging.LogRecord, org_id: str | None) -> None:
         try:
             loop = asyncio.get_running_loop()
             task = loop.create_task(self._async_emit(record))
@@ -373,11 +383,7 @@ class ErrorTrackingLogHandler(logging.Handler):
             self._pending_tasks += 1
         except RuntimeError:
             if org_id is None:
-                _log.warning(
-                    "ErrorTrackingLogHandler.unattributed_no_event_loop — dropping record",
-                    extra={"error_tracking_skip": True},
-                )
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+                self._drop_unattributed("ErrorTrackingLogHandler.unattributed_no_event_loop — dropping record")
 
     def _decrement_pending(self, _future: asyncio.Task[None]) -> None:
         self._pending_tasks -= 1
