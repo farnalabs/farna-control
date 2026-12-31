@@ -683,6 +683,20 @@ describe('usePipelineEditorRunFlow — triggerRun', () => {
     expect(flow.runError.value).toBe('views.PipelineEditorView.failed_to_start_run')
   })
 
+  it('reports the missing run when the response data has no run_id', async () => {
+    const { flow, track, pushSpy } = setup({ canEditGraph: false })
+    flow.showRunDialog.value = true
+    flow.runPrompt.value = 'go'
+    postMock.mockResolvedValueOnce({ data: {}, error: undefined })
+
+    await flow.triggerRun()
+
+    expect(track).not.toHaveBeenCalled()
+    expect(pushSpy).not.toHaveBeenCalled()
+    expect(flow.showRunDialog.value).toBe(true)
+    expect(flow.runError.value).toBe('views.PipelineEditorView.failed_to_start_run')
+  })
+
   it('keeps the dialog open and surfaces the problem detail when the run POST returns an error response', async () => {
     const { flow, track, pushSpy } = setup({ canEditGraph: false })
     flow.showRunDialog.value = true
