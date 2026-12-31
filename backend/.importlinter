@@ -222,7 +222,12 @@ ignore_imports =
     # core.runtime_config.mint_budget (same narrow cross-boundary category as the
     # classify.py / audit_logger / composite_engine exceptions above).
     farna.db.crud.run -> farna.core.runtime_config.mint_budget
-    # FAR-583: the run_node_outputs write raises DualWriteError
+    # Budget-reservation admission (db.crud.daily_run_count.reserve_run_budget)
+    # serialises with terminal spend recording through the per-org cost-state
+    # advisory lock helper in core.runner_capacity; the DB layer only invokes
+    # the lock helper, all cost-state locking semantics stay in core.
+    farna.db.crud.daily_run_count -> farna.core.runner_capacity
+    # FAR-583: the run_node_outputs store write raises DualWriteError
     # fail-closed out of the DB layer; the failure orchestration (terminalize
     # + the aggregated error event) lives entirely in core and may NOT be
     # imported by the DB layer (no cross-boundary import remains after the
@@ -281,17 +286,6 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
-    # FAR-3613 / FAR-1833 — run-budget reservation admission in
-    # db.crud.daily_run_count.reserve_run_budget serialises against terminal
-    # spend recording on the shared per-org cost-state advisory lock
-    # (lock_org_cost_state), so a concurrent finalisation cannot commit spend
-    # between this admission's ledger read and its commit. The lock primitive
-    # and its key namespace live in core.runner_capacity because the finalize
-    # gate/accrual path owns them; the DB layer only invokes the lock helper.
-    # Importing the same helper avoids duplicating the lock-key namespace
-    # (mismatched keys would silently lose the serialisation). Same narrow
-    # cross-boundary seam category as the exemptions above.
-    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

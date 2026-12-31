@@ -577,6 +577,27 @@ async def get_pipeline(
     return result.scalar_one_or_none()
 
 
+async def get_pipeline_for_update(
+    session: AsyncSession,
+    pipeline_id: uuid.UUID,
+    *,
+    organisation_id: uuid.UUID | None = None,
+) -> Pipeline | None:
+    """Fetch one pipeline row ``FOR UPDATE``, serialising per-pipeline writers.
+
+    The row lock blocks any concurrent writer (another evaluator, a manual
+    autonomy change) until the caller's transaction commits, so a decision
+    read under the lock sees the latest committed state. ``populate_existing``
+    forces the identity-map copy to refresh when the same session has already
+    loaded the row.
+    """
+    stmt = select(Pipeline).where(Pipeline.id == pipeline_id, Pipeline.deleted_at.is_(None)).with_for_update().execution_options(populate_existing=True)
+    if organisation_id is not None:
+        stmt = stmt.where(Pipeline.organisation_id == organisation_id)
+    result = await session.execute(stmt)
+    return result.scalar_one_or_none()
+
+
 async def check_pipeline_name_available(
     session: AsyncSession,
     org_id: uuid.UUID,
