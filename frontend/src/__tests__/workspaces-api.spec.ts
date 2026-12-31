@@ -6,7 +6,7 @@ vi.mock('../lib/api/client', () => ({
   api: { GET: mockGet },
 }))
 
-import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
+import { blockingPipelineCount, resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 
 function workspace(id: string, name: string) {
   return {
@@ -115,5 +115,22 @@ describe('resolveDefaultWorkspaceId', () => {
       code: 'workspace_multiple_defaults',
       message: 'Multiple workspaces are named Default; cannot choose one',
     })
+  })
+})
+
+describe('blockingPipelineCount', () => {
+  it('reads the structured pipeline_count from a conflict error', () => {
+    expect(blockingPipelineCount({ pipeline_count: 3, detail: 'Workspace cannot be deleted' }, 9)).toBe(3)
+  })
+
+  it('falls back to the count named in the detail message', () => {
+    expect(blockingPipelineCount({ detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it' }, 9)).toBe(2)
+  })
+
+  it('falls back to the supplied item count when no count is present', () => {
+    expect(blockingPipelineCount({ detail: 'Cannot delete' }, 4)).toBe(4)
+    expect(blockingPipelineCount({}, 7)).toBe(7)
+    expect(blockingPipelineCount('not an object', 5)).toBe(5)
+    expect(blockingPipelineCount(null, null)).toBe(0)
   })
 })

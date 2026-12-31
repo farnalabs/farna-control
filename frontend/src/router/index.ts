@@ -10,15 +10,7 @@ import OrgLoginView from '../views/OrgLoginView.vue'
 import AuthCallbackView from '../views/AuthCallbackView.vue'
 import { resolveDemoEntry } from '../lib/api/demo'
 import { fetchSetupStatus } from '../lib/api/setup'
-import {
-  decideRoleTierVisibility,
-  featureLockReason,
-  hiddenSurfaceWarning,
-  roleTierFacts,
-  type LockedRouteReason,
-  type RoleTierOutcome,
-  type RoleTierPlanFacts,
-} from './roleTierVisibility'
+import { decideRoleTierVisibility, featureLockReason, hiddenSurfaceWarning, roleTierFacts, type LockedRouteReason, type RoleTierOutcome, type RoleTierPlanFacts } from './roleTierVisibility'
 import { agentsRoutes } from './agentsRoutes'
 export type { LockedRouteReason } from './roleTierVisibility'
 declare module 'vue-router' {
@@ -40,6 +32,7 @@ declare module 'vue-router' {
 const AnalyticsView = () => import('../views/AnalyticsView.vue')
 const DashboardView = () => import('../views/DashboardView.vue')
 const GovernanceStackView = () => import('../views/GovernanceStackView.vue')
+const WorkspacesView = () => import('../views/WorkspacesView.vue')
 const LibraryView = () => import('../views/LibraryView.vue')
 const LibraryPipelineWizard = () => import('../views/LibraryPipelineWizard.vue')
 const CollectionCreateView = () => import('../views/CollectionCreateView.vue')
@@ -214,6 +207,7 @@ const router = createRouter({
       name: 'workspace-rules',
       component: () => import('../views/WorkspaceRulesView.vue'),
     },
+    { path: '/workspaces', name: 'workspaces', component: WorkspacesView },
     {
       path: '/analytics',
       name: 'analytics',
