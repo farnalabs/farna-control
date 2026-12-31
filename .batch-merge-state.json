@@ -1,5 +1,5 @@
 {
-  "attempt": 2,
+  "attempt": 3,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
   "batch_head_sha": "3d9d269da04a8ccf5af2e91cdf0465e38431cb60",
   "batch_id": "1798678658-c2e5d54e",
@@ -22,7 +22,6 @@
       "pr_number": 4981
     }
   ],
-  "continuation_run_id": "3b22b0a9-3af1-46eb-a388-e61933a1c64c",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
     "at": "2026-12-31T03:40:54Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T03:18:21Z",
+  "dispatched_at": "2026-12-31T04:21:46Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -153,137 +152,6 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T03:40:03Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163748693253,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748693554,
-      "name": "Validation: tier1b testcontainers (light)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748693567,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748693730,
-      "name": "Validation: frontend e2e slices"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748693809,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748693810,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923166,
-      "name": "Validation: integration shard 4/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923201,
-      "name": "Validation: backend unit (shard 2/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923221,
-      "name": "Validation: backend unit (shard 1/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923224,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923243,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163748923249,
-      "name": "Validation: backend unit (shard 4/6)"
-    }
-  ],
-  "failure": {
-    "attempt": 2,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163748693253,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748693554,
-        "name": "Validation: tier1b testcontainers (light)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748693567,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748693730,
-        "name": "Validation: frontend e2e slices"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748693809,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748693810,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923166,
-        "name": "Validation: integration shard 4/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923201,
-        "name": "Validation: backend unit (shard 2/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923221,
-        "name": "Validation: backend unit (shard 1/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923224,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923243,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163748923249,
-        "name": "Validation: backend unit (shard 4/6)"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52892808496
-  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -439,9 +307,10 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
-    52884005678
+    52884005678,
+    52892808496
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -708,137 +577,8 @@
     }
   ],
   "repair_commit": "3d9d269da04a8ccf5af2e91cdf0465e38431cb60",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "file:tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/integration/auth/test_keycloak_oidc_real_http_flow.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 1/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 1/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 2/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 2/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 4/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 4/6)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "job:Validation: frontend checks and build",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend e2e slices"
-        ],
-        "key": "job:Validation: frontend e2e slices",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "job:Validation: frontend unit (shard 1/2)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 4/4"
-        ],
-        "key": "job:Validation: integration shard 4/4",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
-      "file:tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
-      "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 1/6)",
-      "job:Validation: backend unit (shard 2/6)",
-      "job:Validation: backend unit (shard 4/6)",
-      "job:Validation: frontend checks and build",
-      "job:Validation: frontend e2e slices",
-      "job:Validation: frontend unit (shard 1/2)",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 1/4",
-      "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 4/4"
-    ],
-    "run_id": 52892808496
-  },
-  "run_id": 52892808496,
-  "updated_at": "2026-12-31T04:21:43Z",
-  "validation_conclusion": "failure",
+  "run_id": 52900663973,
+  "updated_at": "2026-12-31T04:22:17Z",
   "validation_pr_number": 5007,
   "version": 1
 }
