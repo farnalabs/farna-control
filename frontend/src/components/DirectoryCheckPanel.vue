@@ -97,6 +97,7 @@
               >
                 <Input
                   v-model="form.domain"
+                  :aria-label="$t('components.DirectoryCheckPanel.domain')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-domain"
@@ -112,6 +113,7 @@
               >
                 <Input
                   v-model="form.tenant_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.tenant_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-tenant-id"
@@ -123,6 +125,7 @@
             <Field id="directory-check-client-id" :label="$t('components.DirectoryCheckPanel.client_id')">
               <Input
                 v-model="form.client_id"
+                :aria-label="$t('components.DirectoryCheckPanel.client_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-client-id"
@@ -138,6 +141,7 @@
               >
                 <Input
                   v-model="form.key_id"
+                  :aria-label="$t('components.DirectoryCheckPanel.key_id')"
                   type="text"
                   autocomplete="off"
                   data-testid="directory-check-key-id"
@@ -170,6 +174,7 @@
             >
               <Input
                 v-model="form.credential"
+                :aria-label="credentialLabel"
                 type="password"
                 autocomplete="off"
                 :placeholder="configuredConnection ? $t('components.DirectoryCheckPanel.credential_keep_placeholder') : ''"
@@ -279,6 +284,7 @@
             >
               <Input
                 v-model="selectedTeamId"
+                :aria-label="$t('components.DirectoryCheckPanel.team_id')"
                 type="text"
                 autocomplete="off"
                 data-testid="directory-check-link-team-id"
@@ -289,6 +295,7 @@
           <Field id="directory-check-link-group-id" :label="$t('components.DirectoryCheckPanel.group_id')">
             <Input
               v-model="selectedGroupId"
+              :aria-label="$t('components.DirectoryCheckPanel.group_id')"
               type="text"
               autocomplete="off"
               data-testid="directory-check-link-group-id"
