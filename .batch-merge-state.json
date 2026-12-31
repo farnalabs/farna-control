@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "afe63fc0152506cf4668d3b654ac977085ee3219",
+  "batch_head_sha": "9df0876c1678c2da883bba070dcde3fb971cbd47",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -624,9 +624,18 @@
       "group_total": 13,
       "partial": false,
       "sha": "afe63fc0152506cf4668d3b654ac977085ee3219"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "job:Validation: backend unit (shard 2/6)",
+      "group_total": 13,
+      "partial": false,
+      "sha": "9df0876c1678c2da883bba070dcde3fb971cbd47"
     }
   ],
-  "repair_commit": "afe63fc0152506cf4668d3b654ac977085ee3219",
+  "repair_commit": "9df0876c1678c2da883bba070dcde3fb971cbd47",
   "repair_progress": {
     "groups": [
       {
@@ -742,12 +751,13 @@
       "file:backend/tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
       "file:tests/integration/auth/test_keycloak_oidc_real_http_flow.py",
       "job:Validation: backend non-unit suites",
-      "job:Validation: backend unit (shard 1/6)"
+      "job:Validation: backend unit (shard 1/6)",
+      "job:Validation: backend unit (shard 2/6)"
     ],
     "run_id": 52892808496
   },
   "run_id": 52892808496,
-  "updated_at": "2026-12-31T03:57:08Z",
+  "updated_at": "2026-12-31T03:58:13Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
