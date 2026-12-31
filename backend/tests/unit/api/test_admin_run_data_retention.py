@@ -9,6 +9,7 @@ mocked CRUD + a mocked DB session — no Postgres.
 from __future__ import annotations
 
 import json
+import logging
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -537,9 +538,13 @@ class TestPurge:
         assert resp.json()["detail"] == detail
 
 
-def test_delete_run_artifacts_logs_when_store_unavailable() -> None:
-    with patch("farna.core.artifacts.store.get_store", side_effect=RuntimeError("no store")):
+def test_delete_run_artifacts_logs_when_store_unavailable(caplog: pytest.LogCaptureFixture) -> None:
+    with (
+        caplog.at_level(logging.WARNING, logger=route.__name__),
+        patch("farna.core.artifacts.store.get_store", side_effect=RuntimeError("no store")),
+    ):
         route._delete_run_artifacts([], None)
+    assert any(record.getMessage() == "run_retention.artifact_store_unavailable" for record in caplog.records)
 
 
 def test_delete_run_artifacts_logs_per_run_failure_and_continues() -> None:

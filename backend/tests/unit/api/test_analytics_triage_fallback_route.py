@@ -342,7 +342,7 @@ class TestTriageFallbackRoute:
                 principal=_principal(org_role="viewer", team_id=uuid.uuid4()),
                 _=None,
             )
-        assert query.await_args.kwargs["team_ids"] == ()
+        assert not query.await_args.kwargs["team_ids"]
 
     async def test_unexpected_error_maps_to_500(self) -> None:
         with (
