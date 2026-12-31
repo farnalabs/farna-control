@@ -149,7 +149,7 @@ def _pipeline_current_view(current: dict[str, Any], desired_view: dict[str, Any]
             # The API serialises the Numeric(14, 6) column as a float;
             # canonicalise both sides to 6dp so no false drift is reported.
             view[key] = quantize_circuit_breaker_threshold(current.get(key))
-        elif key in ("environment_profile_id", "business_owner_id", "reliability_owner_id"):
+        elif key in ("environment_profile_id", "business_owner_id", "reliability_owner_id", "workspace_id"):
             # UUID-backed bindings use the same string representation on both
             # sides, including when a test double supplies a UUID object.
             value = current.get(key)

@@ -107,7 +107,7 @@ async def session(engine: AsyncEngine) -> AsyncGenerator[AsyncSession, None]:
 
 
 def _seed_pipeline(session: AsyncSession, *, pipeline_id: uuid.UUID, snapshot_id: uuid.UUID, name: str = "pipeline", profile_id: uuid.UUID | None = None) -> None:
-    session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=name, account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=name, account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     session.add(
         PipelineSnapshot(
             id=snapshot_id,

@@ -29,8 +29,8 @@ Two nullable booleans with a constant ``false`` default (expand-only, so the
 previous release can still insert; ``NULL`` reads as unmarked): metadata-only
 on Postgres. Tenancy and grants are unchanged.
 
-Revision ID: 0413_scim_managed_marker
-Revises: 0412_scim_oauth_clients
+Revision ID: 0418_scim_managed_marker
+Revises: 0417_run_trace_refs
 """
 
 from __future__ import annotations
@@ -40,8 +40,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0413_scim_managed_marker"
-down_revision: str | None = "0412_scim_oauth_clients"
+revision: str = "0418_scim_managed_marker"
+down_revision: str | None = "0417_run_trace_refs"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

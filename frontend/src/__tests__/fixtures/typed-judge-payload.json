@@ -67,7 +67,8 @@
     "backing": {
       "kind": "decision_model",
       "vendor": "Jev",
-      "model_class": "system_one"
+      "model_class": "system_one",
+      "allow_hosted_egress": true
     },
     "questions": [
       {

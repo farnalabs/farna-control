@@ -33,9 +33,16 @@ class TestBackingDisplay:
             confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
         )
 
-        assert display.startswith(TYPED_QUESTIONS_MECHANISM)
-        assert "Jev" in display
-        assert SYSTEM_ONE_MODEL_LABEL in display
+        assert display == f"{TYPED_QUESTIONS_MECHANISM} — Jev ({SYSTEM_ONE_MODEL_LABEL})"
+
+    def test_lowercase_known_vendor_is_capitalized_in_the_exact_display(self) -> None:
+        display = backing_display(
+            kind="decision_model",
+            vendor="jev",
+            confidence_kind=JudgeConfidenceKind.VENDOR_CLAIMED_CALIBRATED,
+        )
+
+        assert display == "Typed questions — Jev (System One model)"
 
     @pytest.mark.parametrize(
         ("vendor", "model", "kind"),

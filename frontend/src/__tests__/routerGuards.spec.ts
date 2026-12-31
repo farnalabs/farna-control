@@ -49,6 +49,13 @@ it('redirects legacy Eval routes to the renamed Check surfaces', () => {
   expect(routes.find((route) => route.path === '/evals/proposals')?.redirect).toBe('/checks/proposals')
 })
 
+it('does not register removed assistant legacy routes', () => {
+  const paths = router.getRoutes().map((route) => route.path)
+  expect(paths).not.toContain('/remy')
+  expect(paths).not.toContain('/settings/remy')
+  expect(paths).not.toContain('/admin/remy')
+})
+
 describe('document title', () => {
   it('prefixes the manifest title with the product name', () => {
     expect(documentTitleFor({ title: 'Pipelines' })).toBe('Pipelines | Farna Control')

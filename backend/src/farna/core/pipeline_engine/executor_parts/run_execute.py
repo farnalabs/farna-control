@@ -496,6 +496,7 @@ if TYPE_CHECKING:
             node_token_budgets: dict[str, int] | None = None,
             check_definitions_by_node: dict[str, list[CheckDefDTO]] | None = None,
             node_type_map: dict[str, str] | None = None,
+            block_check_owned_nodes: frozenset[str] = frozenset(),
         ) -> tuple[str, str | None, str | None, dict[str, Any] | None]: ...
 
         async def _intercept_node_output_and_run_checks(
@@ -911,6 +912,7 @@ class RunExecuteMixin(_ExecutorHost):
         node_token_budgets: dict[str, int],
         check_definitions_by_node: dict[str, list[CheckDefDTO]],
         node_type_map: dict[str, str],
+        block_check_owned_nodes: frozenset[str] = frozenset(),
     ) -> tuple[str, str | None, str | None, dict[str, Any] | None]:
         """Stream the graph and handle errors."""
         from farna.settings import get_settings
@@ -985,6 +987,7 @@ class RunExecuteMixin(_ExecutorHost):
                     node_token_budgets=node_token_budgets,
                     check_definitions_by_node=check_definitions_by_node,
                     node_type_map=node_type_map,
+                    block_check_owned_nodes=block_check_owned_nodes,
                 )
         except RuntimeError as exc:
             outcome = self._resume_runtime_error_result(exc, run_id)
@@ -1404,6 +1407,7 @@ class RunExecuteMixin(_ExecutorHost):
                 check_defs_by_node=check_defs_by_node,
                 node_type_map=node_type_map,
                 model_backend_hub=model_backend_hub,
+                block_check_owned_nodes=_ref("check_barrier_owned_node_ids")(graph_json, check_defs_by_node),
             )
         )
 
@@ -1448,6 +1452,7 @@ class RunExecuteMixin(_ExecutorHost):
                 node_token_budgets=request.node_token_budgets,
                 check_definitions_by_node=request.check_defs_by_node,
                 node_type_map=request.node_type_map,
+                block_check_owned_nodes=request.block_check_owned_nodes,
             )
         finally:
             # Teardown MUST stay exception-safe: a CancelledError or a
@@ -3115,6 +3120,7 @@ class RunExecuteMixin(_ExecutorHost):
             node_token_budgets=node_token_budgets,
             check_definitions_by_node=config.check_defs_by_node,
             node_type_map=config.node_type_map,
+            block_check_owned_nodes=_ref("check_barrier_owned_node_ids")(config.graph_json, config.check_defs_by_node),
         )
 
     async def _load_transient_state(self, *, run_id: uuid.UUID, org_id: uuid.UUID) -> tuple[int, str | None, dict[str, Any] | None, bool, str | None]:

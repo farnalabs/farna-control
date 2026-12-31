@@ -43,6 +43,7 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
+from tests.integration._workspace import default_workspace_id
 
 from farna.api import mcp_server as ms
 from farna.auth.jwt import create_access_token
@@ -151,6 +152,7 @@ def _config_yaml(
         "entities:\n"
         "  pipelines:\n"
         f"    - name: {pipeline_name}\n"
+        "      workspace: Default\n"
         "      graph:\n"
         "        nodes:\n"
         f'          - id: "{node_id}"\n'
@@ -211,7 +213,7 @@ async def _scenario(integration_client: AsyncClient, db_engine: AsyncEngine) -> 
     schema_id = await _seed_schema(db_engine, org_id, admin_id)
 
     pipeline_name = f"far1109-pipeline-{uuid.uuid4().hex[:6]}"
-    created = await integration_client.post("/api/v1/pipelines", json={"name": pipeline_name}, headers=headers)
+    created = await integration_client.post("/api/v1/pipelines", json={"workspace_id": str(await default_workspace_id(db_engine, org_id)), "name": pipeline_name}, headers=headers)
     assert created.status_code == 201, created.text
     pipeline_id = uuid.UUID(created.json()["id"])
 

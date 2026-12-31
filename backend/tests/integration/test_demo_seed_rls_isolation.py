@@ -18,6 +18,7 @@ from farna.db import seed_demo as seed_demo_module
 from farna.db.models.account import Account
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
+from farna.db.models.workspace import Workspace
 from farna.db.seed_demo import seed_demo
 from farna.settings import get_settings
 
@@ -75,6 +76,7 @@ async def test_demo_seed_org_isolation_under_rls(db_engine: AsyncEngine, monkeyp
                     name="Other Org Pipeline",
                     account_id=other_account.id,
                     visibility="org",
+                    workspace=Workspace(organisation_id=other_org.id, name=f"Workspace {uuid.uuid4().hex[:8]}"),
                 )
             )
             other_org_id = other_org.id

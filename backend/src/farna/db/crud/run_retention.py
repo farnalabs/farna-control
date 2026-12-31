@@ -4,8 +4,9 @@ The backend ``runs`` table is small, but each run's LangGraph state lives in the
 ``langgraph.*`` checkpoint tables (``checkpoints``, ``checkpoint_blobs``,
 ``checkpoint_writes``) keyed by ``runs.langgraph_thread_id`` → ``thread_id``.
 Those checkpoint rows are never cleaned up by the existing age-based purge
-(``crud.run.purge_runs`` / ``batch_delete_old_terminal_runs``), which only deletes
-``runs`` rows. Over a month that leaves the DB volume dominated by orphaned
+(``crud.run.purge_runs`` / ``batch_delete_old_terminal_runs``), which deletes
+only the ``runs`` rows and the run's ``run_budget_reservations`` rows, not the
+checkpoints. Over a month that leaves the DB volume dominated by orphaned
 graph checkpoints (observed 2026-08-24: 8.6GB, ~7.8GB of which is checkpoints +
 checkpoint_writes), eventually filling the volume.
 
@@ -22,9 +23,9 @@ This module adds the FAR-427 operations:
   streams run metadata + full outputs + telemetry + a checkpoint summary. Runs
   in pages so memory stays bounded regardless of how much data the run holds.
 * ``purge_terminal_runs`` — delete terminal runs matching a filter set together
-  with their checkpoint rows and the related per-run rows. Batched (default 500
-  runs per SAVEPOINT), transactional, idempotent, and never touches a
-  non-terminal run.
+  with their checkpoint rows, budget-reservation rows and the related per-run
+  rows. Batched (default 500 runs per SAVEPOINT), transactional, idempotent,
+  and never touches a non-terminal run.
 
 RLS / org scoping: an org-admin passes its ``organisation_id`` so every query and
 delete is scoped to that org (the caller also sets ``set_rls_org``). A
@@ -69,6 +70,7 @@ from sqlalchemy import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.daily_run_count import delete_run_budget_reservations_for_runs
 from farna.db.crud.run_node_outputs import (
     # KEPT through the drop (FAR-694): migration 0215 dropped the runs blob
     # columns and these rows are the pre-B1 quarantined blobs' ONLY
@@ -851,9 +853,11 @@ async def purge_terminal_runs(
       ``checkpoint_writes``) are deleted by ``thread_id`` and the SET NULL /
       RESTRICT ``run_id`` rows (``trigger_events``,
       ``notification_delivery_log``) are deleted before the runs themselves.
-      FK CASCADE tables (``check_results``, ``hitl_claims``,
-      ``node_observations``, ``feedback_records``, ``run_evidence``) are
-      cleaned up by the database. The ``run_node_outputs_quarantine`` rows
+      The batch's ``run_budget_reservations`` rows are released (when still
+      active) and deleted too. FK CASCADE tables (``check_results``,
+      ``hitl_claims``, ``node_observations``, ``feedback_records``,
+      ``run_evidence``) are cleaned up by the database. The
+      ``run_node_outputs_quarantine`` rows
       for the batch's run ids are deleted too (qa Major 3a — best-effort, see
       :func:`_delete_quarantine_rows`: the table deliberately has no FK, so
       without an explicit delete every purged run would leave a permanent
@@ -897,6 +901,7 @@ async def purge_terminal_runs(
                 await _delete_checkpoints(session, thread_ids, org_id)
                 await _delete_quarantine_rows(session, ids)
                 await _delete_run_id_rows(session, ids)
+                await delete_run_budget_reservations_for_runs(session, run_ids=ids)
                 # FAR-582: notify caller of batch deletion so it can clean up
                 # artifact side-car files before the run rows are removed.
                 if on_batch_purge is not None:

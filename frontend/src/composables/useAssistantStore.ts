@@ -37,7 +37,8 @@ export const useAssistantStore = defineStore('assistant', () => {
   const panelPosition = useStorage('assistant-panel-position', { x: Math.max(8, window.innerWidth - 460), y: 80 })
   const panelSize = useStorage('assistant-panel-size', { width: Math.min(440, window.innerWidth - 16), height: Math.min(600, window.innerHeight - 120) })
   const isStreaming = ref(false)
-  const pageContext = ref<PageContext>({ route: '', params: {}, entities: [] })
+  const pageContext = ref<PageContext>({ schema_version: 1, route: '', params: {}, entities: [], visible: [], typed: [], dirty: [], truncated: false })
+  const uiReadEnabled = ref(false)
   const loading = ref(false)
   const error = ref<string | null>(null)
   const sessionsLoading = ref(false)
@@ -228,6 +229,10 @@ export const useAssistantStore = defineStore('assistant', () => {
     pageContext.value = ctx
   }
 
+  function setUiReadEnabled(enabled: boolean) {
+    uiReadEnabled.value = enabled === true
+  }
+
   function removeLastUserMessage() {
     const lastIdx = messages.value.length - 1
     if (lastIdx >= 0 && messages.value[lastIdx].role === 'user') {
@@ -280,6 +285,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     panelSize,
     isStreaming,
     pageContext,
+    uiReadEnabled,
     loading,
     error,
     sessionsLoading,
@@ -302,6 +308,7 @@ export const useAssistantStore = defineStore('assistant', () => {
     updatePosition,
     updateSize,
     setPageContext,
+    setUiReadEnabled,
     appendToken,
     appendToolCall,
     removeLastUserMessage,

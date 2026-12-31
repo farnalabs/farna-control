@@ -30,6 +30,9 @@ _TYPED_JUDGE_DIR = _SOURCE / "core" / "check_engine" / "typed_judge"
 _JUDGE_MODULES = (
     _SOURCE / "core" / "pipeline_engine" / "llm_judge.py",
     _SOURCE / "core" / "check_engine" / "__init__.py",
+    _SOURCE / "core" / "check_engine" / "typed_judge_jev.py",
+    _SOURCE / "core" / "check_engine" / "typed_judge_backends.py",
+    _SOURCE / "core" / "ssrf_httpx2.py",
 )
 
 #: Module roots that would put a blocking/sync transport (or a third-party judge
@@ -44,6 +47,8 @@ _FORBIDDEN_MODULES = frozenset(
         "aiohttp",
         "subprocess",
         "httpx",
+        "httpx2",
+        "httpcore2",
         "typesafe_sdk",
         "system_one_adapter",
     }
@@ -138,6 +143,9 @@ def test_the_guard_covers_the_judge_entry_points_and_subpackages() -> None:
     assert {"bridge.py", "config.py", "transport.py"} <= names
     assert _SOURCE / "core" / "pipeline_engine" / "llm_judge.py" in targets
     assert _SOURCE / "core" / "check_engine" / "__init__.py" in targets
+    assert _SOURCE / "core" / "check_engine" / "typed_judge_jev.py" in targets
+    assert _SOURCE / "core" / "check_engine" / "typed_judge_backends.py" in targets
+    assert _SOURCE / "core" / "ssrf_httpx2.py" in targets
     assert all(path.is_file() for path in targets)
 
 
@@ -154,6 +162,8 @@ def test_the_detector_flags_aliased_and_nested_forms() -> None:
         "import requests as r\nr.get('x')": "forbidden module",
         "from urllib import request": "forbidden module",
         "import httpx\nhttpx.AsyncClient()": "forbidden module",
+        "import httpx2\nhttpx2.AsyncClient()": "forbidden module",
+        "import httpcore2": "forbidden module",
         "import socket": "forbidden module",
         "import aiohttp": "forbidden module",
         "import subprocess": "forbidden module",

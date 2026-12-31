@@ -447,6 +447,7 @@ OWNED_PAGES = {
         "frontend/src/components/onboarding/FirstRunWizardModal.vue",
         "frontend/src/components/onboarding/FirstRunWizardGoalStep.vue",
         "frontend/src/components/onboarding/FirstRunWizardActionScreen.vue",
+        "frontend/src/components/onboarding/ReferenceStackWizard.vue",
         "frontend/src/components/onboarding/OnboardingModelStep.vue",
         "frontend/src/components/onboarding/OnboardingSourceStep.vue",
         "frontend/src/components/onboarding/SourceForgeConnection.vue",
@@ -673,6 +674,7 @@ OWNED_PAGES = {
     "/pipelines/:id/editor": (
         "frontend/src/views/PipelineEditorView.vue",
         "frontend/src/components/pipeline/PipelineEnvironmentProfileControl.vue",
+        "frontend/src/components/pipeline/PipelineQueuePriorityControl.vue",
         "frontend/src/components/pipeline/NodeRunnerSection.vue",
         "frontend/src/components/pipeline/PipelineSnapshotTimeline.vue",
         "frontend/src/components/pipeline/PipelineNodeBadges.vue",
@@ -700,6 +702,7 @@ OWNED_PAGES = {
         "frontend/src/components/runs/RunAgentProvenance.vue",
         "frontend/src/components/runs/RunNotProven.vue",
         "frontend/src/components/runs/RunBindingSnapshot.vue",
+        "frontend/src/components/runs/RunTraceRefsBlock.vue",
         "frontend/src/components/runs/ForgeEnforcementNotice.vue",
         "frontend/src/components/shared/JsonViewer.vue",
         "frontend/src/components/shared/ErrorAlert.vue",
@@ -849,6 +852,7 @@ OWNED_PAGES = {
     ),
     "/checks/editor": (
         "frontend/src/views/CheckEditorView.vue",
+        "frontend/src/components/check/DecisionModelBackingFields.vue",
         "frontend/src/components/FeatureGate.vue",
         "frontend/src/components/LockIcon.vue",
     ),

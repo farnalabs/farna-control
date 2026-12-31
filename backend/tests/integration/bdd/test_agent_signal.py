@@ -48,10 +48,12 @@ async def target_pipeline_id(
         profile_id = await insert_local_profile(conn, org_id=org_id, account_id=user_id)
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, "
-                "lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, "
-                "graph_nodes_json, environment_profile_id) "
-                "VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile)",
+                (
+                    "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, lock_wait_timeout_seconds, "
+                    "node_timeout_seconds, account_id, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id"
+                    ") VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile, test_default_workspace"
+                    "(:oid))"
+                ),
             ),
             {
                 "id": str(pid),
@@ -381,10 +383,12 @@ class TestFireAgentSignalIntegration:
                     profile_id = await insert_local_profile(session, org_id=org_id, account_id=user_id)
                     await session.execute(
                         text(
-                            "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, "
-                            "lock_wait_timeout_seconds, node_timeout_seconds, account_id, run_context_defaults, "
-                            "graph_nodes_json, environment_profile_id) "
-                            "VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile)",
+                            (
+                                "INSERT INTO pipelines (id, organisation_id, name, visibility, max_concurrent_runs, lock_wait_timeout_seconds, "
+                                "node_timeout_seconds, account_id, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id"
+                                ") VALUES (:id, :oid, :name, 'org', 5, 300, 300, :uid, '{}'::json, '[]'::json, :profile, test_default_workspace"
+                                "(:oid))"
+                            ),
                         ),
                         {
                             "id": str(pid),

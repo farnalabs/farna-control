@@ -21,6 +21,7 @@ vi.mock('../lib/api/client', () => ({
 }))
 
 import LibraryView from '../views/LibraryView.vue'
+import { api } from '../lib/api/client'
 
 const router = createRouter({
   history: createWebHistory(),
@@ -255,6 +256,33 @@ describe('LibraryView', () => {
     await nextTick()
 
     expect(wrapper.text()).toContain('network error')
+    wrapper.unmount()
+  })
+
+  it('surfaces a resolved toggle error envelope instead of silently ignoring it', async () => {
+    getMock.mockResolvedValue({ items: [NATIVE_ITEM], total: 1, page: 1, page_size: 12 })
+    ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockResolvedValueOnce({
+      data: undefined,
+      error: { detail: 'toggle rejected' },
+      response: { status: 400 },
+    })
+
+    await router.push('/library')
+    const wrapper = mount(LibraryView, {
+      global: { plugins: [router] },
+    })
+    await nextTick()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as {
+      toggleAutoUpdate: (primitive: typeof NATIVE_ITEM) => Promise<void>
+      toggleLoading: Record<string, boolean>
+    }
+    await vm.toggleAutoUpdate(NATIVE_ITEM)
+    await nextTick()
+
+    expect(wrapper.text()).toContain('toggle rejected')
+    expect(vm.toggleLoading['native-1']).toBe(false)
     wrapper.unmount()
   })
 
