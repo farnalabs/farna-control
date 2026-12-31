@@ -1,7 +1,9 @@
 import { getCurrentInstance, ref, onUnmounted } from 'vue'
 import { useAssistantStore } from './useAssistantStore'
+import { useAssistantCapabilities } from './useAssistantPermissions'
+import { useAssistantPageContextStore } from './usePageContextCollector'
 import type { PageContext, ChatSession } from '@/types/assistant'
-import { getAuthHeaders } from '@/lib/api/client'
+import { getAuthHeaders, type components } from '@/lib/api/client'
 import { parseSSEStream } from '@/lib/sse'
 
 export interface ToolCallEvent {
@@ -23,29 +25,24 @@ interface AssistantEventContext {
   store: AssistantStoreInstance
 }
 
-function buildPageContext(pageCtx: PageContext): string | undefined {
-  if (!pageCtx.route) return undefined
-  let ctx = `Page: ${pageCtx.route}`
-  if (pageCtx.params.id) ctx += ` / ${pageCtx.params.id}`
-  if (pageCtx.entities.length) ctx += `\nEntities: ${pageCtx.entities.join(', ')}`
-  return ctx
-}
-
 function buildStreamStartBody(
   content: string,
   session: ChatSession,
   headers: Record<string, string>,
-  pageCtx: PageContext,
-): Record<string, unknown> {
-  return {
+  pageCtx: PageContext | null,
+): components['schemas']['StreamRequest'] {
+  const body: components['schemas']['StreamRequest'] = {
     content,
     provider: session.provider,
     model: session.model,
     context_window_tokens: session.context_window_tokens,
     api_key: '',
     mcp_api_key: headers.Authorization?.replace('Bearer ', '') || '',
-    page_context: buildPageContext(pageCtx),
   }
+  if (pageCtx) {
+    body.page_context = pageCtx
+  }
+  return body
 }
 
 function resolveStreamErrorMessage(parsed: unknown): string {
@@ -127,6 +124,39 @@ function rejectStreamResponse(store: AssistantStoreInstance, response: Response)
   store.removeLastUserMessage()
 }
 
+async function resolveStreamPageContext(
+  store: AssistantStoreInstance,
+  sessionId: string,
+): Promise<{ collector: ReturnType<typeof useAssistantPageContextStore>; pageContext: PageContext | null }> {
+  const collector = useAssistantPageContextStore()
+  if (!store.uiReadEnabled) {
+    const capabilities = useAssistantCapabilities({ autoLoad: false })
+    await capabilities.ensureLoaded()
+    store.setUiReadEnabled(capabilities.canReadUi.value)
+  }
+  if (!store.uiReadEnabled || !store.pageContext.route) {
+    return { collector, pageContext: null }
+  }
+  try {
+    return { collector, pageContext: collector.collect(store.pageContext, undefined, { sessionId }) }
+  } catch (collectionError: unknown) {
+    console.warn('[AssistantStream] page-context collection failed; sending without page context', collectionError)
+    return { collector, pageContext: null }
+  }
+}
+
+function markPageContextSent(
+  collector: ReturnType<typeof useAssistantPageContextStore>,
+  pageContext: PageContext | null,
+): void {
+  if (!pageContext) return
+  try {
+    collector.markSent(pageContext)
+  } catch (markError: unknown) {
+    console.warn('[AssistantStream] page-context baseline update failed', markError)
+  }
+}
+
 export function useAssistantStream() {
   const store = useAssistantStore()
   const connected = ref(false)
@@ -182,6 +212,7 @@ export function useAssistantStream() {
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null
 
     try {
+      const { collector, pageContext } = await resolveStreamPageContext(store, sessionId)
       const response = await fetch(`/api/v1/assistant/sessions/${sessionId}/stream`, {
         method: 'POST',
         headers: {
@@ -189,7 +220,7 @@ export function useAssistantStream() {
           ...headers,
         },
         body: JSON.stringify(
-          buildStreamStartBody(lastMsg.content, session, headers, store.pageContext),
+          buildStreamStartBody(lastMsg.content, session, headers, pageContext),
         ),
         signal: controller.signal,
       })
@@ -199,6 +230,7 @@ export function useAssistantStream() {
         rejectStreamResponse(store, response)
         return
       }
+      markPageContextSent(collector, pageContext)
 
       reader = response.body.getReader()
       await consumeAssistantStream({ store }, reader)

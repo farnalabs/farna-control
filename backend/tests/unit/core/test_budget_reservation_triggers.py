@@ -175,11 +175,13 @@ async def test_sweep_with_nothing_to_release_records_zero(monkeypatch: pytest.Mo
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(cron_helpers, "_open_system_factory", MagicMock(return_value=factory))
     monkeypatch.setattr(cron_helpers, "release_abandoned_budget_reservations", AsyncMock(return_value=0))
+    monkeypatch.setattr(cron_helpers, "prune_terminal_budget_reservations", AsyncMock(return_value=0))
     summary: dict[str, object] = {}
 
     await cron_helpers._sweep_budget_reservations(summary)
 
     assert summary["budget_reservations_released"] == 0
+    assert summary["budget_reservations_pruned"] == 0
 
 
 @pytest.mark.asyncio
@@ -194,11 +196,13 @@ async def test_sweep_releases_abandoned_reservations(monkeypatch: pytest.MonkeyP
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(cron_helpers, "_open_system_factory", MagicMock(return_value=factory))
     monkeypatch.setattr(cron_helpers, "release_abandoned_budget_reservations", AsyncMock(return_value=3))
+    monkeypatch.setattr(cron_helpers, "prune_terminal_budget_reservations", AsyncMock(return_value=5))
     summary: dict[str, object] = {}
 
     await cron_helpers._sweep_budget_reservations(summary)
 
     assert summary["budget_reservations_released"] == 3
+    assert summary["budget_reservations_pruned"] == 5
 
 
 @pytest.mark.asyncio
@@ -213,11 +217,13 @@ async def test_sweep_failure_is_swallowed_and_logged(monkeypatch: pytest.MonkeyP
     factory = MagicMock(return_value=session)
     monkeypatch.setattr(cron_helpers, "_open_system_factory", MagicMock(return_value=factory))
     monkeypatch.setattr(cron_helpers, "release_abandoned_budget_reservations", AsyncMock(side_effect=RuntimeError("db down")))
+    monkeypatch.setattr(cron_helpers, "prune_terminal_budget_reservations", AsyncMock(return_value=4))
     summary: dict[str, object] = {}
 
     await cron_helpers._sweep_budget_reservations(summary)
 
     assert summary["budget_reservations_released"] == 0
+    assert summary["budget_reservations_pruned"] == 0
 
 
 @pytest.mark.asyncio
@@ -236,6 +242,7 @@ async def test_sweep_reraises_cancelled(monkeypatch: pytest.MonkeyPatch) -> None
         "release_abandoned_budget_reservations",
         AsyncMock(side_effect=asyncio.CancelledError()),
     )
+    monkeypatch.setattr(cron_helpers, "prune_terminal_budget_reservations", AsyncMock(return_value=0))
     with pytest.raises(asyncio.CancelledError):
         await cron_helpers._sweep_budget_reservations({})
 

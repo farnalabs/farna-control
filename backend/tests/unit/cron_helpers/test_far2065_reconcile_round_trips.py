@@ -23,6 +23,7 @@ def _pending_row(
 ) -> SimpleNamespace:
     fields: dict[str, Any] = {
         "id": uuid.uuid4(),
+        "queue_priority": 5,
         "pipeline_id": pipeline_id,
         "pipeline_row_id": pipeline_id,
         "status": "pending",

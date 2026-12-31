@@ -302,3 +302,18 @@ side. Surfaces: `/admin/costs`, `/admin/costs/limits`, `/admin/costs/controls`,
   Actual run spend can still exceed the reserved estimate and is settled to the
   real amount; the tolerance is zero by default so no overshoot is admitted
   without explicit configuration.
+- 2026-12-30: **FAR-3700 prune terminal budget reservations and run-purge cleanup** -
+  the dispatcher reconcile sweep now prunes terminal (`settled`/`released`)
+  `run_budget_reservations` rows once `COALESCE(settled_at, created_at)` is older
+  than the 90-day retention window (`RUN_BUDGET_RESERVATION_RETENTION_DAYS`,
+  aligned with the run-retention and trigger-event cleanup windows), in bounded
+  locks-skipping batches, never touching `active` rows; migration
+  `0416_run_budget_reservations_terminal_prune_index` adds the matching partial
+  expression index. Run-retention purges (`purge_runs`,
+  `batch_delete_old_terminal_runs`) release any still-active reservation for the
+  purged run ids and delete those runs' reservation rows before deleting the
+  runs. `run_id` deliberately stays a plain key with no foreign key to `runs`:
+  an admission reservation is flushed before its run row is inserted, and a
+  reservation whose run is missing is a releasable orphan, whereas an
+  `ON DELETE CASCADE` would drop an active row without decrementing the daily
+  reserved counter.

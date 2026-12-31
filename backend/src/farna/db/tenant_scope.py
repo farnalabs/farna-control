@@ -275,6 +275,9 @@ _ENTRIES: tuple[TableScope, ...] = (
     TableScope("org_memberships", TenantScope.ORG_GLOBAL, justification="Organisation membership is read to resolve a principal's role before any team identity exists, and it is the table that grants team membership (ADR 070 §6)."),
     TableScope("scim_oauth_clients", TenantScope.ORG_GLOBAL, justification="SCIM OAuth client credentials are org-level identity config, like sso_providers: the token endpoint reads them before any principal or team exists, scoped to the configured SCIM organisation."),
     TableScope("scim_rejected_writes", TenantScope.ORG_GLOBAL, justification="Rejected identity-provider writes belong to the organisation SCIM provisions into; only org admins read them, and the row has no team or account owner."),
+    TableScope("directory_connections", TenantScope.ORG_GLOBAL, justification="One identity-provider read credential per organisation; only org admins use it, and it has no team or account owner."),
+    TableScope("directory_group_links", TenantScope.ORG_GLOBAL, justification="Org admins link any team to a directory group and the check reads every link at once; team-scoping would hide links from it."),
+    TableScope("directory_check_runs", TenantScope.ORG_GLOBAL, justification="A directory check covers the whole organisation; only org admins read its findings."),
     TableScope("sso_providers", TenantScope.ORG_GLOBAL, justification="SSO provider configuration is org-level identity config: one identity provider per organisation, read during login before any team is known (ADR 070 §6)."),
     # ── org_global: organisation configuration and shared catalogues ────────
     TableScope("agents", TenantScope.ORG_GLOBAL, justification="Agent definitions are org-wide reusable resources; ADR 070 defers them to Phase 2 because a team-owned pipeline may bind an org-visible agent, so the scope cannot flip first."),

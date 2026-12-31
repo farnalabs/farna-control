@@ -56,6 +56,7 @@ export async function createBlankPipeline(
       workspace_id: workspaceId,
       ...(options.folderId !== undefined ? { folder_id: options.folderId } : {}),
       max_concurrent_runs: 10,
+      queue_priority: 5,
       lock_wait_timeout_seconds: 30,
       node_timeout_seconds: 300,
       default_autonomy_level: 'manual_approval',

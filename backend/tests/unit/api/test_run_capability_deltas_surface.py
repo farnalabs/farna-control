@@ -150,6 +150,7 @@ def test_build_run_response_carries_capability_deltas_display_rows() -> None:
         status="pending",
         trigger_type="manual",
         run_number=1,
+        queue_priority=5,
         langgraph_thread_id="thread-cap-deltas",
     )
     rows = [
