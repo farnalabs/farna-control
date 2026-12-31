@@ -88,6 +88,25 @@ _EXTRA_TABLES = (
 )
 
 
+def _sandbox_review_state(decision: str, *, legacy_format: bool) -> dict[str, Any]:
+    """Build the real sandbox_agent envelope state a reviewer node emits."""
+    from farna.core.pipeline_engine.node_sandbox_commands import _build_sandbox_node_envelope, _SandboxNodeOutput
+
+    output = _SandboxNodeOutput(
+        status="completed",
+        summary="review complete",
+        exit_code=0,
+        wall_clock_time_ms=1,
+        cost_estimate_usd=0.0,
+        output_json={"decision": decision, "summary": "review", "findings": []},
+    )
+    envelope = _build_sandbox_node_envelope(node_id="review-change", output=output, legacy_format=legacy_format)
+    state: dict[str, Any] = {"artifacts": envelope["artifacts"], "output": envelope["output"]}
+    if not legacy_format:
+        state["telemetry"] = envelope["telemetry"]
+    return state
+
+
 def _primitive(key: tuple[str, str]) -> LibraryPrimitive:
     return _BUILTIN_BY_SLUG[key]
 
@@ -353,8 +372,12 @@ class TestStarterFactoryCatalogue:
         } == {(edge["source_node_id"], edge["target_node_id"], edge["edge_type"]) for edge in edges}
         conditional = next(edge for edge in edges if edge["edge_type"] == "conditional")
         expression = conditional["condition_expression"]
-        assert jmespath.search(expression, {"artifacts": [{"decision": "REQUEST_CHANGES"}]})
-        assert not jmespath.search(expression, {"artifacts": [{"decision": "APPROVE"}]})
+        for legacy in (False, True):
+            request_state = _sandbox_review_state("REQUEST_CHANGES", legacy_format=legacy)
+            approve_state = _sandbox_review_state("APPROVE", legacy_format=legacy)
+            assert "decision" not in request_state["artifacts"][0]
+            assert jmespath.search(expression, request_state)
+            assert not jmespath.search(expression, approve_state)
 
     def test_single_node_recipes_bind_their_generic_role(self) -> None:
         review = _recipe(_STARTER_PR_REVIEW_SLUG).content_json or {}
