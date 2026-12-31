@@ -252,7 +252,7 @@ the `error_forwarders` feature flag.
       (default, existing sentinel view) or `scope=unattributed` for a system
       admin only (`errors.resolve_instance`). Unattributed reads support exact
       numeric HTTP `status`, exact `level`, `source`, `environment` and
-      case-insensitive message `search`. The `modulo_unattributed_error_events_total`
+      case-insensitive message `search`. The `farna_unattributed_error_events_total`
       counter distinguishes persisted, discarded, suppressed and rate-limited
       outcomes. The dedicated admin UI list is not yet
       built; operators read the system-admin API surface

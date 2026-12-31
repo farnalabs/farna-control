@@ -36,7 +36,7 @@ lists and exposed only to system administrators through `scope=unattributed`
 on `GET /api/v1/errors/instance` and
 `GET /api/v1/errors/instance/{error_id}`, with filters for numeric HTTP
 status, exact level/source/environment and message search. The
-`modulo_unattributed_error_events_total` counter separates persisted,
+`farna_unattributed_error_events_total` counter separates persisted,
 discarded, suppressed and rate-limited outcomes. The error dashboard UI does not yet render
 the unattributed scope, so during an incident check these system-admin
 endpoints or the persisted `unattributed_error_aggregates` rows directly.

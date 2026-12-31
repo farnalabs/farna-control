@@ -166,7 +166,7 @@ def _init_unattributed_error_counter() -> None:
         if meter is None:
             return
         _unattributed_error_total = meter.create_counter(
-            name="modulo_unattributed_error_events_total",
+            name="farna_unattributed_error_events_total",
             description="Unattributed (pre-auth) error events by persistence outcome",
             unit="1",
         )
