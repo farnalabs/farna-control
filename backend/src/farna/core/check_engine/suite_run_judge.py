@@ -106,6 +106,91 @@ async def build_org_model_backend_hub(
     return hub
 
 
+def _decision_model_judge(
+    output: dict[str, Any],
+    check_def: CheckDefinition,
+    backing: dict[str, Any],
+    decision_cache: dict[tuple[str, str, str, bool], ModelJudgeCallable],
+) -> dict[str, Any]:
+    from farna.core.check_engine.typed_judge_backends import (
+        build_decision_model_judge_callable,
+        require_hosted_egress_opt_in,
+    )
+
+    # Validate the CURRENT definition's backing before consulting the
+    # cache: a cached callable is built from ANOTHER definition's backing
+    # and must never let a non-opted-in definition execute (or refuse an
+    # opted-in one that follows it).
+    require_hosted_egress_opt_in(backing)
+    vendor = str(backing.get("vendor") or "").strip().lower()
+    model_class = str(backing.get("model_class") or "").strip().lower()
+    allow_hosted_egress = backing.get("allow_hosted_egress") is True
+    key = (str(check_def.org_id), vendor, model_class, allow_hosted_egress)
+    judge = decision_cache.get(key)
+    if judge is None:
+        judge = build_decision_model_judge_callable(backing, org_id=check_def.org_id)
+        decision_cache[key] = judge
+    return judge(output, check_def)
+
+
+def _model_backend_id_from_config(config: dict[str, Any]) -> Any:
+    # ``backing.model_backend_id`` is the ONLY source for a typed config —
+    # identical to the pipeline path. A top-level key must never select a
+    # different backend here than it does there.
+    if config.get("answer_contract") == TYPED_ANSWER_CONTRACT:
+        backing = config.get("backing")
+        return backing.get("model_backend_id") if isinstance(backing, dict) else None
+    return config.get("model_backend_id")
+
+
+def _raise_missing_model_backend(check_def: CheckDefinition) -> None:
+    detail = "model_judge check has no model_backend_id configured; set the check definition's config['model_backend_id'] (or the typed config['backing']['model_backend_id']) to an active model backend id"
+    _log.error(
+        "suite_run_judge.missing_model_backend_id",
+        extra={"check_id": str(check_def.id), "detail": detail},
+    )
+    raise JudgeExecutionError(
+        JudgeErrorCode.JUDGE_CONFIGURATION,
+        detail,
+        judge=JudgeIdentity(mechanism="model_backend"),
+    )
+
+
+def _model_backend_judge(
+    output: dict[str, Any],
+    check_def: CheckDefinition,
+    config: dict[str, Any],
+    hub: ModelBackendHub,
+    cache: dict[str, ModelJudgeCallable],
+) -> dict[str, Any]:
+    from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
+
+    backend_id_raw = _model_backend_id_from_config(config)
+    if not backend_id_raw:
+        _raise_missing_model_backend(check_def)
+    key = str(backend_id_raw)
+    judge = cache.get(key)
+    if judge is None:
+        judge = build_model_judge_callable(hub, key)
+        cache[key] = judge
+    try:
+        return judge(output, check_def)
+    except BackendNotFoundError as exc:
+        # A VALID-UUID id that the hub does not hold (deleted, deactivated,
+        # or another org's backend) means the judge cannot run. It is a
+        # configuration error (no verdict), never a failing verdict.
+        detail = f"model_judge check's model_backend_id {key!r} is not an active model backend for this organisation; set the check definition's config['model_backend_id'] to an active model backend id"
+        _log.error(
+            "suite_run_judge.unknown_model_backend_id",
+            extra={"check_id": str(check_def.id), "detail": detail},
+        )
+        raise JudgeExecutionError(
+            JudgeErrorCode.JUDGE_CONFIGURATION,
+            detail,
+            judge=JudgeIdentity(mechanism="model_backend", judge_backend_id=key),
+        ) from exc
+
+
 def build_suite_run_model_judge_callable(hub: ModelBackendHub) -> ModelJudgeCallable:
     """Build ONE synchronous judge callable that dispatches per definition.
 
@@ -131,80 +216,16 @@ def build_suite_run_model_judge_callable(hub: ModelBackendHub) -> ModelJudgeCall
     ``passed=False, score=0.0`` verdict — and the remaining definitions and
     cases still run. ADR 066 D6/D13.
     """
-    from farna.core.check_engine.typed_judge_backends import (
-        build_decision_model_judge_callable,
-        decision_model_backing,
-        require_hosted_egress_opt_in,
-    )
-    from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
+    from farna.core.check_engine.typed_judge_backends import decision_model_backing
 
     cache: dict[str, ModelJudgeCallable] = {}
     decision_cache: dict[tuple[str, str, str, bool], ModelJudgeCallable] = {}
-
-    def _decision_model_judge(
-        output: dict[str, Any],
-        check_def: CheckDefinition,
-        backing: dict[str, Any],
-    ) -> dict[str, Any]:
-        # Validate the CURRENT definition's backing before consulting the
-        # cache: a cached callable is built from ANOTHER definition's backing
-        # and must never let a non-opted-in definition execute (or refuse an
-        # opted-in one that follows it).
-        require_hosted_egress_opt_in(backing)
-        vendor = str(backing.get("vendor") or "").strip().lower()
-        model_class = str(backing.get("model_class") or "").strip().lower()
-        allow_hosted_egress = backing.get("allow_hosted_egress") is True
-        key = (str(check_def.org_id), vendor, model_class, allow_hosted_egress)
-        judge = decision_cache.get(key)
-        if judge is None:
-            judge = build_decision_model_judge_callable(backing, org_id=check_def.org_id)
-            decision_cache[key] = judge
-        return judge(output, check_def)
 
     def _judge(output: dict[str, Any], check_def: CheckDefinition) -> dict[str, Any]:
         config = check_def.config or {}
         dm_backing = decision_model_backing(config)
         if dm_backing is not None:
-            return _decision_model_judge(output, check_def, dm_backing)
-        # ``backing.model_backend_id`` is the ONLY source for a typed config —
-        # identical to the pipeline path. A top-level key must never select a
-        # different backend here than it does there.
-        if config.get("answer_contract") == TYPED_ANSWER_CONTRACT:
-            backing = config.get("backing")
-            backend_id_raw = backing.get("model_backend_id") if isinstance(backing, dict) else None
-        else:
-            backend_id_raw = config.get("model_backend_id")
-        if not backend_id_raw:
-            detail = "model_judge check has no model_backend_id configured; set the check definition's config['model_backend_id'] (or the typed config['backing']['model_backend_id']) to an active model backend id"
-            _log.error(
-                "suite_run_judge.missing_model_backend_id",
-                extra={"check_id": str(check_def.id), "detail": detail},
-            )
-            raise JudgeExecutionError(
-                JudgeErrorCode.JUDGE_CONFIGURATION,
-                detail,
-                judge=JudgeIdentity(mechanism="model_backend"),
-            )
-        key = str(backend_id_raw)
-        judge = cache.get(key)
-        if judge is None:
-            judge = build_model_judge_callable(hub, key)
-            cache[key] = judge
-        try:
-            return judge(output, check_def)
-        except BackendNotFoundError as exc:
-            # A VALID-UUID id that the hub does not hold (deleted, deactivated,
-            # or another org's backend) means the judge cannot run. It is a
-            # configuration error (no verdict), never a failing verdict.
-            detail = f"model_judge check's model_backend_id {key!r} is not an active model backend for this organisation; set the check definition's config['model_backend_id'] to an active model backend id"
-            _log.error(
-                "suite_run_judge.unknown_model_backend_id",
-                extra={"check_id": str(check_def.id), "detail": detail},
-            )
-            raise JudgeExecutionError(
-                JudgeErrorCode.JUDGE_CONFIGURATION,
-                detail,
-                judge=JudgeIdentity(mechanism="model_backend", judge_backend_id=key),
-            ) from exc
+            return _decision_model_judge(output, check_def, dm_backing, decision_cache)
+        return _model_backend_judge(output, check_def, config, hub, cache)
 
     return _judge

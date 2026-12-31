@@ -683,43 +683,88 @@ def audited(
             # The handler failed (404/409/500 ...). Record the attempt, but
             # never let an audit failure replace the error already on its way
             # to the caller.
-            emitted = await _emit(
+            await _record_audited_event(
+                request,
                 session=session,
                 principal=principal,
                 event_type=event_type,
                 resource_type=resource_type,
-                resource_id=_resolve_audit_resource(request),
-                payload=_coarse_payload(request, "error", principal),
+                outcome="error",
                 fail_closed=False,
                 request_id=request_id,
             )
-            if emitted and _is_machine(principal):
-                _mark_request_audited(request)
             raise
         else:
-            # ``audit_no_change`` (see the docstring): the handler marked this
-            # a no-op write — skip the SUCCESS event, never the attempt. Strict
-            # ``is True`` so only an explicit boolean suppresses (a truthy
-            # non-bool must never silently mute the audit chain).
-            if success_event_inline:
-                # The handler already wrote the success event inside its own
-                # (now committed) mutation transaction.
-                return
-            if getattr(request.state, "audit_no_change", None) is not True:
-                emitted = await _emit(
-                    session=session,
-                    principal=principal,
-                    event_type=event_type,
-                    resource_type=resource_type,
-                    resource_id=_resolve_audit_resource(request),
-                    payload=_coarse_payload(request, "success", principal),
-                    fail_closed=fail_closed,
-                    request_id=request_id,
-                )
-                if emitted and _is_machine(principal):
-                    _mark_request_audited(request)
+            await _record_audited_success(
+                request,
+                session=session,
+                principal=principal,
+                event_type=event_type,
+                resource_type=resource_type,
+                fail_closed=fail_closed,
+                success_event_inline=success_event_inline,
+                request_id=request_id,
+            )
 
     return dependency
+
+
+async def _record_audited_success(
+    request: Request,
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    fail_closed: bool,
+    success_event_inline: bool,
+    request_id: str | None,
+) -> None:
+    # ``audit_no_change`` (see the docstring): the handler marked this
+    # a no-op write — skip the SUCCESS event, never the attempt. Strict
+    # ``is True`` so only an explicit boolean suppresses (a truthy
+    # non-bool must never silently mute the audit chain).
+    if success_event_inline:
+        # The handler already wrote the success event inside its own
+        # (now committed) mutation transaction.
+        return
+    if getattr(request.state, "audit_no_change", None) is not True:
+        await _record_audited_event(
+            request,
+            session=session,
+            principal=principal,
+            event_type=event_type,
+            resource_type=resource_type,
+            outcome="success",
+            fail_closed=fail_closed,
+            request_id=request_id,
+        )
+
+
+async def _record_audited_event(
+    request: Request,
+    *,
+    session: AsyncSession,
+    principal: TenantPrincipal,
+    event_type: str,
+    resource_type: str,
+    outcome: AuditOutcome,
+    fail_closed: bool,
+    request_id: str | None,
+) -> None:
+    """Record one audited() outcome event and mark machine requests audited."""
+    emitted = await _emit(
+        session=session,
+        principal=principal,
+        event_type=event_type,
+        resource_type=resource_type,
+        resource_id=_resolve_audit_resource(request),
+        payload=_coarse_payload(request, outcome, principal),
+        fail_closed=fail_closed,
+        request_id=request_id,
+    )
+    if emitted and _is_machine(principal):
+        _mark_request_audited(request)
 
 
 # ---------------------------------------------------------------------------
