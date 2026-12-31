@@ -167,7 +167,10 @@ def _model_backend_judge(
     hub: ModelBackendHub,
     cache: dict[str, ModelJudgeCallable],
 ) -> dict[str, Any]:
-    from farna.core.pipeline_engine.llm_judge import build_model_judge_callable
+    from farna.core.pipeline_engine.llm_judge import (
+        backend_initialisation_detail,
+        build_model_judge_callable,
+    )
 
     backend_id_raw = _model_backend_id_from_config(config)
     if not backend_id_raw:
@@ -186,10 +189,10 @@ def _model_backend_judge(
         # configuration error (no verdict), not the static "not an active
         # model backend" text which would send the operator chasing an id.
         # Must be caught BEFORE BackendNotFoundError, which it subclasses.
-        detail = f"model_judge check's model_backend_id {key!r} exists but could not be initialised: {exc}"
+        detail = backend_initialisation_detail(exc)
         _log.error(
             "suite_run_judge.backend_initialisation_failed",
-            extra={"check_id": str(check_def.id), "detail": detail},
+            extra={"check_id": str(check_def.id), "model_backend_id": key, "detail": detail},
         )
         raise JudgeExecutionError(
             JudgeErrorCode.JUDGE_CONFIGURATION,
