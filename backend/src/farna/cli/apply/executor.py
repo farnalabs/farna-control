@@ -1080,34 +1080,12 @@ class ApplyExecutor:
                 checks_error = str(exc)
                 _log.warning("apply.fetch_checks_failed: %s", checks_error)
 
-        environment_profiles: dict[str, dict[str, Any]] = {}
-        environment_profiles_error: str | None = None
-        if needs_environment_profiles:
-            try:
-                environment_profiles_list = self._get_paginated(_PATH_ENVIRONMENT_PROFILES)
-                environment_profiles = {str(item["id"]): item for item in environment_profiles_list if item.get("id") is not None}
-            except ApplyHttpError as exc:
-                environment_profiles_error = str(exc)
-                _log.warning("apply.fetch_environment_profiles_failed: %s", environment_profiles_error)
-
-        workspace_ids_by_name: dict[str, str] = {}
-        workspace_ids_by_id: dict[str, str] = {}
-        workspaces_error: str | None = None
-        if wants_pipelines:
-            try:
-                workspaces_list = self._get_paginated(_PATH_WORKSPACES)
-                for workspace_item in workspaces_list:
-                    workspace_uuid = workspace_item.get("id")
-                    workspace_name = workspace_item.get("name")
-                    if workspace_uuid is None:
-                        continue
-                    workspace_id_text = str(workspace_uuid)
-                    workspace_ids_by_id[workspace_id_text.lower()] = workspace_id_text
-                    if workspace_name is not None:
-                        workspace_ids_by_name[str(workspace_name).lower()] = workspace_id_text
-            except ApplyHttpError as exc:
-                workspaces_error = str(exc)
-                _log.warning("apply.fetch_workspaces_failed: %s", workspaces_error)
+        environment_profiles, environment_profiles_error = self._fetch_environment_profile_lookup(
+            enabled=needs_environment_profiles,
+        )
+        workspace_ids_by_name, workspace_ids_by_id, workspaces_error = self._fetch_workspace_lookup(
+            enabled=wants_pipelines,
+        )
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -1134,6 +1112,51 @@ class ApplyExecutor:
             workspace_ids_by_id=workspace_ids_by_id,
             workspaces_error=workspaces_error,
         )
+
+    def _fetch_environment_profile_lookup(
+        self,
+        *,
+        enabled: bool,
+    ) -> tuple[dict[str, dict[str, Any]], str | None]:
+        """Fetch the environment-profile lookup lazily, storing a fetch failure."""
+        environment_profiles: dict[str, dict[str, Any]] = {}
+        environment_profiles_error: str | None = None
+        if not enabled:
+            return environment_profiles, environment_profiles_error
+        try:
+            environment_profiles_list = self._get_paginated(_PATH_ENVIRONMENT_PROFILES)
+            environment_profiles = {str(item["id"]): item for item in environment_profiles_list if item.get("id") is not None}
+        except ApplyHttpError as exc:
+            environment_profiles_error = str(exc)
+            _log.warning("apply.fetch_environment_profiles_failed: %s", environment_profiles_error)
+        return environment_profiles, environment_profiles_error
+
+    def _fetch_workspace_lookup(
+        self,
+        *,
+        enabled: bool,
+    ) -> tuple[dict[str, str], dict[str, str], str | None]:
+        """Fetch the workspace lookup lazily, storing a fetch failure."""
+        workspace_ids_by_name: dict[str, str] = {}
+        workspace_ids_by_id: dict[str, str] = {}
+        workspaces_error: str | None = None
+        if not enabled:
+            return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+        try:
+            workspaces_list = self._get_paginated(_PATH_WORKSPACES)
+            for workspace_item in workspaces_list:
+                workspace_uuid = workspace_item.get("id")
+                workspace_name = workspace_item.get("name")
+                if workspace_uuid is None:
+                    continue
+                workspace_id_text = str(workspace_uuid)
+                workspace_ids_by_id[workspace_id_text.lower()] = workspace_id_text
+                if workspace_name is not None:
+                    workspace_ids_by_name[str(workspace_name).lower()] = workspace_id_text
+        except ApplyHttpError as exc:
+            workspaces_error = str(exc)
+            _log.warning("apply.fetch_workspaces_failed: %s", workspaces_error)
+        return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
 
     def _normalize_pipeline_graphs(
         self,
