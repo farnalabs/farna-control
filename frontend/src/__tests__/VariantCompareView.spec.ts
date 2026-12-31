@@ -1169,7 +1169,7 @@ describe('VariantCompareView — defensive payload edges', () => {
     getMock.mockImplementation(((url: string) =>
       url === '/api/v1/variant-groups'
         ? Promise.resolve({ data: payload, error: undefined })
-        : Promise.resolve({ data: null, error: undefined }),
+        : Promise.resolve({ data: null, error: undefined })
     ) as never)
     return run().finally(() => {
       if (original) getMock.mockImplementation(original)
