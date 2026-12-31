@@ -24786,6 +24786,7 @@ export interface components {
             ready_to_run: boolean;
             /** Steps */
             steps: components["schemas"]["ReferenceStackStep"][];
+            stop_state?: components["schemas"]["ReferenceStackStopState"] | null;
         };
         /**
          * ReferenceStackReceipt
@@ -24820,6 +24821,8 @@ export interface components {
              * @default main
              */
             base_branch: string;
+            /** Repository Path */
+            repository_path: string;
         };
         /**
          * ReferenceStackSnapshotIdentity
@@ -24853,6 +24856,18 @@ export interface components {
             remedy?: string | null;
             /** Provenance */
             provenance?: components["schemas"]["ProvenanceRecord"][];
+        };
+        /**
+         * ReferenceStackStopState
+         * @description One unmet dispatch requirement: its failure code, one sentence and named remedy.
+         */
+        ReferenceStackStopState: {
+            /** Code */
+            code: string;
+            /** Sentence */
+            sentence: string;
+            /** Remedy */
+            remedy: string;
         };
         /** RegisterPublisherRequest */
         RegisterPublisherRequest: {
@@ -25692,6 +25707,8 @@ export interface components {
             trace_id?: string | null;
             /** Trace Url */
             trace_url?: string | null;
+            /** Trace Refs */
+            trace_refs?: components["schemas"]["TraceRefResponse"][] | null;
             /** Node Token Usage */
             node_token_usage?: {
                 [key: string]: unknown;
@@ -28668,6 +28685,42 @@ export interface components {
             position?: ("off" | "available" | "on") | null;
         };
         /**
+         * TraceRefResponse
+         * @description One node attempt's pointer to its external trace.
+         */
+        TraceRefResponse: {
+            /** Provider */
+            provider: string;
+            /** Node Id */
+            node_id: string;
+            /** Attempt */
+            attempt: number;
+            /** Host */
+            host?: string | null;
+            /** Project Id */
+            project_id?: string | null;
+            /** Run Tag */
+            run_tag: string;
+            /** Node Tag */
+            node_tag: string;
+            /** Attempt Tag */
+            attempt_tag: string;
+            /** Session Id */
+            session_id?: string | null;
+            /** Link */
+            link?: string | null;
+            /** Link Kind */
+            link_kind?: string | null;
+            /** Status */
+            status: string;
+            /** Provenance */
+            provenance: {
+                [key: string]: string;
+            };
+            /** Confirmed At */
+            confirmed_at?: string | null;
+        };
+        /**
          * TrackerIntakeResponse
          * @description Outcome of a tracker event intake.
          *
@@ -30308,6 +30361,8 @@ export interface components {
             request_id?: string;
             /** @description Machine-readable route error code, when the route defines one */
             code?: string;
+            /** @description Named next step for a refusal whose detail is the one-sentence explanation */
+            remedy?: string;
         };
     };
     responses: never;

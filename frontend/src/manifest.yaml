@@ -2219,16 +2219,28 @@ elements:
       - testid: reference-stack-base-branch
         type: text
         dynamic_testid: false
+      - testid: reference-stack-repository-path
+        type: text
+        dynamic_testid: false
       - testid: reference-stack-run
         type: button
         dynamic_testid: false
       - testid: reference-stack-run-blocked
         type: element
         dynamic_testid: false
-      - testid: reference-stack-run-error
+      - testid: reference-stack-stop-state
         type: element
         dynamic_testid: false
-      - testid: reference-stack-run-retry
+      - testid: reference-stack-stop-code
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-stop-sentence
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-stop-remedy
+        type: element
+        dynamic_testid: false
+      - testid: reference-stack-stop-retry
         type: button
         dynamic_testid: false
       - testid: reference-stack-receipt
@@ -7921,6 +7933,21 @@ elements:
       - testid: run-detail-view-trace
         type: link
         dynamic_testid: false
+      - testid: run-detail-trace-ref
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-row
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-open
+        type: link
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-copy-tag
+        type: button
+        dynamic_testid: false
+      - testid: run-detail-trace-ref-copy-status
+        type: element
+        dynamic_testid: false
       - testid: run-detail-copy-output
         type: button
         dynamic_testid: false
@@ -8175,6 +8202,15 @@ elements:
         dynamic_testid: false
       - testid: run-detail-node-trace-id
         type: button
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref
+        type: element
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref-copy-tag
+        type: button
+        dynamic_testid: false
+      - testid: run-detail-node-trace-ref-copy-status
+        type: element
         dynamic_testid: false
       - testid: run-detail-toggle-io
         type: button
@@ -10962,7 +10998,7 @@ features:
         behaviours:
             - "[x] The library lists native primitives with search and type filtering"
             - "[x] Every shipped collection card and its detail page state that entry's own prerequisites, read from the primitive's `content_json.prerequisites` (a connector, model backend, sandbox runner, run input or trigger), so a buyer can judge the cost before installing; the catalogue is unordered and carries no install-order numbering, and the separate start-here path is the Simplest Workflow tutorial (FAR-2941; docs/library-catalogue-numbering.md; backend/tests/unit/library_service/test_catalogue_naming.py; frontend/src/__tests__/LibraryPrimitiveCard.spec.ts; frontend/src/__tests__/CollectionDetailView.spec.ts)"
-            - "[x] The shipped catalogue is fourteen `library_collection` entries among seventy-three built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
+            - "[x] The shipped catalogue is fourteen `library_collection` entries among seventy-six built-in primitives, and Simplest Workflow is a `workflow` (the tutorial), never a collection; a unit test fails when either count drifts so a new entry updates the docs and the BDD total in the same change (FAR-2941; backend/tests/unit/library_service/test_catalogue_naming.py, backend/tests/bdd/features/library/browse.feature)"
             - "[x] Library items can be copied into the org with the CopyToAdaptWizard"
             - "[x] Create Pipeline wizard (FAR-3645): a workflow template whose content_json.nodes names agent steps offers a required Model backend select when the organisation has more than one usable model backend (active, credentialed, not in_dev, org-visible), loaded from GET /api/v1/model-backends (every page is fetched, and a read that cannot be completed surfaces an inline error with Retry instead of looking like no backends), and sends the chosen id as model_backend_id; Create is blocked for an agent-step template while the list read is in flight or after it fails, while a template with no agent steps creates without waiting for the list; exactly one usable backend or zero usable backends shows no select and keeps the automatic path; the success notice's View pipeline link opens /pipelines/:id/editor (frontend/src/__tests__/LibraryPipelineWizard.spec.ts)"
             - "[x] Library collections AUTHORING is gated by the default-off library_collection feature flag and CONSUMPTION is not: create, update, publish and version-create 404 when the flag is off, while install, uninstall, the install reads and the update preview/upgrade stay ungated, so a default organisation can install, update and remove a shipped collection; a collection is created as a draft, its manifest pins are updated while draft, and it is published — invalid/duplicate pins, an empty manifest and more than MAX_COLLECTION_PINS are rejected 422, a duplicate slug is 409 (docs/product-map/library/library.md, backend/tests/unit/api/test_library_collection.py)"
@@ -11141,7 +11177,7 @@ features:
             - "[x] Scheduler-starvation detection (FAR-604): GET /api/v1/errors/scheduler-starvation reports the pipelines whose unstarted pending runs (status=pending, started_at IS NULL) carry a capacity-marker error_code older than the 10-minute threshold, so a pipeline wedged at its concurrency cap is visible even though pre-terminal runs never produce an error event; the age anchor is the run's earliest trigger-event receipt (MIN(trigger_events.received_at), falling back to created_at) so a coalescing re-delivery cannot reset a days-long wedge, the aggregate is one row per starved pipeline (pending count + oldest age) and is tenant-RLS-pinned, and the /admin/errors banner polls it every 60s, is suppressed in instance scope, and fails open (no banner) when the fetch fails (backend/src/farna/api/routes/errors.py, backend/src/farna/db/crud/error_tracking.py, backend/tests/unit/error_tracking/test_error_dashboard.py, frontend/src/views/AdminErrorsView.vue, frontend/src/__tests__/AdminErrorsView.spec.ts)"
             # OTLP export preview endpoint
             - "[x] The OTLP settings surface ships GET /api/v1/settings/observability/preview: it returns a sample span plus the effective config with sensitive headers masked, falling back to the last cache (or defaults) on a DB timeout / outage rather than failing, and is BDD-exercised alongside the read / update / test-connection legs (backend/tests/bdd/features/observability/metrics.feature, backend/src/farna/api/routes/observability.py, backend/tests/unit/api/test_observability_routes.py)"
-            - "[x] Pre-auth and unhandled no-organisation errors persist as unattributed aggregates (no error_events row; organisation_id is not borrowed), deduped by normalised route/status/error-class: UUID, long hex, trailing numeric and slug-shaped final segments collapse to {id}; the aggregate stores route, method, status, error class, level, source, environment, version, message sample capped at 2048 UTF-8 bytes, stack sample capped at 8192 bytes and context sample capped at 4096 bytes; occurrence count is cumulative, first seen fixed and last seen monotonic; window start is stored for the aggregate window but does not gate writes; excluded from tenant error lists and readable only by a system admin through GET /api/v1/errors/instance and /instance/{error_id} with scope=unattributed (scope defaults to organisation and keeps the existing sentinel view), with exact numeric HTTP status, exact level/source/environment and case-insensitive message search filters; counted as persisted/discarded/suppressed/rate_limited by modulo_unattributed_error_events_total; a hard 1000-row cap evicts the oldest aggregates, identical failures are suppressed for 5 seconds, distinct-key admissions are globally capped at 120 per 60 seconds and writes lock per dedupe key; rows written with an organisation set attribution='organisation', existing NULL-marker rows remain legal, both attribution CHECK constraints are validated. The dedicated admin viewer UI list is not yet built (backend/src/farna/db/migrations/versions/0417_unattributed_preauth_errors.py, backend/src/farna/db/models/error_event.py, backend/src/farna/db/crud/error_tracking.py, backend/src/farna/core/logging_config.py, backend/src/farna/api/middleware/catch_all.py, backend/src/farna/api/routes/errors.py, backend/tests/unit/error_tracking/test_unattributed_errors.py)"
+            - "[x] Pre-auth and unhandled no-organisation errors persist as unattributed aggregates (no error_events row; organisation_id is not borrowed), deduped by normalised route/status/error-class: UUID, long hex, trailing numeric and slug-shaped final segments collapse to {id}; the aggregate stores route, method, status, error class, level, source, environment, version, message sample capped at 2048 UTF-8 bytes, stack sample capped at 8192 bytes and context sample capped at 4096 bytes; occurrence count is cumulative, first seen fixed and last seen monotonic; window start is stored for the aggregate window but does not gate writes; excluded from tenant error lists and readable only by a system admin through GET /api/v1/errors/instance and /instance/{error_id} with scope=unattributed (scope defaults to organisation and keeps the existing sentinel view), with exact numeric HTTP status, exact level/source/environment and case-insensitive message search filters; counted as persisted/discarded/suppressed/rate_limited by modulo_unattributed_error_events_total; a hard 1000-row cap evicts the oldest aggregates, identical failures are suppressed for 5 seconds, distinct-key admissions are globally capped at 120 per 60 seconds and writes lock per dedupe key; rows written with an organisation set attribution='organisation', existing NULL-marker rows remain legal, both attribution CHECK constraints are validated. The dedicated admin viewer UI list is not yet built (backend/src/farna/db/migrations/versions/0418_unattributed_preauth_errors.py, backend/src/farna/db/models/error_event.py, backend/src/farna/db/crud/error_tracking.py, backend/src/farna/core/logging_config.py, backend/src/farna/api/middleware/catch_all.py, backend/src/farna/api/routes/errors.py, backend/tests/unit/error_tracking/test_unattributed_errors.py)"
     feat-onboarding:
         description: First-run onboarding wizard for new users and organizations
         status: covered
@@ -11292,6 +11328,8 @@ features:
         behaviours:
             - "[x] WIZ-01: The first-run wizard shows five guided setup steps in buyer-facing language (Connections, Model routing, Workspace rules, Execution environment, Components), each carrying an honest state (ready, needs_setup or unavailable), a remedy when setup is needed and its per-field provenance, computed from the organisation's real connected state over the Beta reference stack tuple python-uv-pytest which is reported as not yet supported with its packaging shape rather than claimed supported (backend/src/farna/core/first_run/reference_stack_wizard.py, backend/src/farna/api/routes/onboarding_reference.py, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts, backend/tests/architecture/test_first_run_wizard_copy.py)"
             - "[x] WIZ-02: The first-run wizard starts one governed ticket-to-PR run from a ticket reference, repository and base branch against the real Linear tracker and GitHub source-host connections, refuses with a typed remedy when a required connection or environment setup is missing, is idempotent on repeat submission, records the run's snapshot identity and policy decisions, and renders the receipt with observed, derived, reported and unavailable provenance classes labelled rather than collapsed (backend/src/farna/core/first_run/reference_stack_wizard.py, backend/src/farna/api/routes/onboarding_reference.py, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference.py, backend/tests/integration/test_onboarding_reference_e2e.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts, backend/tests/architecture/test_first_run_wizard_copy.py)"
+            - "[x] WIZ-03: Each unmet dispatch requirement stops the first-run wizard with one clear failure code, its one-sentence explanation and a named remedy, with a re-check action so no dead-end state exists (backend/src/farna/core/first_run/reference_stack_wizard.py, backend/src/farna/api/routes/onboarding_reference.py, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference_stop_states.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts)"
+            - "[x] WIZ-04: A declined repository probe shows its named decline reason and stops setup without creating a run or claiming support (backend/src/farna/core/first_run/reference_stack_wizard.py, backend/src/farna/api/routes/onboarding_reference.py, backend/src/farna/core/repository_probe/probe.py, frontend/src/composables/useReferenceStackWizard.ts, frontend/src/components/onboarding/ReferenceStackWizard.vue, backend/tests/unit/api/test_onboarding_reference_stop_states.py, backend/tests/integration/test_onboarding_reference_e2e.py, frontend/src/__tests__/components/ReferenceStackWizard.spec.ts)"
     feat-runs:
         description: Run execution, history, detail, and output diffs
         status: covered

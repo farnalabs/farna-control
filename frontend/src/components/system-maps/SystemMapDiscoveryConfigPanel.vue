@@ -73,6 +73,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../../lib/api/client'
+import { fetchAllModelBackends } from '../../lib/api/modelBackends'
 import Button from '../ui/Button.vue'
 import type { components } from '../../lib/api/schema'
 import type { DiscoveryMode } from '../../stores/systemMaps'
@@ -161,6 +162,12 @@ const canSubmit = computed(
 
 let loadToken = 0
 
+function isClientRefusal(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) return false
+  const status = (err as { status?: unknown }).status
+  return typeof status === 'number' && status >= 400 && status < 500
+}
+
 async function loadAiOptions(): Promise<void> {
   const token = ++loadToken
   loading.value = true
@@ -174,24 +181,23 @@ async function loadAiOptions(): Promise<void> {
     // gates the candidate against. The old system-admin-only
     // ``/api/v1/admin/feature-flags`` probe was removed (FAR-2612): it 403'd
     // every org admin and hid the AI option with no explanation.
-    const [backendResponse, checkResponse] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
+    const [backendsResult, checkResponse] = await Promise.all([
+      fetchAllModelBackends().then(
+        (items) => ({ ok: true as const, items }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
       api.GET('/api/v1/checks', { params: { query: { page: 1, page_size: 100, check_type: 'model_judge' } } }),
     ])
     if (token !== loadToken) return
-    const responses = [backendResponse, checkResponse]
-    const denied = responses.some((response) => response.response?.status === 403)
-    if (denied) {
-      failedMessage.value = $t('views.SystemMapDetailView.ai_options_unavailable_private')
-      throw new Error('AI discovery options are not available to this caller')
-    }
-    const unavailable = responses.some((response) => response.response?.status !== undefined && response.response.status >= 400 && response.response.status < 500)
-    if (unavailable) {
+    const checkStatus = checkResponse.response?.status
+    const checkRefused = checkStatus !== undefined && checkStatus >= 400 && checkStatus < 500
+    const backendsRefused = !backendsResult.ok && isClientRefusal(backendsResult.error)
+    if (checkRefused || backendsRefused) {
       failedMessage.value = $t('views.SystemMapDetailView.ai_options_unavailable_private')
       throw new Error('AI discovery options are unavailable to this caller')
     }
-    if (backendResponse.error || checkResponse.error || !backendResponse.data || !checkResponse.data) throw new Error('AI discovery options unavailable')
-    backends.value = backendResponse.data.items.filter((backend) => backend.visibility === 'org' && backend.tier !== 'in_dev')
+    if (!backendsResult.ok || checkResponse.error || !checkResponse.data) throw new Error('AI discovery options unavailable')
+    backends.value = backendsResult.items.filter((backend) => backend.visibility === 'org' && backend.tier !== 'in_dev')
     checks.value = checkResponse.data.items.filter((evaluation) => evaluation.check_type === 'model_judge')
     optionsLoaded.value = true
   } catch {

@@ -39,6 +39,7 @@ PROBLEM_DETAIL_SCHEMA: dict[str, Any] = {
         "instance": {"type": "string", "description": "URI reference identifying the affected resource"},
         "request_id": {"type": "string", "description": "Correlation id, also echoed as the X-Request-ID header"},
         "code": {"type": "string", "description": "Machine-readable route error code, when the route defines one"},
+        "remedy": {"type": "string", "description": "Named next step for a refusal whose detail is the one-sentence explanation"},
     },
 }
 

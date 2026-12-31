@@ -222,6 +222,44 @@ describe('AgentEditorView resource editors and inheritance', () => {
     wrapper.unmount()
   })
 
+  it('loads model backend picker options across every page', async () => {
+    seedDraftEdit(['agent.update'])
+    const baseGet = apiGET.getMockImplementation() as (
+      url: string,
+      init?: { params?: { query?: { page?: number } } },
+    ) => Promise<unknown>
+    apiGET.mockImplementation((url: string, init?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/model-backends') {
+        const page = init?.params?.query?.page ?? 1
+        if (page === 1) {
+          return Promise.resolve({
+            data: {
+              items: Array.from({ length: 100 }, (_, index) => ({
+                id: `mb-${index}`,
+                name: `Backend ${index}`,
+                display_name: '',
+              })),
+              total: 101,
+            },
+            error: undefined,
+          })
+        }
+        return Promise.resolve({
+          data: { items: [{ id: 'mb-100', name: 'Backend 100', display_name: '' }], total: 101 },
+          error: undefined,
+        })
+      }
+      return baseGet(url, init)
+    })
+    const wrapper = await mountEdit()
+    await vi.waitFor(() => expect(optionValues(wrapper, 'agent-editor-model-backend')).toHaveLength(101))
+    expect(apiGET.mock.calls.filter((call) => call[0] === '/api/v1/model-backends')).toHaveLength(2)
+    const values = optionValues(wrapper, 'agent-editor-model-backend')
+    expect(values).toContain('mb-0')
+    expect(values).toContain('mb-100')
+    wrapper.unmount()
+  })
+
   it('saves snippet file MCP secret and permission operations with their modes and keys', async () => {
     seedDraftEdit(['agent.update', 'agent.publish', 'secret.use'])
     const wrapper = await mountEdit()

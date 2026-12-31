@@ -13,12 +13,32 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from .classifier import _created_tables_for_ops, _find_contraction, _raw_blocking_index, _run_upgrade, _sql_text, classify_ops
+from .classifier import (
+    _ADD_COLUMN_RE,
+    _ADD_CONSTRAINT_RE,
+    _ALTER_COLUMN_RE,
+    _ALTER_TABLE_RE,
+    _NOT_NULL_RE,
+    _constraint_add_is_additive,
+    _created_tables_for_ops,
+    _find_contraction,
+    _first_keyword,
+    _normalize_table_name,
+    _raw_blocking_constraint,
+    _raw_blocking_index,
+    _run_upgrade,
+    _split_alter_table_actions,
+    _split_sql_statements,
+    _sql_text,
+    _strip_sql_comments,
+    classify_ops,
+)
 from .model import RecordedOp
 
 _OPERATION_STOPS = frozenset(
     {
         "add_column",
+        "add_constraint",
         "alter_column",
         "create_check_constraint",
         "create_exclude_constraint",
@@ -73,6 +93,7 @@ _SQL_CONTRACTION = "sql-contraction"
 
 _SIMPLE_OPERATION_KINDS = {
     "add_column": _BLOCKING_COLUMN,
+    "add_constraint": _BLOCKING_CONSTRAINT,
     "create_check_constraint": _BLOCKING_CONSTRAINT,
     "create_exclude_constraint": _BLOCKING_CONSTRAINT,
     "create_foreign_key": _BLOCKING_CONSTRAINT,
@@ -216,6 +237,53 @@ def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
     return tuple(kind for kind in _KIND_ORDER if kind in wanted)
 
 
+def _kind_for_declared_alter_action(action: str, table: str, created_tables: set[str]) -> str | None:
+    """Map one ALTER TABLE action of rejected declared raw SQL to a stop kind."""
+    add_constraint = _ADD_CONSTRAINT_RE.match(action)
+    if add_constraint is not None:
+        if table in created_tables:
+            return None
+        rest = add_constraint.group("rest")
+        if _constraint_add_is_additive(rest):
+            return None
+        return _BLOCKING_CONSTRAINT
+    if _ADD_COLUMN_RE.match(action):
+        if table not in created_tables and _NOT_NULL_RE.search(action):
+            return _BLOCKING_COLUMN
+        return None
+    if _ALTER_COLUMN_RE.match(action):
+        if "SET NOT NULL" in action.upper():
+            return _SET_NOT_NULL
+        return _ALTER_COLUMN
+    return _UNRESOLVED
+
+
+def _kind_for_declared_raw_ddl(sql: str, created_tables: set[str]) -> str:
+    """Map a rejected declared raw-SQL change to a blocking stop kind.
+
+    The gate rejected an annotated ``data-only`` / ``additive-sql`` declaration,
+    so the migration is not additive; map what can be resolved and fail closed
+    as ``unresolved`` for the rest. Every comma-separated ALTER TABLE action is
+    inspected so an additive first action cannot mask a blocking one.
+    """
+    for statement in _split_sql_statements(sql):
+        stripped = _strip_sql_comments(statement).strip()
+        first = _first_keyword(stripped)
+        if first == "ALTER":
+            alter = _ALTER_TABLE_RE.match(stripped)
+            if alter is None:
+                return _UNRESOLVED
+            table = _normalize_table_name(alter.group("table"))
+            for action in _split_alter_table_actions(stripped[alter.end() :].strip()):
+                kind = _kind_for_declared_alter_action(action, table, created_tables)
+                if kind is not None:
+                    return kind
+            continue
+        if first in {"DO", "EXECUTE", "CREATE", "DROP", "TRUNCATE", "RENAME"}:
+            return _UNRESOLVED
+    return _UNRESOLVED
+
+
 def _kind_for_violation(
     violation: Any,
     sql_texts: list[str],
@@ -230,9 +298,15 @@ def _kind_for_violation(
         token = _find_contraction(sql)
         if token is not None:
             return _kind_for_token(token, sql_texts, ops)
-        blocking, _ = _raw_blocking_index(sql, _created_tables_for_ops(ops))
+        created_tables = _created_tables_for_ops(ops)
+        blocking, _ = _raw_blocking_index(sql, created_tables)
         if blocking:
             return _BLOCKING_INDEX
+        blocking_constraint, _ = _raw_blocking_constraint(sql, created_tables)
+        if blocking_constraint:
+            return _BLOCKING_CONSTRAINT
+        if violation.detail.startswith(("declared data-only", "declared additive-sql")):
+            return _kind_for_declared_raw_ddl(sql, created_tables)
         # Annotation-only false positive: additive SQL the gate
         # cannot model, not a non-additive change.
         return None

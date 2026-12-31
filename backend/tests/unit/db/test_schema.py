@@ -200,6 +200,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "run_events",
         "run_evidence",
         "run_node_outputs",
+        "run_trace_refs",
         "runner_probe_cache",
         "runs",
         "scheduled_reports",

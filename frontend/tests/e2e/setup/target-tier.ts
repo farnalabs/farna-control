@@ -89,10 +89,10 @@ const ENTITLEMENT_GATED_ROUTES = loadEntitlementGatedRoutes()
  * as its target is, so the alias has to be matched here too.
  *
  * Every current alias target is free (FAR-2604), so both lists are empty today:
- * `/admin` and `/admin/remy` redirect to `/admin/assistant`,
- * `/admin/sandbox-concurrency` to `/admin/runners/concurrency`,
+ * `/admin` redirects to `/admin/assistant`,
+ * `/admin/sandbox-concurrency` to `/admin/runners/concurrency`, and
  * `/admin/environments` and `/environment-profiles/**` to
- * `/admin/runners/profiles/**`, and `/settings/remy` to `/settings/assistant`.
+ * `/admin/runners/profiles/**`.
  * Keep these lists in step with the router's redirects to an entitled path.
  */
 const LEGACY_ENTITLED_EXACT: ReadonlyMap<string, string> = new Map()

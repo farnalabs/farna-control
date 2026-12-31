@@ -6,6 +6,7 @@ hermetic ``custom`` provider for registered backends.
 
 from __future__ import annotations
 
+import json
 import logging
 import uuid
 from collections.abc import AsyncGenerator
@@ -511,6 +512,30 @@ async def test_get_with_rotation_after_credential_init_failure_raises_initialisa
     assert isinstance(err, BackendUnavailableError)
     assert err.backend_name == "Stub Model (Demo)"
     assert "could not be initialised" in str(err)
+
+
+@pytest.mark.anyio
+async def test_get_after_validation_init_failure_records_no_credential_value(
+    hub: ModelBackendHub,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    canary = "sk-CANARY-LEAK"
+    row = _row(provider="openai", model_id="gpt-4o", name="Malformed Credentials Backend")
+    caplog.set_level(logging.WARNING, logger="farna.core.model_backend_hub")
+    await hub.initialise([row], secrets_backend=_secrets(secret=json.dumps({"api_key": [canary]})))
+
+    assert row.id not in hub.backend_ids
+    assert canary not in caplog.text
+    with pytest.raises(BackendInitialisationError) as exc_info:
+        await hub.get(row.id)
+
+    err = exc_info.value
+    assert err.backend_name == "Malformed Credentials Backend"
+    assert err.credentials_failed is False
+    assert "ValidationError" in err.reason
+    assert "invalid model backend configuration or credentials" in err.reason
+    assert canary not in str(err)
+    assert canary not in err.reason
 
 
 @pytest.mark.anyio

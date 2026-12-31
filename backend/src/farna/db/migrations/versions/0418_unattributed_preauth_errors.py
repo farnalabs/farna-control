@@ -4,8 +4,8 @@ import sqlalchemy as sa
 from alembic import op
 from sqlalchemy.dialects import postgresql
 
-revision: str = "0417_unattributed_preauth_errors"
-down_revision: str | None = "0416_run_budget_reservations_terminal_prune_index"
+revision: str = "0418_unattributed_preauth_errors"
+down_revision: str | None = "0417_run_trace_refs"
 branch_labels: tuple[str, ...] | None = None
 depends_on: tuple[str, ...] | None = None
 

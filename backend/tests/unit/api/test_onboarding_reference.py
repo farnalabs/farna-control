@@ -1,14 +1,17 @@
 from __future__ import annotations
 
+import threading
 import uuid
 from collections.abc import AsyncGenerator, Generator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import farna.core.first_run.reference_stack_wizard as reference_stack
@@ -53,6 +56,18 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _GET_PATH = "/api/v1/onboarding/reference-stack"
 _RUN_PATH = "/api/v1/onboarding/reference-stack/run"
+_REPOSITORY_PATH = str(Path(__file__).resolve().parents[2] / "fixtures" / "python_uv_pytest_repository")
+
+
+def _run_body(**overrides: Any) -> dict[str, Any]:
+    body: dict[str, Any] = {
+        "ticket_ref": "FAR-3388",
+        "repository": "acme/repo",
+        "base_branch": "main",
+        "repository_path": _REPOSITORY_PATH,
+    }
+    body.update(overrides)
+    return body
 
 
 def _settings() -> Settings:
@@ -620,7 +635,7 @@ def test_route_run_round_trips_the_receipt_contract() -> None:
     ):
         response = client.post(
             _RUN_PATH,
-            json={"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "main"},
+            json=_run_body(),
         )
     assert response.status_code == 200, response.text
     body = response.json()
@@ -650,18 +665,114 @@ def test_route_run_refuses_a_missing_connection_with_a_named_error_and_remedy() 
     ):
         response = client.post(
             _RUN_PATH,
-            json={"ticket_ref": "FAR-3388", "repository": "acme/repo"},
+            json=_run_body(),
         )
     assert response.status_code == 409, response.text
     body = response.json()
     assert body["code"] == "first_run.reference_stack.tracker_connection_missing"
-    assert "Open Connections" in body["detail"]
+    assert body["detail"] == "No active ticket tracker connection is configured."
+    assert "Open Connections" in body["remedy"]
     assert execute.await_count == 0
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"ticket_ref": "", "repository": ""},
+        {"ticket_ref": "   ", "repository": "acme/repo"},
+        {"ticket_ref": "FAR-3388", "repository": "   "},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "   "},
+        {"ticket_ref": "FAR-3388", "repository": "acme repo"},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "ma in"},
+        {"ticket_ref": "a/../b", "repository": "acme/repo"},
+        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "repository_path": "   "},
+    ],
+    ids=[
+        "blank-ticket-and-repository",
+        "blank-ticket",
+        "blank-repository",
+        "blank-base-branch",
+        "repository-with-whitespace",
+        "base-branch-with-whitespace",
+        "ticket-path-traversal",
+        "blank-repository-path",
+    ],
+)
+def test_route_run_validates_the_request_body(payload: dict[str, str]) -> None:
+    body = _run_body()
+    body.update(payload)
+    with _client(_principal("admin")) as client:
+        response = client.post(_RUN_PATH, json=body)
+    assert response.status_code == 422
+
+
+def test_route_run_requires_a_repository_path() -> None:
+    body = _run_body()
+    del body["repository_path"]
+    with _client(_principal("admin")) as client:
+        response = client.post(_RUN_PATH, json=body)
+    assert response.status_code == 422
+
+
+def test_route_run_refuses_a_declined_repository_probe_before_resolving_or_creating_a_run(tmp_path: Any) -> None:
+    (tmp_path / "README.md").write_text("# unsupported repository", encoding="utf-8")
+    resolve = AsyncMock()
+    execute = AsyncMock()
+    with (
+        patch.object(onboarding_reference, "resolve_reference_stack_run_requirements", resolve),
+        patch.object(onboarding_reference, "execute_reference_stack_run", execute),
+        _client(_principal("admin")) as client,
+    ):
+        response = client.post(_RUN_PATH, json=_run_body(repository_path=str(tmp_path)))
+    assert response.status_code == 409, response.text
+    body = response.json()
+    assert body["code"] == "first_run.reference_stack.repository_probe_declined"
+    assert "pyproject.toml" in body["detail"]
+    assert "Python with uv and pytest" in body["remedy"]
+    assert resolve.await_count == 0
+    assert execute.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_route_run_offloads_the_repository_probe_off_the_event_loop(tmp_path: Any) -> None:
+    """The sync repository probe must run in a worker thread, not the event loop."""
+    probe_threads: list[int] = []
+
+    def _decline_probe(*_args: Any, **_kwargs: Any) -> Any:
+        probe_threads.append(threading.get_ident())
+        raise ReferenceStackRunRefusedError(
+            code="first_run.reference_stack.repository_probe_declined",
+            message="The repository has no pyproject.toml, so it does not match the Python with uv and pytest stack.",
+            remedy="Point the wizard at a repository that matches the Python with uv and pytest stack, then run the wizard again.",
+        )
+
+    loop_thread = threading.get_ident()
+    with (
+        patch.object(onboarding_reference, "docker_engine_configured", return_value=False),
+        patch.object(onboarding_reference, "require_reference_stack_repository_probe", side_effect=_decline_probe),
+        pytest.raises(HTTPException) as excinfo,
+    ):
+        await onboarding_reference.run_reference_stack_endpoint(
+            request=onboarding_reference.ReferenceStackRunRequest(
+                ticket_ref="FAR-3388",
+                repository="acme/repo",
+                base_branch="main",
+                repository_path=str(tmp_path),
+            ),
+            session=AsyncMock(),
+            engine=MagicMock(),
+            settings=_settings(),
+            principal=_principal("admin"),
+        )
+
+    assert excinfo.value.status_code == 409
+    assert probe_threads, "the repository probe never ran"
+    assert probe_threads[0] != loop_thread, "the repository probe ran on the event-loop thread instead of asyncio.to_thread"
 
 
 def test_route_run_refuses_a_viewer() -> None:
     with _client(_principal("viewer")) as client:
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
     assert response.status_code == 403
 
 
@@ -680,27 +791,9 @@ def test_route_run_maps_an_invalid_input_refusal_to_422() -> None:
         patch.object(onboarding_reference, "execute_reference_stack_run", execute),
         _client(_principal("admin")) as client,
     ):
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
     assert response.status_code == 422, response.text
     assert response.json()["code"] == "first_run.reference_stack.invalid_input"
-
-
-@pytest.mark.parametrize(
-    "payload",
-    [
-        {"ticket_ref": "", "repository": ""},
-        {"ticket_ref": "   ", "repository": "acme/repo"},
-        {"ticket_ref": "FAR-3388", "repository": "   "},
-        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "   "},
-        {"ticket_ref": "FAR-3388", "repository": "acme repo"},
-        {"ticket_ref": "FAR-3388", "repository": "acme/repo", "base_branch": "ma in"},
-        {"ticket_ref": "a/../b", "repository": "acme/repo"},
-    ],
-)
-def test_route_run_validates_the_request_body(payload: dict[str, str]) -> None:
-    with _client(_principal("admin")) as client:
-        response = client.post(_RUN_PATH, json=payload)
-    assert response.status_code == 422
 
 
 def test_build_tracker_and_source_host_ports_cover_supported_and_unsupported_types() -> None:
@@ -1484,7 +1577,8 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert "pipelines.deleted_at IS NULL" in query_text
 
     created = SimpleNamespace(id=uuid.uuid4())
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(return_value=created)
     with patch.object(reference_stack, "create_pipeline", create):
         found = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
@@ -1492,6 +1586,19 @@ async def test_get_or_create_wizard_pipeline_returns_existing_or_creates() -> No
     assert create.await_args.kwargs["org_id"] == _ORG_ID
     assert create.await_args.kwargs["name"] == reference_stack.WIZARD_PIPELINE_NAME
     assert create.await_args.kwargs["account_id"] == _USER_ID
+    assert create.await_args.kwargs["workspace_id"] == workspace.id
+
+
+@pytest.mark.asyncio
+async def test_get_or_create_wizard_pipeline_creates_with_resolved_default_workspace() -> None:
+    """FAR-3746: the wizard passes a real workspace_id into the real create_pipeline."""
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace), _scalar_result(workspace))
+    with patch("farna.core.guardrails.materialise.seed_org_guardrail_rows_for_pipeline", new=AsyncMock()):
+        pipeline = await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
+    assert pipeline.workspace_id == workspace.id
+    assert pipeline.name == reference_stack.WIZARD_PIPELINE_NAME
+    assert session.added == [pipeline]
 
 
 @pytest.mark.asyncio
@@ -1516,7 +1623,8 @@ async def test_get_or_create_wizard_pipeline_refuses_unusable_same_name_rows(
 
 @pytest.mark.asyncio
 async def test_get_or_create_wizard_pipeline_translates_name_collision_integrity_error() -> None:
-    session = _QueueSession(_scalar_result(None))
+    workspace = SimpleNamespace(id=uuid.uuid4(), visibility="org", owner_team_id=None)
+    session = _QueueSession(_scalar_result(None), _scalar_result(workspace))
     create = AsyncMock(side_effect=reference_stack.IntegrityError("insert", {}, Exception("duplicate key")))
     with patch.object(reference_stack, "create_pipeline", create), pytest.raises(ReferenceStackRunRefusedError) as excinfo:
         await reference_stack._get_or_create_wizard_pipeline(session, organisation_id=_ORG_ID, account_id=_USER_ID)
@@ -2314,7 +2422,7 @@ def test_route_run_refuses_when_required_capability_binding_is_missing(missing_b
         patch.object(onboarding_reference, "execute_reference_stack_run", execute),
         _client(_principal("admin")) as client,
     ):
-        response = client.post(_RUN_PATH, json={"ticket_ref": "FAR-3388", "repository": "acme/repo"})
+        response = client.post(_RUN_PATH, json=_run_body())
 
     assert response.status_code == 409, response.text
     assert response.json()["code"] == "first_run.reference_stack.connection_capability_missing"

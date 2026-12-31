@@ -110,6 +110,17 @@ async def test_admin_set_config_runs_write_inside_begin() -> None:
     assert result.value == "test_value"
 
 
+async def test_admin_list_config_masks_sensitive_values_inside_begin() -> None:
+    secret = SystemConfig(key="webhook_secret", value="super-secret")
+    plain = SystemConfig(key="display_name", value="Farna Control")
+    fake = _AutobeginAwareSession(scalars_all=[secret, plain])
+    result = await admin_list_config(_current_user=_principal(), session=fake)
+    by_key = {entry.key: entry.value for entry in result}
+    assert by_key["display_name"] == "Farna Control"
+    assert by_key["webhook_secret"] == "\u2022\u2022\u2022\u2022\u2022\u2022"
+    assert "super-secret" not in by_key["webhook_secret"]
+
+
 async def test_admin_delete_config_runs_write_inside_begin() -> None:
     existing = SystemConfig(key="del_key", value="val")
     fake = _AutobeginAwareSession(scalar_one_or_none=existing)

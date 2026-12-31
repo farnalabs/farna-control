@@ -65,7 +65,7 @@ function checkItem(over: Record<string, unknown> = {}) {
 
 let checksList: Record<string, unknown>[] = []
 let gateGetThrows = false
-const gateResponses: Record<string, { data: unknown; error: unknown }> = {}
+const gateResponses: Record<string, { data: unknown; error: unknown; response?: { status: number } }> = {}
 const responders: Record<string, { data: unknown; error: unknown }> = {}
 
 function installRouter() {
@@ -270,6 +270,27 @@ describe('CheckEditorView — policy gate (FAR-1106 chunk 6, spec §7a)', () => 
     expect(warnedMessages).toContainEqual(
       expect.stringContaining('[check-policy-gate] could not load a gate badge'),
     )
+  })
+
+  it('logs a console.warn when a gate badge lookup resolves a non-404 error envelope', async () => {
+    checksList = [checkItem({ id: 'check-2', name: 'Broken' }), checkItem({ id: 'check-3', name: 'Gateless' })]
+    gateResponses['check-2'] = { data: undefined, error: { detail: 'server error' }, response: { status: 500 } }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    let warnedMessages: string[] = []
+    try {
+      const wrapper = mountView()
+      await flush()
+      await selectPipeline(wrapper)
+      await flush()
+      wrapper.unmount()
+    } finally {
+      warnedMessages = warn.mock.calls.map((call) => String(call[0]))
+      warn.mockRestore()
+    }
+    const badgeWarnings = warnedMessages.filter((message) =>
+      message.includes('[check-policy-gate] could not load a gate badge'),
+    )
+    expect(badgeWarnings).toHaveLength(1)
   })
 
   // Criterion 17 — the view's gate write is bound to the backend mutable-fields

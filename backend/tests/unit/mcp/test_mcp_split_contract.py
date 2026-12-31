@@ -128,6 +128,11 @@ def _stub_governance_posture(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(mcp_runs, "_load_governance_posture", _stub)
 
+    async def _stub_trace_refs(session: Any, *, run_id: Any, organisation_id: Any) -> Any:
+        return []
+
+    monkeypatch.setattr(mcp_runs, "_load_trace_ref_contracts", _stub_trace_refs)
+
 
 class TestGetRunOutputPureReturnContract(_AuthContext):
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)

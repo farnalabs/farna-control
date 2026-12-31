@@ -152,6 +152,7 @@ def _config_yaml(
         "entities:\n"
         "  pipelines:\n"
         f"    - name: {pipeline_name}\n"
+        "      workspace: Default\n"
         "      graph:\n"
         "        nodes:\n"
         f'          - id: "{node_id}"\n'

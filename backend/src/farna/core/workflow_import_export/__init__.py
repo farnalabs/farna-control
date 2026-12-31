@@ -2818,6 +2818,11 @@ async def _create_imported_pipeline(
     business_owner_id, reliability_owner_id = await _resolve_owner_emails_for_import(ctx, pipeline_info)
     imported_config = pipeline_info.get("config_json")
     config_json = imported_config if imported_config is not None else {}
+    # ADR 077 §10: bundle imports are org-scoped, so resolve the
+    # Default workspace explicitly instead of relying on a hidden CRUD fallback.
+    from farna.db.crud.workspace import ensure_default_workspace
+
+    workspace = await ensure_default_workspace(ctx.session, org_id=ctx.org_id, created_by=ctx.created_by)
     attempt_p = 0
     while True:
         try:
@@ -2830,6 +2835,7 @@ async def _create_imported_pipeline(
                     description=pipeline_info.get("description"),
                     visibility="org",
                     owner_team_id=ctx.owner_team_id,
+                    workspace_id=workspace.id,
                     node_timeout_seconds=pipeline_info.get("node_timeout_seconds") or DEFAULT_NODE_TIMEOUT,
                     # FAR-1257: deliberately a bare ``.get`` (NOT ``or ...``) —
                     # None IS the meaningful "no override" value here, and an

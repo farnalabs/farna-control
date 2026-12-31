@@ -21,11 +21,11 @@ from farna.db.models.error_event import (
 from farna.migration_gate import classify_file, classify_stop
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0417_unattributed_preauth_errors.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0418_unattributed_preauth_errors.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0417_unattributed_preauth_errors", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0418_unattributed_preauth_errors", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
