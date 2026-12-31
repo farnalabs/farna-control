@@ -797,15 +797,17 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
         if alter_match is None:
             continue
         table = _normalize_table_name(alter_match.group("table"))
-        action = stripped[alter_match.end() :].strip()
-        add_constraint = _ADD_CONSTRAINT_RE.match(action)
-        if add_constraint is None:
+        if table in tables:
             continue
-        rest = add_constraint.group("rest")
-        if table in tables or _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
-            continue
-        if blocking_table is None:
-            blocking_table = table
+        for action in _split_alter_table_actions(stripped[alter_match.end() :].strip()):
+            add_constraint = _ADD_CONSTRAINT_RE.match(action)
+            if add_constraint is None:
+                continue
+            rest = add_constraint.group("rest")
+            if _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+                continue
+            if blocking_table is None:
+                blocking_table = table
     return blocking_table is not None, blocking_table
 
 
@@ -815,9 +817,12 @@ _DO_FORBIDDEN_BODY_RE = re.compile(
     re.IGNORECASE,
 )
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"^(?:GRANT|REVOKE)\b", re.IGNORECASE),
-    re.compile(r"^ALTER\s+(?:TABLE|FUNCTION|SEQUENCE|TYPE|SCHEMA|VIEW|MATERIALIZED\s+VIEW)\b[\s\S]*\bOWNER\s+TO\b", re.IGNORECASE),
-    re.compile(r"^ALTER\s+DEFAULT\s+PRIVILEGES\b[\s\S]*\bGRANT\b", re.IGNORECASE),
+    re.compile(r"(?:GRANT|REVOKE)\s+\S[\s\S]*", re.IGNORECASE),
+    re.compile(
+        r"ALTER\s+(?:TABLE|FUNCTION|SEQUENCE|TYPE|SCHEMA|VIEW|MATERIALIZED\s+VIEW)\b[\s\S]*\bOWNER\s+TO\s+\S[\s\S]*",
+        re.IGNORECASE,
+    ),
+    re.compile(r"ALTER\s+DEFAULT\s+PRIVILEGES\b[\s\S]*\bGRANT\s+\S[\s\S]*", re.IGNORECASE),
 )
 
 
@@ -881,6 +886,36 @@ def _extract_do_body(statement: str) -> str | None:
     return None
 
 
+def _skip_sql_whitespace(sql: str, index: int) -> int:
+    while index < len(sql) and sql[index].isspace():
+        index += 1
+    return index
+
+
+def _consume_execute_terminator(sql: str, index: int) -> int:
+    """Return the index after optional whitespace and one ``;``, or ``-1`` on trailing junk."""
+    index = _skip_sql_whitespace(sql, index)
+    if index >= len(sql):
+        return index
+    if sql[index] != ";":
+        return -1
+    return index + 1
+
+
+def _safe_execute_statement(content: str) -> bool:
+    """Whether an EXECUTE literal is exactly one recognised additive statement.
+
+    The literal is stripped of comments and must contain no statement separator
+    at all (a multi-statement string is rejected outright), then must full-match
+    an anchored safe-statement pattern. A prefix match is not enough: the whole
+    string has to be the safe statement.
+    """
+    cleaned = _strip_sql_comments(content).strip()
+    if not cleaned or ";" in cleaned:
+        return False
+    return any(pattern.fullmatch(cleaned) for pattern in _SAFE_DO_EXECUTE_PATTERNS)
+
+
 def _do_body_is_resolvable_additive(body: str) -> bool:
     """Whether every dynamic EXECUTE in a DO block is a recognised additive statement."""
     cleaned = _strip_sql_comments(body)
@@ -893,16 +928,17 @@ def _do_body_is_resolvable_additive(body: str) -> bool:
             sanitized.append(cleaned[cursor:])
             break
         sanitized.append(cleaned[cursor : match.end()])
-        index = match.end()
-        while index < len(cleaned) and cleaned[index].isspace():
-            index += 1
+        index = _skip_sql_whitespace(cleaned, match.end())
         if index >= len(cleaned) or not (cleaned[index] == "'" or cleaned[index] == "$" or _is_escape_string_start(cleaned, index)):
             return False
         parsed = _read_quoted_content(cleaned, index)
         if parsed is None:
             return False
         content, cursor = parsed
-        if not any(pattern.match(content.strip()) for pattern in _SAFE_DO_EXECUTE_PATTERNS):
+        if not _safe_execute_statement(content):
+            return False
+        cursor = _consume_execute_terminator(cleaned, cursor)
+        if cursor == -1:
             return False
         found_execute = True
         sanitized.append(" ")
@@ -971,7 +1007,7 @@ def _classify_execute_statements(
             revision="",
             operation="add_constraint",
             detail=f"constraint is added as immediately valid on existing table {constraint_table!r}, scanning the whole table under a lock",
-            remedy="add it NOT VALID and VALIDATE it in a separate statement, or move it to a later release",
+            remedy="add a CHECK/FOREIGN KEY NOT VALID and VALIDATE it in a separate statement; for PRIMARY KEY/UNIQUE build a unique index CONCURRENTLY and attach it with USING INDEX, or move it to a later release",
             lineno=op.lineno,
         )
     return None
@@ -1160,7 +1196,7 @@ _CREATE_INDEX_TARGET_RE = re.compile(
     re.IGNORECASE,
 )
 _ALTER_TABLE_RE = re.compile(
-    rf"^ALTER\s+TABLE\s+(?:ONLY\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})\s+",
+    rf"^ALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:ONLY\s+)?(?P<table>{_QUALIFIED_IDENTIFIER})\s+",
     re.IGNORECASE,
 )
 _ADD_COLUMN_RE = re.compile(r"^ADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?", re.IGNORECASE)
@@ -1169,7 +1205,7 @@ _ALTER_COLUMN_RE = re.compile(
     re.IGNORECASE,
 )
 _ADD_CONSTRAINT_RE = re.compile(
-    r"^ADD\s+(?:CONSTRAINT\s+\S+\s+)?(?P<constraint>CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|EXCLUDE)\b(?P<rest>.*)$",
+    rf"^ADD\s+(?:CONSTRAINT\s+{_IDENTIFIER_PART}\s+)?(?P<constraint>CHECK|UNIQUE|PRIMARY\s+KEY|FOREIGN\s+KEY|EXCLUDE)\b(?P<rest>.*)$",
     re.IGNORECASE | re.DOTALL,
 )
 _SET_RELOPTIONS_RE = re.compile(r"^SET\s*\(", re.IGNORECASE)
@@ -1187,6 +1223,55 @@ _UNRESOLVED_REMEDY = "express the change as a recognised additive statement, or 
 def _normalize_table_name(token: str) -> str:
     """Stripped, unquoted, lower-cased table name (schema prefix dropped)."""
     return token.rsplit(".", maxsplit=1)[-1].strip('"').lower()
+
+
+def _split_alter_table_actions(action: str) -> list[str]:
+    """Split a comma-separated ALTER TABLE action list on top-level commas.
+
+    Commas inside parentheses (e.g. ``CHECK (a > 0, b > 0)``) and inside
+    quoted literals or identifiers are kept with their action.
+    """
+    actions: list[str] = []
+    buffer: list[str] = []
+    depth = 0
+    i = 0
+    length = len(action)
+    terminator: str | None = None
+    while i < length:
+        if terminator is not None:
+            i, terminator = _consume_quoted(action, i, terminator, buffer)
+            continue
+        char = action[i]
+        if char in ("E", "e") and _is_escape_string_start(action, i):
+            buffer.append(char)
+            buffer.append("'")
+            i += 2
+            terminator = "E'"
+            continue
+        if char in ("'", '"'):
+            buffer.append(char)
+            i += 1
+            terminator = char
+            continue
+        dollar = _DOLLAR_QUOTE_RE.match(action, i)
+        if dollar is not None:
+            buffer.append(dollar.group(0))
+            i = dollar.end()
+            terminator = dollar.group(0)
+            continue
+        if char == "(":
+            depth += 1
+        elif char == ")":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            actions.append("".join(buffer).strip())
+            buffer = []
+            i += 1
+            continue
+        buffer.append(char)
+        i += 1
+    actions.append("".join(buffer).strip())
+    return [item for item in actions if item]
 
 
 def _parse_create_table(statement: str) -> tuple[str, bool] | None:
@@ -1273,7 +1358,7 @@ def _classify_raw_add_column(definition: str, table: str, created_tables: set[st
     return None
 
 
-def _classify_raw_alter_table(action: str, table: str, created_tables: set[str], path: str, revision: str) -> Violation | None:
+def _classify_raw_alter_action(action: str, table: str, created_tables: set[str], path: str, revision: str) -> Violation | None:
     if _SET_RELOPTIONS_RE.match(action):
         return None
     add_column = _ADD_COLUMN_RE.match(action)
@@ -1300,7 +1385,7 @@ def _classify_raw_alter_table(action: str, table: str, created_tables: set[str],
             revision,
             "add_constraint",
             f"constraint is added as immediately valid on existing table {table!r}, scanning the whole table under a lock",
-            "add it NOT VALID and VALIDATE it in a separate statement",
+            "add a CHECK/FOREIGN KEY NOT VALID and VALIDATE it in a separate statement; for PRIMARY KEY/UNIQUE build a unique index CONCURRENTLY and attach it with USING INDEX, or move it to a later release",
         )
     return _raw_violation(
         path,
@@ -1309,6 +1394,23 @@ def _classify_raw_alter_table(action: str, table: str, created_tables: set[str],
         f"ALTER TABLE action on {table!r} is outside the expand-only classifier",
         _UNRESOLVED_REMEDY,
     )
+
+
+def _classify_raw_alter_table(action: str, table: str, created_tables: set[str], path: str, revision: str) -> Violation | None:
+    actions = _split_alter_table_actions(action)
+    if not actions:
+        return _raw_violation(
+            path,
+            revision,
+            "alter_table",
+            f"ALTER TABLE action on {table!r} is outside the expand-only classifier",
+            _UNRESOLVED_REMEDY,
+        )
+    for single_action in actions:
+        violation = _classify_raw_alter_action(single_action, table, created_tables, path, revision)
+        if violation is not None:
+            return violation
+    return None
 
 
 def _classify_raw_create(
@@ -1403,8 +1505,9 @@ def classify_raw_sql(
     LangGraph checkpointer schema managed by the pipeline-engine saver).
     Rules and messages mirror :func:`classify_ops`: a new table is empty so its
     indexes and constraints are safe; an index on an existing table must be
-    ``CONCURRENTLY``; a constraint on an existing table must be ``NOT VALID``;
-    a NOT NULL column or volatile default on an existing table is rejected; and
+    ``CONCURRENTLY``; a constraint on an existing table must be ``NOT VALID`` or
+    adopt a pre-built unique index with ``USING INDEX``; a NOT NULL column or
+    volatile default on an existing table is rejected; and
     drops, renames, ``SET NOT NULL`` and ``ALTER COLUMN ... TYPE`` are
     contractions. Statements the classifier cannot resolve fail closed.
 

@@ -406,6 +406,52 @@ def test_raw_sql_default_null_and_quoted_constraint_words_are_allowed() -> None:
     assert not gate.classify_raw_sql(statements)
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE IF EXISTS existing_table ADD CONSTRAINT pk_runs PRIMARY KEY (id);",
+        'ALTER TABLE existing_table ADD CONSTRAINT "pk runs" PRIMARY KEY (id);',
+        "ALTER TABLE existing_table ADD CONSTRAINT pk_runs PRIMARY KEY (id), ADD CONSTRAINT ck CHECK (id > 0) NOT VALID;",
+        "ALTER TABLE existing_table ADD CONSTRAINT ck CHECK (id > 0) NOT VALID, ADD CONSTRAINT pk_runs PRIMARY KEY (id);",
+        "ALTER TABLE existing_table ADD CONSTRAINT u UNIQUE USING INDEX uq_runs, ADD CONSTRAINT pk_runs PRIMARY KEY (id);",
+        "ALTER TABLE existing_table ADD CONSTRAINT pk_runs PRIMARY KEY (id), ADD CONSTRAINT u UNIQUE USING INDEX uq_runs;",
+    ],
+    ids=[
+        "if-exists",
+        "quoted-constraint-name-with-space",
+        "not-valid-second-action",
+        "not-valid-first-action",
+        "using-index-first-action",
+        "using-index-second-action",
+    ],
+)
+def test_raw_sql_constraint_spelling_and_mixed_action_bypasses_are_rejected(sql: str) -> None:
+    violations = gate.classify_raw_sql([sql])
+    assert len(violations) == 1
+    assert violations[0].operation == "add_constraint"
+    assert "immediately valid" in violations[0].detail
+
+
+def test_raw_sql_if_exists_constraint_on_same_statement_created_table_is_allowed() -> None:
+    statements = ["CREATE TABLE fresh (id int); ALTER TABLE IF EXISTS fresh ADD CONSTRAINT pk_fresh PRIMARY KEY (id);"]
+    assert not gate.classify_raw_sql(statements)
+
+
+def test_raw_sql_safe_mixed_alter_actions_with_nested_commas_are_allowed() -> None:
+    statements = [
+        "ALTER TABLE existing_table ADD CONSTRAINT ck CHECK (id > 0, id < 100) NOT VALID, ADD CONSTRAINT ck2 CHECK (id > 0) NOT VALID;",
+        'ALTER TABLE existing_table ADD CONSTRAINT "ck, runs" CHECK (id > 0) NOT VALID;',
+        "ALTER TABLE existing_table ADD CONSTRAINT u UNIQUE USING INDEX uq_runs, ADD CONSTRAINT u2 UNIQUE USING INDEX uq_runs2;",
+    ]
+    assert not gate.classify_raw_sql(statements)
+
+
+def test_raw_sql_empty_alter_table_action_fails_closed() -> None:
+    violation = gate._classify_raw_alter_table("", "existing_table", set(), "m.py", "r")
+    assert violation is not None
+    assert violation.operation == "alter_table"
+
+
 # ---------------------------------------------------------------------------
 # Execute raw SQL CREATE INDEX classification
 # ---------------------------------------------------------------------------
@@ -496,6 +542,46 @@ def test_execute_additive_sql_immediately_valid_constraint_is_rejected(tmp_path:
     assert "runs" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "ALTER TABLE IF EXISTS runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)",
+        'ALTER TABLE runs ADD CONSTRAINT "pk runs" PRIMARY KEY (id)',
+        "ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id), ADD CONSTRAINT ck CHECK (id > 0) NOT VALID",
+        "ALTER TABLE runs ADD CONSTRAINT ck CHECK (id > 0) NOT VALID, ADD CONSTRAINT pk_runs PRIMARY KEY (id)",
+        "ALTER TABLE runs ADD CONSTRAINT u UNIQUE USING INDEX uq_runs, ADD CONSTRAINT pk_runs PRIMARY KEY (id)",
+        "ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id), ADD CONSTRAINT u UNIQUE USING INDEX uq_runs",
+    ],
+    ids=[
+        "if-exists",
+        "quoted-constraint-name-with-space",
+        "not-valid-second-action",
+        "not-valid-first-action",
+        "using-index-first-action",
+        "using-index-second-action",
+    ],
+)
+def test_execute_additive_sql_constraint_spelling_and_mixed_action_bypasses_are_rejected(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_constraint_bypass.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "add_constraint"
+    assert "immediately valid" in violations[0].detail
+
+
+def test_execute_additive_sql_if_exists_constraint_on_created_table_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_new_table_if_exists_constraint.py",
+        "import sqlalchemy as sa\nfrom alembic import op\n\ndef upgrade():\n    op.create_table('fresh', sa.Column('id', sa.Integer(), nullable=False))\n    op.execute('ALTER TABLE IF EXISTS fresh ADD CONSTRAINT pk_fresh PRIMARY KEY (id)')  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
 def test_execute_additive_sql_not_valid_constraint_is_allowed(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -526,13 +612,57 @@ def test_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) ->
     assert "unresolved DO" in violations[0].detail
 
 
-def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: Path) -> None:
+def test_execute_additive_sql_grant_do_block_is_allowed(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
         "raw_safe_do_block.py",
         "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN EXECUTE 'GRANT SELECT ON TABLE public.runs TO app'; END $$;\")  # migration-gate: additive-sql\n",
     )
     assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_role_guarded_do_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ BEGIN IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app') THEN EXECUTE 'GRANT SELECT ON TABLE public.runs TO app'; END IF; END $$;\")  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON runs TO app; CREATE INDEX ix_runs ON runs (id)'; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON runs TO app; ALTER TABLE runs ADD CONSTRAINT pk_runs PRIMARY KEY (id)'; END $$;",
+        "DO $$ BEGIN EXECUTE 'ALTER TABLE runs OWNER TO app; CREATE INDEX ix_runs ON runs (id)'; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON runs TO app; INSERT INTO runs VALUES (1)'; END $$;",
+        "DO $$ BEGIN EXECUTE $q$GRANT SELECT ON runs TO app; CREATE INDEX ix_runs ON runs (id)$q$; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON runs TO app' || '; CREATE INDEX ix_runs ON runs (id)'; END $$;",
+        "DO $$ BEGIN EXECUTE 'GRANT SELECT ON runs TO app' USING 1; END $$;",
+        "DO $$ BEGIN EXECUTE E'GRANT SELECT ON runs TO app; CREATE INDEX ix_runs ON runs (id)'; END $$;",
+    ],
+    ids=[
+        "grant-prefix-index",
+        "grant-prefix-constraint",
+        "owner-to-prefix-index",
+        "grant-prefix-insert",
+        "dollar-quoted-multi-statement",
+        "concatenation-after-literal",
+        "using-clause-after-literal",
+        "escape-string-multi-statement",
+    ],
+)
+def test_execute_additive_sql_do_block_rejects_multi_statement_literals(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_do_bypass.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert "unresolved DO" in violations[0].detail
 
 
 def test_bind_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) -> None:
@@ -705,17 +835,56 @@ def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE some_var; END")
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'unterminated; END")
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; DROP TABLE t; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a; CREATE INDEX ix ON t (id)'; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a' || '; CREATE INDEX ix ON t (id)'; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a' USING 1; END")
+    assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a' END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a' ; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER TABLE t OWNER TO r'; END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'ALTER DEFAULT PRIVILEGES FOR ROLE r IN SCHEMA public GRANT SELECT ON TABLES TO a'; END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE $q$GRANT SELECT ON t TO a$q$; END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE E'GRANT SELECT ON t TO a'; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; EXECUTE 'REVOKE SELECT ON t FROM a'; END")
+
+
+def test_safe_execute_statement_requires_one_anchored_statement() -> None:
+    assert not gate._safe_execute_statement("   ")
+    assert not gate._safe_execute_statement("GRANT SELECT ON t TO a;")
+    assert not gate._safe_execute_statement("GRANT SELECT ON t TO a; DROP TABLE t")
+    assert not gate._safe_execute_statement("CREATE INDEX ix ON t (id)")
+    assert not gate._safe_execute_statement("ALTER TABLE t RENAME TO u")
+    assert gate._safe_execute_statement("GRANT SELECT ON t TO a")
+    assert gate._safe_execute_statement("REVOKE SELECT ON t FROM a")
+    assert gate._safe_execute_statement("ALTER TABLE t OWNER TO r")
+    assert gate._safe_execute_statement("ALTER DEFAULT PRIVILEGES FOR ROLE r IN SCHEMA public GRANT SELECT ON TABLES TO a")
+    assert gate._safe_execute_statement("/* lead */ GRANT SELECT ON t TO a")
+
+
+def test_split_alter_table_actions_keeps_quoted_and_nested_commas() -> None:
+    actions = gate._split_alter_table_actions("ADD CONSTRAINT c CHECK (a IN (1, 2)) NOT VALID, ALTER COLUMN \"a,b\" SET DEFAULT E'x,y', ALTER COLUMN c SET DEFAULT $$p,q$$")
+    assert len(actions) == 3
+    assert actions[0] == "ADD CONSTRAINT c CHECK (a IN (1, 2)) NOT VALID"
+    assert actions[1] == "ALTER COLUMN \"a,b\" SET DEFAULT E'x,y'"
+    assert actions[2] == "ALTER COLUMN c SET DEFAULT $$p,q$$"
+    assert not gate._split_alter_table_actions("  ")
 
 
 def test_raw_blocking_constraint_handles_multiple_and_non_table_alters() -> None:
     assert gate._raw_blocking_constraint("ALTER INDEX ix SET (fillfactor = 90)", set()) == (False, None)
     assert gate._raw_blocking_constraint("ALTER TABLE runs ADD CONSTRAINT u UNIQUE USING INDEX uq", set()) == (False, None)
+    assert gate._raw_blocking_constraint("ALTER TABLE IF EXISTS runs ADD CONSTRAINT pk PRIMARY KEY (id)", set()) == (True, "runs")
+    assert gate._raw_blocking_constraint('ALTER TABLE runs ADD CONSTRAINT "pk runs" PRIMARY KEY (id)', set()) == (True, "runs")
+    assert gate._raw_blocking_constraint(
+        "ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id), ADD CONSTRAINT ck CHECK (id > 0) NOT VALID",
+        set(),
+    ) == (True, "runs")
     assert gate._raw_blocking_constraint("CREATE TABLE fresh (id int); ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)", set()) == (False, None)
+    assert gate._raw_blocking_constraint(
+        "ALTER TABLE runs ADD CONSTRAINT ck CHECK (id > 0) NOT VALID, ADD CONSTRAINT pk PRIMARY KEY (id)",
+        set(),
+    ) == (True, "runs")
     found_fresh, table_fresh = gate._raw_blocking_constraint(
         "CREATE TABLE IF NOT EXISTS fresh (id int); ALTER TABLE fresh ADD CONSTRAINT pk PRIMARY KEY (id)",
         set(),
@@ -871,6 +1040,19 @@ VERSIONS = Path(__file__).resolve().parents[3] / "src" / "farna" / "db" / "migra
     ],
 )
 def test_existing_accepted_index_migrations_classify_as_additive(filename: str) -> None:
+    assert not gate.classify_file(VERSIONS / filename)
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "0393_ticket_to_pr_deliveries.py",
+        "0399_farna_agent_schema.py",
+        "0406_break_glass_function_ownership.py",
+        "0412_run_budget_reservations.py",
+    ],
+)
+def test_role_guarded_do_migrations_classify_as_additive(filename: str) -> None:
     assert not gate.classify_file(VERSIONS / filename)
 
 
