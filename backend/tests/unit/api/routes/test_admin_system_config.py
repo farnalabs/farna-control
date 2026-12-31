@@ -118,6 +118,7 @@ async def test_admin_list_config_masks_sensitive_values_inside_begin() -> None:
     by_key = {entry.key: entry.value for entry in result}
     assert by_key["display_name"] == "Farna Control"
     assert by_key["webhook_secret"] == "\u2022\u2022\u2022\u2022\u2022\u2022"
+    assert "super-secret" not in by_key["webhook_secret"]
 
 
 async def test_admin_delete_config_runs_write_inside_begin() -> None:
