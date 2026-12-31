@@ -342,7 +342,7 @@ describe('RunsListView', () => {
   // skeleton, NOT an indeterminate spinner, while the first page loads.
   it('renders the table skeleton (not a spinner) while loading', async () => {
     const getMock = GET
-    const original = getMock.getMockImplementation()
+    const original = getMock.getMockImplementation()!
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/runs') return new Promise(() => {})
       return original
@@ -1246,7 +1246,7 @@ describe('RunsListView failure and retry', () => {
     routeMocks.query = { status: 'running' }
     let fail = true
     const getMock = GET
-    const original = getMock.getMockImplementation()
+    const original = getMock.getMockImplementation()!
     getMock.mockImplementation((url: string) => {
       if (url === '/api/v1/runs') {
         return fail
@@ -1286,7 +1286,7 @@ describe('RunsListView failure and retry', () => {
   it('offers a retry that re-requests the same cursor page after a next-page failure', async () => {
     mockResponses['/api/v1/runs'] = listWith(manyRuns.slice(0, 20), { next_cursor: 'cursor-1', has_more: true, total: 25 })
     const getMock = GET
-    const original = getMock.getMockImplementation()
+    const original = getMock.getMockImplementation()!
     const wrapper = mountViewWithRealErrors()
     await flushPromises()
     await nextTick()
