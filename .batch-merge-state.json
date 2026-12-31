@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
+  "batch_head_sha": "c3e2d0c3e10782f297ba286cf2d23ee031a98f59",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
-  "checkpointed_at": "2026-12-31T09:25:45Z",
+  "checkpointed_at": "2026-12-31T09:25:49Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-31T09:25:49Z",
+      "head_sha": "c3e2d0c3e10782f297ba286cf2d23ee031a98f59",
+      "included_count": 1,
+      "pending_count": 7,
+      "pr_number": 4991
+    }
+  ],
   "created_at": "2026-12-31T09:25:33Z",
   "dispatched_at": null,
   "excluded": [
@@ -137,12 +145,7 @@
       "title": "fix(FAR-3762): surface model-backend initialisation failures in model-judge check details"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "far-3701-check-barrier-gate",
       "head_sha": "5f84636b6a81ab3c314b0206c643ffc3ee2d715c",
@@ -155,7 +158,13 @@
       ],
       "number": 4991,
       "title": "feat(FAR-3701): compile node-scoped block checks as check-barrier gates"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3776-generic-roles",
       "head_sha": "5a0bdc64cb0b2944c66e5444e8f58ab8db5c2d0b",
@@ -242,6 +251,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T09:25:45Z",
+  "updated_at": "2026-12-31T09:25:49Z",
   "version": 1
 }
