@@ -12,9 +12,11 @@ the schema the document advertises.
 from fastapi.testclient import TestClient
 from jsonschema import Draft202012Validator
 
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.api.openapi import (
     PROBLEM_DETAIL_NAME,
     PROBLEM_DETAIL_REF,
+    PROBLEM_DETAIL_SCHEMA,
     VALIDATION_ERROR_REF,
     apply_error_response_schemas,
 )
@@ -110,6 +112,25 @@ class TestApplyErrorResponseSchemas:
         assert "ValidationError" in document["components"]["schemas"]
 
 
+class TestProblemDetailSchema:
+    """The published ProblemDetail component matches the runtime model."""
+
+    def test_schema_properties_and_required_fields_match_the_runtime_model(self) -> None:
+        runtime_fields = ProblemDetail.model_fields
+        schema = PROBLEM_DETAIL_SCHEMA
+
+        assert set(schema["properties"]) == set(runtime_fields)
+        required = {name for name, field in runtime_fields.items() if field.is_required()}
+        assert set(schema["required"]) == required
+
+    def test_remedy_is_a_declared_optional_string_extension_member(self) -> None:
+        remedy = PROBLEM_DETAIL_SCHEMA["properties"]["remedy"]
+
+        assert remedy["type"] == "string"
+        assert remedy["description"]
+        assert "remedy" not in PROBLEM_DETAIL_SCHEMA["required"]
+
+
 class TestLiveDocument:
     """The document the app serves, and the body it serves alongside it."""
 
@@ -136,3 +157,14 @@ class TestLiveDocument:
         assert isinstance(body["detail"], str)
 
         _validator_for(app.openapi(), PROBLEM_DETAIL_REF).validate(body)
+
+    def test_refusal_problem_with_remedy_matches_the_declared_schema(self) -> None:
+        body = ProblemDetail.from_type(
+            ProblemType.CONFLICT,
+            detail="No active model backend is configured.",
+            code="first_run.reference_stack.model_routing_missing",
+            remedy="Open Model routing and activate a model backend, then run the wizard again.",
+        ).model_dump(mode="json", exclude_none=True)
+        errors = list(_validator_for(_live_document(), PROBLEM_DETAIL_REF).iter_errors(body))
+
+        assert not errors, [error.message for error in errors]

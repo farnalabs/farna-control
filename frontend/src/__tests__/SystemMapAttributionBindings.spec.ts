@@ -343,6 +343,27 @@ describe('SystemMapAttributionBindings', () => {
     expect(second.text()).toContain('Could not load triggers')
   })
 
+  it('surfaces resolved error envelopes from the pipeline and trigger lookups', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/pipelines') return Promise.resolve({ data: undefined, error: { detail: 'pipelines refused' } })
+      return Promise.resolve({ data: {} })
+    })
+    const first = mountComponent()
+    await flushPromises()
+    expect(first.text()).toContain('pipelines refused')
+
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/pipelines') return Promise.resolve(pipelinesResponse())
+      if (path === '/api/v1/triggers') return Promise.resolve({ data: undefined, error: { detail: 'triggers refused' } })
+      return Promise.resolve({ data: {} })
+    })
+    const second = mountComponent()
+    await flushPromises()
+    await choose(second, 'system-map-binding-pipeline', 'pipe-1')
+    await flushPromises()
+    expect(second.text()).toContain('triggers refused')
+  })
+
   async function submitActionPipelineBinding(wrapper: Awaited<ReturnType<typeof mountComponent>>): Promise<void> {
     await choose(wrapper, 'system-map-binding-kind', 'action_pipeline')
     await choose(wrapper, 'system-map-binding-node', 'loop-1')

@@ -192,7 +192,7 @@ async def test_seed_modulo_users_no_org_creates_default_org(monkeypatch: pytest.
     created_org = session.add.call_args_list[0].args[0]
     assert isinstance(created_org, Organisation)
     assert created_org.slug == "default"
-    assert session.add.call_count == 3  # default org + account + membership
+    assert session.add.call_count == 4  # default org + default workspace + account + membership
 
 
 @pytest.mark.anyio
@@ -711,3 +711,27 @@ async def test_ensure_default_organisation_reuses_existing_tenant_org() -> None:
     assert found is org
     assert created is False
     assert session.add.call_count == 0
+
+
+@pytest.mark.anyio
+async def test_ensure_default_organisation_creates_org_and_default_workspace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.db.models.organisation import Organisation
+    from farna.db.models.workspace import Workspace
+    from farna.db.seed import ensure_default_organisation
+
+    session = _mock_session(_result(scalar_one_or_none=None))
+    set_rls_org = AsyncMock()
+    monkeypatch.setattr("farna.db.seed.set_rls_org", set_rls_org)
+
+    org, created = await ensure_default_organisation(session)
+
+    assert created is True
+    assert isinstance(org, Organisation)
+    assert org.slug == "default"
+    added = [call.args[0] for call in session.add.call_args_list]
+    assert len(added) == 2
+    assert isinstance(added[0], Organisation)
+    assert isinstance(added[1], Workspace)
+    assert added[1].organisation_id == org.id
+    set_rls_org.assert_awaited_once_with(session, org.id)
+    assert session.flush.await_count == 2

@@ -136,11 +136,17 @@ further requests wait up to ten seconds and then get `503`. It checks the client
 secret before applying any rate limit, so bad
 requests from elsewhere behind a shared proxy address cannot stop the identity
 provider getting tokens. Refused requests share a per-source-address limit and
-lockout; successful ones are counted per client, as are requests with an access
-token.
+lockout; successful ones are counted per client. Requests with an access token
+are counted per client and secret generation, so a token issued before a rotation
+does not use up the new secret's budget.
 
 Rejected User and Group writes made with an access token appear in the Users
-page warnings like any other. Requests to the token endpoint do not.
+page warnings like any other, including a body that is not valid JSON and a
+server error while the client was being checked. A revoked or rotated token
+raises no warning, except that a throttled request is accepted on the token's
+signature and expiry alone. If the client cannot be checked at all, nothing is
+recorded and the server log says so. Requests to the token endpoint are never
+recorded.
 
 Create, rotate, revoke, token issuance, refused token requests and requests
 using a revoked, rotated or no longer authorised client are written to the

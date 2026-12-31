@@ -73,6 +73,7 @@ def _make_pipeline(*, owner_team_id: uuid.UUID | None, visibility: str) -> Magic
     p.description = None
     p.visibility = visibility
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}

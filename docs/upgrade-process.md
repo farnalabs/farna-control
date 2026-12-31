@@ -581,11 +581,11 @@ migration files a pull request **adds**, relative to the last published
 | Add a nullable column | Drop a table, column, index or constraint |
 | Add a table (with its indexes and constraints) | Rename a table, column, schema, index or constraint |
 | Add an index `CONCURRENTLY` | A type change that narrows or rewrites the table |
-| Add a constraint `NOT VALID`, then `VALIDATE` it | `SET NOT NULL` |
+| Add a constraint `NOT VALID`, then `VALIDATE` it (or adopt a pre-built index with `USING INDEX` for PRIMARY KEY/UNIQUE) | `SET NOT NULL` |
 | A bounded, idempotent data backfill | A column with a volatile server default (`gen_random_uuid()`, `clock_timestamp()`, `nextval()`) |
 | A literal server default, optionally cast (`0::bigint`, `'{}'::jsonb`) | `CREATE OR REPLACE` of a function, procedure, view or trigger |
 | Widen a type where PostgreSQL does not rewrite the table (written as an annotated `op.execute`; a bare `alter_column` type change fails closed) | A non-concurrent index on a populated table |
-| | Any DDL the classifier cannot resolve (for example a `DO`/`EXECUTE` block) |
+| | Any DDL the classifier cannot resolve (for example an unresolved `DO`/`EXECUTE` block) |
 
 **Raw SQL needs an explicit classification.** A gate cannot reliably parse SQL,
 so `op.execute` with a raw string or a `sa.text` clause must carry a
@@ -601,7 +601,7 @@ op.execute(_CREATE_IF_MISSING_SQL)
 | Category | Means | Rejected when |
 |---|---|---|
 | `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
-| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE` |
+| `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `ALTER TABLE ... ADD CONSTRAINT ... USING INDEX`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE`, an immediately-valid `ADD CONSTRAINT` on an existing table (add `NOT VALID` where PostgreSQL allows it; for PRIMARY KEY/UNIQUE build a unique index `CONCURRENTLY` and attach it with `USING INDEX`), a non-concurrent `CREATE [UNIQUE] INDEX` on a table the same migration does not create, or an unresolved `DO`/`EXECUTE` block |
 | `expand-check` | A CHECK replacement proven wider: the drop line carries `previous="<col> IN (<literal list>)"`; the following same-name/same-table NOT VALID CHECK must use the same column with a literal IN-list containing every old value, then a `VALIDATE CONSTRAINT` for the same table and constraint | The previous or replacement predicate is missing or not an IN-list, the replacement narrows or changes the column, it is not NOT VALID, the following `VALIDATE CONSTRAINT` is missing or names another table/constraint, the target is schema-qualified, or `expand-check` is placed on an `op.execute`/raw-SQL call. Outside the annotated `drop_constraint` it grants no exemption. |
 
 An explicit `expand-check` example:
@@ -612,6 +612,21 @@ op.drop_constraint("ck_kind", "items", type_="check")
 op.create_check_constraint("ck_kind", "items", "kind IN ('a', 'b', 'c')", postgresql_not_valid=True)
 op.execute("ALTER TABLE items VALIDATE CONSTRAINT ck_kind")  # migration-gate: additive-sql
 ```
+
+Every `DO` block, whether or not it contains a dynamic `EXECUTE`, is accepted only when its executable code (after stripping comments and blanking quoted literals) contains no DDL, DCL or utility operation: `CREATE`, `ALTER`, `DROP`, `TRUNCATE`, `RENAME`, `GRANT`, `REVOKE`, `REASSIGN OWNED`, `IMPORT FOREIGN SCHEMA`, `SET [SESSION|LOCAL] ROLE`, `SET [SESSION|LOCAL] SESSION AUTHORIZATION`, `RESET ROLE`, `RESET SESSION AUTHORIZATION`, `COMMENT ON`, `SECURITY LABEL`, `COPY`, `CALL`, `VACUUM`, `REINDEX`, `REFRESH MATERIALIZED VIEW`, `CLUSTER`, `LOCK` at the start of a statement in any form (with or without `TABLE`, per-element `ONLY` or `ONLY (name)`, comma-separated table lists, the optional `*`, and any lock mode or `NOWAIT`), `ANALYZE`/`ANALYSE` or `LOAD`, and it must not contain a nested `DO` (whose body would be unanalysable). Plain DML (a stamp or backfill), including `ON CONFLICT ... DO NOTHING/UPDATE`, and read-only diagnostics remain allowed. The remedy for a rejected `DO` block is to express the operation as recognised additive SQL the gate can classify, or move it to a later release behind a declared upgrade stop. A `DO` block with a dynamic `EXECUTE` is accepted only when every `EXECUTE` is additionally one recognised additive `GRANT`/`REVOKE`/`ALTER ... OWNER TO`/`ALTER DEFAULT PRIVILEGES` statement with no concatenation or extra statements, and the rest of the body passes the same forbidden-operation check; any other dynamic `EXECUTE` is an unresolved block and is rejected.
+
+A raw `CREATE [UNIQUE] INDEX` is classified like `op.create_index`: `CONCURRENTLY`
+and an index on a table created in the same migration are accepted; a
+non-concurrent index on any other table is a `create_index` violation and a
+`blocking-index` upgrade stop. Double-quoted identifiers, schema-qualified
+names, `IF NOT EXISTS`, multi-line statements and SQL comments are recognised. A
+justified plain build
+is accepted by declaring the migration revision with a rationale of at least 10
+characters in `backend/src/farna/migration_gate/acceptances.py`; an unlisted
+revision is rejected, and the declaration does not waive contraction checks. The
+accepted plain build passes the pre-deploy gate and is treated as additive for
+the upgrade-stop record. Migrations 0378, 0380, 0384, 0386, 0393, 0399 and 0408
+carry a declared acceptance entry.
 
 **Which signal the gate reads.** It imports each added migration and runs
 `upgrade()` against a recording stand-in for `alembic.op`, so it reads the

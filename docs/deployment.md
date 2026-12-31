@@ -54,6 +54,12 @@ SECRET_KEY=<random-64-char-string>
 FERNET_KEY=<random-44-char-base64>
 ```
 
+Generate the Fernet key with:
+
+```bash
+FERNET_KEY=$(openssl rand -base64 32)
+```
+
 ### Running
 
 ```bash

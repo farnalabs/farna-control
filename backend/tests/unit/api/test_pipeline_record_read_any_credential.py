@@ -72,6 +72,7 @@ def _make_pipeline(
     p.environment_profile_id = None
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}

@@ -33,6 +33,7 @@ from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org
 from farna.settings import Settings
 
@@ -133,7 +134,7 @@ async def _seed(
         session.add(Account(id=account_id, email=f"agentprov-{account_id.hex[:8]}@example.com", display_name="Agent Provenance User"))
         await session.flush()
         session.add(OrgMembership(organisation_id=org_id, account_id=account_id, role="admin"))
-        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Agent Provenance Pipeline", account_id=account_id))
+        session.add(Pipeline(id=pipeline_id, organisation_id=org_id, name="Agent Provenance Pipeline", account_id=account_id, workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}")))
         await session.flush()
         session.add(
             PipelineSnapshot(

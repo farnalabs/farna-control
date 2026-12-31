@@ -551,6 +551,7 @@
               />
               <span id="pipeline-queue-timeout-help" class="sr-only">{{ $t('views.PipelineEditorView.queue_timeout_help') }}</span>
             </div>
+            <PipelineQueuePriorityControl :pipeline-id="pipelineId" :pipeline="pipeline" :can-update-pipeline="canUpdatePipeline" />
             <div class="relative">
               <Button
                 type="button"
@@ -2465,15 +2466,15 @@
 import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, markRaw, provide, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, type Connection } from '@vue-flow/core'
+import { VueFlow, useVueFlow, MarkerType } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
 import { useDataFetch } from '../composables/useDataFetch'
-import { trapTabInElement } from '../composables/useFocusTrap'
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
+import { usePipelineEditorCanvasInteraction } from '../composables/usePipelineEditorCanvasInteraction'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
 import { usePipelineEditorHistoricView, type VersionDetailStatus } from '../composables/usePipelineEditorHistoricView'
@@ -2488,6 +2489,7 @@ import {
   findLegacyHitlDescriptionIssues as findLegacyHitlDescriptionIssuesImpl,
 } from '../composables/legacyHitlIssues'
 import { formatApiError, throwOnError } from '../lib/api/formatError'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { usePlanStore } from '../stores/planStore'
 
 import FormDialog from '../components/shared/FormDialog.vue'
@@ -2513,14 +2515,13 @@ import PipelineEdge from '../components/pipeline/edges/PipelineEdge.vue'
 import { NODE_REGISTRY, PIPELINE_CONNECTORS_KEY, PIPELINE_TEAM_NAMES_KEY } from '../components/pipeline/nodes/NodeRegistry'
 import type { CanvasFlowEdge, CanvasNodeProjection } from '../types/pipeline-graph-projection'
 import { shortId } from '../utils/format'
-import { AGENT_REQUIRED_MESSAGE, defaultEdgeForm } from './pipelineEditorConstants'
+import { defaultEdgeForm } from './pipelineEditorConstants'
 import { doesNodeHaveCapabilityScope } from '../utils/pipeline-graph'
 import { isBlockingSeverity, type SnapshotDiffPayload } from '../lib/pipelineSnapshotDiff'
 import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
-import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
@@ -2528,7 +2529,6 @@ import { usePipelineEditorPermissions } from '../composables/usePipelineEditorPe
 import { randomUuid } from '../lib/randomId'
 import { useProductAnalytics } from '../composables/useProductAnalytics'
 import { spotlight } from '../composables/useSpotlight'
-import { ANALYTICS_EVENTS } from '../composables/productAnalyticsEvents'
 import { useEnvironmentProfilesStore } from '../stores/environmentProfiles'
 import { NON_VERSION_CREATED_KINDS, SNAPSHOT_PAGE_SIZE } from '../lib/pipelineVersion'
 import Button from '../components/ui/Button.vue'
@@ -2538,19 +2538,19 @@ import Input from '../components/ui/Input.vue'
 import { Pencil as PencilIcon, LoaderCircle as LoaderCircleIcon, Download as DownloadIcon, Play as PlayIcon, Plus as PlusIcon, Maximize2 as Maximize2Icon, X as XIcon } from '@lucide/vue'
 import PipelineGovernanceVisibility from '../components/pipeline/PipelineGovernanceVisibility.vue'
 import PipelineEnvironmentProfileControl from '../components/pipeline/PipelineEnvironmentProfileControl.vue'
+import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePriorityControl.vue'
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
-  type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord,
-  type EditorEdge, type EditorNode, type ModelBackendRecord,
-  type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type ConnectorRecord, type EditorEdge, type EditorNode, type ModelBackendRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
-import { narrowValueMap, onTextInput, textValue } from './parameterValues'
+import { onTextInput, textValue } from './parameterValues'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
+import { usePipelineEditorRunFlow } from '../composables/usePipelineEditorRunFlow'
 import { usePipelineEditorViewportFit } from '../composables/usePipelineEditorViewportFit'
 import { usePipelineEditorMobileSheets } from '../composables/usePipelineEditorMobileSheets'
 
@@ -2668,7 +2668,6 @@ const defaultEdgeOptions = {
   domAttributes: { tabindex: '0' },
 }
 
-const connectionAnnouncement = ref('')
 const canvasAnnouncement = ref('')
 
 // Docked-toolbar divider. The toolbar's action classes are gone: every control
@@ -2774,9 +2773,6 @@ const saveAsNodeOptions = computed(() =>
 const saveAsError = ref<string | null>(null)
 const saving = ref(false)
 
-const savingEdge = ref(false)
-const edgeSaveError = ref<string | null>(null)
-
 // `undefined` is a real state: the typed client resolves a body-less response
 // with `data: undefined`, which every reader tests by truthiness.
 const pipeline = ref<PipelineRecord | null | undefined>(null)
@@ -2786,27 +2782,6 @@ const renameError = ref<string | null>(null)
 const renaming = ref(false)
 const showDeleteConfirm = ref(false)
 const deleteError = ref<string | null>(null)
-
-const savingGraph = ref(false)
-const saveGraphError = ref<string | null>(null)
-const showRunDialog = ref(false)
-const runDialogTriggerRef = ref<ButtonInstance | null>(null)
-const runDialogRef = ref<HTMLDialogElement | null>(null)
-const runPrompt = ref('')
-const running = ref(false)
-const runError = ref<string | null>(null)
-// FAR-2891: true only when the run was refused because a node has no agent AND
-// the org has no model backend — the one refusal that has a setup page to link.
-const runErrorNeedsModelBackend = ref(false)
-const confirmEmptyRun = ref(false)
-const emptyRunWarning = ref<string | null>(null)
-
-watch(runPrompt, () => {
-  if (confirmEmptyRun.value) {
-    confirmEmptyRun.value = false
-    emptyRunWarning.value = null
-  }
-})
 
 const { isSystemAdmin, isOperator } = useCurrentUser()
 // FAR-2855: which write controls this role may use. `graphReadOnly` is the one
@@ -2822,6 +2797,53 @@ const {
   canManageRunnerBindings,
 } = usePipelineEditorPermissions()
 const graphReadOnly = computed(() => isViewing.value || !canEditGraph.value)
+
+// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
+// (modelBackendsLoaded is set by a successful read). An empty list from a
+// failed request must not tell the operator to configure what may already be
+// configured.
+const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
+
+const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
+
+const {
+  savingGraph,
+  saveGraphError,
+  showRunDialog,
+  runDialogTriggerRef,
+  runDialogRef,
+  runPrompt,
+  running,
+  runError,
+  runErrorNeedsModelBackend,
+  confirmEmptyRun,
+  emptyRunWarning,
+  openRunDialog,
+  closeRunDialog,
+  onRunDialogKeydown,
+  saveGraph,
+  triggerRun,
+} = usePipelineEditorRunFlow({
+  pipelineId,
+  pipeline,
+  router,
+  track,
+  canEditGraph,
+  canRunPipeline,
+  graphReadOnly,
+  isViewing: () => isViewing.value,
+  rawNodes,
+  rawEdges,
+  selectedNodeData,
+  selectedNodeParamSetId: () => selectedNodeParamSetId.value,
+  selectedNodeOverrides: () => selectedNodeOverrides.value,
+  draftLayoutOwnership: () => draftLayoutOwnership.value,
+  commitLayoutOwnership: (ownership) => commitLayoutOwnership(ownership),
+  loadGraph,
+  unboundAgentNodeLabels: () => unboundAgentNodeLabels(),
+  showModelBackendPrerequisite,
+  graphValidationIssues,
+})
 
 const {
   maxDurationInput,
@@ -2973,12 +2995,6 @@ const hasLegacyNodeIssues = computed(() => legacyHitlIssues.value.some(issue => 
 
 const selectedAgent = computed(() => agents.value.find(a => a.id === pickerAgentId.value) || null)
 
-// FAR-2891: only an OBSERVED empty model-backend list claims the prerequisite
-// (modelBackendsLoaded is set by a successful read). An empty list from a
-// failed request must not tell the operator to configure what may already be
-// configured.
-const showModelBackendPrerequisite = computed(() => modelBackendsLoaded.value && modelBackends.value.length === 0)
-
 const eligibleConnectors = computed(() => {
   const agent = selectedAgent.value
   if (!agent) return []
@@ -3088,6 +3104,45 @@ const {
   canCreateParamSet,
   runError,
   runErrorNeedsModelBackend,
+})
+
+const {
+  connectionAnnouncement,
+  savingEdge,
+  edgeSaveError,
+  onNodeClick,
+  onEdgeClick,
+  saveEdgeConfig,
+  onPaneClick,
+  onConnect,
+} = usePipelineEditorCanvasInteraction({
+  pipelineId,
+  rawNodes,
+  rawEdges,
+  selectedNodeData,
+  selectedEdgeData,
+  graphReadOnly,
+  edgeForm,
+  hitlDescriptionTooShort,
+  inspectSourceNodes: () => inspectSourceNodes.value,
+  inspectSourceEdges: () => inspectSourceEdges.value,
+  keyboardConnectSourceId: () => keyboardConnectSourceId.value,
+  clearKeyboardConnectSourceId: () => {
+    keyboardConnectSourceId.value = null
+  },
+  connectNodes: (sourceId, targetId) => connectNodes(sourceId, targetId),
+  loadConnectorNodeFields,
+  nodeCapabilityScope,
+  capabilityToolInput,
+  capabilityContextInput,
+  selectedNodeParamSetId,
+  selectedNodeOverrides,
+  loadParamSets,
+  closeCanvasPalette: () => {
+    canvasPaletteOpen.value = false
+  },
+  showSaveAsDropdown,
+  loadGraph,
 })
 
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
@@ -3209,12 +3264,10 @@ async function loadCatalog() {
         return { loaded: true, items: r.data?.items ?? [] }
       })).catch(() => ({ loaded: false, items: [] })),
       withTimeout((signal) => api.GET('/api/v1/connectors', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
-      withTimeout((signal) => api.GET('/api/v1/model-backends', { signal })
-        .then((r) => {
-          if (!r.error && r.response?.ok) {
-            modelBackendsLoaded.value = true
-          }
-          return r.data?.items ?? []
+      withTimeout((signal) => fetchAllModelBackends({ signal, requireOkResponse: true })
+        .then((items) => {
+          modelBackendsLoaded.value = true
+          return items
         })
         .catch(() => [])),
       withTimeout((signal) => api.GET('/api/v1/schemas', { signal }).then(r => r.data?.items ?? [])).catch(() => []),
@@ -3295,132 +3348,6 @@ async function loadCurrentVersionSnapshot() {
     currentVersionSnapshots.value = []
     versionChipError.value = formatApiError(e)
   }
-}
-
-function onNodeClick(event: CanvasNodeClickEvent) {
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  const node = event.node
-  if (!node) return
-  if (keyboardConnectSourceId.value && keyboardConnectSourceId.value !== node.id && !graphReadOnly.value) {
-    connectNodes(keyboardConnectSourceId.value, node.id)
-    keyboardConnectSourceId.value = null
-  }
-  // FAR-1812: the inspector reads the graph the canvas is SHOWING — the
-  // frozen snapshot while viewing, the live graph otherwise.
-  const backendNode = inspectSourceNodes.value.find((n) => n.id === node.id)
-  selectedNodeData.value = backendNode || null
-  loadConnectorNodeFields(backendNode || null)
-  // Populate capability scope (narrow-not-widen)
-  const scope = backendNode?.capability_scope
-  nodeCapabilityScope.allowed_connectors = Array.isArray(scope?.allowed_connectors) ? [...scope.allowed_connectors] : []
-  nodeCapabilityScope.allowed_tools = Array.isArray(scope?.allowed_tools) ? [...scope.allowed_tools] : []
-  nodeCapabilityScope.context_scope = Array.isArray(scope?.context_scope) ? [...scope.context_scope] : []
-  // Populate parameter set + overrides
-  if (backendNode?.parameter_set_id) {
-    selectedNodeParamSetId.value = backendNode.parameter_set_id
-    selectedNodeOverrides.value = narrowValueMap(backendNode.parameter_overrides)
-    void loadParamSets()
-  } else {
-    selectedNodeParamSetId.value = undefined
-    selectedNodeOverrides.value = {}
-  }
-}
-
-function onEdgeClick(event: CanvasEdgeClickEvent) {
-  selectedNodeData.value = null
-  const edge = event.edge
-  if (!edge) return
-  const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
-  if (backendEdge) {
-    selectedEdgeData.value = backendEdge
-    populateEdgeForm(edgeForm, backendEdge)
-    const labelFor = (id: string): string =>
-      inspectSourceNodes.value.find((node) => node.id === id)?.label || id
-    connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
-      source: labelFor(backendEdge.source_node_id),
-      target: labelFor(backendEdge.target_node_id),
-      type: backendEdge.edge_type || 'normal',
-    })
-  }
-}
-
-async function saveEdgeConfig() {
-  if (graphReadOnly.value) return
-  if (!selectedEdgeData.value) return
-  // FAR-613: a HITL gate must explain WHY it exists — the backend rejects
-  // saves whose gate config carries no usable description (min 20 trimmed
-  // chars, counted as code points to match Python's len()), so block
-  // client-side first with a clear, localised message (FAR-688 single const).
-  if (hitlDescriptionTooShort.value) {
-    edgeSaveError.value = t('views.PipelineEditorView.hitl_description_required')
-    return
-  }
-  savingEdge.value = true
-  edgeSaveError.value = null
-
-  const selectedEdgeId = selectedEdgeData.value.id
-  const updatedEdges = rawEdges.value.map((e) => {
-    if (e.id === selectedEdgeId) {
-      return {
-        ...buildEdgePayload(e),
-        edge_type: edgeForm.edge_type,
-        condition_expression: edgeForm.condition_expression || null,
-        // FAR-2457: the form owns the routing metadata for the edge being
-        // edited. The buildEdgePayload spread carries the persisted values, so
-        // without these overrides a user edit to a loop's max_iterations (or
-        // an llm edge's routing_label) would silently save the stale value.
-        max_iterations: edgeForm.edge_type === 'loop' ? (edgeForm.max_iterations || 0) : undefined,
-        routing_label: edgeForm.edge_type === 'llm' ? (edgeForm.routing_label || undefined) : undefined,
-        hitl_review_config: buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
-      }
-    }
-    return buildEdgePayload(e)
-  })
-
-  try {
-    const graphPayload: CanonicalPipelineGraphUpdate = validateCanonicalGraph({
-      nodes: rawNodes.value.map(buildNodePayload),
-      edges: updatedEdges,
-    })
-    await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
-      signal,
-    }))
-    await loadGraph()
-    const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
-    if (updatedEdge) {
-      selectedEdgeData.value = updatedEdge
-      populateEdgeForm(edgeForm, updatedEdge)
-    }
-  } catch (e: unknown) {
-    edgeSaveError.value = formatApiError(e)
-  } finally {
-    savingEdge.value = false
-  }
-}
-
-function onPaneClick() {
-  canvasPaletteOpen.value = false
-  keyboardConnectSourceId.value = null
-  selectedNodeData.value = null
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  showSaveAsDropdown.value = false
-  selectedNodeParamSetId.value = undefined
-  selectedNodeOverrides.value = {}
-  nodeCapabilityScope.allowed_connectors = []
-  nodeCapabilityScope.allowed_tools = []
-  nodeCapabilityScope.context_scope = []
-  capabilityToolInput.value = ''
-  capabilityContextInput.value = ''
-  loadConnectorNodeFields(null)
-}
-
-/** A drag from one node's source handle to another node's target handle. */
-function onConnect(connection: Connection): void {
-  connectNodes(connection.source, connection.target)
 }
 
 // The canvas region. Focusable (`tabindex="-1"`) so it can receive focus as the
@@ -3739,7 +3666,6 @@ async function updateEnvironmentProfile(selected: unknown): Promise<void> {
 function setPipelineEnvironmentProfile(value: string | null) {
   if (pipeline.value) pipeline.value.environment_profile_id = value
 }
-const graphValidationIssues = ref<components['schemas']['GraphValidationIssue'][]>([])
 const pipelineDefaultEnvironmentProfileId = computed<string | null>(() => {
   if (isViewing.value) return viewSnapshot.value?.environment_profile_id ?? null
   return (pipeline.value as { environment_profile_id?: string | null } | null)?.environment_profile_id ?? null
@@ -3782,172 +3708,6 @@ watch(
   },
   { immediate: true },
 )
-
-function openRunDialog() {
-  runPrompt.value = ''
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  confirmEmptyRun.value = false
-  emptyRunWarning.value = null
-  showRunDialog.value = true
-  nextTick(() => runDialogRef.value?.focus())
-}
-
-function closeRunDialog() {
-  showRunDialog.value = false
-  runPrompt.value = ''
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  confirmEmptyRun.value = false
-  emptyRunWarning.value = null
-  runDialogTriggerRef.value?.focus()
-}
-
-function onRunDialogKeydown(event: KeyboardEvent) {
-  if (event.key === 'Escape' && showRunDialog.value) {
-    event.preventDefault()
-    closeRunDialog()
-    return
-  }
-  if (showRunDialog.value && event.key === 'Tab') {
-    trapTabInElement(event, runDialogRef.value)
-  }
-}
-
-watch(showRunDialog, (open) => {
-  if (open) {
-    document.addEventListener('keydown', onRunDialogKeydown)
-  } else {
-    document.removeEventListener('keydown', onRunDialogKeydown)
-  }
-})
-
-onBeforeUnmount(() => {
-  document.removeEventListener('keydown', onRunDialogKeydown)
-})
-
-async function saveGraph() {
-  if (graphReadOnly.value) return
-  savingGraph.value = true
-  saveGraphError.value = null
-  graphValidationIssues.value = []
-  const ownershipToCommit = draftLayoutOwnership.value
-  try {
-    // Sync current param set + overrides into selected node data
-    if (selectedNodeData.value) {
-      selectedNodeData.value.parameter_set_id = selectedNodeParamSetId.value || null
-      selectedNodeData.value.parameter_overrides = Object.keys(selectedNodeOverrides.value).length > 0
-        ? { ...selectedNodeOverrides.value }
-        : null
-    }
-    const graphPayload: CanonicalPipelineGraphUpdate = validateCanonicalGraph({
-      nodes: rawNodes.value.map(buildNodePayload),
-      edges: rawEdges.value.map(buildEdgePayload),
-    })
-    const saveResponse = await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
-      signal,
-    }))
-    // openapi-fetch returns HTTP failures in `error` without rejecting. Treat
-    // those responses like transport failures so local ownership is committed
-    // only after the server has accepted the graph.
-    const savedGraph = throwOnError(saveResponse)
-    // The server write is the commit point for ownership. Keep the local draft
-    // until the PUT succeeds; a failed PUT never changes the persisted cache.
-    if (ownershipToCommit) commitLayoutOwnership(ownershipToCommit)
-    // Reload graph to sync flowNodes with saved state. Preserve the ownership
-    // just committed even though this read starts from the backend graph.
-    await loadGraph(true)
-    graphValidationIssues.value = savedGraph?.validation_issues ?? []
-  } catch (e: unknown) {
-    saveGraphError.value = formatApiError(e)
-  } finally {
-    savingGraph.value = false
-  }
-}
-
-/**
- * Turn a failed pre-run graph save into a plain-language run error.
- *
- * FAR-2872: an agent node with no agent bound makes the graph write fail with a
- * raw schema string ("body.nodes.0: Value error, Agent nodes require an
- * agent"). Intercept that and name the node(s) instead of surfacing the schema
- * message. A sandbox_agent is excluded: it requires a template_id, not an
- * agent.
- *
- * FAR-2891: with no model backend configured, an operator cannot even create
- * the agent this node needs, so name that prerequisite too (it changes the copy
- * and offers the page that fixes it). With a backend present the existing
- * picker guidance stands.
- */
-function presentRunSaveFailure(message: string): void {
-  const missingAgentLabels = unboundAgentNodeLabels()
-  if (missingAgentLabels.length > 0 && AGENT_REQUIRED_MESSAGE.test(message)) {
-    // Plural-aware: one unbound node is "has / the node", several are
-    // "have / the nodes" (vue-i18n pluralisation on `count`).
-    const needsModelBackend = showModelBackendPrerequisite.value
-    runErrorNeedsModelBackend.value = needsModelBackend
-    runError.value = t(
-      needsModelBackend
-        ? 'views.PipelineEditorView.missing_agent_no_model_backend_before_run'
-        : 'views.PipelineEditorView.missing_agent_before_run',
-      {
-        count: missingAgentLabels.length,
-        nodes: missingAgentLabels.join(', '),
-      },
-    )
-    return
-  }
-  runErrorNeedsModelBackend.value = false
-  runError.value = t('views.PipelineEditorView.failed_to_save_graph', { error: message })
-}
-
-async function triggerRun() {
-  if (isViewing.value || !canRunPipeline.value) return
-  if (!pipeline.value) return
-  const trimmedPrompt = runPrompt.value.trim()
-  if (!trimmedPrompt) {
-    if (!confirmEmptyRun.value) {
-      confirmEmptyRun.value = true
-      emptyRunWarning.value = t('views.PipelineEditorView.empty_run_warning')
-      return
-    }
-    emptyRunWarning.value = null
-  }
-  running.value = true
-  runError.value = null
-  runErrorNeedsModelBackend.value = false
-  try {
-    // FAR-2855: a runner may start a run but not update the graph, so only a
-    // graph editor's run saves the canvas first.
-    if (canEditGraph.value) await saveGraph()
-    if (saveGraphError.value) {
-      presentRunSaveFailure(saveGraphError.value)
-      return
-    }
-    const { data } = await withTimeout((signal) => api.POST('/api/v1/runs', {
-      body: {
-        pipeline_id: pipelineId,
-        input_payload: trimmedPrompt ? { prompt: trimmedPrompt } : {},
-      },
-      signal,
-    }))
-    showRunDialog.value = false
-    // RunResponse's id field is run_id (POST /api/v1/runs) — reading `.id`
-    // navigated to /runs/undefined (FAR-1246). Typed off the generated schema
-    // so a field rename fails vue-tsc instead of silently breaking the nav.
-    if (data) {
-      track(ANALYTICS_EVENTS.PIPELINE_RUN_STARTED, { run_id: data.run_id })
-      router.push({ name: 'run-detail', params: { id: data.run_id } })
-    }
-  } catch (e: unknown) {
-    runErrorNeedsModelBackend.value = false
-    runError.value = formatApiError(e)
-  } finally {
-    running.value = false
-  }
-}
 
 async function loadFolders() {
   folderError.value = null
@@ -4197,6 +3957,9 @@ defineExpose({
   anchoredPopoverStyle,
   saveAsDropdownTriggerRef,
   saveAsDropdownRef,
+  runDialogTriggerRef,
+  runDialogRef,
+  confirmEmptyRun,
   retryPolicyToggleRef,
   retryPolicyPanelRef,
   positionRetryPolicyPanel,

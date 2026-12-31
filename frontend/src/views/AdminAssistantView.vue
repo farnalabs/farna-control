@@ -543,6 +543,7 @@ import EmptyState from '../components/shared/EmptyState.vue'
 import { ref, reactive, computed, watch } from 'vue'
 import { Check, X, Pencil, Trash2 } from '@lucide/vue'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { useDataFetch } from '../composables/useDataFetch'
 import { formatApiError } from '../lib/api/formatError'
 import FeatureGate from '../components/FeatureGate.vue'
@@ -912,17 +913,7 @@ watch(() => providersResp.value, (data) => {
 async function loadProviders() {
   providersLoading.value = true
   try {
-    const { data, error: err } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (err) {
-      console.warn('Failed to load providers', err)
-      providerStatus.value = []
-      customProviderStatus.value = []
-      modelBackends.value = []
-      return
-    }
-    const backends = (data?.items ?? []) as {
+    const backends = (await fetchAllModelBackends()) as {
       id?: string
       name?: string
       display_name?: string

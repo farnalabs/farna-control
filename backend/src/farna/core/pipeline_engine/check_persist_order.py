@@ -114,6 +114,21 @@ class CheckDefDTO:
     policy_gate_evaluation_mode: str | None = None
 
 
+def is_blocking_check_dto(dto: Any) -> bool:
+    """True for a node-scoped check that must run as a graph block barrier (ADR 078).
+
+    Guardrail-typed defs are interception-owned (output/loop interception runs
+    them at the output seam), and human-governed policy checks are decided by
+    their HITL gate, so neither compiles an automated check barrier. Only an
+    automatic ``failure_behaviour='block'`` check is barrier-owned.
+    """
+    if str(getattr(dto, "check_type", "")) == "guardrail":
+        return False
+    if getattr(dto, "policy_gate_evaluation_mode", None) == "human":
+        return False
+    return getattr(dto, "failure_behaviour", None) == "block"
+
+
 _log = logging.getLogger(__name__)
 
 

@@ -31,6 +31,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3{extra}
 """
@@ -56,23 +57,23 @@ def _names(report: dict, status: str) -> list[str]:
 
 class TestModel:
     def test_undeclared_threshold_is_unmanaged(self) -> None:
-        entity = PipelineEntity(name="p")
+        entity = PipelineEntity(name="p", workspace="Default")
         assert entity.manages_circuit_breaker is False
         assert "circuit_breaker_threshold" not in entity.managed_view()
 
     def test_declared_null_is_managed(self) -> None:
-        entity = PipelineEntity(name="p", circuit_breaker_threshold=None)
+        entity = PipelineEntity(name="p", workspace="Default", circuit_breaker_threshold=None)
         assert entity.manages_circuit_breaker is True
         assert entity.managed_view()["circuit_breaker_threshold"] is None
 
     def test_declared_value_is_quantized_in_view(self) -> None:
-        entity = PipelineEntity(name="p", circuit_breaker_threshold=12.3456789)
+        entity = PipelineEntity(name="p", workspace="Default", circuit_breaker_threshold=12.3456789)
         assert entity.managed_view()["circuit_breaker_threshold"] == pytest.approx(12.345679, abs=1e-9)
 
     @pytest.mark.parametrize("bad", [0, -1, 0.0000001, 1e9])
     def test_invalid_threshold_rejected(self, bad: float) -> None:
         with pytest.raises(ValidationError, match="circuit_breaker_threshold"):
-            PipelineEntity(name="p", circuit_breaker_threshold=bad)
+            PipelineEntity(name="p", workspace="Default", circuit_breaker_threshold=bad)
 
     def test_quantize_passthrough_none(self) -> None:
         assert quantize_circuit_breaker_threshold(None) is None

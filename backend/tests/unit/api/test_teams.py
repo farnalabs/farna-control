@@ -1309,6 +1309,7 @@ def _make_owned_pipeline_mock(owner_team_id: uuid.UUID | None) -> MagicMock:
     p.owner_team_id = owner_team_id
     p.folder_id = None
     p.max_concurrent_runs = 5
+    p.queue_priority = 5
     p.lock_wait_timeout_seconds = 300
     p.node_timeout_seconds = 300
     p.run_context_defaults = {}

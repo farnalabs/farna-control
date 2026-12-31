@@ -79,7 +79,7 @@ async def _seed(engine: AsyncEngine) -> dict[str, Any]:
             },
         )
         await conn.execute(
-            text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs) VALUES (:id, :oid, :aid, :name, '[]'::json, '{}'::json, 'org', 50)"),
+            text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs, workspace_id) VALUES (:id, :oid, :aid, :name, '[]'::json, '{}'::json, 'org', 50, test_default_workspace(:oid))"),
             {
                 "id": str(pipeline_id),
                 "oid": str(org_id),

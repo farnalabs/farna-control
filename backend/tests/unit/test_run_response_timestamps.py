@@ -29,6 +29,7 @@ def _make_run(**overrides: object) -> MagicMock:
     run.pipeline_id = _PIPELINE_ID
     run.pipeline = None
     run.run_number = 1
+    run.queue_priority = 5
     run.langgraph_thread_id = "thread-1"
     run.snapshot_id = _SNAPSHOT_ID
     run.error_detail = None

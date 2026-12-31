@@ -77,7 +77,6 @@ never markerless.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import uuid
@@ -90,6 +89,11 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from farna.core.dispatch_phases import PHASE_FIRST_NODE_DISPATCHED
+from farna.db.crud.org_cost_state_lock import (
+    _namespace_lock_keys,
+    lock_org_cost_state,
+    org_cost_state_lock_keys,
+)
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.lifecycle import TERMINAL_STATUSES
 from farna.settings import get_settings
@@ -112,21 +116,6 @@ _RUNNER_CAPACITY_LOCK_NAMESPACE = "modulo:runner-capacity:org-v1"
 # string means a sweep tick can never contend with (or deadlock against) a
 # per-org gate key.
 _RUNNER_MARKER_SWEEP_LOCK_NAMESPACE = "modulo:runner-capacity:sweep-v1"
-_INT4_BYTES = 4
-
-
-def _namespace_lock_keys(namespace: str, subject: str) -> tuple[int, int]:
-    """Derive two stable int4 advisory-lock keys from ``namespace ⊕ subject``.
-
-    MD5 (non-security) of ``namespace + ":" + subject`` split into two signed
-    32-bit ints — the same two-key shape as the shared lock service but
-    namespaced, so a runner-capacity key can never collide with a key from a
-    different subsystem or the legacy raw-UUID keyspace.
-    """
-    digest = hashlib.md5(f"{namespace}:{subject}".encode(), usedforsecurity=False).digest()
-    key1 = int.from_bytes(digest[:_INT4_BYTES], "big", signed=True)
-    key2 = int.from_bytes(digest[_INT4_BYTES : _INT4_BYTES * 2], "big", signed=True)
-    return (key1, key2)
 
 
 def runner_capacity_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
@@ -137,18 +126,6 @@ def runner_capacity_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
 def runner_marker_sweep_lock_keys() -> tuple[int, int]:
     """The sweep dedup lock keys — a DISTINCT suffix from the per-org keys."""
     return _namespace_lock_keys(_RUNNER_MARKER_SWEEP_LOCK_NAMESPACE, "sweep-dedup")
-
-
-def org_cost_state_lock_keys(org_id: uuid.UUID) -> tuple[int, int]:
-    from farna.db.crud.row_lock import org_cost_state_lock_keys as _org_cost_state_lock_keys
-
-    return _org_cost_state_lock_keys(org_id)
-
-
-async def lock_org_cost_state(session: AsyncSession, org_id: uuid.UUID) -> None:
-    from farna.db.crud.row_lock import lock_org_cost_state as _lock_org_cost_state
-
-    await _lock_org_cost_state(session, org_id)
 
 
 # ---------------------------------------------------------------------------

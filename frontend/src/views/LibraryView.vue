@@ -204,7 +204,7 @@ import CheckboxGroup from '../components/ui/CheckboxGroup.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
 import LibraryPrimitiveCard from '../components/library/LibraryPrimitiveCard.vue'
 import { useDataFetch } from '../composables/useDataFetch'
-import { formatApiError } from '../lib/api/formatError'
+import { formatApiError, throwOnError } from '../lib/api/formatError'
 import { api } from '../lib/api/client'
 import { useI18n } from 'vue-i18n'
 import type { LibraryPrimitive } from '../components/library/LibraryPrimitiveCard.vue'
@@ -458,10 +458,10 @@ async function toggleAutoUpdate(prim: LibraryPrimitive) {
   const newValue = !prim.auto_update
   toggleLoading.value[prim.id] = true
   try {
-    const { data } = await api.PATCH('/api/v1/libraries/{primitive_id}', {
+    const data = throwOnError(await api.PATCH('/api/v1/libraries/{primitive_id}', {
       params: { path: { primitive_id: prim.id } },
       body: { auto_update: newValue },
-    })
+    }))
     const idx = primitives.value.findIndex(x => x.id === prim.id)
     if (idx !== -1 && data) primitives.value[idx] = data as unknown as LibraryPrimitive
   } catch (e) {

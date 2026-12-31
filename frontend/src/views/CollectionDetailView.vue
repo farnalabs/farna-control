@@ -369,6 +369,7 @@ import {
 } from '../lib/reviewTiers'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import { formatApiError } from '../lib/api/formatError'
 
 type CollectionInstallResponse = components['schemas']['CollectionInstallResponse']
@@ -528,14 +529,7 @@ async function loadTierMappingBackends(): Promise<void> {
   if (tierMappingBackends.value.length > 0 || tierMappingBackendsLoading.value) return
   tierMappingBackendsLoading.value = true
   try {
-    const { data, error: err } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (err) {
-      tierMappingError.value = formatApiError(err)
-      return
-    }
-    tierMappingBackends.value = (data?.items ?? []).map((backend) => ({
+    tierMappingBackends.value = (await fetchAllModelBackends()).map((backend) => ({
       id: backend.id,
       name: backend.name,
       display_name: backend.display_name,

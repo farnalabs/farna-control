@@ -177,7 +177,7 @@ async def test_lock_org_cost_state_takes_the_advisory_on_postgres() -> None:
     session = AsyncMock()
     with (
         patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()) as bound,
-        patch("farna.db.crud.row_lock.get_dialect_name", new=AsyncMock(return_value="postgresql")),
+        patch("farna.db.crud.run.get_dialect_name", new=AsyncMock(return_value="postgresql")),
     ):
         await lock_org_cost_state(session, _ORG)
 
@@ -195,7 +195,7 @@ async def test_lock_org_cost_state_noops_off_postgres() -> None:
     session = AsyncMock()
     with (
         patch("farna.db.crud.row_lock.set_mutation_row_lock_timeout", new=AsyncMock()),
-        patch("farna.db.crud.row_lock.get_dialect_name", new=AsyncMock(return_value="sqlite")),
+        patch("farna.db.crud.run.get_dialect_name", new=AsyncMock(return_value="sqlite")),
     ):
         await lock_org_cost_state(session, _ORG)
 

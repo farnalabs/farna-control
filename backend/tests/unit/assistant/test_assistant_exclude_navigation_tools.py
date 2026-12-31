@@ -168,6 +168,7 @@ async def _run_stream(
     patches = [
         patch("farna.api.routes.assistant.AsyncSession", return_value=stream_session),
         patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.assistant.set_rls_user_context", new_callable=AsyncMock),
         patch("farna.api.routes.assistant._build_backend", return_value=backend),
         patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
         patch("farna.api.routes.assistant._reconstruct_messages", new_callable=AsyncMock, return_value=[]),

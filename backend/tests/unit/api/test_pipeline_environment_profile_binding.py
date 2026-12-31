@@ -63,6 +63,7 @@ class _StandInPipeline:
         self.visibility = visibility
         self.owner_team_id = owner_team_id
         self.max_concurrent_runs = 5
+        self.queue_priority = 5
         self.lock_wait_timeout_seconds = 300
         self.node_timeout_seconds = 300
         self.run_context_defaults: dict[str, Any] = {}

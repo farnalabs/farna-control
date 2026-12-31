@@ -405,6 +405,31 @@ def test_smoke_classifies_an_unsupported_host_only_when_allowed(tmp_path: Path, 
     assert "no usable" in capsys.readouterr().err
 
 
+def test_smoke_macos_reports_the_seatbelt_tier_from_the_execution_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    module, install_root, executor = _seed_smoke_root(tmp_path, "macos-x64")
+    monkeypatch.setattr(module, "resolve_bundled_executor", lambda entry, root: str(executor))
+    calls: list[list[str]] = []
+
+    def _fake_executor(_executor: str, args: list[str]) -> Any:
+        calls.append(list(args))
+        return subprocess.CompletedProcess(args, 0, b"MXC_PROBE_OK", b"")
+
+    monkeypatch.setattr(module.mxc_request, "_run_executor", _fake_executor)
+    code = module.run_smoke(
+        pin_path=SHIPPED_PIN_PATH,
+        platform_id="macos-x64",
+        install_root=install_root,
+        out_path=tmp_path / "probe.out",
+        allow_unsupported=False,
+    )
+    captured = capsys.readouterr()
+    assert code == module.EXIT_OK, captured.err
+    assert calls[0][0] == "--config"
+    assert "mxc_bundle_smoke=pass" in captured.out
+    assert "tier=seatbelt" in captured.out
+    assert "execution_exit=0" in captured.out
+
+
 def test_smoke_windows_requires_tier_and_runs_a_sandboxed_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     module, install_root, executor = _seed_smoke_root(tmp_path, "windows-x64")
     monkeypatch.setattr(module, "resolve_bundled_executor", lambda entry, root: str(executor))

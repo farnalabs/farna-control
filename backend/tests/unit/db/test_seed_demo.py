@@ -89,6 +89,7 @@ from farna.db.models.team_membership import TeamMembership
 from farna.db.models.trigger import Trigger
 from farna.db.models.trigger_event import TriggerEvent
 from farna.db.models.variant_group import VariantGroup
+from farna.db.models.workspace import Workspace
 from farna.db.rls import set_rls_org
 from farna.db.seed_demo import _demo_check_result_cutoff, seed_demo, seed_demo_runtime
 from farna.db.soft_delete import include_soft_deleted
@@ -116,6 +117,7 @@ _SEED_TABLES = {
     "org_memberships",
     "schemas",
     "schema_versions",
+    "workspaces",
     "pipelines",
     "pipeline_snapshots",
     "runs",
@@ -631,11 +633,15 @@ async def test_seed_readonly_surfaces_variant_group_exists_without_runs(session:
     org = Organisation(name="Empty", slug="empty", settings_json={})
     session.add_all([account, org])
     await session.flush()
+    workspace = Workspace(organisation_id=org.id, name="Empty workspace")
+    session.add(workspace)
+    await session.flush()
     pipeline = Pipeline(
         organisation_id=org.id,
         name=seed_demo_module.DEMO_PIPELINE_NAME,
         account_id=account.id,
         visibility="org",
+        workspace_id=workspace.id,
     )
     session.add(pipeline)
     await session.commit()
@@ -802,11 +808,15 @@ async def test_seed_scopes_entities_to_demo_org_with_second_org_present(session:
     session.add(other_account)
     session.add(other_org)
     await session.flush()
+    other_workspace = Workspace(organisation_id=other_org.id, name="Other workspace")
+    session.add(other_workspace)
+    await session.flush()
     other_pipeline = Pipeline(
         organisation_id=other_org.id,
         name="Other Org Pipeline",
         account_id=other_account.id,
         visibility="org",
+        workspace_id=other_workspace.id,
     )
     session.add(other_pipeline)
     await session.commit()
@@ -2047,6 +2057,9 @@ async def test_seed_does_not_touch_non_demo_org(session: AsyncSession, monkeypat
     session.add(other_account)
     session.add(other_org)
     await session.flush()
+    other_workspace = Workspace(organisation_id=other_org.id, name="Other workspace")
+    session.add(other_workspace)
+    await session.flush()
     other_pipeline = Pipeline(
         organisation_id=other_org.id,
         name="Other Pipeline",
@@ -2055,6 +2068,7 @@ async def test_seed_does_not_touch_non_demo_org(session: AsyncSession, monkeypat
         visibility="org",
         graph_nodes_json=[],
         default_autonomy_level="manual_approval",
+        workspace_id=other_workspace.id,
     )
     session.add(other_pipeline)
     await session.commit()

@@ -114,6 +114,7 @@ from farna.core.spend_ceiling import (
     cents_from_usd,
     evaluate_spend_ceilings,
 )
+from farna.core.trace_refs import record_run_trace_refs
 from farna.credential_redaction import scrub_text_credentials
 from farna.db.background import background_session
 from farna.db.crud.daily_run_count import org_level_predicate
@@ -2976,8 +2977,9 @@ async def finalize_cost(
 
     Runs INSIDE the caller's existing ``session.begin()`` (the ACTIVE
     TRANSACTION CONTRACT): ``finalize_cost`` never opens its own nested
-    ``begin()`` on an ``autobegin=False`` session; the ONLY nesting is the
-    ledger block's ``begin_nested()`` savepoints. The CALLER must have applied
+    ``begin()`` on an ``autobegin=False`` session; the only nesting is the
+    ledger block's ``begin_nested()`` savepoints and the fail-open trace-ref
+    savepoints. The CALLER must have applied
     the background grant (``set_rls_org`` then ``set_rls_execution_context``)
     before calling: the reads and writes here all target the runs family, so
     org scope alone is team-blind once ADR 070 Phase 1B lands. The executor
@@ -3035,6 +3037,14 @@ async def finalize_cost(
         segment_completed_node_outputs,
         node_type_map,
         run_id=str(run.id),
+    )
+
+    await record_run_trace_refs(
+        session,
+        organisation_id=run.organisation_id,
+        run_id=run.id,
+        telemetry=merged_telemetry,
+        markers=stored_blobs.markers,
     )
 
     if _is_empty_finalize_segment(merged_usage, merged_outputs, merged_telemetry):
@@ -3572,6 +3582,13 @@ async def salvage_cancelled_run_cost(
     if _attributed_cost_present(run):
         return
     stored_blobs = await read_run_blobs(session, run_id=run_id, organisation_id=run.organisation_id)
+    await record_run_trace_refs(
+        session,
+        organisation_id=run.organisation_id,
+        run_id=run.id,
+        telemetry=stored_blobs.telemetry,
+        markers=stored_blobs.markers,
+    )
     salvage = _salvage_from_markers(stored_blobs.markers)
     if not salvage.has_evidence:
         return
@@ -4122,6 +4139,13 @@ async def _finalize_failed_run(
         # surviving spend record. Recover the agent's own per-step cost from it
         # and report it alongside the FAR-1993 derived sandbox cost, so a
         # productive-but-killed run stops reporting a bare zero.
+        await record_run_trace_refs(
+            session,
+            organisation_id=run.organisation_id,
+            run_id=run.id,
+            telemetry=stored_blobs.telemetry,
+            markers=stored_blobs.markers,
+        )
         salvage = _salvage_from_markers(stored_blobs.markers)
         # Round-2 B: the derived sandbox line is billable, so it rides only on
         # a retained SANDBOX attempt marker — not on the duration alone. A

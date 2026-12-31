@@ -116,15 +116,13 @@ async function mountEditor() {
 }
 
 function teamsGetCalls(): unknown[][] {
-  return vi
-    .mocked(api.GET)
-    .mock.calls.filter((call) => String(call[0]).includes('/api/v1/teams'))
+  return (api.GET as ReturnType<typeof vi.fn>)
+    .mock.calls.filter((call: unknown[]) => String(call[0]).includes('/api/v1/teams'))
 }
 
 function planGetCalls(): unknown[][] {
-  return vi
-    .mocked(api.GET)
-    .mock.calls.filter((call) => String(call[0]).includes('/api/v1/plan'))
+  return (api.GET as ReturnType<typeof vi.fn>)
+    .mock.calls.filter((call: unknown[]) => String(call[0]).includes('/api/v1/plan'))
 }
 
 // Mount the editor on a Pinia whose plan snapshot is ALREADY loaded, so the

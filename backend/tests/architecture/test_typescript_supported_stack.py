@@ -12,7 +12,7 @@ re-executes the proof against the fixture and compares the result with the
 committed receipt where the pinned Node 26 toolchain is available.
 
 The receipt records ``unavailable`` provenance for the governed ticket-to-PR run
-(WIZ-05) and the TypeScript workspace rules projection (RULES-04): neither is
+(WIZ-05) and the TypeScript Instance rules projection (RULES-04): neither is
 claimed by this proof cell. The Beta Python proof tuple and its not-run proof
 cell stay intact.
 """
