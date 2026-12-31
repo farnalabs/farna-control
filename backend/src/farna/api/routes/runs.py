@@ -613,7 +613,9 @@ async def _do_get_trace_refs(
         return [TraceRefResponse(**trace_ref_contract(row)) for row in rows]
     except asyncio.CancelledError:
         raise
-    except Exception:
+    except ProgrammingError:
+        raise
+    except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.trace_refs_unavailable",
             extra={_RUN_ID_FIELD: str(run_id)},

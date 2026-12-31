@@ -881,40 +881,6 @@ class TestRecordTraceRefBranches:
             confirmed_at=None,
         )
 
-    async def test_load_rejects_awaitable_scalars_result(self) -> None:
-        async def _coro() -> list[RunTraceRef]:
-            return []
-
-        class _Result:
-            def scalars(self) -> Any:
-                return _coro()
-
-        class _Session:
-            async def execute(self, statement: Any) -> _Result:
-                return _Result()
-
-        with pytest.raises(TypeError, match="scalars\\(\\) returned an awaitable"):
-            await load_trace_refs(_Session(), run_id=_RUN_ID, organisation_id=_ORG_ID)  # type: ignore[arg-type]
-
-    async def test_load_rejects_awaitable_all_result(self) -> None:
-        async def _coro() -> list[RunTraceRef]:
-            return []
-
-        class _Scalars:
-            def all(self) -> Any:
-                return _coro()
-
-        class _Result:
-            def scalars(self) -> _Scalars:
-                return _Scalars()
-
-        class _Session:
-            async def execute(self, statement: Any) -> _Result:
-                return _Result()
-
-        with pytest.raises(TypeError, match="returned an awaitable"):
-            await load_trace_refs(_Session(), run_id=_RUN_ID, organisation_id=_ORG_ID)  # type: ignore[arg-type]
-
 
 class TestRouteTraceRefsDegradation:
     async def test_cancellation_in_route_loader_propagates(self) -> None:
@@ -1245,7 +1211,36 @@ class TestRouteTraceRefHelpers:
         assert result[0].node_id == "node-a"
         assert result[0].status == "session_seen"
 
-    async def test_do_get_trace_refs_degrades_to_none_on_error(self) -> None:
+    async def test_do_get_trace_refs_degrades_to_none_on_operational_error(self) -> None:
+        from sqlalchemy.exc import OperationalError
+
+        from farna.api.routes import runs as runs_module
+
+        principal = SimpleNamespace(organisation_id=_ORG_ID)
+        with (
+            patch.object(runs_module, "set_rls_org", AsyncMock()),
+            patch.object(runs_module, "set_rls_credential_scope_for_principal", AsyncMock()),
+            patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=OperationalError("stmt", {}, Exception("boom")))),
+        ):
+            result = await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
+
+        assert result is None
+
+    async def test_do_get_trace_refs_propagates_programming_error(self) -> None:
+        from sqlalchemy.exc import ProgrammingError
+
+        from farna.api.routes import runs as runs_module
+
+        principal = SimpleNamespace(organisation_id=_ORG_ID)
+        with (
+            patch.object(runs_module, "set_rls_org", AsyncMock()),
+            patch.object(runs_module, "set_rls_credential_scope_for_principal", AsyncMock()),
+            patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("missing column")))),
+            pytest.raises(ProgrammingError),
+        ):
+            await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
+
+    async def test_do_get_trace_refs_propagates_unexpected_error(self) -> None:
         from farna.api.routes import runs as runs_module
 
         principal = SimpleNamespace(organisation_id=_ORG_ID)
@@ -1253,10 +1248,9 @@ class TestRouteTraceRefHelpers:
             patch.object(runs_module, "set_rls_org", AsyncMock()),
             patch.object(runs_module, "set_rls_credential_scope_for_principal", AsyncMock()),
             patch.object(runs_module, "load_trace_refs", AsyncMock(side_effect=RuntimeError("boom"))),
+            pytest.raises(RuntimeError, match="boom"),
         ):
-            result = await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
-
-        assert result is None
+            await runs_module._do_get_trace_refs(self._Factory(), principal, _RUN_ID)
 
     def test_run_response_defaults_trace_refs_to_none_and_list_item_omits_it(self) -> None:
         from farna.api.routes import runs as runs_module

@@ -430,6 +430,15 @@ class TestMcpTraceRefLoader:
         with patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=asyncio.CancelledError)), pytest.raises(asyncio.CancelledError):
             await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
 
+    async def test_load_trace_ref_contracts_propagates_programming_error(self) -> None:
+        from sqlalchemy.exc import ProgrammingError
+
+        with (
+            patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=ProgrammingError("stmt", {}, Exception("missing column")))),
+            pytest.raises(ProgrammingError),
+        ):
+            await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)
+
     async def test_load_trace_ref_contracts_returns_none_on_error(self) -> None:
         with patch("farna.api.mcp_tools.runs.load_trace_refs", AsyncMock(side_effect=RuntimeError("boom"))):
             loaded = await _load_trace_ref_contracts(AsyncMock(), run_id=_RUN_ID, organisation_id=ORG_ID)

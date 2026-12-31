@@ -743,6 +743,8 @@ async def _load_trace_ref_contracts(
         return [trace_ref_contract(row) for row in rows]
     except asyncio.CancelledError:
         raise
+    except ProgrammingError:
+        raise
     except Exception:
         _log.warning("mcp.trace_refs_unavailable", extra={"run_id": str(run_id)}, exc_info=True)
         return None

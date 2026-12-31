@@ -363,6 +363,7 @@ async def test_get_run_status_reads_telemetry_only_when_snapshot_has_pins() -> N
         patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
         patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
         patch.object(runs_module, "_do_get_run_telemetry", new=AsyncMock(return_value={_NODE: {"exit_code": 0}})),
+        patch.object(runs_module, "_do_get_trace_refs", new=AsyncMock(return_value=None)),
     ):
         response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
 
@@ -385,6 +386,7 @@ async def test_get_run_status_skips_telemetry_when_snapshot_has_no_pins() -> Non
         patch.object(runs_module, "_do_get_deadline_triage", new=AsyncMock(return_value=None)),
         patch.object(runs_module, "_do_get_run_outputs", new=AsyncMock(return_value={})),
         patch.object(runs_module, "_do_get_run_telemetry", new=telemetry_loader),
+        patch.object(runs_module, "_do_get_trace_refs", new=AsyncMock(return_value=None)),
     ):
         response = await runs_module.get_run_status(uuid.uuid4(), factory=_factory(), principal=_principal())
 
