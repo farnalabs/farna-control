@@ -1749,41 +1749,45 @@ def _complexity_budget_loosenings(base: dict[str, dict[str, int]], current: dict
     return findings
 
 
-def _read_credential_event_approval(event_name: str, event_path: str) -> ReadCredentialApproval:
-    """Read the per-PR approval label from the trusted GitHub event payload.
+def _fail_closed_pr_event(claims_pr: bool, message: str, cause: BaseException | None = None) -> None:
+    """Raise for a PR event; a non-PR payload failure yields no approval."""
+    if not claims_pr:
+        return
+    if cause is None:
+        raise RatchetError(message)
+    raise RatchetError(message) from cause
 
-    A ``pull_request``/``pull_request_target`` event - or any valid payload
-    carrying a ``pull_request`` object - is read strictly: a missing path,
-    unreadable file, invalid JSON, non-object payload, malformed
-    ``pull_request``/``labels`` or label entry fails closed. A non-PR payload
-    without a ``pull_request`` object yields no approval. Absent label means
-    unapproved.
+
+def _load_event_payload(event_name: str, event_path: str, claims_pr: bool) -> dict[str, Any] | None:
+    """Load the event payload, failing closed for a claimed PR event.
+
+    Returns None when the event is not a PR event and the payload is absent,
+    unreadable, invalid or lacks a ``pull_request`` object.
     """
-    claims_pr = event_name in _GITHUB_PR_EVENT_NAMES
     if not event_path:
-        if claims_pr:
-            raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} is a PR event but GITHUB_EVENT_PATH is not set")
-        return _NO_READ_CREDENTIAL_APPROVAL
+        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} is a PR event but GITHUB_EVENT_PATH is not set")
+        return None
     try:
         text = Path(event_path).read_text(encoding="utf-8")
     except OSError as exc:
-        if claims_pr:
-            raise RatchetError(f"read-credential approval: could not read GITHUB_EVENT_PATH {event_path!r}: {exc}") from exc
-        return _NO_READ_CREDENTIAL_APPROVAL
+        _fail_closed_pr_event(claims_pr, f"read-credential approval: could not read GITHUB_EVENT_PATH {event_path!r}: {exc}", cause=exc)
+        return None
     try:
         payload = json.loads(text)
     except json.JSONDecodeError as exc:
-        if claims_pr:
-            raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} is not valid JSON: {exc}") from exc
-        return _NO_READ_CREDENTIAL_APPROVAL
+        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} is not valid JSON: {exc}", cause=exc)
+        return None
     if not isinstance(payload, dict):
-        if claims_pr:
-            raise RatchetError(f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} must contain a JSON object")
-        return _NO_READ_CREDENTIAL_APPROVAL
+        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_PATH {event_path!r} must contain a JSON object")
+        return None
     if "pull_request" not in payload:
-        if claims_pr:
-            raise RatchetError(f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} payload has no 'pull_request' object")
-        return _NO_READ_CREDENTIAL_APPROVAL
+        _fail_closed_pr_event(claims_pr, f"read-credential approval: GITHUB_EVENT_NAME={event_name!r} payload has no 'pull_request' object")
+        return None
+    return payload
+
+
+def _read_pull_request_labels(payload: dict[str, Any]) -> list[str]:
+    """Validate and return the label names from a ``pull_request`` payload."""
     pull_request = payload["pull_request"]
     if not isinstance(pull_request, dict):
         raise RatchetError(f"read-credential approval: event payload 'pull_request' must be an object, got {type(pull_request).__name__}")
@@ -1795,6 +1799,24 @@ def _read_credential_event_approval(event_name: str, event_path: str) -> ReadCre
         if not isinstance(label, dict) or not isinstance(label.get("name"), str):
             raise RatchetError("read-credential approval: every pull_request label must be an object with a string 'name'")
         names.append(label["name"])
+    return names
+
+
+def _read_credential_event_approval(event_name: str, event_path: str) -> ReadCredentialApproval:
+    """Read the per-PR approval label from the trusted GitHub event payload.
+
+    A ``pull_request``/``pull_request_target`` event - or any valid payload
+    carrying a ``pull_request`` object - is read strictly: a missing path,
+    unreadable file, invalid JSON, non-object payload, malformed
+    ``pull_request``/``labels`` or label entry fails closed. A non-PR payload
+    without a ``pull_request`` object yields no approval. Absent label means
+    unapproved.
+    """
+    claims_pr = event_name in _GITHUB_PR_EVENT_NAMES
+    payload = _load_event_payload(event_name, event_path, claims_pr)
+    if payload is None:
+        return _NO_READ_CREDENTIAL_APPROVAL
+    names = _read_pull_request_labels(payload)
     if READ_CREDENTIAL_APPROVAL_LABEL in names:
         return ReadCredentialApproval(True, f"PR approval label {READ_CREDENTIAL_APPROVAL_LABEL}")
     return _NO_READ_CREDENTIAL_APPROVAL
