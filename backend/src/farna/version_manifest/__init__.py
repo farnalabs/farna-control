@@ -84,6 +84,17 @@ class StackTuple(BaseModel):
     pending_reason: str | None = None
 
 
+class ComponentCompatibility(BaseModel):
+    """One component's compatibility declaration for a declared stack tuple."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    stack_tuple: str
+    status: Literal["compatible", "incompatible"]
+    versions: tuple[str, ...] = ()
+    reason: str | None = None
+
+
 class Component(BaseModel):
     """One installed component boundary in the reference stack."""
 
@@ -100,6 +111,7 @@ class Component(BaseModel):
     pin_source: str | None = None
     note: str | None = None
     pending_reason: str | None = None
+    compatibility: tuple[ComponentCompatibility, ...]
 
 
 class FarnaRouterComponent(BaseModel):
@@ -119,6 +131,7 @@ class FarnaRouterComponent(BaseModel):
     pin_source: str | None = None
     note: str | None = None
     pending_reason: str | None = None
+    compatibility: tuple[ComponentCompatibility, ...]
 
 
 class CapabilityManifest(BaseModel):
@@ -358,7 +371,41 @@ def _validate_presence(label: str, status: str, version: str | None, digest: str
         raise VersionManifestError(f"{label} must record a version, a version source or a digest")
 
 
-def _validate_component(component: Component) -> None:
+def _validate_component_compatibility(
+    *,
+    label: str,
+    compatibility: tuple[ComponentCompatibility, ...],
+    stacks_by_id: Mapping[str, StackTuple],
+) -> None:
+    if not compatibility:
+        raise VersionManifestError(f"{label} must declare compatibility for every declared stack tuple")
+    seen: set[str] = set()
+    for declaration in compatibility:
+        _require_text(declaration.stack_tuple, f"{label} compatibility declaration must record a stack tuple id")
+        if declaration.stack_tuple not in stacks_by_id:
+            raise VersionManifestError(f"{label} compatibility declaration names unknown stack tuple {declaration.stack_tuple!r}")
+        if declaration.stack_tuple in seen:
+            raise VersionManifestError(f"{label} declares compatibility for stack tuple {declaration.stack_tuple!r} more than once")
+        seen.add(declaration.stack_tuple)
+        if declaration.status == "compatible":
+            if declaration.reason is not None:
+                raise VersionManifestError(f"{label} compatible declaration for stack tuple {declaration.stack_tuple!r} must not record a reason")
+            if not declaration.versions:
+                raise VersionManifestError(f"{label} compatible declaration for stack tuple {declaration.stack_tuple!r} must record at least one exact version")
+            if len(set(declaration.versions)) != len(declaration.versions):
+                raise VersionManifestError(f"{label} compatible declaration for stack tuple {declaration.stack_tuple!r} repeats a version")
+            for version in declaration.versions:
+                _validate_version_value(f"{label} compatibility for stack tuple {declaration.stack_tuple!r}", "language", version)
+            continue
+        _require_text(declaration.reason, f"{label} incompatible declaration for stack tuple {declaration.stack_tuple!r} must record a reason")
+        if declaration.versions:
+            raise VersionManifestError(f"{label} incompatible declaration for stack tuple {declaration.stack_tuple!r} must not list compatible versions")
+    missing = sorted(set(stacks_by_id) - seen)
+    if missing:
+        raise VersionManifestError(f"{label} is missing compatibility declaration(s) for stack tuple(s): {', '.join(missing)}")
+
+
+def _validate_component(component: Component, stacks_by_id: Mapping[str, StackTuple]) -> None:
     _require_text(component.id, "component id must not be blank")
     _require_text(component.name, f"component {component.id!r} must record a name")
     _require_text(component.licence, f"component {component.id!r} must record a licence")
@@ -367,9 +414,14 @@ def _validate_component(component: Component) -> None:
         _require_text(component.version_source, f"component {component.id!r} version_source must not be blank")
     _validate_digest(f"component {component.id!r}", component.digest)
     _validate_presence(f"component {component.id!r}", component.status, component.version, component.digest, component.pending_reason, component.version_source)
+    _validate_component_compatibility(
+        label=f"component {component.id!r}",
+        compatibility=component.compatibility,
+        stacks_by_id=stacks_by_id,
+    )
 
 
-def _validate_router(router: FarnaRouterComponent) -> None:
+def _validate_router(router: FarnaRouterComponent, stacks_by_id: Mapping[str, StackTuple]) -> None:
     if router.id != "farna_router":
         raise VersionManifestError(f"the bundled router component id must be 'farna_router', got {router.id!r}")
     _require_text(router.name, "the bundled router must record a name")
@@ -379,6 +431,11 @@ def _validate_router(router: FarnaRouterComponent) -> None:
     _validate_licence_link("the bundled router wrapper", router.wrapper_licence_url)
     _validate_digest("Farna Router", router.digest)
     _validate_presence("Farna Router", router.status, router.version, router.digest, router.pending_reason)
+    _validate_component_compatibility(
+        label="the bundled router",
+        compatibility=router.compatibility,
+        stacks_by_id=stacks_by_id,
+    )
 
 
 def _validate_capability_manifest(entry: CapabilityManifest, index: int) -> None:
@@ -468,9 +525,10 @@ def _validate_manifest(manifest: VersionManifest) -> None:
         raise VersionManifestError("component ids must be unique")
     if "farna_router" in component_ids:
         raise VersionManifestError("component id 'farna_router' is reserved for the bundled router block")
+    stacks_by_id = {stack.id: stack for stack in manifest.supported_stacks}
     for component in manifest.components:
-        _validate_component(component)
-    _validate_router(manifest.farna_router)
+        _validate_component(component, stacks_by_id)
+    _validate_router(manifest.farna_router, stacks_by_id)
     declared_ids = set(component_ids) | {manifest.farna_router.id}
     missing_ids = sorted(REQUIRED_COMPONENT_IDS - declared_ids)
     if missing_ids:

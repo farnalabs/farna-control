@@ -40,6 +40,30 @@ function component(overrides: Record<string, unknown> = {}) {
     note: null,
     pending_reason: null,
     curatorial_health: { state: 'complete', reasons: [] },
+    compatibility: [
+      {
+        stack_tuple: 'typescript-pnpm-vitest',
+        stack_name: 'TypeScript with pnpm and vitest',
+        stack_status: 'supported',
+        stack_versions: { language: '6.0.2', toolchain: '12.31.0', package_manager: '12.31.0', test: '5.1.2', lint: '10.17.0' },
+        status: 'compatible',
+        compatible: true,
+        versions: ['6.0.2'],
+        reason: null,
+        reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
+      },
+      {
+        stack_tuple: 'python-uv-pytest',
+        stack_name: 'Python with uv and pytest',
+        stack_status: 'not_yet_supported',
+        stack_versions: { language: '3.12.4', toolchain: '0.11.13', package_manager: '0.11.13', test: '9.1.1', lint: '0.17.8' },
+        status: 'compatible',
+        compatible: true,
+        versions: ['3.12.4'],
+        reason: null,
+        reference: 'version_manifest.components.control_plane.compatibility:python-uv-pytest',
+      },
+    ],
     ...overrides,
   }
 }
@@ -62,7 +86,7 @@ function delta(overrides: Record<string, unknown> = {}) {
 
 function inventory(overrides: Record<string, unknown> = {}) {
   return {
-    schema_version: 2,
+    schema_version: 3,
     reference_stack: {
       id: 'beta-reference-stack',
       name: 'Beta reference stack',
@@ -131,6 +155,30 @@ function inventory(overrides: Record<string, unknown> = {}) {
           state: 'needs_attention',
           reasons: ['image digest is not pinned', 'curator note recorded'],
         },
+        compatibility: [
+          {
+            stack_tuple: 'typescript-pnpm-vitest',
+            stack_name: 'TypeScript with pnpm and vitest',
+            stack_status: 'supported',
+            stack_versions: { language: '6.0.2' },
+            status: 'incompatible',
+            compatible: false,
+            versions: [],
+            reason: 'The reference stack licence policy blocks the Redis 8 queue.',
+            reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
+          },
+          {
+            stack_tuple: 'python-uv-pytest',
+            stack_name: 'Python with uv and pytest',
+            stack_status: 'not_yet_supported',
+            stack_versions: { language: '3.12.4' },
+            status: 'incompatible',
+            compatible: false,
+            versions: [],
+            reason: 'The reference stack licence policy blocks the Redis 8 queue.',
+            reference: 'version_manifest.components.queue.compatibility:python-uv-pytest',
+          },
+        ],
       }),
       component({
         id: 'runner_service',
@@ -143,6 +191,19 @@ function inventory(overrides: Record<string, unknown> = {}) {
         pin_source: null,
         pending_reason: 'The reference runner image is not built yet.',
         curatorial_health: { state: 'pending', reasons: ['The reference runner image is not built yet.'] },
+        compatibility: [
+          {
+            stack_tuple: 'typescript-pnpm-vitest',
+            stack_name: 'TypeScript with pnpm and vitest',
+            stack_status: 'supported',
+            stack_versions: { language: '6.0.2' },
+            status: 'incompatible',
+            compatible: false,
+            versions: [],
+            reason: 'The reference runner image is not built yet.',
+            reference: 'version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest',
+          },
+        ],
       }),
     ],
     capability_deltas: [delta()],
@@ -162,7 +223,7 @@ beforeEach(() => {
   mockGet.mockReset()
 })
 
-describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
+describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
   it('renders every installed component field from a seeded inventory', async () => {
     mockGet.mockResolvedValue(ok(inventory()))
 
@@ -389,6 +450,107 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04)', () => {
     const note = wrapper.get('[data-testid="components-curatorial-health-note"]')
     expect(note.text()).toContain('curation signal')
     expect(note.text()).toContain('not a readiness assessment')
+  })
+
+  it('renders each component compatibility declaration per stack and version with the recorded reason', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+
+    const application = wrapper.get('[data-testid="components-item-control_plane"]')
+    const applicationRows = application.findAll('[data-testid="components-compatibility-row"]')
+    expect(applicationRows).toHaveLength(2)
+    expect(applicationRows[0].text()).toContain('TypeScript with pnpm and vitest')
+    expect(applicationRows[0].text()).toContain('Compatible')
+    expect(applicationRows[0].text()).toContain('Versions: 6.0.2')
+    expect(applicationRows[1].text()).toContain('Python with uv and pytest')
+    expect(applicationRows[1].text()).toContain('Versions: 3.12.4')
+
+    const queue = wrapper.get('[data-testid="components-item-queue"]')
+    const queueRow = queue.get('[data-testid="components-compatibility-row"]')
+    expect(queueRow.text()).toContain('Not compatible')
+    expect(queueRow.get('[data-testid="components-compatibility-reason"]').text()).toBe('The reference stack licence policy blocks the Redis 8 queue.')
+  })
+
+  it('explains a compatible selection and the reason an incompatible component cannot be used', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+
+    expect((wrapper.get('[data-testid="components-compatibility-stack-select"]').element as HTMLSelectElement).value).toBe('typescript-pnpm-vitest')
+    expect((wrapper.get('[data-testid="components-compatibility-version-input"]').element as HTMLInputElement).value).toBe('6.0.2')
+    const results = wrapper.findAll('[data-testid="components-compatibility-result"]')
+    expect(results[0].text()).toContain('Farna Control application')
+    expect(results[0].text()).toContain('Compatible')
+    expect(results[1].text()).toContain('Queue')
+    expect(results[1].text()).toContain('Not compatible')
+    expect(results[1].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('licence policy blocks the Redis 8 queue')
+  })
+
+  it('names the reason an unsupported version cannot be used', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="components-compatibility-version-input"]').setValue('9.9.9')
+    await flushPromises()
+
+    const results = wrapper.findAll('[data-testid="components-compatibility-result"]')
+    expect(results[0].get('[data-testid="components-compatibility-result-status"]').text()).toBe('Not compatible')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('9.9.9')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('6.0.2')
+  })
+
+  it('names the reason a declared stack tuple that is not supported yet cannot be used', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="components-compatibility-stack-select"]').setValue('python-uv-pytest')
+    await flushPromises()
+
+    expect((wrapper.get('[data-testid="components-compatibility-version-input"]').element as HTMLInputElement).value).toBe('3.12.4')
+    const results = wrapper.findAll('[data-testid="components-compatibility-result"]')
+    expect(results[0].text()).toContain('Not compatible')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('Python with uv and pytest')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('not supported yet')
+    expect(results[0].get('[data-testid="components-compatibility-result-reason"]').text()).toContain('A passing base end-to-end proof cell is not recorded yet.')
+  })
+
+  it('explains an empty version selection', async () => {
+    mockGet.mockResolvedValue(ok(inventory()))
+
+    const wrapper = await mountView()
+    await wrapper.get('[data-testid="components-compatibility-version-input"]').setValue('   ')
+    await flushPromises()
+
+    const result = wrapper.get('[data-testid="components-compatibility-result"]')
+    expect(result.text()).toContain('Not compatible')
+    expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toContain('an empty version')
+  })
+
+  it('explains a component with no compatibility declaration for the selected stack', async () => {
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          components: [component({ id: 'worker', name: 'Worker', compatibility: [] })],
+        }),
+      ),
+    )
+
+    const wrapper = await mountView()
+
+    const result = wrapper.get('[data-testid="components-compatibility-result"]')
+    expect(result.text()).toContain('Not compatible')
+    expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toBe(
+      'Worker does not declare compatibility with the TypeScript with pnpm and vitest stack.',
+    )
+  })
+
+  it('shows the no stack tuples state when every stack tuple is absent', async () => {
+    mockGet.mockResolvedValue(ok(inventory({ supported_stack_tuples: [], declared_stack_tuples: [] })))
+
+    const wrapper = await mountView()
+
+    expect(wrapper.get('[data-testid="components-compatibility-no-stacks"]').text()).toBe('No stack tuples are declared yet.')
   })
 
   it('renders every safe licence link including a documented path and refuses an unsafe scheme', async () => {

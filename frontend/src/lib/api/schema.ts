@@ -6253,6 +6253,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/components/compatibility/selection": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Select Component Compatibility Endpoint
+         * @description Enforce component compatibility declarations for a selected stack and version.
+         *
+         *     A compatible selection returns 200 with the declaration it relied on. An
+         *     unsupported stack, unsupported version or incompatible component declaration
+         *     fails closed with 409 and a named reason; an unknown component is 404.
+         */
+        post: operations["select_component_compatibility_endpoint_api_v1_components_compatibility_selection_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/runners/status": {
         parameters: {
             query?: never;
@@ -16557,6 +16581,81 @@ export interface components {
             source_identity: string;
         };
         /**
+         * ComponentCompatibilityRecord
+         * @description One component compatibility declaration published on the Components page.
+         */
+        ComponentCompatibilityRecord: {
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Stack Name */
+            stack_name: string;
+            /**
+             * Stack Status
+             * @enum {string}
+             */
+            stack_status: "supported" | "not_yet_supported" | "planned";
+            /** Stack Versions */
+            stack_versions?: {
+                [key: string]: string | null;
+            };
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "compatible" | "incompatible";
+            /** Compatible */
+            compatible: boolean;
+            /**
+             * Versions
+             * @default []
+             */
+            versions: string[];
+            /** Reason */
+            reason?: string | null;
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * ComponentCompatibilitySelection
+         * @description The compatible selection decision returned for one component, stack and version.
+         */
+        ComponentCompatibilitySelection: {
+            /** Component Id */
+            component_id: string;
+            /** Component Name */
+            component_name: string;
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Stack Name */
+            stack_name: string;
+            /** Version */
+            version: string;
+            /**
+             * Compatible
+             * @default true
+             * @constant
+             */
+            compatible: true;
+            /** Reason */
+            reason?: null;
+            /** Declared Versions */
+            declared_versions: string[];
+            /** Reference */
+            reference: string;
+        };
+        /**
+         * ComponentCompatibilitySelectionRequest
+         * @description A requested component selection for one stack tuple and version.
+         */
+        ComponentCompatibilitySelectionRequest: {
+            /** Component Id */
+            component_id: string;
+            /** Stack Tuple */
+            stack_tuple: string;
+            /** Version */
+            version: string;
+        };
+        /**
          * ComponentRecord
          * @description One installed component shown on the Components page.
          */
@@ -16589,6 +16688,8 @@ export interface components {
             /** Pending Reason */
             pending_reason?: string | null;
             curatorial_health: components["schemas"]["CuratorialHealth"];
+            /** Compatibility */
+            compatibility: components["schemas"]["ComponentCompatibilityRecord"][];
         };
         /**
          * ComponentsInventory
@@ -16597,7 +16698,7 @@ export interface components {
         ComponentsInventory: {
             /**
              * Schema Version
-             * @default 2
+             * @default 3
              */
             schema_version: number;
             reference_stack: components["schemas"]["ReferenceStackRecord"];
@@ -42258,6 +42359,62 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["ComponentsInventory"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProblemDetail"];
+                };
+            };
+            /** @description Internal Server Error */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    select_component_compatibility_endpoint_api_v1_components_compatibility_selection_post: {
+        parameters: {
+            query?: {
+                _fresh?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ComponentCompatibilitySelectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComponentCompatibilitySelection"];
+                };
+            };
+            /** @description Unknown component */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Unsupported stack, version or component declaration */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

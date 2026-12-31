@@ -14,15 +14,32 @@ from typing import Annotated
 
 from fastapi import APIRouter, HTTPException
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
+from pydantic import BaseModel, ConfigDict, Field
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import require_permission_any_credential
 from farna.auth.jwt import TenantPrincipal
+from farna.component_compatibility import (
+    ComponentCompatibilityRefusalError,
+    ComponentCompatibilitySelection,
+    ComponentCompatibilityUnknownComponentError,
+    select_component_compatibility,
+)
 from farna.components_inventory import ComponentsInventory, ComponentsInventoryError, load_generated_components_inventory
 
 router = APIRouter(prefix="/api/v1", tags=["components"])
 
 COMPONENTS_READ_PERMISSION = "components.read"
+
+
+class ComponentCompatibilitySelectionRequest(BaseModel):
+    """A requested component selection for one stack tuple and version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    component_id: str = Field(min_length=1)
+    stack_tuple: str = Field(min_length=1)
+    version: str = Field(min_length=1)
 
 
 @router.get(
@@ -46,4 +63,47 @@ async def get_components_inventory(
         raise HTTPException(status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Components inventory is unavailable: {exc}") from exc
 
 
-__all__ = ["COMPONENTS_READ_PERMISSION", "get_components_inventory", "router"]
+@router.post(
+    "/components/compatibility/selection",
+    response_model=ComponentCompatibilitySelection,
+    responses={
+        404: {"description": "Unknown component"},
+        409: {"description": "Unsupported stack, version or component declaration"},
+        500: {"description": "Internal Server Error"},
+    },
+)
+@handle_db_errors("components.select_compatibility")
+async def select_component_compatibility_endpoint(
+    request: ComponentCompatibilitySelectionRequest,
+    _principal: Annotated[TenantPrincipal, require_permission_any_credential(COMPONENTS_READ_PERMISSION)],
+) -> ComponentCompatibilitySelection:
+    """Enforce component compatibility declarations for a selected stack and version.
+
+    A compatible selection returns 200 with the declaration it relied on. An
+    unsupported stack, unsupported version or incompatible component declaration
+    fails closed with 409 and a named reason; an unknown component is 404.
+    """
+    try:
+        inventory = load_generated_components_inventory()
+    except ComponentsInventoryError as exc:
+        raise HTTPException(status_code=http_status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Components inventory is unavailable: {exc}") from exc
+    try:
+        return select_component_compatibility(
+            inventory,
+            component_id=request.component_id,
+            stack_tuple=request.stack_tuple,
+            version=request.version,
+        )
+    except ComponentCompatibilityUnknownComponentError as exc:
+        raise HTTPException(status_code=http_status.HTTP_404_NOT_FOUND, detail=exc.reason) from exc
+    except ComponentCompatibilityRefusalError as exc:
+        raise HTTPException(status_code=http_status.HTTP_409_CONFLICT, detail=exc.reason) from exc
+
+
+__all__ = [
+    "COMPONENTS_READ_PERMISSION",
+    "ComponentCompatibilitySelectionRequest",
+    "get_components_inventory",
+    "router",
+    "select_component_compatibility_endpoint",
+]

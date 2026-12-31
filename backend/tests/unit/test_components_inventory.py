@@ -1,4 +1,4 @@
-"""Unit tests for the generated Components inventory (COMP-01, COMP-02, COMP-04)."""
+"""Unit tests for the generated Components inventory (COMP-01, COMP-02, COMP-04, COMP-05)."""
 
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
 
     inventory = build_components_inventory(seeded)
 
-    assert inventory.schema_version == 2
+    assert inventory.schema_version == 3
     assert inventory.reference_stack.id == "beta-reference-stack"
     assert inventory.reference_stack.name == "Beta reference stack"
     assert inventory.reference_stack.version == "1.0.0"
@@ -107,6 +107,21 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert application.pin_source == "published image ghcr.io/farnalabs/farna-control"
     assert application.curatorial_health.state == "complete"
     assert not application.curatorial_health.reasons
+    assert [entry.stack_tuple for entry in application.compatibility] == ["python-uv-pytest", "typescript-pnpm-vitest"]
+    python_declaration = application.compatibility[0]
+    assert python_declaration.stack_name == "Python with uv and pytest"
+    assert python_declaration.stack_status == "not_yet_supported"
+    assert python_declaration.stack_versions["language"] == "3.12.4"
+    assert python_declaration.status == "compatible"
+    assert python_declaration.compatible is True
+    assert python_declaration.versions == ("3.12.4",)
+    assert python_declaration.reason is None
+    assert python_declaration.reference == "version_manifest.components.control_plane.compatibility:python-uv-pytest"
+    typescript_declaration = application.compatibility[1]
+    assert typescript_declaration.stack_name == "TypeScript with pnpm and vitest"
+    assert typescript_declaration.stack_status == "supported"
+    assert typescript_declaration.versions == ("6.0.2",)
+    assert typescript_declaration.compatible is True
 
     worker = components["worker"]
     assert worker.digest_pinned is True
@@ -121,6 +136,10 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert queue.curatorial_health.state == "needs_attention"
     assert "image digest is not pinned" in queue.curatorial_health.reasons
     assert "curator note recorded" in queue.curatorial_health.reasons
+    assert [entry.compatible for entry in queue.compatibility] == [False, False]
+    assert queue.compatibility[0].status == "incompatible"
+    assert "licence policy blocks the Redis 8 queue" in (queue.compatibility[0].reason or "")
+    assert not queue.compatibility[0].versions
 
     runner = components["runner_service"]
     assert runner.status == "pending"
@@ -140,6 +159,9 @@ def test_seeded_manifest_inventory_records_every_component_field_from_the_versio
     assert router.digest_pinned is False
     assert router.curatorial_health.state == "pending"
     assert router.curatorial_health.reasons == (router.pending_reason,)
+    assert [entry.stack_tuple for entry in router.compatibility] == ["python-uv-pytest", "typescript-pnpm-vitest"]
+    assert router.compatibility[0].reference == "version_manifest.farna_router.compatibility:python-uv-pytest"
+    assert "router gateway is not bundled yet" in (router.compatibility[0].reason or "")
 
     assert len(inventory.capability_deltas) == 3
     optional_delta = inventory.capability_deltas[0]
@@ -254,6 +276,106 @@ def test_load_generated_components_inventory_reads_the_committed_artifact() -> N
     assert inventory.components
     assert inventory.capability_deltas
     assert inventory.reference_stack.stack_tuple == "python-uv-pytest"
+
+
+def test_components_inventory_records_compatibility_for_every_component_and_declared_stack() -> None:
+    manifest = load_manifest()
+    inventory = build_components_inventory()
+
+    declared_stacks = [stack.id for stack in manifest.supported_stacks]
+    assert [component.id for component in inventory.components] == [*[component.id for component in manifest.components], manifest.farna_router.id]
+    for component in inventory.components:
+        assert [entry.stack_tuple for entry in component.compatibility] == declared_stacks
+        for entry in component.compatibility:
+            assert entry.stack_name.strip()
+            assert entry.stack_status in {"supported", "not_yet_supported", "planned"}
+            assert entry.stack_versions
+            assert entry.reference == f"version_manifest.{'farna_router' if component.id == 'farna_router' else f'components.{component.id}'}.compatibility:{entry.stack_tuple}"
+            if entry.compatible:
+                assert entry.status == "compatible"
+                assert entry.versions
+                assert entry.reason is None
+            else:
+                assert entry.status == "incompatible"
+                assert not entry.versions
+                assert (entry.reason or "").strip()
+
+    by_id = {component.id: component for component in inventory.components}
+    assert by_id["postgres"].compatibility[1].compatible is True
+    assert by_id["queue"].compatibility[1].compatible is False
+    assert "licence policy" in (by_id["queue"].compatibility[1].reason or "")
+    assert by_id["runner_service"].compatibility[0].compatible is False
+
+
+def test_components_inventory_rejects_a_component_missing_a_compatibility_declaration() -> None:
+    manifest = load_manifest()
+    broken_component = manifest.components[0].model_copy(update={"compatibility": ()})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match="must declare compatibility for every declared stack tuple"):
+        build_components_inventory(broken)
+
+
+def test_components_inventory_rejects_a_compatibility_declaration_naming_an_unknown_stack() -> None:
+    manifest = load_manifest()
+    declaration = manifest.components[0].compatibility[0].model_copy(update={"stack_tuple": "rust-cargo"})
+    broken_component = manifest.components[0].model_copy(update={"compatibility": (declaration, *manifest.components[0].compatibility[1:])})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match="names unknown stack tuple"):
+        build_components_inventory(broken)
+
+
+def test_components_inventory_rejects_an_incompatible_declaration_without_a_reason() -> None:
+    manifest = load_manifest()
+    queue = next(component for component in manifest.components if component.id == "queue")
+    declaration = queue.compatibility[0].model_copy(update={"reason": None})
+    broken_queue = queue.model_copy(update={"compatibility": (declaration, *queue.compatibility[1:])})
+    broken = manifest.model_copy(update={"components": tuple(broken_queue if component.id == "queue" else component for component in manifest.components)})
+
+    with pytest.raises(ComponentsInventoryError, match="incompatible compatibility declaration"):
+        build_components_inventory(broken)
+
+
+def test_components_inventory_rejects_a_duplicate_compatibility_declaration() -> None:
+    manifest = load_manifest()
+    component = manifest.components[0]
+    broken_component = component.model_copy(update={"compatibility": (*component.compatibility, component.compatibility[0])})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match="more than once"):
+        build_components_inventory(broken)
+
+
+@pytest.mark.parametrize(
+    ("update", "message"),
+    [
+        ({"versions": ()}, "must record an exact version"),
+        ({"versions": ("",)}, "records a blank version"),
+        ({"versions": ("3.12.4", "3.12.4")}, "repeats a version"),
+        ({"reason": "why"}, "must not record a reason"),
+    ],
+)
+def test_components_inventory_rejects_an_invalid_compatible_declaration(update: dict[str, Any], message: str) -> None:
+    manifest = load_manifest()
+    component = manifest.components[0]
+    declaration = component.compatibility[0].model_copy(update=update)
+    broken_component = component.model_copy(update={"compatibility": (declaration, *component.compatibility[1:])})
+    broken = manifest.model_copy(update={"components": (broken_component, *manifest.components[1:])})
+
+    with pytest.raises(ComponentsInventoryError, match=message):
+        build_components_inventory(broken)
+
+
+def test_components_inventory_rejects_an_incompatible_declaration_listing_versions() -> None:
+    manifest = load_manifest()
+    queue = next(component for component in manifest.components if component.id == "queue")
+    declaration = queue.compatibility[0].model_copy(update={"versions": ("6.0.2",)})
+    broken_queue = queue.model_copy(update={"compatibility": (declaration, *queue.compatibility[1:])})
+    broken = manifest.model_copy(update={"components": tuple(broken_queue if component.id == "queue" else component for component in manifest.components)})
+
+    with pytest.raises(ComponentsInventoryError, match="must not list compatible versions"):
+        build_components_inventory(broken)
 
 
 def test_inventory_problems_detects_a_hand_edited_inventory() -> None:

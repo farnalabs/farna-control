@@ -3665,6 +3665,24 @@ def _render_components(manifest: VersionManifest) -> list[str]:
     return lines + markdown_table(["Component", "ID", "Version", "Digest", "Licence", "Licence link", "Status", "Pin source / pending reason"], rows)
 
 
+def _render_component_compatibility(manifest: VersionManifest) -> list[str]:
+    lines = ["### Component compatibility declarations", ""]
+    rows: list[list[str]] = []
+    for component in (*manifest.components, manifest.farna_router):
+        rows.extend(
+            [
+                markdown_cell(component.name, component.id),
+                markdown_cell(component.id, "-"),
+                markdown_cell(declaration.stack_tuple, "-"),
+                markdown_cell(declaration.status, "-"),
+                markdown_cell(", ".join(declaration.versions), "none"),
+                markdown_cell(declaration.reason, "-"),
+            ]
+            for declaration in component.compatibility
+        )
+    return lines + markdown_table(["Component", "ID", "Stack tuple", "Status", "Versions", "Reason"], rows)
+
+
 def _render_bindings(manifest: VersionManifest) -> list[str]:
     lines = ["### Named bindings", ""]
     if not manifest.bindings:
@@ -3747,6 +3765,8 @@ def render_generated_block(manifest: VersionManifest) -> str:
     lines.extend(_render_proof_cells(manifest))
     lines.append("")
     lines.extend(_render_components(manifest))
+    lines.append("")
+    lines.extend(_render_component_compatibility(manifest))
     lines.append("")
     lines.extend(_render_bindings(manifest))
     lines.append("")

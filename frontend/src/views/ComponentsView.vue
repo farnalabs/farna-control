@@ -127,6 +127,74 @@
         </ul>
       </BaseCard>
 
+      <BaseCard as="section" padding="lg" data-testid="components-compatibility-check">
+        <CardHeader
+          heading-level="h2"
+          :title="$t('views.ComponentsView.compatibility_title')"
+          :description="$t('views.ComponentsView.compatibility_help')"
+        />
+        <p
+          v-if="allStackTuples.length === 0"
+          class="mt-3 text-sm text-muted-foreground"
+          data-testid="components-compatibility-no-stacks"
+        >
+          {{ $t('views.ComponentsView.compatibility_no_stacks') }}
+        </p>
+        <div v-else>
+          <div class="mt-4 flex flex-wrap gap-4">
+            <div>
+              <label for="components-compatibility-stack-select" class="text-xs font-medium text-muted-foreground">
+                {{ $t('views.ComponentsView.compatibility_stack_label') }}
+              </label>
+              <select
+                id="components-compatibility-stack-select"
+                v-model="selectedStackTuple"
+                class="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm"
+                data-testid="components-compatibility-stack-select"
+              >
+                <option v-for="tuple in allStackTuples" :key="tuple.id" :value="tuple.id">
+                  {{ tuple.name }} ({{ tuple.id }})
+                </option>
+              </select>
+            </div>
+            <div>
+              <label for="components-compatibility-version-input" class="text-xs font-medium text-muted-foreground">
+                {{ $t('views.ComponentsView.compatibility_version_label') }}
+              </label>
+              <input
+                id="components-compatibility-version-input"
+                v-model="selectedStackVersion"
+                type="text"
+                class="mt-1 block rounded-md border border-border bg-background px-2 py-1 text-sm"
+                data-testid="components-compatibility-version-input"
+              />
+            </div>
+          </div>
+          <p class="mt-2 text-xs text-muted-foreground" data-testid="components-compatibility-hint">
+            {{ $t('views.ComponentsView.compatibility_hint') }}
+          </p>
+          <div class="mt-4 space-y-2" aria-live="polite" data-testid="components-compatibility-results">
+            <p class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.compatibility_results_title') }}</p>
+            <ul class="space-y-1 text-sm">
+              <li
+                v-for="result in selectionResults"
+                :key="result.component.id"
+                class="flex flex-wrap items-center gap-2"
+                data-testid="components-compatibility-result"
+              >
+                <span class="font-medium" data-testid="components-compatibility-result-name">{{ result.component.name }}</span>
+                <Badge :variant="result.compatible ? 'success' : 'warning'" data-testid="components-compatibility-result-status">
+                  {{ result.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
+                </Badge>
+                <span v-if="result.reason" class="text-xs text-muted-foreground" data-testid="components-compatibility-result-reason">
+                  {{ result.reason }}
+                </span>
+              </li>
+            </ul>
+          </div>
+        </div>
+      </BaseCard>
+
       <BaseCard as="section" padding="lg" data-testid="components-list">
         <CardHeader
           heading-level="h2"
@@ -206,6 +274,27 @@
                 <dd class="mt-0.5 break-words">{{ component.pending_reason }}</dd>
               </div>
             </dl>
+
+            <div class="mt-3" data-testid="components-item-compatibility">
+              <p class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.compatibility_declaration_title') }}</p>
+              <ul class="mt-1 space-y-1 text-xs">
+                <li
+                  v-for="decl in componentCompatibility(component)"
+                  :key="decl.stack_tuple"
+                  class="flex flex-wrap items-center gap-2"
+                  data-testid="components-compatibility-row"
+                >
+                  <span class="font-medium" data-testid="components-compatibility-stack">{{ decl.stack_name }}</span>
+                  <Badge :variant="decl.compatible ? 'success' : 'warning'" data-testid="components-compatibility-status">
+                    {{ decl.compatible ? $t('views.ComponentsView.compatibility_compatible') : $t('views.ComponentsView.compatibility_incompatible') }}
+                  </Badge>
+                  <span v-if="decl.versions.length > 0" class="text-muted-foreground" data-testid="components-compatibility-versions">
+                    {{ $t('views.ComponentsView.compatibility_declaration_versions', { versions: decl.versions.join(', ') }) }}
+                  </span>
+                  <span v-if="decl.reason" class="text-muted-foreground" data-testid="components-compatibility-reason">{{ decl.reason }}</span>
+                </li>
+              </ul>
+            </div>
           </li>
         </ul>
         <p class="mt-4 text-xs text-muted-foreground" data-testid="components-curatorial-health-note">
@@ -241,7 +330,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
@@ -257,6 +346,8 @@ import type { components } from '../lib/api/schema'
 
 type Inventory = components['schemas']['ComponentsInventory']
 type ComponentItem = components['schemas']['ComponentRecord']
+type ComponentCompatibility = components['schemas']['ComponentCompatibilityRecord']
+type StackTupleItem = components['schemas']['StackTupleRecord']
 type ComponentCapabilityDelta = components['schemas']['ComponentCapabilityDeltaRecord']
 
 const TUPLE_VERSION_KEYS = ['language', 'toolchain', 'package_manager', 'test', 'lint'] as const
@@ -265,6 +356,8 @@ const { t } = useI18n()
 const inventory = ref<Inventory | null>(null)
 const loading = ref(true)
 const loadError = ref<string | null>(null)
+const selectedStackTuple = ref('')
+const selectedStackVersion = ref('')
 
 function isComponentsInventory(data: unknown): data is Inventory {
   if (!data || typeof data !== 'object') return false
@@ -296,6 +389,7 @@ async function load(): Promise<void> {
       return
     }
     inventory.value = data
+    initializeSelection()
   } catch (err) {
     inventory.value = null
     loadError.value = formatApiError(err)
@@ -392,6 +486,101 @@ function capabilityDeltaSentence(delta: ComponentCapabilityDelta): string {
   }
   return t('views.ComponentsView.delta_sentence_unknown_requirement', { source, capability, effect })
 }
+
+const allStackTuples = computed<StackTupleItem[]>(() => {
+  const current = inventory.value
+  if (!current) return []
+  return [...current.supported_stack_tuples, ...current.declared_stack_tuples]
+})
+
+function stackTupleById(id: string): StackTupleItem | undefined {
+  return allStackTuples.value.find((tuple) => tuple.id === id)
+}
+
+function stackLanguageVersion(tuple: StackTupleItem | undefined): string {
+  return (tuple?.versions?.language ?? '').trim()
+}
+
+function componentCompatibility(component: ComponentItem): ComponentCompatibility[] {
+  return Array.isArray(component.compatibility) ? component.compatibility : []
+}
+
+function initializeSelection(): void {
+  const current = inventory.value
+  if (!current) {
+    selectedStackTuple.value = ''
+    selectedStackVersion.value = ''
+    return
+  }
+  const initial = current.supported_stack_tuples[0] ?? current.declared_stack_tuples[0]
+  selectedStackTuple.value = initial?.id ?? ''
+  selectedStackVersion.value = stackLanguageVersion(initial)
+}
+
+watch(selectedStackTuple, (stackId) => {
+  selectedStackVersion.value = stackLanguageVersion(stackTupleById(stackId))
+})
+
+function selectionFor(component: ComponentItem): { compatible: boolean; reason: string | null } {
+  const stack = stackTupleById(selectedStackTuple.value)
+  if (!stack) {
+    return {
+      compatible: false,
+      reason: t('views.ComponentsView.compatibility_reason_stack_undeclared', { stack: selectedStackTuple.value }),
+    }
+  }
+  if (stack.status !== 'supported') {
+    const recorded = (stack.pending_reason ?? '').trim()
+    return {
+      compatible: false,
+      reason: t('views.ComponentsView.compatibility_reason_stack_unsupported', {
+        stack: stack.name,
+        reason: recorded.length > 0 ? recorded : t('views.ComponentsView.not_recorded'),
+      }),
+    }
+  }
+  const declaration = componentCompatibility(component).find((entry) => entry.stack_tuple === stack.id)
+  if (!declaration) {
+    return {
+      compatible: false,
+      reason: t('views.ComponentsView.compatibility_reason_component_not_declared', {
+        component: component.name,
+        stack: stack.name,
+      }),
+    }
+  }
+  if (declaration.status !== 'compatible') {
+    const recorded = (declaration.reason ?? '').trim()
+    return {
+      compatible: false,
+      reason: t('views.ComponentsView.compatibility_reason_component_incompatible', {
+        component: component.name,
+        stack: stack.name,
+        reason: recorded.length > 0 ? recorded : t('views.ComponentsView.not_recorded'),
+      }),
+    }
+  }
+  const version = selectedStackVersion.value.trim()
+  const versions = declaration.versions ?? []
+  if (version.length === 0 || !versions.includes(version)) {
+    return {
+      compatible: false,
+      reason: t('views.ComponentsView.compatibility_reason_version_unsupported', {
+        component: component.name,
+        version: version.length > 0 ? version : t('views.ComponentsView.compatibility_version_empty'),
+        stack: stack.name,
+        versions: versions.length > 0 ? versions.join(', ') : t('views.ComponentsView.not_recorded'),
+      }),
+    }
+  }
+  return { compatible: true, reason: null }
+}
+
+const selectionResults = computed(() => {
+  const current = inventory.value
+  if (!current) return []
+  return current.components.map((component) => ({ component, ...selectionFor(component) }))
+})
 
 onMounted(load)
 </script>

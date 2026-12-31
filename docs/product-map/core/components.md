@@ -5,6 +5,7 @@ adr: []
 code:
   - backend/src/farna/components_inventory.py
   - backend/src/farna/components_inventory.json
+  - backend/src/farna/component_compatibility.py
   - backend/src/farna/api/routes/components.py
   - backend/src/farna/version_manifest/manifest.yaml
   - scripts/generate_components_inventory.py
@@ -14,6 +15,7 @@ code:
   - frontend/src/manifest.yaml
 unit-tests:
   - backend/tests/unit/test_components_inventory.py
+  - backend/tests/unit/test_component_compatibility.py
   - backend/tests/unit/api/test_components_endpoint.py
   - backend/tests/architecture/test_components_inventory.py
   - backend/tests/architecture/test_components_page_copy.py
@@ -53,6 +55,20 @@ locator `version_manifest.capability_deltas:<port>:<adapter>:<capability>` becau
 this static inventory has no run snapshot or event to reference. Buyer-facing
 copy avoids the excluded terminology.
 
+Each installed component also declares its compatibility with every declared
+stack tuple and version in the version manifest. The generated inventory carries
+those declarations per component (stack name, stack status, stack versions,
+compatible status, declared versions and the named reason an incompatible
+declaration cannot be used), and the Components page displays them on each
+component and offers a stack tuple and version selector that marks each
+component compatible or incompatible and names the reason an unsupported stack,
+version or component declaration cannot be used. Selecting a component for a
+stack and version is enforced server-side by
+`POST /api/v1/components/compatibility/selection`: a compatible selection returns
+the declaration it relied on, while an undeclared stack, declared-but-unsupported
+stack, incompatible component declaration or unsupported version fails closed
+with a named 409 reason (an unknown component is 404).
+
 ## Behaviors
 
 - [x] COMP-01: The Components page lists every installed component from the pinned version manifest with its version or version source, digest, licence and licence/notices link, supported stack tuple, capability deltas and curatorial health, served read-only from the generated inventory
@@ -63,6 +79,8 @@ copy avoids the excluded terminology.
       <!-- behaviour: components-04 | tests: backend/tests/architecture/test_components_inventory.py::test_committed_components_inventory_matches_the_version_manifest, backend/tests/architecture/test_components_inventory.py::test_hand_edited_components_inventory_fails_the_drift_check, backend/tests/architecture/test_components_inventory.py::test_manifest_component_change_fails_the_generated_inventory_drift_check, backend/tests/unit/test_components_inventory.py::test_generator_main_checks_committed_inventory_and_reports_drift -->
 - [x] The Components interface copy avoids excluded buyer terms, labels curatorial health as a curation signal rather than a readiness check, backs every string with i18n keys and registers the route, navigation, roles and element inventory
       <!-- behaviour: components-05 | tests: backend/tests/architecture/test_components_page_copy.py::test_components_copy_has_no_excluded_buyer_terms, backend/tests/architecture/test_components_page_copy.py::test_components_curatorial_health_is_labelled_a_curation_signal_not_readiness, frontend/src/__tests__/ComponentsView.spec.ts::labels curatorial health as a curation signal and not a readiness check -->
+- [x] COMP-05: Each component's compatibility declarations across supported stack tuples and versions are displayed on the Components page and used to explain unsupported selections; a compatible selection returns the declaration it relied on and an unsupported stack, version or component declaration is refused with a named reason
+      <!-- behaviour: components-06 | tests: backend/tests/unit/test_component_compatibility.py::test_compatible_selection_returns_the_declaration_it_relied_on, backend/tests/unit/test_component_compatibility.py::test_selection_refuses_an_incompatible_component_declaration_naming_the_declared_reason, backend/tests/unit/test_component_compatibility.py::test_selection_refuses_an_unsupported_version_naming_the_declared_versions, backend/tests/unit/test_component_compatibility.py::test_selection_refuses_a_declared_but_unsupported_stack_naming_its_pending_reason, backend/tests/unit/api/test_components_endpoint.py::test_selection_of_a_compatible_component_returns_the_declaration_it_relied_on, backend/tests/unit/api/test_components_endpoint.py::test_selection_is_refused_with_the_declared_reason_for_an_incompatible_component, backend/tests/unit/api/test_components_endpoint.py::test_selection_is_refused_for_an_unsupported_version_naming_the_supported_versions, backend/tests/unit/api/test_components_endpoint.py::test_selection_is_refused_for_a_declared_but_unsupported_stack, frontend/src/__tests__/ComponentsView.spec.ts::renders each component compatibility declaration per stack and version with the recorded reason, frontend/src/__tests__/ComponentsView.spec.ts::explains a compatible selection and the reason an incompatible component cannot be used, frontend/src/__tests__/ComponentsView.spec.ts::names the reason an unsupported version cannot be used, frontend/src/__tests__/ComponentsView.spec.ts::names the reason a declared stack tuple that is not supported yet cannot be used -->
 
 ## Known Gaps
 
@@ -73,3 +91,4 @@ copy avoids the excluded terminology.
 
 - 2026-12-28: Added the generated Components inventory and drift check, the read-only `GET /api/v1/components` endpoint and `/components` page (version, digest, licence and licence/notices link, supported stack tuples, capability deltas, curatorial health), plain-sentence capability deltas with explicit unreported placeholders, and the copy/conformance checks.
 - 2026-12-28: Added per-component licence/notices link metadata (`licence_url` on manifest components, separate wrapped-gateway and wrapper links on the bundled router), threaded it through the generated inventory, API schema and Components page safe-link rendering, and covered it with backend, interface and frontend proof.
+- 2026-12-31: Added COMP-05 component compatibility declarations: each manifest component and the bundled router declare compatibility for every declared stack tuple and version, the generated inventory publishes the declarations, the Components page displays them and explains unsupported selections, and `POST /api/v1/components/compatibility/selection` enforces compatible selections while refusing unsupported stacks, versions and declarations with named reasons.

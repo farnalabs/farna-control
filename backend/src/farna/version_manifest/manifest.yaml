@@ -78,6 +78,15 @@ components:
     licence: BUSL-1.1
     licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     pin_source: "published image ghcr.io/farnalabs/farna-control"
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: compatible
+        versions:
+          - "3.12.4"
+      - stack_tuple: typescript-pnpm-vitest
+        status: compatible
+        versions:
+          - "6.0.2"
   - id: worker
     name: Worker
     status: present
@@ -87,6 +96,15 @@ components:
     licence: BUSL-1.1
     licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     pin_source: "runs the shared backend image"
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: compatible
+        versions:
+          - "3.12.4"
+      - stack_tuple: typescript-pnpm-vitest
+        status: compatible
+        versions:
+          - "6.0.2"
   - id: postgres
     name: PostgreSQL
     status: present
@@ -95,6 +113,15 @@ components:
     licence: PostgreSQL
     licence_url: "https://www.postgresql.org/about/licence/"
     pin_source: "docker-compose.yml image tag; bundled native build pins 16.15 in scripts/bundle-versions.env"
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: compatible
+        versions:
+          - "3.12.4"
+      - stack_tuple: typescript-pnpm-vitest
+        status: compatible
+        versions:
+          - "6.0.2"
   - id: queue
     name: Queue
     status: present
@@ -104,6 +131,13 @@ components:
     licence_url: "https://redis.io/legal/licenses/"
     pin_source: "docker-compose.yml image tag; bundled native build pins 8.0.2 in scripts/bundle-versions.env"
     note: "The current stack uses Redis 8; the reference stack licence policy blocks Redis 8 and replaces it with Valkey or drops Redis before Beta."
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: incompatible
+        reason: "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed."
+      - stack_tuple: typescript-pnpm-vitest
+        status: incompatible
+        reason: "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed."
   - id: runner_service
     name: Runner service
     status: pending
@@ -113,6 +147,13 @@ components:
     licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     pin_source: "Existing runner-opencode image is published by the release pipeline and resolved to a digest at release time"
     pending_reason: "The Beta reference runner image (digest-pinned, baking pi, Node 22.22 or later, the bootstrapper, the enforcement point and the policy bundle) is not built yet."
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: incompatible
+        reason: "The Beta reference runner image is not built yet, so the Runner service cannot be used."
+      - stack_tuple: typescript-pnpm-vitest
+        status: incompatible
+        reason: "The Beta reference runner image is not built yet, so the Runner service cannot be used."
   - id: per_run_job_container
     name: Per-run job container
     status: pending
@@ -121,6 +162,13 @@ components:
     licence: BUSL-1.1
     licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     pending_reason: "Starts from the same digest-pinned reference runner image as the runner service, which is not built yet."
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: incompatible
+        reason: "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used."
+      - stack_tuple: typescript-pnpm-vitest
+        status: incompatible
+        reason: "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used."
   - id: enforcement_sidecar
     name: Enforcement sidecar
     status: pending
@@ -129,6 +177,13 @@ components:
     licence: BUSL-1.1
     licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
     pending_reason: "Not yet delivered in the reference stack; it carries the enforcement point and policy bundle for each job container."
+    compatibility:
+      - stack_tuple: python-uv-pytest
+        status: incompatible
+        reason: "The enforcement sidecar is not delivered yet, so it cannot be used."
+      - stack_tuple: typescript-pnpm-vitest
+        status: incompatible
+        reason: "The enforcement sidecar is not delivered yet, so it cannot be used."
 farna_router:
   id: farna_router
   name: Farna Router gateway
@@ -140,6 +195,13 @@ farna_router:
   wrapper_licence: BUSL-1.1
   wrapper_licence_url: "https://github.com/farnalabs/farna-control/blob/main/LICENSE"
   pending_reason: "Not yet bundled in this repository; the router packaging work pins the wrapped MIT gateway by digest and records that digest here."
+  compatibility:
+    - stack_tuple: python-uv-pytest
+      status: incompatible
+      reason: "The router gateway is not bundled yet, so it cannot be used."
+    - stack_tuple: typescript-pnpm-vitest
+      status: incompatible
+      reason: "The router gateway is not bundled yet, so it cannot be used."
 bindings:
   - port: tracker
     adapter: linear

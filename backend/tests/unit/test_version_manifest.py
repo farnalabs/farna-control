@@ -656,10 +656,15 @@ def test_generated_block_renders_empty_states_and_all_supported_state() -> None:
 
 def _rename_typescript_stack(data: dict[str, Any], new_id: str) -> None:
     stack = data["supported_stacks"][1]
+    old_id = stack["id"]
     stack["id"] = new_id
     for cell in data["proof_cells"]:
         if cell["id"] == stack["proof_cell"]:
             cell["stack"] = new_id
+    for component in (*data["components"], data["farna_router"]):
+        for declaration in component["compatibility"]:
+            if declaration["stack_tuple"] == old_id:
+                declaration["stack_tuple"] = new_id
 
 
 def test_generated_tables_escape_pipes_in_stack_ids() -> None:
@@ -1348,6 +1353,14 @@ def _append_supported_stack(
             "pending_reason": None,
         },
     )
+    for component in (*data["components"], data["farna_router"]):
+        component.setdefault("compatibility", []).append(
+            {
+                "stack_tuple": stack_id,
+                "status": "compatible",
+                "versions": ["1.2.3"],
+            },
+        )
     data["proof_cells"].append(
         {
             "id": proof_cell_id,

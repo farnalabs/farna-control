@@ -1,4 +1,4 @@
-"""GET /api/v1/components interface tests (COMP-01, COMP-02, COMP-04)."""
+"""GET /api/v1/components and selection interface tests (COMP-01, COMP-02, COMP-04, COMP-05)."""
 
 from __future__ import annotations
 
@@ -30,6 +30,7 @@ _ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _USER_ID = uuid.UUID("00000000-0000-0000-0000-000000000002")
 _MODULE = "farna.api.routes.components"
 _ROUTE_PATH = "/api/v1/components"
+_SELECTION_PATH = "/api/v1/components/compatibility/selection"
 _MANIFEST_PATH = next(parent for parent in Path(__file__).resolve().parents if (parent / "scripts" / "generate_version_manifest_tables.py").exists()) / "backend" / "src" / "farna" / "version_manifest" / "manifest.yaml"
 
 
@@ -104,7 +105,7 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["schema_version"] == 2
+    assert body["schema_version"] == 3
     assert body["curatorial_health_signal"] == "curation_only"
     assert "not a readiness assessment" in body["curatorial_health_note"]
     assert body["reference_stack"]["name"] == "Beta reference stack"
@@ -131,15 +132,44 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
     ]
     assert application["pin_source"] == "published image ghcr.io/farnalabs/farna-control"
     assert application["curatorial_health"]["state"] == "complete"
+    compatibility = application["compatibility"]
+    assert [entry["stack_tuple"] for entry in compatibility] == ["python-uv-pytest", "typescript-pnpm-vitest"]
+    assert compatibility[0]["stack_name"] == "Python with uv and pytest"
+    assert compatibility[0]["stack_status"] == "not_yet_supported"
+    assert compatibility[0]["stack_versions"]["language"] == "3.12.4"
+    assert compatibility[0]["status"] == "compatible"
+    assert compatibility[0]["compatible"] is True
+    assert compatibility[0]["versions"] == ["3.12.4"]
+    assert compatibility[0]["reason"] is None
+    assert compatibility[0]["reference"] == "version_manifest.components.control_plane.compatibility:python-uv-pytest"
+    assert compatibility[1]["stack_status"] == "supported"
+    assert compatibility[1]["versions"] == ["6.0.2"]
     queue = components["queue"]
     assert queue["curatorial_health"]["state"] == "needs_attention"
     assert "image digest is not pinned" in queue["curatorial_health"]["reasons"]
     assert "curator note recorded" in queue["curatorial_health"]["reasons"]
+    assert [entry["compatible"] for entry in queue["compatibility"]] == [False, False]
+    assert queue["compatibility"][1]["status"] == "incompatible"
+    assert "licence policy blocks the Redis 8 queue" in queue["compatibility"][1]["reason"]
     runner = components["runner_service"]
     assert runner["status"] == "pending"
     assert runner["pending_reason"]
     assert runner["curatorial_health"]["state"] == "pending"
     assert "MIT" in components["farna_router"]["licence"]
+    for component in body["components"]:
+        assert [entry["stack_tuple"] for entry in component["compatibility"]] == ["python-uv-pytest", "typescript-pnpm-vitest"]
+        for entry in component["compatibility"]:
+            assert entry["stack_name"]
+            assert entry["stack_versions"]
+            assert entry["reference"].startswith("version_manifest.")
+            if entry["compatible"]:
+                assert entry["status"] == "compatible"
+                assert entry["versions"]
+                assert entry["reason"] is None
+            else:
+                assert entry["status"] == "incompatible"
+                assert not entry["versions"]
+                assert entry["reason"]
     assert components["farna_router"]["licence_links"] == [
         {"licence": "MIT (wrapped gateway)", "url": "https://opensource.org/license/mit"},
         {"licence": "BUSL-1.1 (wrapper)", "url": "https://github.com/farnalabs/farna-control/blob/main/LICENSE"},
@@ -189,21 +219,116 @@ def test_edit_attempts_to_the_components_inventory_are_rejected(client: TestClie
     loader.assert_not_called()
 
 
+def _seeded_inventory() -> Any:
+    return build_components_inventory(_seeded_manifest())
+
+
+def _select(client: TestClient, payload: dict[str, str]) -> Any:
+    with patch(f"{_MODULE}.load_generated_components_inventory", return_value=_seeded_inventory()):
+        return client.post(_SELECTION_PATH, json=payload)
+
+
+def test_selection_of_a_compatible_component_returns_the_declaration_it_relied_on(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "postgres", "stack_tuple": "typescript-pnpm-vitest", "version": "6.0.2"})
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body == {
+        "component_id": "postgres",
+        "component_name": "PostgreSQL",
+        "stack_tuple": "typescript-pnpm-vitest",
+        "stack_name": "TypeScript with pnpm and vitest",
+        "version": "6.0.2",
+        "compatible": True,
+        "reason": None,
+        "declared_versions": ["6.0.2"],
+        "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
+    }
+
+
+def test_selection_is_refused_with_the_declared_reason_for_an_incompatible_component(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "queue", "stack_tuple": "typescript-pnpm-vitest", "version": "6.0.2"})
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "Queue" in detail
+    assert "TypeScript with pnpm and vitest" in detail
+    assert "licence policy blocks the Redis 8 queue" in detail
+
+
+def test_selection_is_refused_for_a_declared_but_unsupported_stack(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "postgres", "stack_tuple": "python-uv-pytest", "version": "3.12.4"})
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "Python with uv and pytest" in detail
+    assert "not supported yet" in detail
+    assert "passing base end-to-end proof cell" in detail
+
+
+def test_selection_is_refused_for_an_undeclared_stack(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "postgres", "stack_tuple": "rust-cargo", "version": "1.0.0"})
+
+    assert resp.status_code == 409
+    assert "rust-cargo" in resp.json()["detail"]
+    assert "not declared in the pinned version manifest" in resp.json()["detail"]
+
+
+def test_selection_is_refused_for_an_unsupported_version_naming_the_supported_versions(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "postgres", "stack_tuple": "typescript-pnpm-vitest", "version": "9.9.9"})
+
+    assert resp.status_code == 409
+    detail = resp.json()["detail"]
+    assert "PostgreSQL" in detail
+    assert "9.9.9" in detail
+    assert "6.0.2" in detail
+
+
+def test_selection_of_an_unknown_component_returns_404(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "widget", "stack_tuple": "typescript-pnpm-vitest", "version": "6.0.2"})
+
+    assert resp.status_code == 404
+    assert "Unknown component 'widget'" in resp.json()["detail"]
+
+
+def test_selection_rejects_an_empty_request_field(client: TestClient) -> None:
+    resp = _select(client, {"component_id": "", "stack_tuple": "typescript-pnpm-vitest", "version": "6.0.2"})
+
+    assert resp.status_code == 422
+
+
+def test_selection_fails_closed_when_the_inventory_artifact_is_unavailable(client: TestClient) -> None:
+    with patch(f"{_MODULE}.load_generated_components_inventory", side_effect=ComponentsInventoryError("artifact missing")):
+        resp = client.post(_SELECTION_PATH, json={"component_id": "postgres", "stack_tuple": "typescript-pnpm-vitest", "version": "6.0.2"})
+
+    assert resp.status_code == 500
+    assert "Components inventory is unavailable" in resp.json()["detail"]
+
+
 def test_components_read_permission_resolves_to_viewer() -> None:
     assert COMPONENTS_READ_PERMISSION == "components.read"
     assert PERMISSIONS[COMPONENTS_READ_PERMISSION] == "viewer"
     assert resolve_required(COMPONENTS_READ_PERMISSION) == "viewer"
 
 
-def test_components_route_is_gated_only_by_the_components_read_permission() -> None:
-    routes = [route for route in get_all_apiroutes(app) if route.path == _ROUTE_PATH and "GET" in (route.methods or set())]
-    assert len(routes) == 1
-    route = routes[0]
+def _assert_components_read_gate(method: str) -> None:
+    expected_path = _ROUTE_PATH if method == "GET" else _SELECTION_PATH
+    matches = [route for route in get_all_apiroutes(app) if route.path == expected_path and method in (route.methods or set())]
+    assert len(matches) == 1
+    route = matches[0]
     tag = get_permission_tag(route)
     assert tag is not None
     assert tag["permission"] == COMPONENTS_READ_PERMISSION
     assert tag["permission_kind"] == "tenant_or_api_key"
     assert get_credential_kind(route) == "any_credential"
+
+
+def test_components_route_is_gated_only_by_the_components_read_permission() -> None:
+    _assert_components_read_gate("GET")
+
+
+def test_selection_route_is_gated_only_by_the_components_read_permission() -> None:
+    _assert_components_read_gate("POST")
 
 
 def json_body(inventory: Any) -> dict[str, Any]:

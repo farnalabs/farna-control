@@ -39,6 +39,7 @@ from farna.reference_bindings import REFERENCE_ADAPTER_VERSION
 from farna.version_manifest import (
     TUPLE_VERSION_KEYS,
     Component,
+    ComponentCompatibility,
     FarnaRouterComponent,
     StackTuple,
     VersionManifest,
@@ -46,7 +47,7 @@ from farna.version_manifest import (
 )
 from farna.version_manifest import CapabilityDelta as ManifestCapabilityDelta
 
-SCHEMA_VERSION: Final[int] = 2
+SCHEMA_VERSION: Final[int] = 3
 INVENTORY_FILENAME: Final[str] = "components_inventory.json"
 CURATORIAL_HEALTH_SIGNAL: Final[str] = "curation_only"
 CURATORIAL_HEALTH_NOTE: Final[str] = "Curatorial health is a curation signal about the component record, not a readiness assessment."
@@ -74,6 +75,22 @@ class LicenceLinkRecord(BaseModel):
     url: str
 
 
+class ComponentCompatibilityRecord(BaseModel):
+    """One component compatibility declaration published on the Components page."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    stack_tuple: str
+    stack_name: str
+    stack_status: Literal["supported", "not_yet_supported", "planned"]
+    stack_versions: dict[str, str | None] = Field(default_factory=dict)
+    status: Literal["compatible", "incompatible"]
+    compatible: bool
+    versions: tuple[str, ...] = ()
+    reason: str | None = None
+    reference: str
+
+
 class ComponentRecord(BaseModel):
     """One installed component shown on the Components page."""
 
@@ -92,6 +109,7 @@ class ComponentRecord(BaseModel):
     note: str | None = None
     pending_reason: str | None = None
     curatorial_health: CuratorialHealth
+    compatibility: tuple[ComponentCompatibilityRecord, ...]
 
 
 class StackTupleRecord(BaseModel):
@@ -194,7 +212,57 @@ def _curatorial_health(
     return CuratorialHealth(state="complete")
 
 
-def _component_record(component: Component) -> ComponentRecord:
+def _component_compatibility_records(
+    *,
+    component_id: str,
+    compatibility: tuple[ComponentCompatibility, ...],
+    stacks_by_id: dict[str, StackTuple],
+    reference_prefix: str,
+) -> tuple[ComponentCompatibilityRecord, ...]:
+    records: list[ComponentCompatibilityRecord] = []
+    seen: set[str] = set()
+    for declaration in compatibility:
+        stack = stacks_by_id.get(declaration.stack_tuple)
+        if stack is None:
+            raise ComponentsInventoryError(f"component {component_id!r} compatibility declaration names unknown stack tuple {declaration.stack_tuple!r}")
+        if declaration.stack_tuple in seen:
+            raise ComponentsInventoryError(f"component {component_id!r} declares compatibility for stack tuple {declaration.stack_tuple!r} more than once")
+        seen.add(declaration.stack_tuple)
+        compatible = declaration.status == "compatible"
+        reason = declaration.reason
+        if not compatible:
+            reason = _require_text(reason, f"component {component_id!r} incompatible compatibility declaration for {declaration.stack_tuple!r} reason")
+            if declaration.versions:
+                raise ComponentsInventoryError(f"component {component_id!r} incompatible compatibility declaration for {declaration.stack_tuple!r} must not list compatible versions")
+        else:
+            if reason is not None:
+                raise ComponentsInventoryError(f"component {component_id!r} compatible compatibility declaration for {declaration.stack_tuple!r} must not record a reason")
+            if not declaration.versions:
+                raise ComponentsInventoryError(f"component {component_id!r} compatible compatibility declaration for {declaration.stack_tuple!r} must record an exact version")
+            if any(not value.strip() for value in declaration.versions):
+                raise ComponentsInventoryError(f"component {component_id!r} compatible compatibility declaration for {declaration.stack_tuple!r} records a blank version")
+            if len(set(declaration.versions)) != len(declaration.versions):
+                raise ComponentsInventoryError(f"component {component_id!r} compatible compatibility declaration for {declaration.stack_tuple!r} repeats a version")
+        records.append(
+            ComponentCompatibilityRecord(
+                stack_tuple=declaration.stack_tuple,
+                stack_name=stack.name,
+                stack_status=stack.status,
+                stack_versions={key: stack.versions.get(key) for key in TUPLE_VERSION_KEYS},
+                status=declaration.status,
+                compatible=compatible,
+                versions=declaration.versions,
+                reason=reason,
+                reference=f"{reference_prefix}.compatibility:{declaration.stack_tuple}",
+            )
+        )
+    missing = sorted(set(stacks_by_id) - seen)
+    if missing:
+        raise ComponentsInventoryError(f"component {component_id!r} must declare compatibility for every declared stack tuple; missing: {', '.join(missing)}")
+    return tuple(records)
+
+
+def _component_record(component: Component, stacks_by_id: dict[str, StackTuple]) -> ComponentRecord:
     label = f"component {component.id!r}"
     licence = _require_text(component.licence, f"{label} licence")
     return ComponentRecord(
@@ -218,10 +286,16 @@ def _component_record(component: Component) -> ComponentRecord:
             note=component.note,
             pending_reason=component.pending_reason,
         ),
+        compatibility=_component_compatibility_records(
+            component_id=component.id,
+            compatibility=component.compatibility,
+            stacks_by_id=stacks_by_id,
+            reference_prefix=f"version_manifest.components.{component.id}",
+        ),
     )
 
 
-def _router_record(router: FarnaRouterComponent) -> ComponentRecord:
+def _router_record(router: FarnaRouterComponent, stacks_by_id: dict[str, StackTuple]) -> ComponentRecord:
     label = f"component {router.id!r}"
     wrapped = _require_text(router.wrapped_gateway_licence, f"{label} wrapped gateway licence")
     wrapper = _require_text(router.wrapper_licence, f"{label} wrapper licence")
@@ -251,6 +325,12 @@ def _router_record(router: FarnaRouterComponent) -> ComponentRecord:
             digest=router.digest,
             note=router.note,
             pending_reason=router.pending_reason,
+        ),
+        compatibility=_component_compatibility_records(
+            component_id=router.id,
+            compatibility=router.compatibility,
+            stacks_by_id=stacks_by_id,
+            reference_prefix="version_manifest.farna_router",
         ),
     )
 
@@ -320,8 +400,9 @@ def _capability_delta_record(manifest: VersionManifest, index: int, delta: Manif
 def build_components_inventory(manifest: VersionManifest | None = None) -> ComponentsInventory:
     """Build the Components inventory from *manifest* (default: the packaged manifest)."""
     resolved = load_manifest() if manifest is None else manifest
-    component_records = [_component_record(component) for component in resolved.components]
-    component_records.append(_router_record(resolved.farna_router))
+    stacks_by_id = {stack.id: stack for stack in resolved.supported_stacks}
+    component_records = [_component_record(component, stacks_by_id) for component in resolved.components]
+    component_records.append(_router_record(resolved.farna_router, stacks_by_id))
     components = tuple(component_records)
     stack_tuples = tuple(_stack_tuple_record(stack) for stack in resolved.supported_stacks)
     supported = tuple(stack for stack in stack_tuples if stack.status == "supported")
@@ -403,6 +484,7 @@ __all__ = [
     "INVENTORY_FILENAME",
     "SCHEMA_VERSION",
     "ComponentCapabilityDeltaRecord",
+    "ComponentCompatibilityRecord",
     "ComponentRecord",
     "ComponentsInventory",
     "ComponentsInventoryError",
