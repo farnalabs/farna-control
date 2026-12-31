@@ -1,5 +1,5 @@
 {
-  "attempt": 9,
+  "attempt": 10,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
   "batch_head_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
   "batch_id": "1798678658-c2e5d54e",
@@ -22,7 +22,6 @@
       "pr_number": 4981
     }
   ],
-  "continuation_run_id": "c3ea28f7-b419-447f-ba81-b16dc21d897c",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
     "at": "2026-12-31T08:44:56Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T08:06:30Z",
+  "dispatched_at": "2026-12-31T08:49:17Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -153,37 +152,6 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T08:44:16Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163865367393,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163882071284,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 9,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163865367393,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163882071284,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52928519531
-  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -339,7 +307,7 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "failed_validation",
+  "phase": "awaiting_validation",
   "previous_run_ids": [
     52884005678,
     52892808496,
@@ -348,7 +316,8 @@
     52910378973,
     52913740372,
     52918894987,
-    52923914204
+    52923914204,
+    52928519531
   ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
@@ -768,25 +737,7 @@
     }
   ],
   "repair_commit": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "file:src/__tests__/runners/RunnersConcurrencyTab.spec.ts",
-        "kind": "test_file",
-        "paths": [
-          "src/__tests__/runners/RunnersConcurrencyTab.spec.ts"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:src/__tests__/runners/RunnersConcurrencyTab.spec.ts"
-    ],
-    "run_id": 52928519531
-  },
-  "run_id": 52928519531,
+  "run_id": 52934315532,
   "sonar_exceptions": [
     {
       "action": "nosonar",
@@ -799,8 +750,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T08:49:14Z",
-  "validation_conclusion": "failure",
+  "updated_at": "2026-12-31T08:49:48Z",
   "validation_pr_number": 5007,
   "version": 1
 }
