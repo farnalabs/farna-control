@@ -49,6 +49,15 @@ def test_revision_is_the_single_linear_head_and_expand_only() -> None:
     assert not classify_file(_MIGRATION_PATH)
 
 
+def test_team_backfill_docstring_matches_the_sql_events() -> None:
+    module = _load_migration()
+    docstring = module.__doc__
+    assert docstring is not None
+    assert "scim_group_created" in docstring
+    assert "scim_group_updated" in docstring
+    assert "``scim_group_deleted`` event does not mark a team" in docstring
+
+
 def test_backfill_marks_only_records_with_scim_evidence() -> None:
     module = _load_migration()
     engine = create_engine("sqlite://")
