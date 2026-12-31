@@ -1650,6 +1650,24 @@ def _assert_read_credential_counts(text: str, source: str, entries: dict[tuple[s
     return counts
 
 
+def _parse_read_credential_entry(raw: str, lineno: int, source: str) -> tuple[tuple[str, str], str, str, str]:
+    """Validate one allowlist line and return ``(key, kind, reason, owner)``."""
+    fields = [part.strip() for part in raw.split("\t")]
+    if len(fields) not in (4, 5):
+        raise RatchetError(f"{source}:{lineno}: expected 4 tab-separated fields (<kind>\t<method>\t<path>\t<reason>) or 5 with a named owner, got {len(fields)}: {raw!r}")
+    kind, method, path, reason = fields[:4]
+    owner = fields[4] if len(fields) == 5 else ""
+    if len(fields) == 5 and not owner:
+        raise RatchetError(f"{source}:{lineno}: 5-field entry needs a non-empty owner: {raw!r}")
+    if kind not in _READ_CREDENTIAL_KINDS:
+        raise RatchetError(f"{source}:{lineno}: unknown credential kind {kind!r} (expected one of {sorted(_READ_CREDENTIAL_KINDS)}): {raw!r}")
+    if not method or not path:
+        raise RatchetError(f"{source}:{lineno}: entry needs a non-empty method and path: {raw!r}")
+    if not reason:
+        raise RatchetError(f"{source}:{lineno}: entry needs a reason: {raw!r}")
+    return (method, path), kind, reason, owner
+
+
 def _parse_read_credential_allowlist(text: str, source: str) -> ReadCredentialAllowlist:
     """Parse allowlist entries plus the frozen header counts.
 
@@ -1671,22 +1689,9 @@ def _parse_read_credential_allowlist(text: str, source: str) -> ReadCredentialAl
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        fields = [part.strip() for part in raw.split("\t")]
-        if len(fields) not in (4, 5):
-            raise RatchetError(f"{source}:{lineno}: expected 4 tab-separated fields (<kind>\t<method>\t<path>\t<reason>) or 5 with a named owner, got {len(fields)}: {raw!r}")
-        kind, method, path, reason = fields[:4]
-        owner = fields[4] if len(fields) == 5 else ""
-        if len(fields) == 5 and not owner:
-            raise RatchetError(f"{source}:{lineno}: 5-field entry needs a non-empty owner: {raw!r}")
-        if kind not in _READ_CREDENTIAL_KINDS:
-            raise RatchetError(f"{source}:{lineno}: unknown credential kind {kind!r} (expected one of {sorted(_READ_CREDENTIAL_KINDS)}): {raw!r}")
-        if not method or not path:
-            raise RatchetError(f"{source}:{lineno}: entry needs a non-empty method and path: {raw!r}")
-        if not reason:
-            raise RatchetError(f"{source}:{lineno}: entry needs a reason: {raw!r}")
-        key = (method, path)
+        key, kind, reason, owner = _parse_read_credential_entry(raw, lineno, source)
         if key in entries:
-            raise RatchetError(f"{source}:{lineno}: duplicate allowlist entry for {method} {path}")
+            raise RatchetError(f"{source}:{lineno}: duplicate allowlist entry for {key[0]} {key[1]}")
         entries[key] = kind
         reasons[key] = reason
         owners[key] = owner
