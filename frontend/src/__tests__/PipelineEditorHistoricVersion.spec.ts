@@ -395,9 +395,12 @@ const PLAN_PAYLOAD = {
 
 /** Default GET answers for endpoints a test does not override. */
 function defaultGet(url: string): ApiResponse {
-  if (url.includes('/api/v1/plan')) return { data: structuredClone(PLAN_PAYLOAD), error: undefined }
-  if (url.includes('/pipeline-folders')) return { data: [], error: undefined }
-  return { data: { items: [] }, error: undefined }
+  const okResponse = { status: 200, ok: true }
+  if (url.includes('/api/v1/plan')) {
+    return { data: structuredClone(PLAN_PAYLOAD), error: undefined, response: okResponse }
+  }
+  if (url.includes('/pipeline-folders')) return { data: [], error: undefined, response: okResponse }
+  return { data: { items: [] }, error: undefined, response: okResponse }
 }
 
 // Every payload is CLONED: the editor holds the response objects by
