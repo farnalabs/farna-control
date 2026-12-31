@@ -22,11 +22,11 @@ There is no override.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Awaitable
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from farna.core.feature_flags import resolve_plan_context
@@ -38,7 +38,7 @@ from farna.db.crud.team import get_team_for_update
 from farna.db.models.account import Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import bootstrap_read, read_rls_org, set_rls_org
+from farna.db.rls import bootstrap_read, clear_rls_org, read_rls_org, set_rls_org
 from farna.settings import Settings
 
 SCIM_MANAGED_USER_DETAIL: Final = "scim_managed: This user is managed by SCIM. Change their status, name, email and membership in your identity provider."
@@ -58,30 +58,6 @@ def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
     return _configured_target_org(settings) == org_id
 
 
-async def _bind_dialect_name(session: AsyncSession) -> str:
-    """Return the session bind's dialect name, awaiting an AsyncSession bind.
-
-    ``AsyncSession.get_bind()`` can return an awaitable that must be awaited
-    (matching ``db.rls._ensure_active_transaction`` and
-    ``last_admin_guard._dialect_name``); reading ``.dialect`` synchronously on
-    the un-awaited object resolves to an empty name and would skip the
-    Postgres clear path.
-    """
-    bind = session.get_bind()
-    if isinstance(bind, Awaitable):
-        bind = await bind
-    return str(getattr(getattr(bind, "dialect", None), "name", "") or "")
-
-
-async def _clear_rls_org(session: AsyncSession) -> None:
-    if await _bind_dialect_name(session) == "postgresql":
-        await session.execute(text("SELECT set_config('app.organisation_id', '', true)"))
-        return
-    info = getattr(session, "info", None)
-    if isinstance(info, dict):
-        info.pop("org_id", None)
-
-
 @asynccontextmanager
 async def _rls_org_scope(session: AsyncSession, org_id: uuid.UUID) -> AsyncIterator[None]:
     prior = await read_rls_org(session)
@@ -95,7 +71,7 @@ async def _rls_org_scope(session: AsyncSession, org_id: uuid.UUID) -> AsyncItera
         if prior is not None:
             await set_rls_org(session, prior)
         else:
-            await _clear_rls_org(session)
+            await clear_rls_org(session)
 
 
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:

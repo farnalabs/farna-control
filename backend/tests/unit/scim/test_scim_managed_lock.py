@@ -393,36 +393,10 @@ def test_accounts_scim_managed_anywhere_returns_empty_when_scim_disabled(databas
     assert not database.run(_check)
 
 
-class _FakeRlsSession:
-    """Minimal session double for the RLS scope/clear helpers."""
-
-    def __init__(self, bind: Any, *, await_bind: bool, info: dict[str, Any] | None = None) -> None:
-        self._bind = bind
-        self._await_bind = await_bind
-        self.info: dict[str, Any] = {} if info is None else info
-        self.statements: list[Any] = []
-
-    def get_bind(self) -> Any:
-        if not self._await_bind:
-            return self._bind
-
-        async def _resolve() -> Any:
-            return self._bind
-
-        return _resolve()
-
-    async def execute(self, statement: Any, params: dict[str, Any] | None = None) -> Any:
-        self.statements.append(statement)
-        return MagicMock()
-
-
-def _dialect_bind(name: str) -> SimpleNamespace:
-    return SimpleNamespace(dialect=SimpleNamespace(name=name))
-
-
-def test_rls_org_scope_awaits_bind_and_clears_postgres_guc() -> None:
-    session = _FakeRlsSession(_dialect_bind("postgresql"), await_bind=True, info={"org_id": "stale"})
+def test_rls_org_scope_clears_through_the_rls_helper_when_no_prior_scope() -> None:
+    session = SimpleNamespace(info={})
     set_org = AsyncMock()
+    clear_org = AsyncMock()
 
     async def _scope() -> None:
         async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
@@ -431,35 +405,18 @@ def test_rls_org_scope_awaits_bind_and_clears_postgres_guc() -> None:
     with (
         patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=None)),
         patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
     ):
         asyncio.run(_scope())
 
     set_org.assert_awaited_once_with(session, ORG_ID)
-    assert len(session.statements) == 1
-    assert str(session.statements[0]) == "SELECT set_config('app.organisation_id', '', true)"
-    assert session.info.get("org_id") == "stale"
-
-
-def test_rls_org_scope_pops_info_when_clearing_non_postgres_bind() -> None:
-    session = _FakeRlsSession(_dialect_bind("sqlite"), await_bind=False, info={"org_id": str(ORG_ID)})
-
-    async def _scope() -> None:
-        async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
-            pass
-
-    with (
-        patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=None)),
-        patch("farna.core.scim_managed.set_rls_org", new=AsyncMock()),
-    ):
-        asyncio.run(_scope())
-
-    assert not session.statements
-    assert "org_id" not in session.info
+    clear_org.assert_awaited_once_with(session)
 
 
 def test_rls_org_scope_restores_prior_org_without_clearing() -> None:
-    session = _FakeRlsSession(_dialect_bind("postgresql"), await_bind=True)
+    session = SimpleNamespace(info={})
     set_org = AsyncMock()
+    clear_org = AsyncMock()
 
     async def _scope() -> None:
         async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
@@ -468,11 +425,32 @@ def test_rls_org_scope_restores_prior_org_without_clearing() -> None:
     with (
         patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=_OTHER_ORG_ID)),
         patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
     ):
         asyncio.run(_scope())
 
     assert [call.args for call in set_org.await_args_list] == [(session, ORG_ID), (session, _OTHER_ORG_ID)]
-    assert not session.statements
+    clear_org.assert_not_awaited()
+
+
+def test_rls_org_scope_is_a_noop_when_the_scope_already_matches() -> None:
+    session = SimpleNamespace(info={})
+    set_org = AsyncMock()
+    clear_org = AsyncMock()
+
+    async def _scope() -> None:
+        async with _rls_org_scope(session, ORG_ID):  # type: ignore[arg-type]  # test double implements the subset used
+            pass
+
+    with (
+        patch("farna.core.scim_managed.read_rls_org", new=AsyncMock(return_value=ORG_ID)),
+        patch("farna.core.scim_managed.set_rls_org", new=set_org),
+        patch("farna.core.scim_managed.clear_rls_org", new=clear_org),
+    ):
+        asyncio.run(_scope())
+
+    set_org.assert_not_awaited()
+    clear_org.assert_not_awaited()
 
 
 def test_user_list_reports_other_org_managed_account(
