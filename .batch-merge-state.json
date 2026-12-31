@@ -1,5 +1,193 @@
 {
-  "phase": "idle",
-  "updated_at": "2026-12-31T20:41:53Z",
+  "attempt": 0,
+  "base_sha": "f1d96861e468adff6b8ad8e36c27ace9ff07604e",
+  "batch_head_sha": "f1d96861e468adff6b8ad8e36c27ace9ff07604e",
+  "batch_id": "1798749810-89912300",
+  "branch": "batch/1798749810-89912300",
+  "compose_checkpointed": false,
+  "compose_checkpoints": [],
+  "created_at": "2026-12-31T20:43:31Z",
+  "dispatched_at": null,
+  "excluded": [
+    {
+      "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
+      "number": 4724,
+      "reason": "base is not main",
+      "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
+    },
+    {
+      "head_sha": "68daff3ed3ac22399a0e25657f31c9563b7d521e",
+      "number": 4828,
+      "reason": "not approved",
+      "title": "feat(FAR-3424): sign evidence packs with exclusion manifest and offline verification"
+    },
+    {
+      "head_sha": "184b3198e407bf91f145d11c69d498f8be01dc57",
+      "number": 4868,
+      "reason": "not approved",
+      "title": "test(FAR-265): guard full BDD suite inventory and document restored CI"
+    },
+    {
+      "head_sha": "fdd9522c11dd926d789a96436774664ac7626fb2",
+      "number": 4875,
+      "reason": "not approved",
+      "title": "feat(FAR-3390): build the Components page from the generated inventory"
+    },
+    {
+      "head_sha": "4a1262b38afff4de4c1bdc706e59371d33212cb0",
+      "number": 4884,
+      "reason": "not approved",
+      "title": "feat(FAR-3403): run digest-pinned job container with enforcement sidecar"
+    },
+    {
+      "head_sha": "2f0087fa6c1ae4a755ea0d8ce61bf58081122753",
+      "number": 4885,
+      "reason": "not approved",
+      "title": "ci(FAR-3675): trim high-frequency workflow triggers and runner spend"
+    },
+    {
+      "head_sha": "46b16f142c836333811301e4247bc7a3a0e2b2cd",
+      "number": 4958,
+      "reason": "not approved",
+      "title": "feat(FAR-3726): ship separate Reviewer Starter bundle and review recipe"
+    },
+    {
+      "head_sha": "a59d035cf96ad617b1737d3cb48e2b2141f41dba",
+      "number": 4964,
+      "reason": "not approved",
+      "title": "feat(FAR-1626): per-pipeline lost-run requeue policy with truthful worker-loss failure code"
+    },
+    {
+      "head_sha": "92df6c601da912295123f508dbff933b61df5c14",
+      "number": 4996,
+      "reason": "not approved",
+      "title": "feat(FAR-1691): resolve changed sets on the platform and evaluate diff_policy checks"
+    },
+    {
+      "head_sha": "047bd9f22a7cd17ab2cc573ff033f779dc557b60",
+      "number": 5002,
+      "reason": "not approved",
+      "title": "feat(FAR-3752): retain pre-auth errors as unattributed error events"
+    },
+    {
+      "head_sha": "28552e0dcc53417b3dcbdf4ea873a8b67793f36a",
+      "number": 5004,
+      "reason": "not approved",
+      "title": "fix(FAR-3646): lock SCIM-managed users and teams against hand edits"
+    },
+    {
+      "head_sha": "521ff100035230ed5634bcdc3eecaee485df72b4",
+      "number": 5005,
+      "reason": "not approved",
+      "title": "feat(FAR-2086): authenticated tool-event ingest on the run-scoped credential (reported provenance)"
+    },
+    {
+      "head_sha": "6f029c31ce7faff09c8b39f9fa5a797c233397f4",
+      "number": 5016,
+      "reason": "not approved",
+      "title": "fix(FAR-3785): quickstart host-dev role bootstrap uses the app role and admin URL"
+    },
+    {
+      "head_sha": "29c2bf6c63999e0dfb259f7ef4fc48ea3bbcfa4f",
+      "number": 5022,
+      "reason": "not approved",
+      "title": "fix(FAR-3788): order deactivation advisory locks across active target orgs"
+    },
+    {
+      "head_sha": "966848287069656f64be7bd8337835e2687e0f14",
+      "number": 5023,
+      "reason": "stack dependency #5004 not eligible: not approved",
+      "title": "fix(FAR-3789): re-run deactivation team lock set before the advisory lock"
+    },
+    {
+      "head_sha": "ff27fed6d81ae6fc35c60f016fbd70cdcddb9dab",
+      "number": 5024,
+      "reason": "not approved",
+      "title": "fix(FAR-3790): disable SCIM reset-password for managed-anywhere users and show inline hint"
+    },
+    {
+      "head_sha": "19a8a4e4320c7c3757cea22e9e8a51a1e5e2235e",
+      "number": 5025,
+      "reason": "stack dependency #5004 not eligible: not approved",
+      "title": "docs(FAR-3791): correct FAR-3646 lock refs migration wording and ignore reasons"
+    },
+    {
+      "head_sha": "7a436aebca55bfe3bf25e29f8ef5627f6273fb90",
+      "number": 5032,
+      "reason": "not approved",
+      "title": "feat(FAR-3427): surface capture-degraded state on run record and evidence pack"
+    },
+    {
+      "head_sha": "a210db7f53e8d63cd5b047700c146ee54f447eff",
+      "number": 5033,
+      "reason": "not approved",
+      "title": "feat(FAR-3395): show component compatibility declarations per stack and version"
+    },
+    {
+      "head_sha": "6d80ad8b8c1baf4c5c1c1578410453cde6e281ce",
+      "number": 5034,
+      "reason": "not green",
+      "title": "feat(FAR-3764): opt-in Langfuse trace destination and farna trace tags at boot"
+    },
+    {
+      "head_sha": "21d53c81a54fc7bb0a68666797472d2f9a894bd2",
+      "number": 5035,
+      "reason": "not approved",
+      "title": "fix(FAR-3797): guard against swallowed openapi-fetch error results"
+    },
+    {
+      "head_sha": "4aa0d8ba9e23d4077887744271e636938df60459",
+      "number": 5037,
+      "reason": "not approved",
+      "title": "feat(FAR-3651): persist loop edge metadata in pipeline graphs"
+    },
+    {
+      "head_sha": "10c3af9daeef3d4b0895a60f29541892594d11ae",
+      "number": 5038,
+      "reason": "not approved",
+      "title": "test(FAR-3766): prove trace reference end to end from harness stream to API and MCP"
+    },
+    {
+      "head_sha": "bb1e114ff5af06dd53d6590e402195e180dbef15",
+      "number": 5039,
+      "reason": "not approved",
+      "title": "feat(FAR-3777): build generic Starter Factory collection and recipes"
+    }
+  ],
+  "included": [],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
+    {
+      "head_ref": "deliver/far-2347-windows-service-task-scheduler",
+      "head_sha": "0666bb722c4bdab241f8ed79f25a6856abf71155",
+      "labels": [
+        "agent-generated",
+        "changelog: feature",
+        "area: backend",
+        "area: frontend",
+        "area: docs"
+      ],
+      "number": 5030,
+      "title": "feat(FAR-2347) [partial]: Windows user-scope Task Scheduler service mode"
+    },
+    {
+      "head_ref": "fix/far-3796-model-backend-reads-sweep2",
+      "head_sha": "7bc746f2864bc4b5f2009c0e66eec20f0c167585",
+      "labels": [
+        "agent-generated",
+        "changelog: none",
+        "area: backend",
+        "area: frontend"
+      ],
+      "number": 5036,
+      "title": "test(FAR-3796): prove the swept model-backend reads cover later pages"
+    }
+  ],
+  "phase": "composing",
+  "run_id": null,
+  "updated_at": "2026-12-31T20:43:31Z",
   "version": 1
 }
