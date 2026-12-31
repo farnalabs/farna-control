@@ -110,6 +110,15 @@ def test_classify_stop_is_additive_for_a_clean_migration() -> None:
     assert stops.classify_stop(VERSIONS / "0376_run_events.py") is None
 
 
+@pytest.mark.parametrize(
+    "filename",
+    ["0395_secret_use_grandfather.py", "0413_workspaces.py"],
+    ids=["plain-dml-stamp-do", "read-only-diagnostic-do"],
+)
+def test_classify_stop_is_additive_for_existing_plain_do_migrations(filename: str) -> None:
+    assert stops.classify_stop(VERSIONS / filename) is None
+
+
 def test_classify_stop_reports_a_recorded_stop() -> None:
     impact = stops.classify_stop(VERSIONS / "0375_eval_collection_pins.py")
     assert impact is not None
@@ -223,3 +232,28 @@ def test_kind_for_declared_raw_ddl_maps_resolvable_forms() -> None:
     assert stops._kind_for_declared_raw_ddl("ALTER INDEX ix SET (fillfactor = 90)", set()) == "unresolved"
     assert stops._kind_for_declared_raw_ddl("DO $$ BEGIN NULL; END $$", set()) == "unresolved"
     assert stops._kind_for_declared_raw_ddl("GRANT SELECT ON t TO a", set()) == "unresolved"
+
+
+def test_kind_for_declared_raw_ddl_inspects_every_alter_action() -> None:
+    assert stops._kind_for_declared_raw_ddl("ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID", set()) == "unresolved"
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID, ADD CONSTRAINT pk PRIMARY KEY (id)",
+            set(),
+        )
+        == "blocking-constraint"
+    )
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT pk PRIMARY KEY (id), ADD CONSTRAINT c CHECK (x > 0) NOT VALID",
+            set(),
+        )
+        == "blocking-constraint"
+    )
+    assert (
+        stops._kind_for_declared_raw_ddl(
+            "ALTER TABLE runs ADD CONSTRAINT c CHECK (x > 0) NOT VALID, ADD CONSTRAINT u UNIQUE USING INDEX uq",
+            set(),
+        )
+        == "unresolved"
+    )

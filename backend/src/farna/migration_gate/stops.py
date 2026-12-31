@@ -19,6 +19,8 @@ from .classifier import (
     _ALTER_COLUMN_RE,
     _ALTER_TABLE_RE,
     _NOT_NULL_RE,
+    _NOT_VALID_RE,
+    _USING_INDEX_RE,
     _created_tables_for_ops,
     _find_contraction,
     _first_keyword,
@@ -26,6 +28,7 @@ from .classifier import (
     _raw_blocking_constraint,
     _raw_blocking_index,
     _run_upgrade,
+    _split_alter_table_actions,
     _split_sql_statements,
     _sql_text,
     _strip_sql_comments,
@@ -235,12 +238,34 @@ def _ordered_kinds(kinds: list[str]) -> tuple[str, ...]:
     return tuple(kind for kind in _KIND_ORDER if kind in wanted)
 
 
+def _kind_for_declared_alter_action(action: str, table: str, created_tables: set[str]) -> str | None:
+    """Map one ALTER TABLE action of rejected declared raw SQL to a stop kind."""
+    add_constraint = _ADD_CONSTRAINT_RE.match(action)
+    if add_constraint is not None:
+        if table in created_tables:
+            return None
+        rest = add_constraint.group("rest")
+        if _NOT_VALID_RE.search(rest) or _USING_INDEX_RE.search(rest):
+            return None
+        return _BLOCKING_CONSTRAINT
+    if _ADD_COLUMN_RE.match(action):
+        if table not in created_tables and _NOT_NULL_RE.search(action):
+            return _BLOCKING_COLUMN
+        return None
+    if _ALTER_COLUMN_RE.match(action):
+        if "SET NOT NULL" in action.upper():
+            return _SET_NOT_NULL
+        return _ALTER_COLUMN
+    return _UNRESOLVED
+
+
 def _kind_for_declared_raw_ddl(sql: str, created_tables: set[str]) -> str:
     """Map a rejected declared raw-SQL change to a blocking stop kind.
 
     The gate rejected an annotated ``data-only`` / ``additive-sql`` declaration,
     so the migration is not additive; map what can be resolved and fail closed
-    as ``unresolved`` for the rest.
+    as ``unresolved`` for the rest. Every comma-separated ALTER TABLE action is
+    inspected so an additive first action cannot mask a blocking one.
     """
     for statement in _split_sql_statements(sql):
         stripped = _strip_sql_comments(statement).strip()
@@ -250,20 +275,11 @@ def _kind_for_declared_raw_ddl(sql: str, created_tables: set[str]) -> str:
             if alter is None:
                 return _UNRESOLVED
             table = _normalize_table_name(alter.group("table"))
-            action = stripped[alter.end() :].strip()
-            if _ADD_CONSTRAINT_RE.match(action):
-                if table in created_tables:
-                    continue
-                return _BLOCKING_CONSTRAINT
-            if _ADD_COLUMN_RE.match(action):
-                if table not in created_tables and _NOT_NULL_RE.search(action):
-                    return _BLOCKING_COLUMN
-                continue
-            if _ALTER_COLUMN_RE.match(action):
-                if "SET NOT NULL" in action.upper():
-                    return _SET_NOT_NULL
-                return _ALTER_COLUMN
-            return _UNRESOLVED
+            for action in _split_alter_table_actions(stripped[alter.end() :].strip()):
+                kind = _kind_for_declared_alter_action(action, table, created_tables)
+                if kind is not None:
+                    return kind
+            continue
         if first in {"DO", "EXECUTE", "CREATE", "DROP", "TRUNCATE", "RENAME"}:
             return _UNRESOLVED
     return _UNRESOLVED

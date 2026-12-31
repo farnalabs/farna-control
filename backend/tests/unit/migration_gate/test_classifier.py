@@ -621,6 +621,35 @@ def test_execute_additive_sql_grant_do_block_is_allowed(tmp_path: Path) -> None:
     assert not gate.classify_file(path)
 
 
+def test_execute_additive_sql_plain_dml_do_block_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_dml_do_block.py",
+        'from alembic import op\n\ndef upgrade():\n    op.execute("DO $$ BEGIN INSERT INTO public.runs (id) VALUES (1) ON CONFLICT (id) DO NOTHING; END $$;")  # migration-gate: additive-sql\n',
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_read_only_diagnostic_do_block_is_allowed(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_read_only_do_block.py",
+        "from alembic import op\n\ndef upgrade():\n    op.execute(\"DO $$ DECLARE n bigint; BEGIN SELECT count(*) INTO n FROM public.runs; IF n > 0 THEN RAISE EXCEPTION 'runs has rows'; END IF; END $$;\")  # migration-gate: additive-sql\n",
+    )
+    assert not gate.classify_file(path)
+
+
+def test_execute_additive_sql_plain_do_block_with_ddl_is_rejected(tmp_path: Path) -> None:
+    path = _write(
+        tmp_path,
+        "raw_do_hidden_ddl.py",
+        'from alembic import op\n\ndef upgrade():\n    op.execute("DO $$ BEGIN CREATE TABLE hidden (id integer); END $$;")  # migration-gate: additive-sql\n',
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert "unresolved DO" in violations[0].detail
+
+
 def test_execute_additive_sql_role_guarded_grant_do_block_is_allowed(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -830,7 +859,7 @@ def test_extract_do_body_handles_forms_and_failures() -> None:
 
 
 def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
-    assert not gate._do_body_is_resolvable_additive("BEGIN NULL; END")
+    assert gate._do_body_is_resolvable_additive("BEGIN NULL; END")
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE; END")
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE some_var; END")
     assert not gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'unterminated; END")
@@ -847,6 +876,60 @@ def test_do_body_resolution_handles_safe_and_unresolved_forms() -> None:
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE $q$GRANT SELECT ON t TO a$q$; END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE E'GRANT SELECT ON t TO a'; END")
     assert gate._do_body_is_resolvable_additive("BEGIN EXECUTE 'GRANT SELECT ON t TO a'; EXECUTE 'REVOKE SELECT ON t FROM a'; END")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "BEGIN INSERT INTO public.t (id) VALUES (1) ON CONFLICT (id) DO NOTHING; END",
+        "BEGIN FOR rec IN SELECT id FROM public.t LOOP UPDATE public.t SET x = 1 WHERE id = rec.id; END LOOP; END",
+        "BEGIN SELECT count(*) INTO n FROM public.t; IF n > 0 THEN RAISE EXCEPTION 't has rows'; END IF; END",
+        "BEGIN RAISE EXCEPTION 'CREATE TABLE x; ALTER TABLE y; DROP TABLE z'; END",
+        "BEGIN RAISE NOTICE E'EXECUTE ''DROP TABLE t'''; END",
+        "BEGIN RAISE NOTICE $$CREATE TABLE hidden$$; END",
+        "BEGIN -- CREATE TABLE x\n    /* ALTER TABLE y */ NULL; END",
+    ],
+    ids=[
+        "insert-on-conflict",
+        "dml-loop",
+        "read-only-diagnostic",
+        "keyword-in-single-quoted-literal",
+        "keyword-in-escape-literal",
+        "keyword-in-dollar-quoted-literal",
+        "keyword-in-comments",
+    ],
+)
+def test_do_body_plain_dml_and_read_only_bodies_are_resolvable(body: str) -> None:
+    assert gate._do_body_is_resolvable_additive(body)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "BEGIN CREATE TABLE x (id integer); END",
+        "BEGIN ALTER TABLE public.t ADD COLUMN x integer; END",
+        "BEGIN DROP TABLE public.t; END",
+        "BEGIN TRUNCATE public.t; END",
+        "BEGIN RENAME TABLE a TO b; END",
+        "BEGIN GRANT SELECT ON public.t TO app; END",
+        "BEGIN REVOKE SELECT ON public.t FROM app; END",
+        "BEGIN COPY public.t TO '/tmp/t.csv'; END",
+        "BEGIN INSERT INTO public.log VALUES ('ok'); ALTER TABLE public.t DROP COLUMN c; END",
+    ],
+    ids=[
+        "create",
+        "alter",
+        "drop",
+        "truncate",
+        "rename",
+        "grant",
+        "revoke",
+        "copy",
+        "ddl-after-dml",
+    ],
+)
+def test_do_body_with_forbidden_operation_without_execute_is_rejected(body: str) -> None:
+    assert not gate._do_body_is_resolvable_additive(body)
 
 
 def test_safe_execute_statement_requires_one_anchored_statement() -> None:
@@ -1053,6 +1136,17 @@ def test_existing_accepted_index_migrations_classify_as_additive(filename: str) 
     ],
 )
 def test_role_guarded_do_migrations_classify_as_additive(filename: str) -> None:
+    assert not gate.classify_file(VERSIONS / filename)
+
+
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "0395_secret_use_grandfather.py",
+        "0413_workspaces.py",
+    ],
+)
+def test_existing_plain_dml_and_read_only_do_migrations_classify_as_additive(filename: str) -> None:
     assert not gate.classify_file(VERSIONS / filename)
 
 

@@ -603,6 +603,8 @@ op.execute(_CREATE_IF_MISSING_SQL)
 | `data-only` | Bounded, idempotent DML: EVERY statement in the block (a batch may hold several) starts with `INSERT`, `UPDATE`, `DELETE`, `WITH`, `SELECT` or `MERGE` | Any statement is DDL/DCL rather than DML - including a trailing or batched DDL statement - or any contraction token appears |
 | `additive-sql` | Additive DDL/DCL or a read-only diagnostic the object classifier cannot model (`CREATE ... IF NOT EXISTS`, `ALTER TABLE ... ADD CONSTRAINT ... NOT VALID`, `ALTER TABLE ... ADD CONSTRAINT ... USING INDEX`, `VALIDATE CONSTRAINT`, `GRANT`) | The text contains a contraction token: `DROP <object>`, `RENAME`, `SET NOT NULL`, `ALTER COLUMN ... TYPE`, `TRUNCATE`, `CREATE OR REPLACE`, an immediately-valid `ADD CONSTRAINT` on an existing table (add `NOT VALID` where PostgreSQL allows it; for PRIMARY KEY/UNIQUE build a unique index `CONCURRENTLY` and attach it with `USING INDEX`), a non-concurrent `CREATE [UNIQUE] INDEX` on a table the same migration does not create, or an unresolved `DO`/`EXECUTE` block |
 
+A `DO` block with no dynamic `EXECUTE` is accepted when its body runs plain DML (a stamp or backfill) or a read-only diagnostic and contains no DDL/DCL/forbidden operation outside quoted literals. A `DO` block with a dynamic `EXECUTE` is accepted only when every `EXECUTE` is one recognised additive `GRANT`/`REVOKE`/`ALTER ... OWNER TO`/`ALTER DEFAULT PRIVILEGES` statement with no concatenation or extra statements; any other dynamic `EXECUTE` is an unresolved block and is rejected.
+
 A raw `CREATE [UNIQUE] INDEX` is classified like `op.create_index`: `CONCURRENTLY`
 and an index on a table created in the same migration are accepted; a
 non-concurrent index on any other table is a `create_index` violation and a

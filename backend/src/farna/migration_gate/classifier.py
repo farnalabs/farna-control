@@ -811,9 +811,15 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
     return blocking_table is not None, blocking_table
 
 
-_EXECUTE_KEYWORD_RE = re.compile(r"\bEXECUTE\b", re.IGNORECASE)
 _DO_FORBIDDEN_BODY_RE = re.compile(
     r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|UPDATE|INSERT|DELETE|MERGE|COPY)\b",
+    re.IGNORECASE,
+)
+#: A DO body with no dynamic EXECUTE may still run DML (a stamp/backfill or a
+#: read-only diagnostic), but not DDL/DCL or utility commands.
+_DO_FORBIDDEN_PLAIN_BODY_RE = re.compile(
+    r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COPY|CALL|VACUUM|REINDEX|"
+    r"REFRESH\s+MATERIALIZED\s+VIEW|SECURITY\s+LABEL|COMMENT\s+ON)\b",
     re.IGNORECASE,
 )
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -916,35 +922,108 @@ def _safe_execute_statement(content: str) -> bool:
     return any(pattern.fullmatch(cleaned) for pattern in _SAFE_DO_EXECUTE_PATTERNS)
 
 
-def _do_body_is_resolvable_additive(body: str) -> bool:
-    """Whether every dynamic EXECUTE in a DO block is a recognised additive statement."""
+def _skip_double_quoted_identifier(sql: str, index: int) -> int:
+    """Return the index after a double-quoted identifier, or the end if unterminated."""
+    index += 1
+    length = len(sql)
+    while index < length:
+        if sql[index] == '"':
+            if index + 1 < length and sql[index + 1] == '"':
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return length
+
+
+def _do_body_literal_end(sql: str, index: int) -> int | None:
+    """Return the index after a literal starting at *index*, or ``None`` if unterminated."""
+    if sql[index] == "$" and _DOLLAR_QUOTE_RE.match(sql, index) is None:
+        return index + 1
+    parsed = _read_quoted_content(sql, index)
+    return None if parsed is None else parsed[1]
+
+
+def _consume_do_body_execute(sql: str, index: int) -> int | None:
+    """Consume one ``EXECUTE <literal>`` in a DO body, or return ``None`` if unsafe."""
+    literal_index = _skip_sql_whitespace(sql, index)
+    if literal_index >= len(sql):
+        return None
+    char = sql[literal_index]
+    if char not in ("'", "$") and not _is_escape_string_start(sql, literal_index):
+        return None
+    parsed = _read_quoted_content(sql, literal_index)
+    if parsed is None:
+        return None
+    content, cursor = parsed
+    if not _safe_execute_statement(content):
+        return None
+    end = _consume_execute_terminator(sql, cursor)
+    return None if end == -1 else end
+
+
+def _scan_do_body_code(body: str) -> tuple[str, bool] | None:
+    """Scan a DO body, returning (code without literals/comments, found_execute).
+
+    Returns ``None`` when a dynamic ``EXECUTE`` is not a single safe additive
+    literal. Every quoted literal (single, ``E''``, dollar-quoted), double-quoted
+    identifier and comment is blanked out of the returned code so keywords
+    inside strings cannot be mistaken for executable operations.
+    """
     cleaned = _strip_sql_comments(body)
-    sanitized: list[str] = []
-    cursor = 0
+    code: list[str] = []
     found_execute = False
-    while True:
-        match = _EXECUTE_KEYWORD_RE.search(cleaned, cursor)
-        if match is None:
-            sanitized.append(cleaned[cursor:])
-            break
-        sanitized.append(cleaned[cursor : match.end()])
-        index = _skip_sql_whitespace(cleaned, match.end())
-        if index >= len(cleaned) or not (cleaned[index] == "'" or cleaned[index] == "$" or _is_escape_string_start(cleaned, index)):
-            return False
-        parsed = _read_quoted_content(cleaned, index)
-        if parsed is None:
-            return False
-        content, cursor = parsed
-        if not _safe_execute_statement(content):
-            return False
-        cursor = _consume_execute_terminator(cleaned, cursor)
-        if cursor == -1:
-            return False
+    index = 0
+    length = len(cleaned)
+    while index < length:
+        char = cleaned[index]
+        if char == '"':
+            index = _skip_double_quoted_identifier(cleaned, index)
+            code.append(" ")
+            continue
+        if char in ("'", "$") or (char in ("E", "e") and _is_escape_string_start(cleaned, index)):
+            literal_end = _do_body_literal_end(cleaned, index)
+            if literal_end is None:
+                return None
+            index = literal_end
+            code.append(" ")
+            continue
+        if not (char.isalpha() or char == "_"):
+            code.append(char)
+            index += 1
+            continue
+        end = index + 1
+        while end < length and (cleaned[end].isalnum() or cleaned[end] in "_$"):
+            end += 1
+        word = cleaned[index:end]
+        if word.upper() != "EXECUTE":
+            code.append(word)
+            index = end
+            continue
         found_execute = True
-        sanitized.append(" ")
-    if not found_execute:
+        execute_end = _consume_do_body_execute(cleaned, end)
+        if execute_end is None:
+            return None
+        index = execute_end
+        code.append(" ")
+    return "".join(code), found_execute
+
+
+def _do_body_is_resolvable_additive(body: str) -> bool:
+    """Whether a DO block is a resolvable additive/read-only body.
+
+    A dynamic ``EXECUTE`` must be a single recognised additive GRANT/REVOKE/
+    OWNER statement and the rest of the body must contain no forbidden
+    operation. A body with no dynamic ``EXECUTE`` may run plain DML (stamp or
+    backfill) or read-only diagnostics, but must not contain DDL/DCL/utility
+    commands outside quoted literals.
+    """
+    scanned = _scan_do_body_code(body)
+    if scanned is None:
         return False
-    return _DO_FORBIDDEN_BODY_RE.search("".join(sanitized)) is None
+    code, found_execute = scanned
+    forbidden = _DO_FORBIDDEN_BODY_RE if found_execute else _DO_FORBIDDEN_PLAIN_BODY_RE
+    return forbidden.search(code) is None
 
 
 def _raw_unresolved_block(sql: str) -> str | None:
