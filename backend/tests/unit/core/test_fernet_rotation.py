@@ -798,7 +798,7 @@ class TestRotateAllEncryptedData:
         new_key = _new_key()
         old_key = _new_key()
         session = _make_session()
-        counts = dict(zip(self._TABLES, range(1, 11), strict=True))
+        counts = dict(zip(self._TABLES, range(1, len(self._TABLES) + 1), strict=True))
         mocks = {table: AsyncMock(return_value=count) for table, count in counts.items()}
 
         with ExitStack() as stack:
@@ -831,8 +831,8 @@ class TestRotateAllEncryptedData:
             result = await rotate_all_encrypted_data(session, new_key, old_key="")
 
         assert result.total_rows_reencrypted == 0
-        assert len(captured["new_fernet"]) == 10
-        assert len(captured["old_fernet"]) == 10
+        assert len(captured["new_fernet"]) == len(self._TABLES)
+        assert len(captured["old_fernet"]) == len(self._TABLES)
         assert all(fn is None for fn in captured["old_fernet"])
 
     @pytest.mark.asyncio
@@ -854,7 +854,7 @@ class TestRotateAllEncryptedData:
             self._enter_rotator_patches(stack, rotators)
             await rotate_all_encrypted_data(session, new_key, old_key=old_key)
 
-        assert len(captured["old_fernet"]) == 10
+        assert len(captured["old_fernet"]) == len(self._TABLES)
         assert all(isinstance(fn, Fernet) for fn in captured["old_fernet"])
         plaintext = b"roundtrip"
         ct = captured["old_fernet"][0].encrypt(plaintext)
