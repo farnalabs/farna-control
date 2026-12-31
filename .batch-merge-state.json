@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "380a972b2bac5553eb4135e4355e143162f8bc7e",
-  "batch_head_sha": "380a972b2bac5553eb4135e4355e143162f8bc7e",
+  "batch_head_sha": "7defe107a6b3701d8803ea390838efa3f113116e",
   "batch_id": "1798754435-0f671e92",
   "branch": "batch/1798754435-0f671e92",
-  "checkpointed_at": "2026-12-31T22:00:50Z",
+  "checkpointed_at": "2026-12-31T22:00:55Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-31T22:00:55Z",
+      "head_sha": "7defe107a6b3701d8803ea390838efa3f113116e",
+      "included_count": 1,
+      "pending_count": 2,
+      "pr_number": 5042
+    }
+  ],
   "created_at": "2026-12-31T22:00:36Z",
   "dispatched_at": null,
   "excluded": [
@@ -155,12 +163,7 @@
       "title": "feat(FAR-3777): build generic Starter Factory collection and recipes"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3780-evasion",
       "head_sha": "e5d74e09f23f6af786aa24cc0e2ed94f3c10369f",
@@ -173,7 +176,13 @@
       ],
       "number": 5042,
       "title": "feat(FAR-3780): measure adversarial guardrail evasion"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3593-pin-hardening",
       "head_sha": "98aeebd62605bd93765d89775d9e8847634cb907",
@@ -200,6 +209,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T22:00:50Z",
+  "updated_at": "2026-12-31T22:00:55Z",
   "version": 1
 }
