@@ -882,8 +882,68 @@ _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+_ESCAPE_STRING_SIMPLE: dict[str, str] = {
+    "b": "\b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_OCTAL_DIGITS = frozenset("01234567")
+
+
+def _decode_octal_escape(sql: str, i: int) -> tuple[str, int]:
+    end = i + 1
+    while end < len(sql) and end - i < 3 and sql[end] in _OCTAL_DIGITS:
+        end += 1
+    return chr(int(sql[i:end], 8)), end
+
+
+def _decode_hex_escape(sql: str, i: int) -> tuple[str, int] | None:
+    end = i + 1
+    while end < len(sql) and end - (i + 1) < 2 and sql[end] in _HEX_DIGITS:
+        end += 1
+    if end == i + 1:
+        return None
+    return chr(int(sql[i + 1 : end], 16)), end
+
+
+def _decode_unicode_escape(sql: str, i: int, width: int) -> tuple[str, int] | None:
+    digits = sql[i + 1 : i + 1 + width]
+    if len(digits) != width or any(digit not in _HEX_DIGITS for digit in digits):
+        return None
+    value = int(digits, 16)
+    if value > 0x10FFFF or 0xD800 <= value <= 0xDFFF:
+        return None
+    return chr(value), i + 1 + width
+
+
+def _decode_escape_token(sql: str, i: int) -> tuple[str, int] | None:
+    """Decode one PostgreSQL E-string escape starting after the backslash at *i*.
+
+    Returns ``(decoded_text, next_index)``, or ``None`` when the escape is
+    malformed (PostgreSQL rejects it, so the gate fails closed rather than
+    validating text PostgreSQL would decode differently).
+    """
+    if i >= len(sql):
+        return None
+    char = sql[i]
+    if char in _OCTAL_DIGITS:
+        return _decode_octal_escape(sql, i)
+    if char == "x":
+        return _decode_hex_escape(sql, i)
+    if char in ("u", "U"):
+        return _decode_unicode_escape(sql, i, 4 if char == "u" else 8)
+    return _ESCAPE_STRING_SIMPLE.get(char, char), i + 1
+
+
 def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
-    """Read a quoted or dollar-quoted literal at *i*; return its content and next index."""
+    """Read a quoted or dollar-quoted literal at *i*; return its content and next index.
+
+    ``E''`` strings are decoded with PostgreSQL escape rules, so the returned
+    content is the text PostgreSQL executes rather than the raw source spelling.
+    """
     if i >= len(sql):
         return None
     backslash = False
@@ -897,12 +957,12 @@ def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
         while i < length:
             char = sql[i]
             if backslash and char == "\\":
-                if i + 1 < length:
-                    characters.append(sql[i + 1])
-                    i += 2
-                    continue
-                i += 1
-                break
+                decoded = _decode_escape_token(sql, i + 1)
+                if decoded is None:
+                    return None
+                text, i = decoded
+                characters.append(text)
+                continue
             if char == "'":
                 if i + 1 < length and sql[i + 1] == "'":
                     characters.append("'")

@@ -766,6 +766,27 @@ def test_execute_additive_sql_do_block_rejects_multi_statement_literals(tmp_path
     assert "unresolved DO" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    ("sql", "detail_fragment"),
+    [
+        (r"DO E'BEGIN \x43REATE TABLE evil (id int); END';", "unresolved DO"),
+        (r"DO $$ BEGIN EXECUTE E'GRANT SELECT ON TABLE public.runs TO app \x3b DROP TABLE public.runs'; END $$;", "contraction"),
+        (r"DO $$ BEGIN EXECUTE E'GRANT SELECT ON TABLE public.runs TO app \x3b CREATE INDEX ix_runs ON public.runs (id)'; END $$;", "unresolved DO"),
+    ],
+    ids=["escape-decoded-create-in-do-body", "escape-decoded-semicolon-in-execute-drop", "escape-decoded-semicolon-in-execute-index"],
+)
+def test_execute_additive_sql_rejects_escape_string_decoded_bypasses(tmp_path: Path, sql: str, detail_fragment: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_escape_bypass.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert detail_fragment in violations[0].detail
+
+
 def test_bind_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -918,6 +939,31 @@ def test_escape_string_helpers_cover_boundary_cases() -> None:
     assert gate._read_quoted_content("$$abc", 0) is None
     assert gate._read_quoted_content("abc", 0) is None
     assert gate._read_quoted_content("E'abc\\", 0) is None
+
+
+def test_read_quoted_content_decodes_postgres_escape_sequences() -> None:
+    cases = {
+        r"E'\x43'": "C",
+        r"E'\x9'": "\t",
+        r"E'\101'": "A",
+        r"E'\1a'": "\x01a",
+        r"E'\n\t\r\b\f'": "\n\t\r\b\f",
+        r"E'\u0041'": "A",
+        r"E'\U00000042'": "B",
+        r"E'\\'": "\\",
+        r"E'\q'": "q",
+    }
+    for literal, expected in cases.items():
+        assert gate._read_quoted_content(literal, 0) == (expected, len(literal))
+
+
+def test_read_quoted_content_rejects_malformed_escape_sequences() -> None:
+    assert gate._read_quoted_content(r"E'\x'", 0) is None
+    assert gate._read_quoted_content(r"E'\xzz'", 0) is None
+    assert gate._read_quoted_content(r"E'\u12'", 0) is None
+    assert gate._read_quoted_content(r"E'\uZZZZ'", 0) is None
+    assert gate._read_quoted_content(r"E'\U00110000'", 0) is None
+    assert gate._read_quoted_content(r"E'\uD800'", 0) is None
 
 
 def test_skip_double_quoted_identifier_handles_doubled_quotes_and_unterminated() -> None:
