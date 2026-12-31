@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "f1d96861e468adff6b8ad8e36c27ace9ff07604e",
-  "batch_head_sha": "f1d96861e468adff6b8ad8e36c27ace9ff07604e",
+  "batch_head_sha": "a344174c3797ea400ea9e80f12cf0a124b7c7e62",
   "batch_id": "1798749810-89912300",
   "branch": "batch/1798749810-89912300",
-  "checkpointed_at": "2026-12-31T20:43:44Z",
+  "checkpointed_at": "2026-12-31T20:43:48Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2026-12-31T20:43:48Z",
+      "head_sha": "a344174c3797ea400ea9e80f12cf0a124b7c7e62",
+      "included_count": 1,
+      "pending_count": 1,
+      "pr_number": 5030
+    }
+  ],
   "created_at": "2026-12-31T20:43:31Z",
   "dispatched_at": null,
   "excluded": [
@@ -155,12 +163,7 @@
       "title": "feat(FAR-3777): build generic Starter Factory collection and recipes"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-2347-windows-service-task-scheduler",
       "head_sha": "0666bb722c4bdab241f8ed79f25a6856abf71155",
@@ -173,7 +176,13 @@
       ],
       "number": 5030,
       "title": "feat(FAR-2347) [partial]: Windows user-scope Task Scheduler service mode"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3796-model-backend-reads-sweep2",
       "head_sha": "7bc746f2864bc4b5f2009c0e66eec20f0c167585",
@@ -189,6 +198,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2026-12-31T20:43:44Z",
+  "updated_at": "2026-12-31T20:43:48Z",
   "version": 1
 }
