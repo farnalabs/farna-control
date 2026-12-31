@@ -1442,9 +1442,6 @@ def _validate_graph_update(nodes: list[dict[str, Any]], edges: list[dict[str, An
                 "error": "validation_failed",
                 "detail": (f"Graph validation failed: on_failure_target '{target}' does not match any node id."),
             }
-        # FAR-3651: loops are node references too. The MCP write bypasses
-        # GraphValidator, so the same dangling/missing default_target rule the
-        # REST save enforces through LoopValidator must be applied here.
         if edge.get("edge_type") == "loop":
             default_target = edge.get("default_target")
             if default_target in (None, ""):

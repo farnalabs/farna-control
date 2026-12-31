@@ -3320,7 +3320,6 @@ def _convert_template_edges(
         failure_target = pipeline_edge.get("on_failure_target")
         if isinstance(failure_target, str) and failure_target in node_id_map:
             pipeline_edge["on_failure_target"] = node_id_map[failure_target]
-        # FAR-3651: a loop edge's default target is a node reference too.
         default_target = pipeline_edge.get("default_target")
         if isinstance(default_target, str) and default_target in node_id_map:
             pipeline_edge["default_target"] = node_id_map[default_target]

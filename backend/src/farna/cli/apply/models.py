@@ -682,12 +682,9 @@ class ApplyGraphEdge(BaseModel):
     @field_validator("max_iterations", mode="before")
     @classmethod
     def _validate_max_iterations(cls, value: Any) -> Any:
-        """Mirror the API edge model: only a non-negative int (never bool) is valid."""
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError("max_iterations must be a non-negative integer")
-        return value
+        from farna.core.graph_validator._types import validate_edge_max_iterations
+
+        return validate_edge_max_iterations(value)
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> ApplyGraphEdge:

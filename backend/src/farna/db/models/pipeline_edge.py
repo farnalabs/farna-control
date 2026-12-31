@@ -65,10 +65,6 @@ class PipelineEdge(OrgScoped):
     # set on the same edge. Generic JSON for cross-backend parity.
     retry: Mapped[dict[str, Any] | None] = mapped_column(MutableDict.as_mutable(JSON), nullable=True)
     on_failure_target: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    # FAR-3651: loop-edge routing metadata. ``max_iterations`` caps the loop
-    # counter (NULL / 0 means unlimited); ``default_target`` is the node id the
-    # loop exits to once the cap or condition stops it. Both are nullable
-    # because every non-loop edge leaves them unset.
     max_iterations: Mapped[int | None] = mapped_column(Integer, nullable=True)
     default_target: Mapped[str | None] = mapped_column(String(64), nullable=True)
 

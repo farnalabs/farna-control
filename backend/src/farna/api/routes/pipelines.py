@@ -526,12 +526,6 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
     ``onboarding_job`` policy declaration must be valid at save time, matching
     the run-start check so an over-scoped policy can never be authored.
 
-    The loop-edge codes are hard-blocking for the same reason: a
-    loop edge with no ``default_target`` or one naming no node, or a
-    ``max_iterations`` that is not a non-negative integer, fails the run-start
-    topology validation, so accepting the save would author a graph guaranteed
-    to fail its first run.
-
     Everything else stays advisory on purpose: a pre-existing inactive connector
     or a legacy topology issue must not block an unrelated edit of a live
     pipeline (the editor surfaces those separately).
@@ -2702,9 +2696,6 @@ class PipelineGraphEdge(BaseModel):
         max_length=500,
         description="JMESPath expression for conditional edge routing. Evaluated against pipeline state; if truthy, routes to target.",
     )
-    # FAR-3651: loop-edge routing metadata. Persisted on the ORM and consumed
-    # by the loop compiler, so the public write model must carry both fields
-    # rather than dropping them on save.
     max_iterations: int | None = Field(
         default=None,
         description="Loop edge iteration cap (non-negative integer). None or 0 means no cap.",
@@ -2750,16 +2741,9 @@ class PipelineGraphEdge(BaseModel):
     @field_validator("max_iterations", mode="before")
     @classmethod
     def _validate_max_iterations(cls, value: Any) -> Any:
-        """Reject anything the validator's loop rule would reject.
+        from farna.core.graph_validator._types import validate_edge_max_iterations
 
-        Matches ``graph_validator._check_loop_max_iterations``: only a genuine
-        non-negative integer (never a bool, string or float) is accepted.
-        """
-        if value is None:
-            return None
-        if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-            raise ValueError("max_iterations must be a non-negative integer")
-        return value
+        return validate_edge_max_iterations(value)
 
     @model_validator(mode="after")
     def _reject_retry_with_compensation(self) -> PipelineGraphEdge:

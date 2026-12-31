@@ -686,8 +686,6 @@ def _compute_edge_changes(ea: dict[str, Any], eb: dict[str, Any]) -> dict[str, A
     failure_target_b = eb.get("on_failure_target")
     if failure_target_a != failure_target_b:
         changes["on_failure_target"] = {"old": failure_target_a, "new": failure_target_b}
-    # FAR-3651: loop-edge routing metadata decides how many times the loop may
-    # run and where it exits, so a difference here is a real graph change.
     max_iterations_a = ea.get("max_iterations")
     max_iterations_b = eb.get("max_iterations")
     if max_iterations_a != max_iterations_b:

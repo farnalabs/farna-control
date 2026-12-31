@@ -271,7 +271,6 @@ async def _persist_template_edges(
         failure_target = edge.get("on_failure_target")
         if isinstance(failure_target, str) and failure_target in source_map:
             failure_target = source_map[failure_target]
-        # FAR-3651: a loop edge's default target is a node reference too.
         default_target = edge.get("default_target")
         if isinstance(default_target, str) and default_target in source_map:
             default_target = source_map[default_target]

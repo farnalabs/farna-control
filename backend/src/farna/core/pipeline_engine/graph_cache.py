@@ -1767,9 +1767,6 @@ def _add_loop_edges(
 
     for loop_edge in loop_edges:
         target = _get_edge_val(loop_edge, "target", "target_node_id")
-        # A persisted loop edge carries max_iterations=None when uncapped (the
-        # column is nullable); ``dict.get`` returns None for a present null key,
-        # so coerce null to 0 rather than calling int(None).
         max_iterations_raw = loop_edge.get("max_iterations")
         max_iterations = int(max_iterations_raw) if max_iterations_raw is not None else 0
         condition_expression = loop_edge.get("condition_expression")

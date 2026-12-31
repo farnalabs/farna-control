@@ -43,10 +43,7 @@ depends_on: str | Sequence[str] | None = None
 _CHECK_CONSTRAINT_NAME = "ck_pipeline_edges_type"
 _TABLE_NAME = "pipeline_edges"
 
-# The three edge types shipped by 0350_baseline_schema (pre-FAR-3651).
 PREVIOUS_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional')"
-
-# FAR-3651: adds ``loop`` so loop-edge rows can be persisted.
 WIDENED_TYPE_CHECK = "edge_type IN ('normal', 'reject', 'conditional', 'loop')"
 
 
