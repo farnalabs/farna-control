@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { mount, flushPromises } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { createRouter, createWebHistory } from 'vue-router'
 import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
@@ -151,24 +151,36 @@ const router = createRouter({
   ],
 })
 
+// Mounted views schedule router navigations and async reads; tear every
+// wrapper down after each test so pending work cannot leak into a later spec.
+enableAutoUnmount(afterEach)
+
 beforeEach(() => {
   vi.clearAllMocks()
+  postMock.mockReset()
+  postMock.mockResolvedValue({ data: null, error: undefined })
+  ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.PATCH as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
+  ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.DELETE as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
+  ;(api.PUT as unknown as ReturnType<typeof vi.fn>).mockReset()
+  ;(api.PUT as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({ data: null, error: undefined })
   setActivePinia(createPinia())
   localStorage.clear()
   roleMock.value = 'operator'
+  // Start every test from only the default fixture so one test's endpoint
+  // responses cannot leak into the next.
+  for (const key of Object.keys(mockResponses)) {
+    if (key !== 'default') delete mockResponses[key]
+  }
   mockResponses['/api/v1/pipelines?page_size=100'] = { items: [], total: 0, page: 1, page_size: 100 }
-  // FAR-3647: archived-inclusive fixtures live under their own keys; clear them
-  // so one test's archived list cannot leak into the next.
-  delete mockResponses['/api/v1/pipelines?page_size=100&include_archived=true']
-  delete mockResponses['/api/v1/pipelines?page_size=1&include_archived=true']
 })
 
 describe('PipelineListView failure and retry', () => {
   it('announces a list-load failure and retries the same request to recover the table', async () => {
     const pipeline = { id: 'p1', organisation_id: 'org1', name: 'Retry Me', description: null, visibility: 'org', created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z' }
     mockResponses['/api/v1/pipelines?page_size=100'] = { items: [pipeline], total: 1, page: 1, page_size: 100 }
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any -- the mocked
-    // client is a plain vi.fn here; its stored implementation is re-used verbatim.
+    // The mocked client is a plain vi.fn here; its stored implementation is re-used verbatim.
     const getMock: any = api.GET
     const original = getMock.getMockImplementation()
     let fail = true
