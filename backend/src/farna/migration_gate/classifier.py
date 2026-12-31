@@ -817,6 +817,8 @@ def _raw_blocking_constraint(sql: str, created_tables: set[str]) -> tuple[bool, 
 #: backfill and diagnostic DO blocks remain resolvable. Quoted literals and
 #: comments are blanked before this runs, so keywords inside them are ignored.
 _DO_IDENTIFIER = r"[A-Za-z0-9_$]+(?:\s*\.\s*[A-Za-z0-9_$]+)*"
+_DO_LOCK_TARGET = rf"{_DO_IDENTIFIER}(?:\s*\*)?"
+_DO_LOCK_TARGET_LIST = rf"{_DO_LOCK_TARGET}(?:\s*,\s*{_DO_LOCK_TARGET})*"
 _DO_FORBIDDEN_BODY_RE = re.compile(
     r"\b(?:CREATE|ALTER|DROP|TRUNCATE|RENAME|GRANT|REVOKE|COPY|CALL|VACUUM|REINDEX|"
     r"REFRESH\s+MATERIALIZED\s+VIEW|SECURITY\s+LABEL|COMMENT\s+ON|REASSIGN\s+OWNED|"
@@ -825,8 +827,8 @@ _DO_FORBIDDEN_BODY_RE = re.compile(
     r"SET\s+(?:(?:SESSION|LOCAL)\s+)?SESSION\s+AUTHORIZATION|"
     r"RESET\s+(?:ROLE|SESSION\s+AUTHORIZATION)|"
     r"CLUSTER|"
-    rf"LOCK\s+(?:TABLE\b|(?:ONLY\s+)?{_DO_IDENTIFIER}(?=\s*(?:IN\b|NOWAIT\b|;|$)))|"
-    r"ANALYZE|LOAD)\b",
+    rf"LOCK\s+(?:TABLE\b|(?:ONLY\s+)?{_DO_LOCK_TARGET_LIST}(?=\s*(?:IN\b|NOWAIT\b|;|$)))|"
+    r"ANALY[SZ]E|LOAD)(?!\w)",
     re.IGNORECASE,
 )
 _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
