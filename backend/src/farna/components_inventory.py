@@ -253,7 +253,12 @@ class ComponentsInventory(BaseModel):
                 raise ValueError("stack tuple id must be non-empty")
             if not stack.name.strip():
                 raise ValueError("stack tuple name must be non-empty")
-        stack_by_id = {stack.id: stack for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)}
+        self._validate_component_compatibility_records(
+            {stack.id: stack for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)},
+        )
+        return self
+
+    def _validate_component_compatibility_records(self, stack_by_id: dict[str, StackTupleRecord]) -> None:
         component_ids = [component.id for component in self.components]
         if len(component_ids) != len(set(component_ids)):
             raise ValueError("component ids must be unique")
@@ -265,15 +270,17 @@ class ComponentsInventory(BaseModel):
             if missing:
                 raise ValueError(f"component {component.id!r} must declare compatibility for every declared stack tuple; missing: {', '.join(missing)}")
             for declaration in component.compatibility:
-                matching_stack = stack_by_id.get(declaration.stack_tuple)
-                if matching_stack is None or matching_stack.status != declaration.stack_status:
-                    raise ValueError(f"component {component.id!r} compatibility stack_status must match the declared stack tuple {declaration.stack_tuple!r}")
-                if matching_stack.name != declaration.stack_name:
-                    raise ValueError(f"component {component.id!r} compatibility stack_name must match the declared stack tuple {declaration.stack_tuple!r}")
-                expected_versions = {key: matching_stack.versions.get(key) for key in TUPLE_VERSION_KEYS}
-                if declaration.stack_versions != expected_versions:
-                    raise ValueError(f"component {component.id!r} compatibility stack_versions must match the declared stack tuple {declaration.stack_tuple!r}")
-        return self
+                self._validate_declaration_matches_stack(component.id, declaration, stack_by_id.get(declaration.stack_tuple))
+
+    @staticmethod
+    def _validate_declaration_matches_stack(component_id: str, declaration: ComponentCompatibilityRecord, stack: StackTupleRecord | None) -> None:
+        if stack is None or stack.status != declaration.stack_status:
+            raise ValueError(f"component {component_id!r} compatibility stack_status must match the declared stack tuple {declaration.stack_tuple!r}")
+        if stack.name != declaration.stack_name:
+            raise ValueError(f"component {component_id!r} compatibility stack_name must match the declared stack tuple {declaration.stack_tuple!r}")
+        expected_versions = {key: stack.versions.get(key) for key in TUPLE_VERSION_KEYS}
+        if declaration.stack_versions != expected_versions:
+            raise ValueError(f"component {component_id!r} compatibility stack_versions must match the declared stack tuple {declaration.stack_tuple!r}")
 
 
 def _require_text(value: str | None, label: str) -> str:

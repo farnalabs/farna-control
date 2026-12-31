@@ -39,6 +39,7 @@ MANIFEST_FILE: Final[str] = "manifest.yaml"
 
 TUPLE_VERSION_KEYS: Final[tuple[str, ...]] = ("language", "toolchain", "package_manager", "test", "lint")
 _LICENCE_HTTP_URL_ADAPTER: Final[TypeAdapter[AnyHttpUrl]] = TypeAdapter(AnyHttpUrl)
+_HTTPS_URL_PROBLEM: Final[str] = "must be an https URL"
 REQUIRED_COMPONENT_IDS: Final[frozenset[str]] = frozenset(
     {
         "control_plane",
@@ -363,18 +364,18 @@ def licence_url_problem(url: str) -> str | None:
         _ = parsed.port
         hostname = parsed.hostname
     except ValueError:
-        return "must be an https URL"
+        return _HTTPS_URL_PROBLEM
     if parsed.scheme != "https" or not parsed.netloc or not hostname:
-        return "must be an https URL"
+        return _HTTPS_URL_PROBLEM
     if "%" in parsed.netloc:
-        return "must be an https URL"
+        return _HTTPS_URL_PROBLEM
     host_port = parsed.netloc.rsplit("@", 1)[-1]
     if ("[" in host_port or "]" in host_port) and re.fullmatch(r"\[[0-9A-Fa-f:.]+\](?::\d+)?", host_port) is None:
-        return "must be an https URL"
+        return _HTTPS_URL_PROBLEM
     try:
         _LICENCE_HTTP_URL_ADAPTER.validate_python(url)
     except ValidationError:
-        return "must be an https URL"
+        return _HTTPS_URL_PROBLEM
     return None
 
 

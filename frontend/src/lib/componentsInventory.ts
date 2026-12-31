@@ -173,8 +173,7 @@ type ComponentRecordShape = Record<string, unknown> & { id: string; compatibilit
 
 type StackTupleShape = { name: string; status: string; versions: Record<string, string | null> }
 
-function isComponentRecord(value: unknown): value is ComponentRecordShape {
-  if (!isRecord(value)) return false
+function hasValidComponentCore(value: Record<string, unknown>): boolean {
   if (typeof value.id !== 'string' || value.id.trim().length === 0) return false
   if (typeof value.name !== 'string' || value.name.trim().length === 0) return false
   if (!['present', 'pending'].includes(String(value.status))) return false
@@ -183,6 +182,10 @@ function isComponentRecord(value: unknown): value is ComponentRecordShape {
   for (const field of COMPONENT_OPTIONAL_STRING_FIELDS) {
     if (value[field] !== undefined && !isStringOrNull(value[field])) return false
   }
+  return true
+}
+
+function hasValidComponentLinksAndHealth(value: Record<string, unknown>): boolean {
   if (!Array.isArray(value.licence_links)) return false
   if (value.licence_links.length === 0) return false
   if (!value.licence_links.every(isLicenceLink)) return false
@@ -190,7 +193,13 @@ function isComponentRecord(value: unknown): value is ComponentRecordShape {
   if (!isCuratorialHealth(health)) return false
   if (health.state === 'pending' && (typeof value.pending_reason !== 'string' || value.pending_reason.trim().length === 0)) return false
   if (value.status === 'pending' && health.state !== 'pending') return false
-  if (value.status === 'present' && health.state === 'pending') return false
+  return value.status !== 'present' || health.state !== 'pending'
+}
+
+function isComponentRecord(value: unknown): value is ComponentRecordShape {
+  if (!isRecord(value)) return false
+  if (!hasValidComponentCore(value)) return false
+  if (!hasValidComponentLinksAndHealth(value)) return false
   if (!Array.isArray(value.compatibility)) return false
   return value.compatibility.every(isCompatibilityDeclaration)
 }
