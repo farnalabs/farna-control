@@ -1,6 +1,6 @@
 import { computed, ref, watch, type Ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { api } from '@/lib/api/client'
+import { fetchAllModelBackends } from '@/lib/api/modelBackends'
 import { formatApiError } from '@/lib/api/formatError'
 import {
   type TierBackendMapping,
@@ -31,18 +31,11 @@ export function useTierBackendMapping(options: UseTierBackendMappingOptions) {
     loadingModelBackends.value = true
     modelBackendsError.value = null
     try {
-      const { data, error: err } = await api.GET('/api/v1/model-backends', {
-        params: { query: { page_size: 100 } },
-      })
-      if (err) {
-        modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(err)}`
-      } else if (data) {
-        modelBackends.value = data.items.map((backend) => ({
-          id: backend.id,
-          name: backend.name,
-          display_name: backend.display_name,
-        }))
-      }
+      modelBackends.value = (await fetchAllModelBackends()).map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        display_name: backend.display_name,
+      }))
     } catch (e: unknown) {
       modelBackendsError.value = `${t('views.OnboardingWizard.failed_to_load_model_backends')}${formatApiError(e)}`
     } finally {

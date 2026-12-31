@@ -300,6 +300,7 @@ import Checkbox from '../ui/Checkbox.vue'
 import Input from '../ui/Input.vue'
 import type { components } from '../../lib/api/client'
 import { useDataFetch } from '../../composables/useDataFetch'
+import { fetchAllModelBackends } from '../../lib/api/modelBackends'
 import LoadingSpinner from '../shared/LoadingSpinner.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import FormDialog from '../shared/FormDialog.vue'
@@ -352,8 +353,15 @@ const { loading: pipelinesLoading, data: pipelinesData, error: pipelinesError } 
   () => api.GET('/api/v1/pipelines'),
   { immediate: true }
 )
+async function loadModelBackends(): Promise<{ data?: { items: ModelBackend[] }; error?: { detail?: unknown } }> {
+  try {
+    return { data: { items: await fetchAllModelBackends() } }
+  } catch (err) {
+    return { error: { detail: formatApiError(err) } }
+  }
+}
 const { loading: backendsLoading, data: backendsData, error: backendsError } = useDataFetch(
-  () => api.GET('/api/v1/model-backends'),
+  loadModelBackends,
   { immediate: true }
 )
 

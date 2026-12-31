@@ -806,6 +806,38 @@ describe('ParameterSchemasView — picker preload', () => {
     expect(urls).toContain('/api/v1/model-backends')
     expect(urls).toContain('/api/v1/schemas')
   })
+
+  it('still loads the schemas picker when the model-backends read fails', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: undefined, error: { detail: 'backends down' } }
+      if (url === '/api/v1/schemas') return listPayload()
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(0)
+    expect(vm.allSchemas).toHaveLength(1)
+    warn.mockRestore()
+  })
+
+  it('still loads the model-backends picker when the schemas read rejects', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    mockGet((url) => {
+      if (url === '/api/v1/parameter-schemas') return listPayload()
+      if (url === '/api/v1/model-backends') return { data: { items: [{ id: 'mb-1', name: 'Stub Backend' }] }, error: undefined }
+      if (url === '/api/v1/schemas') return Promise.reject(new Error('schemas down'))
+      return { data: undefined, error: { detail: 'x' } }
+    })
+    const wrapper = mountView()
+    await flush()
+    const vm = wrapper.vm as unknown as { modelBackends: unknown[]; allSchemas: unknown[] }
+    expect(vm.modelBackends).toHaveLength(1)
+    expect(vm.allSchemas).toHaveLength(0)
+    warn.mockRestore()
+  })
 })
 
 describe('ParameterSchemasView — a11y accessible names (FAR-366)', () => {

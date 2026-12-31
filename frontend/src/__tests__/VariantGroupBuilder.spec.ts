@@ -106,6 +106,19 @@ describe('VariantGroupBuilder', () => {
     expect(wrapper.text()).toContain('pipelines unavailable')
   })
 
+  it('surfaces a load error when the model-backend fetch fails', async () => {
+    vi.mocked(api.GET as unknown as (url: string) => Promise<unknown>).mockImplementation((url: string) =>
+      url === '/api/v1/model-backends'
+        ? Promise.resolve({ data: null, error: { detail: 'backends unavailable' } })
+        : mockGet(url)
+    )
+    const wrapper = mount(VariantGroupBuilder, { props: {} })
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.text()).toContain('backends unavailable')
+  })
+
   it('adds rows with stable ids and defaults the snapshot to the pipeline snapshot', async () => {
     const wrapper = await mountBuilder()
     await wrapper.find('[data-testid="variant-builder-add"]').trigger('click')
