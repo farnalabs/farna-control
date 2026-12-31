@@ -168,6 +168,7 @@ import Input from '../components/ui/Input.vue'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { fetchRuns, type RunListItem } from '../lib/api/runs'
+import { captureDegradedStatusLabel } from '../utils/runUtils'
 
 interface EvidenceRow {
   id: string
@@ -207,7 +208,14 @@ const loadError = ref<string | null>(null)
 function runLabel(run: RunListItem): string {
   const pipeline = run.pipeline_name ?? t('views.EvidenceView.unknown_pipeline')
   const created = run.created_at ? new Date(run.created_at).toLocaleString() : t('views.EvidenceView.unknown_time')
-  return `${pipeline} · ${run.status} · ${created} · ${run.run_id}`
+  const degradedLabel = t('views.EvidenceView.capture_degraded_run_label')
+  const status = captureDegradedStatusLabel(
+    run.status,
+    run.status,
+    run.capture_degraded,
+    degradedLabel,
+  )
+  return `${pipeline} · ${status} · ${created} · ${run.run_id}`
 }
 
 // AppSelect option list for the recent-run picker. The empty entry mirrors the

@@ -7,10 +7,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from farna.api.routes import variant_batches as vb
 from farna.api.routes.variant_batches import (
     _compute_batch_status,
     _run_to_variant_run,
 )
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 
 # Re-export for type-checked mocks in list_batches tests
 from farna.db.crud.variant_group import (  # noqa: F401
@@ -186,10 +188,60 @@ class TestRunToVariantRun:
         assert ntu["planner"]["total_tokens"] == 600
         assert ntu["coder"]["total_tokens"] == 4400
 
+    def test_maps_capture_degraded_summary(self) -> None:
+        run = _make_run(status="complete")
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=2,
+            degraded_capture_classes=("approval",),
+        )
+        result = _run_to_variant_run(
+            run,
+            check_stats={},
+            check_results=[],
+            node_outputs=None,
+            capture_degradation=summary,
+        )
+        assert result["capture_degraded"] is True
+        assert result["degraded_capture_count"] == 2
+        assert result["degraded_capture_classes"] == ["approval"]
+
     def test_maps_node_token_usage_none_when_not_available(self) -> None:
         run = _make_run(status="pending", node_token_usage=None)
         result = _run_to_variant_run(run, check_stats={}, check_results=[], node_outputs=None)
         assert result["node_token_usage"] is None
+
+
+@pytest.mark.asyncio
+async def test_load_batch_detail_carries_degraded_summary() -> None:
+    batch_id = uuid.uuid4()
+    org_id = uuid.uuid4()
+    run = _make_run(status="complete")
+    summary = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("approval",),
+    )
+    state = MagicMock()
+    state.name = "Batch"
+    state.pipeline_id = run.pipeline_id
+    state.created_at = datetime.now(UTC)
+    state.updated_at = datetime.now(UTC)
+    session = make_session_mock()
+
+    with (
+        patch.object(vb, "get_batch_state", AsyncMock(return_value=state)),
+        patch.object(vb, "get_batch_runs", AsyncMock(return_value=[run])),
+        patch.object(vb, "_batch_load_check_stats", AsyncMock(return_value={})),
+        patch.object(vb, "_batch_load_check_results", AsyncMock(return_value={})),
+        patch.object(vb, "summarize_capture_degradation_for_runs", AsyncMock(return_value={run.id: summary})),
+        patch.object(vb, "_load_run_blobs", AsyncMock(return_value=None)),
+    ):
+        detail = await vb._load_batch_detail(session, batch_id=batch_id, org_id=org_id)
+
+    assert detail["runs"][0]["capture_degraded"] is True
+    assert detail["runs"][0]["degraded_capture_count"] == 2
+    assert detail["runs"][0]["degraded_capture_classes"] == ["approval"]
 
 
 @pytest.mark.asyncio
@@ -345,3 +397,58 @@ class TestListBatchesTotalCount:
         assert result["total"] == 60
         # Items are the 20 state rows + up to 10 legacy = 30 items max.
         assert len(result["items"]) <= 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("degraded", "expected"),
+    [
+        (CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",)), True),
+        (CaptureDegradedSummary(), False),
+    ],
+)
+async def test_list_batches_marks_a_capture_degraded_batch_summary(
+    degraded: CaptureDegradedSummary,
+    expected: bool,
+) -> None:
+    """OBS-07: "My comparisons" summaries carry the batch capture-degraded marker."""
+    from farna.api.routes.variant_batches import list_batches
+
+    org_id = uuid.uuid4()
+    principal = make_mock_principal(org_id=org_id)
+    session = make_session_mock()
+    state_bid = uuid.uuid4()
+    run = _make_run(status="complete")
+    state = MagicMock()
+    state.batch_id = state_bid
+    state.name = "batch"
+    state.pipeline_id = run.pipeline_id
+    state.created_at = datetime.now(UTC)
+    state.updated_at = datetime.now(UTC)
+
+    legacy_count = MagicMock()
+    legacy_count.scalar_one.return_value = 0
+    legacy_list = MagicMock()
+    legacy_list.all.return_value = []
+    session.execute = AsyncMock(side_effect=[legacy_count, legacy_list])
+
+    with (
+        patch("farna.api.routes.variant_batches.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.variant_batches.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.variant_batches.list_batch_states", new_callable=AsyncMock, return_value=([state], 1)),
+        patch("farna.api.routes.variant_batches.get_all_state_batch_ids", new_callable=AsyncMock, return_value=set()),
+        patch(
+            "farna.api.routes.variant_batches.list_batch_runs_for_batch_ids",
+            new_callable=AsyncMock,
+            return_value={state_bid: [run]},
+        ),
+        patch(
+            "farna.api.routes.variant_batches.summarize_capture_degradation_for_runs",
+            new_callable=AsyncMock,
+            return_value={run.id: degraded},
+        ),
+    ):
+        result = await list_batches(page=1, page_size=20, _session=session, _principal=principal)
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["capture_degraded"] is expected

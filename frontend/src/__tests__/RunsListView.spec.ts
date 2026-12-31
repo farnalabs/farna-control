@@ -291,6 +291,37 @@ describe('RunsListView', () => {
     wrapper.unmount()
   })
 
+  it('suppresses the plain complete badge for a capture-degraded complete run (OBS-07)', async () => {
+    mockResponses['/api/v1/runs'] = listWith([
+      { ...baseRun, run_id: 'cd-complete', status: 'complete', capture_degraded: true, degraded_capture_classes: ['approval'] },
+      { ...baseRun, run_id: 'clean-complete', status: 'complete', capture_degraded: false },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    const degraded = wrapper.find('[data-testid="runs-list-status-capture-degraded-cd-complete"]')
+    expect(degraded.exists()).toBe(true)
+    expect(degraded.text()).toContain('Capture degraded')
+    expect(wrapper.find('[data-testid="runs-list-status-cd-complete"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="runs-list-status-clean-complete"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="runs-list-status-capture-degraded-clean-complete"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('keeps a non-complete status badge visible for a capture-degraded failed run (OBS-07)', async () => {
+    mockResponses['/api/v1/runs'] = listWith([
+      { ...baseRun, run_id: 'cd-failed', status: 'failed', capture_degraded: true },
+    ])
+    const wrapper = mountView()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-testid="runs-list-status-capture-degraded-cd-failed"]').exists()).toBe(true)
+    expect(wrapper.text()).toContain('failed')
+    wrapper.unmount()
+  })
+
   it('renders empty state when no runs exist', async () => {
     const wrapper = mountView()
     await flushPromises()

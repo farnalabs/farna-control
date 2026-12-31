@@ -257,6 +257,36 @@ describe('NotificationCard', () => {
     expect(wrapper.text()).toContain('dismiss failed')
   })
 
+  it('never renders a capture-degraded complete run as plain complete', () => {
+    const degraded = mount(NotificationCard, {
+      props: {
+        notification: makeNotification({
+          category: 'pipeline_run',
+          run_status: 'complete',
+          run_terminal: true,
+          run_capture_degraded: true,
+        }),
+      },
+    })
+    const degradedState = degraded.get('[data-testid="notification-run-state"]')
+    expect(degradedState.text()).toContain('Capture degraded - not complete')
+    expect(degradedState.text()).not.toBe('complete')
+
+    // Negative control: a clean complete run still reads complete.
+    const clean = mount(NotificationCard, {
+      props: {
+        notification: makeNotification({
+          category: 'pipeline_run',
+          run_status: 'complete',
+          run_terminal: true,
+          run_capture_degraded: false,
+        }),
+      },
+    })
+    expect(clean.get('[data-testid="notification-run-state"]').text()).toContain('complete')
+    expect(clean.get('[data-testid="notification-run-state"]').text()).not.toContain('Capture degraded')
+  })
+
   it('falls back to the localised message when the API rejects with a non-Error', async () => {
     vi.mocked(dismissNotification).mockRejectedValue('dismiss failed')
     const wrapper = mount(NotificationCard, {

@@ -24,6 +24,7 @@ from farna.binding_snapshot_identity import compute_binding_snapshot_digest
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.core.secret_patterns import SENSITIVE_VALUE_MASK
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 
 ORG = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
 RUN_ID = uuid.UUID("00000000-0000-0000-0000-0000000000c1")
@@ -117,7 +118,7 @@ def _run(*, organisation_id: uuid.UUID = ORG, snapshot_id: Any = _DEFAULT_SNAPSH
     )
 
 
-async def _call(run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None = None) -> dict[str, bytes]:
+async def _call(run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None = None) -> tuple[dict[str, bytes], Any]:
     with (
         patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(run, snapshot, snapshot_rows)),
         patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
@@ -125,7 +126,7 @@ async def _call(run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None 
         return await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
 
 
-async def _call_redacted(run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None = None) -> tuple[dict[str, bytes], set[str]]:
+async def _call_redacted(run: Any, snapshot: Any = None, snapshot_rows: list[Any] | None = None) -> tuple[dict[str, bytes], set[str], Any]:
     with (
         patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(run, snapshot, snapshot_rows)),
         patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
@@ -196,9 +197,10 @@ def _credential_snapshot_rows() -> list[SimpleNamespace]:
 
 class TestBuildRunRecordExtraFiles:
     async def test_returns_the_run_record_as_the_signed_extra_file(self) -> None:
-        extra = await _call(_run())
+        extra, summary = await _call(_run())
 
         assert list(extra) == [RUN_RECORD_FILE]
+        assert summary.capture_degraded is False
         record = json.loads(extra[RUN_RECORD_FILE])
         assert record["run_id"] == str(RUN_ID)
         assert record["status"] == "complete"
@@ -222,7 +224,7 @@ class TestBuildRunRecordExtraFiles:
 
     async def test_extra_file_carries_snapshot_agent_pins(self) -> None:
         _FakeSession.last_pipeline_snapshot_options = None
-        extra = await _call(_run(), _fake_snapshot())
+        extra, _summary = await _call(_run(), _fake_snapshot())
 
         options = _FakeSession.last_pipeline_snapshot_options
         assert options is not None
@@ -235,7 +237,7 @@ class TestBuildRunRecordExtraFiles:
         assert provenance["observed"]["run_status"] == "complete"
 
     async def test_extra_file_canonicalises_legacy_bootstrap_error_for_record_and_observed(self) -> None:
-        extra = await _call(_run(error_code="missing_config"), _fake_snapshot())
+        extra, _summary = await _call(_run(error_code="missing_config"), _fake_snapshot())
 
         record = json.loads(extra[RUN_RECORD_FILE])
         assert record["error_code"] == "bootstrap.control_url_missing"
@@ -247,19 +249,19 @@ class TestBuildRunRecordExtraFiles:
     async def test_snapshot_from_another_org_is_ignored(self) -> None:
         other_org = uuid.UUID("00000000-0000-0000-0000-0000000000ff")
 
-        extra = await _call(_run(), _fake_snapshot(other_org))
+        extra, _summary = await _call(_run(), _fake_snapshot(other_org))
 
         record = json.loads(extra[RUN_RECORD_FILE])
         assert "agent_provenance" not in record
 
     async def test_run_without_snapshot_id_omits_agent_provenance(self) -> None:
-        extra = await _call(_run(snapshot_id=None), _fake_snapshot())
+        extra, _summary = await _call(_run(snapshot_id=None), _fake_snapshot())
 
         record = json.loads(extra[RUN_RECORD_FILE])
         assert "agent_provenance" not in record
 
     async def test_redacted_extra_file_keeps_pin_digests_and_redacts_node_id(self) -> None:
-        extra, fields = await _call_redacted(_run(), _fake_snapshot())
+        extra, fields, _summary = await _call_redacted(_run(), _fake_snapshot())
 
         record = json.loads(extra[RUN_RECORD_FILE])
         pin = record["agent_provenance"]["pins"][0]
@@ -272,7 +274,7 @@ class TestBuildRunRecordExtraFiles:
         snapshots = build_slot_snapshots()
         snapshot_rows = [SimpleNamespace(**snapshot.to_record()) for snapshot in snapshots]
 
-        extra = await _call(_run(), snapshot_rows=snapshot_rows)
+        extra, _summary = await _call(_run(), snapshot_rows=snapshot_rows)
 
         record = json.loads(extra[RUN_RECORD_FILE])
         assert record["binding_snapshot"]["schema_version"] == "1"
@@ -288,7 +290,7 @@ class TestBuildRunRecordExtraFiles:
     async def test_signed_record_carries_snapshot_identity_and_provenance_from_the_rows(self) -> None:
         snapshot_rows = _credential_snapshot_rows()
 
-        extra = await _call(_run(), snapshot_rows=snapshot_rows)
+        extra, _summary = await _call(_run(), snapshot_rows=snapshot_rows)
 
         record = json.loads(extra[RUN_RECORD_FILE])
         snapshot = record["binding_snapshot"]
@@ -316,7 +318,7 @@ class TestBuildRunRecordExtraFiles:
     async def test_signed_record_masks_credential_binding_config_without_mutating_rows(self) -> None:
         snapshot_rows = _credential_snapshot_rows()
 
-        extra = await _call(_run(), snapshot_rows=snapshot_rows)
+        extra, _summary = await _call(_run(), snapshot_rows=snapshot_rows)
 
         record_bytes = extra[RUN_RECORD_FILE]
         assert _RAW_AUTHORIZATION.encode() not in record_bytes
@@ -331,3 +333,54 @@ class TestBuildRunRecordExtraFiles:
         stored_backend = stored_row.binding_config["model_backends"][0]
         assert stored_backend["default_params"]["headers"]["Authorization"] == _RAW_AUTHORIZATION
         assert stored_backend["default_params"]["api_key"] == _RAW_API_KEY
+
+
+def _degraded_summary() -> CaptureDegradedSummary:
+    return CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("approval", "configuration_snapshot"),
+    )
+
+
+async def test_signed_record_carries_the_capture_degraded_marker() -> None:
+    degraded = _degraded_summary()
+    with (
+        patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(_run())),
+        patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
+        patch.object(audit_route, "summarize_run_capture_degradation", new=AsyncMock(return_value=degraded)),
+    ):
+        extra, returned = await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
+
+    record = json.loads(extra[RUN_RECORD_FILE])
+    assert record["capture_degraded"] is True
+    assert record["degraded_capture_count"] == 2
+    assert record["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
+    assert returned == degraded
+    assert record["status"] == "complete"
+    assert record["capture_degraded"] is True
+
+    # Negative control: a clean run record carries no capture-degraded marker.
+    with (
+        patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(_run())),
+        patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
+        patch.object(audit_route, "summarize_run_capture_degradation", new=AsyncMock(return_value=CaptureDegradedSummary())),
+    ):
+        clean_extra, _clean_returned = await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
+    clean_record = json.loads(clean_extra[RUN_RECORD_FILE])
+    assert "capture_degraded" not in clean_record
+
+
+async def test_redacted_record_keeps_the_capture_degraded_marker() -> None:
+    degraded = _degraded_summary()
+    with (
+        patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(_run())),
+        patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
+        patch.object(audit_route, "summarize_run_capture_degradation", new=AsyncMock(return_value=degraded)),
+    ):
+        extra, _fields, returned = await audit_route._build_redacted_run_record_extra_files(MagicMock(), ORG, RUN_ID, frozenset(audit_route.PACK_REDACTION_CLASSES))
+
+    record = json.loads(extra[RUN_RECORD_FILE])
+    assert record["capture_degraded"] is True
+    assert record["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
+    assert returned == degraded

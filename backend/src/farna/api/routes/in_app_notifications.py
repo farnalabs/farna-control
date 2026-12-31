@@ -44,6 +44,15 @@ from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.models.notification import Notification
 from farna.db.rls import set_rls_org, set_rls_user_context
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STATUS = "status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_NOTIFICATION = "notification"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_IN_APP_NOTIFICATION = "in_app_notification"
+
 _CODE_NOTIFICATION_SELF = "notification.self"
 _CODE_APP_NOTIFICATIONS_GET_DASHBOARD = "in_app_notifications.get_dashboard"
 _MSG_DATA_CONFLICT_OCCURRED = "A data conflict occurred."
@@ -107,6 +116,7 @@ class NotificationResponse(BaseModel):
     run_status: str | None = None
     run_terminal: bool = False
     run_cancel_reason: str | None = None
+    run_capture_degraded: bool | None = None
 
 
 class DashboardNotificationResponse(BaseModel):
@@ -225,6 +235,7 @@ def _notification_to_response(
         run_status=run_state.status if run_state is not None else None,
         run_terminal=run_state.terminal if run_state is not None else False,
         run_cancel_reason=run_state.cancel_reason if run_state is not None else None,
+        run_capture_degraded=run_state.capture_degraded if run_state is not None else None,
     )
 
 
@@ -335,7 +346,7 @@ async def get_unread(
 @router.post(
     "/mark-all-read",
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(audited("in_app_notifications_marked_read", "in_app_notification", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("in_app_notifications_marked_read", _DUP_IN_APP_NOTIFICATION, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_APP_NOTIFICATIONS_MARK_ALL_READ)
 async def mark_all_read_endpoint(
@@ -384,7 +395,7 @@ async def mark_all_read_endpoint(
         event_bus = get_event_bus()
         await event_bus.publish(
             org_id=str(principal.organisation_id),
-            resource_type="notification",
+            resource_type=_DUP_NOTIFICATION,
             resource_id=str(principal.account_id),
             action="marked_read_all",
             version=1,
@@ -405,7 +416,7 @@ async def list_notifications(
     level: str | None = Query(None),
     scope: str | None = Query(None),
     category: str | None = Query(None),
-    status_filter: str | None = Query(None, alias="status"),
+    status_filter: str | None = Query(None, alias=_DUP_STATUS),
 ) -> PaginatedNotificationsResponse:
     # Caller-controlled paging input is validated before any query runs.
     validate_page(page)
@@ -669,7 +680,7 @@ async def get_notification_detail(
 @router.post(
     "/{notification_id}/review-later",
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(audited("in_app_notification_deferred", "in_app_notification", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("in_app_notification_deferred", _DUP_IN_APP_NOTIFICATION, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_APP_NOTIFICATIONS_REVIEW_LATER)
 async def review_later_endpoint(
@@ -713,7 +724,7 @@ async def review_later_endpoint(
         event_bus = get_event_bus()
         await event_bus.publish(
             org_id=str(principal.organisation_id),
-            resource_type="notification",
+            resource_type=_DUP_NOTIFICATION,
             resource_id=str(notification_id),
             action="review_later",
             version=1,
@@ -721,13 +732,13 @@ async def review_later_endpoint(
     except Exception:
         _log.warning("review_later_endpoint.publish_failed", exc_info=True)
 
-    return {"status": "review_later"}
+    return {_DUP_STATUS: "review_later"}
 
 
 @router.post(
     "/{notification_id}/dismiss",
     status_code=status.HTTP_200_OK,
-    dependencies=[Depends(audited("in_app_notification_dismissed", "in_app_notification", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(audited("in_app_notification_dismissed", _DUP_IN_APP_NOTIFICATION, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_APP_NOTIFICATIONS_DISMISS_ENDPOINT)
 async def dismiss_endpoint(
@@ -774,7 +785,7 @@ async def dismiss_endpoint(
         event_bus = get_event_bus()
         await event_bus.publish(
             org_id=str(principal.organisation_id),
-            resource_type="notification",
+            resource_type=_DUP_NOTIFICATION,
             resource_id=str(notification_id),
             action="dismissed",
             version=1,
@@ -783,4 +794,4 @@ async def dismiss_endpoint(
         _log.warning("dismiss_endpoint.publish_failed", exc_info=True)
 
     scope_label = "for_everyone" if req.dismiss_scope == "scope" else "for_self"
-    return {"status": f"dismissed_{scope_label}"}
+    return {_DUP_STATUS: f"dismissed_{scope_label}"}

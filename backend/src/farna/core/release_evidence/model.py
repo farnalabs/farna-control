@@ -21,6 +21,12 @@ from typing import Any
 
 from farna.core.release_evidence.range import ReleaseRange
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PASSED = "passed"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_ID = "run_id"
+
 __all__ = [
     "RELEASE_MANIFEST_KIND",
     "RELEASE_MANIFEST_VERSION",
@@ -50,12 +56,18 @@ class RunReference:
     status: str | None
     record_sha256: str
     matched_refs: tuple[str, ...]
+    capture_degraded: bool = False
+    degraded_capture_count: int = 0
+    degraded_capture_classes: tuple[str, ...] = ()
 
     def to_json(self) -> dict[str, Any]:
         return {
-            "run_id": self.run_id,
+            _DUP_RUN_ID: self.run_id,
             "run_number": self.run_number,
             "status": self.status,
+            "capture_degraded": self.capture_degraded,
+            "degraded_capture_count": self.degraded_capture_count,
+            "degraded_capture_classes": list(self.degraded_capture_classes),
             "record_sha256": self.record_sha256,
             "matched_refs": list(self.matched_refs),
         }
@@ -75,11 +87,11 @@ class CheckOutcome:
 
     def to_json(self) -> dict[str, Any]:
         return {
-            "run_id": self.run_id,
+            _DUP_RUN_ID: self.run_id,
             "check_id": self.check_id,
             "check_type": self.check_type,
             "outcome": self.outcome,
-            "passed": self.passed,
+            _DUP_PASSED: self.passed,
             "score": self.score,
             "error_code": self.error_code,
         }
@@ -98,7 +110,7 @@ class SkippedCheck:
     def to_json(self) -> dict[str, Any]:
         return {
             "scope": self.scope,
-            "run_id": self.run_id,
+            _DUP_RUN_ID: self.run_id,
             "name": self.name,
             "state": self.state,
             "reason": self.reason,
@@ -192,7 +204,7 @@ def build_signoff(*, signer_identity: str, signer_emails: Sequence[str], range_:
 def _evaluation_summary(outcomes: Sequence[CheckOutcome]) -> dict[str, Any]:
     return {
         "ran": len(outcomes),
-        "passed": sum(1 for outcome in outcomes if outcome.outcome == "pass"),
+        _DUP_PASSED: sum(1 for outcome in outcomes if outcome.outcome == "pass"),
         "failed": sum(1 for outcome in outcomes if outcome.outcome == "fail"),
         "errored": sum(1 for outcome in outcomes if outcome.outcome == "error"),
         "results": [outcome.to_json() for outcome in sorted(outcomes, key=lambda item: (item.run_id or "", item.check_id, item.outcome))],

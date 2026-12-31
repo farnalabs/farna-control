@@ -103,6 +103,7 @@ export default {
       "no_recent_runs": "No recent runs are available.",
       "unknown_pipeline": "Unknown pipeline",
       "unknown_time": "Unknown time",
+      "capture_degraded_run_label": "capture-degraded - not complete",
       "manual_run_id": "Run ID (manual)",
       "run_id": "Run ID",
       "run_id_placeholder": "Paste a run ID",
@@ -2568,6 +2569,8 @@ export default {
       "status_rejected": "Rejected",
       "status_superseded": "Superseded by a newer version",
       "status_queue_expired": "Expired while queued",
+      "capture_degraded_status_label": "Capture degraded",
+      "capture_degraded_status_description": "The capture record failed the scrub check and is degraded; this run record is not complete.",
       "trigger_manual": "Manual",
       "trigger_webhook": "Webhook",
       "trigger_cron": "Cron",
@@ -3572,6 +3575,11 @@ export default {
       "rerunning": "Re-running...",
       "rerun_failed": "Failed to re-run:",
       "rerun_confirm_warning": "This pipeline is non-idempotent: re-running may repeat side effects (PRs, comments, deploys).",
+      "capture_degraded_status_label": "Capture degraded",
+      "capture_degraded_status_description": "The capture record failed the scrub check and is degraded; this run record is not complete.",
+      "capture_degraded_title": "Capture degraded",
+      "capture_degraded_note": "One or more capture records failed the scrub check and were replaced with a tombstone. This run record is capture-degraded and is not complete.",
+      "capture_degraded_classes": "Affected capture classes: {classes}",
       "export_evidence": "Export evidence pack",
       "export_evidence_exporting": "Exporting...",
       "export_evidence_hint": "Downloads this run's signed evidence pack (pack.json) and the verification key (verification-key.pem) an auditor needs to verify it offline. The pack carries the run's recorded events as-is; it is not evidence-redacted.",
@@ -5507,13 +5515,15 @@ export default {
         "cancelled": "Cancelled",
         "check_failed": "Check Failed",
         "stalled": "Stalled",
-        "budget_exceeded": "Budget Exceeded"
+        "budget_exceeded": "Budget Exceeded",
+        "capture_degraded": "Capture degraded - not complete"
       },
       "batchStatus": {
         "pending": "Pending",
         "running": "Running",
         "partial": "Partial — some variants incomplete",
         "complete": "Complete",
+        "capture_degraded": "Capture degraded - not complete",
         "failed": "Failed",
         "cancelled": "Cancelled"
       }
@@ -7392,7 +7402,8 @@ export default {
     "execution_origin": {
       "dispatched": "Dispatched",
       "dispatched_hint": "This run's graph contains a dispatch node: part of the work ran outside Farna Control rather than being executed by Farna Control directly."
-    }
+    },
+    "capture_degraded_status_label": "Capture degraded - not complete"
   },
   "nav": {
     "analytics": "Analytics",

@@ -103,7 +103,7 @@ import DismissDialog from "./DismissDialog.vue";
 import Button from "./ui/Button.vue";
 import { formatRelativeTime } from "../lib/formatDate";
 import { Info } from "@lucide/vue";
-import { runStatusLabel, cancelReasonLabel } from "../utils/runUtils";
+import { captureDegradedStatusLabel, runStatusLabel, cancelReasonLabel } from "../utils/runUtils";
 
 const props = defineProps<{
   notification: NotificationResponse;
@@ -153,7 +153,14 @@ const runIsTerminal = computed(() => props.notification.run_terminal === true);
  *  (the same `runStatusLabel` the runs list and run detail use). Unknown
  *  statuses humanise the raw value; absent ones never render (hasRunState
  *  guards the block). */
-const runStateLabel = computed(() => runStatusLabel(runStatus.value));
+const runStateLabel = computed(() =>
+  captureDegradedStatusLabel(
+    runStatusLabel(runStatus.value),
+    runStatus.value,
+    props.notification.run_capture_degraded,
+    t("common.capture_degraded_status_label"),
+  ),
+);
 
 const runStateClass = computed(() => {
   if (runIsTerminal.value) return "text-muted-foreground";

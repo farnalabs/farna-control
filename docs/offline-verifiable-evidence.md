@@ -84,6 +84,14 @@ outcome as Farna Control recorded it: `run_id`, `run_number`, `organisation_id`,
 `work_intact`, `total_cost_usd`, `total_tokens`, and **`run_classification`** — the
 delivery determination (`value`, `reason`, `delivered_pr_urls`,
 `delivery_confidence` and the provenance fields written at terminalization).
+A run whose capture scrub failed (OBS-07) is also marked
+`capture_degraded: true` with `degraded_capture_count` and
+`degraded_capture_classes`; the signed manifest carries `capture_degraded` and
+a `capture_degraded_note` stating the record is not complete. Every run-record
+surface qualifies a degraded complete run rather than showing plain Complete:
+the run detail, runs list, evidence run picker, dashboard recent runs,
+`/viewmodel/current` recent runs, run-linked notification cards, variant
+comparisons and MCP run resources carry or render the capture-degraded marker.
 It also carries `not_proven` — the first-class list of what the run did not
 cover or verify: every seam-coverage statement resolved from the persisted
 record whose state is not `enforced` (with its recorded reason, including
@@ -222,14 +230,19 @@ is expected for a redacted pack and is not a sign of tampering.
 
 ## Redacted packs
 
-A run's pack is complete by default. An operator who wants to hand a pack to a
-wider audience — rather than to an auditor cleared for the raw model output —
-can request a REDACTED pack with the explicit opt-in query parameter:
+An ordinary run's pack is complete by default. A capture-degraded run's pack
+deserves the same warning: its signed manifest and run record carry the
+`capture_degraded` marker and a degraded note, and when exported as a redacted
+pack its signed exclusion manifest also notes the degraded state. An operator
+who wants to hand a pack to a wider audience — rather than to an auditor
+cleared for the raw model output — can request a REDACTED pack with the
+explicit opt-in query parameter:
 
     GET /api/v1/admin/audit/evidence-pack?run_id=<run>&redact=true
 
-`redact=false` (the default) is the complete pack, unchanged. Redaction happens
-BEFORE signing, and the audit chain is re-derived over the REDACTED events — the
+`redact=false` (the default) is the complete pack for an ordinary run,
+unchanged. Redaction happens BEFORE signing, and the audit chain is re-derived
+over the REDACTED events — the
 builder and the offline verifier both run the same `recompute_chain` over the
 same redacted bytes, so a redacted pack still verifies `VALID`.
 
@@ -305,6 +318,22 @@ outputs/telemetry are therefore named by their real field names. The offline
 verifiers cannot import the ORM, so they carry a static mirror of the same
 inventory and a unit test pins the two equal. The object is inside the signed
 manifest, so editing it breaks the Ed25519 signature.
+
+For a capture-degraded run the signed manifest carries `capture_degraded: true`
+and `capture_degraded_note` (stating the record is not complete), while the
+signed `run-record.json` carries `capture_degraded`, `degraded_capture_count`
+and `degraded_capture_classes`. A redacted pack's signed `exclusion_manifest`
+additionally carries `capture_degraded`, `degraded_capture_count`,
+`degraded_capture_classes` and `degraded_note`. The base `note` stays unchanged
+so the schema and offline verifiers remain compatible. Both the platform offline
+verifier and the single-file standalone verifier return the manifest's
+capture-degraded marker (`capture_degraded`) and note (`capture_degraded_note`)
+on their result, including in `--json` output, and both print a
+`capture degraded: yes - <note>` line in human CLI output when the signed
+manifest or exclusion manifest marks the pack degraded. A clean pack omits
+those fields and prints no such line. The standalone parity suite includes a
+degraded pack fixture and asserts the standalone JSON and human output match the
+platform verifier.
 
 Both verifiers (the platform verifier and the single-file standalone verifier)
 validate the manifest signature and file digests, recompute the chain over the

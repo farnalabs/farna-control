@@ -25,7 +25,7 @@ and cannot re-introduce the ``isinstance(str)`` coercion FAR-1566 removed.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
@@ -37,6 +37,21 @@ from farna.core.governance_posture import serialize_governance_posture
 from farna.core.run_field_provenance import canonicalize_run_record_error_code, serialize_run_field_provenance
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CREATED_AT = "created_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TRIGGER_TYPE = "trigger_type"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PIPELINE_ID = "pipeline_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ORGANISATION_ID = "organisation_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_ID = "run_id"
 
 __all__ = [
     "RUN_RECORD_FILE",
@@ -108,6 +123,9 @@ def build_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    degraded_capture_count: int = 0,
+    degraded_capture_classes: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Build the run/delivery record payload from a run row.
 
@@ -128,15 +146,22 @@ def build_run_record(
     binding or configuration row — including its snapshot-level identity and
     per-field provenance (SNAP-05). It is included only when the run has a
     minted snapshot; a legacy run with none keeps the historical record shape.
+
+    ``capture_degraded`` is the run's existing capture-degraded state (OBS-03:
+    a scrub failure wrote a tombstone and marked the capture row degraded).
+    When true the record carries the ``capture_degraded`` marker plus the
+    degraded capture count and affected allowlisted classes, so an offline
+    reader can see the run record is not complete. It is omitted for an
+    ordinary record so the historical signed bytes stay unchanged.
     """
     record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
-        "run_id": _id_or_none(getattr(run, "id", None)),
-        "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
+        _DUP_RUN_ID: _id_or_none(getattr(run, "id", None)),
+        _DUP_ORGANISATION_ID: _id_or_none(getattr(run, _DUP_ORGANISATION_ID, None)),
         "run_number": _int_or_none(getattr(run, "run_number", None)),
-        "pipeline_id": _id_or_none(getattr(run, "pipeline_id", None)),
+        _DUP_PIPELINE_ID: _id_or_none(getattr(run, _DUP_PIPELINE_ID, None)),
         "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
-        "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),
+        _DUP_TRIGGER_TYPE: _str_or_none(getattr(run, _DUP_TRIGGER_TYPE, None)),
         **run_provenance_fields(run),
         # FAR-3410 / PROV-04: the same per-field provenance table the API run
         # detail carries, so the signed record preserves class and qualifier.
@@ -150,7 +175,7 @@ def build_run_record(
             binding_snapshot=binding_snapshot,
         ),
         "status": _str_or_none(getattr(run, "status", None)),
-        "created_at": _iso_or_none(getattr(run, "created_at", None)),
+        _DUP_CREATED_AT: _iso_or_none(getattr(run, _DUP_CREATED_AT, None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
         "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
         "error_code": canonicalize_run_record_error_code(_str_or_none(getattr(run, "error_code", None))),
@@ -163,6 +188,10 @@ def build_run_record(
     }
     if agent_provenance is not None:
         record["agent_provenance"] = dict(agent_provenance)
+    if capture_degraded:
+        record["capture_degraded"] = True
+        record["degraded_capture_count"] = int(degraded_capture_count)
+        record["degraded_capture_classes"] = sorted(set(degraded_capture_classes))
     scrubbed, _changed = scrub_run_record_credentials(record)
     rendered_snapshot = _json_or_none(binding_snapshot)
     if rendered_snapshot is not None:
@@ -175,6 +204,9 @@ def encode_run_record(
     *,
     agent_provenance: Mapping[str, Any] | None = None,
     binding_snapshot: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    degraded_capture_count: int = 0,
+    degraded_capture_classes: Sequence[str] = (),
 ) -> bytes:
     """Serialise the run/delivery record to canonical JSON bytes.
 
@@ -182,4 +214,13 @@ def encode_run_record(
     deterministic for a given row, so the same run always hashes to the same
     manifest digest.
     """
-    return canonical_json_bytes(build_run_record(run, agent_provenance=agent_provenance, binding_snapshot=binding_snapshot))
+    return canonical_json_bytes(
+        build_run_record(
+            run,
+            agent_provenance=agent_provenance,
+            binding_snapshot=binding_snapshot,
+            capture_degraded=capture_degraded,
+            degraded_capture_count=degraded_capture_count,
+            degraded_capture_classes=degraded_capture_classes,
+        )
+    )

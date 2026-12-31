@@ -41,9 +41,11 @@ farna-control release-evidence build \
   the rare run whose refs predate work-item tracking; because that is an explicit
   caller choice, it bypasses ticket-to-run linking and the manifest records a
   single `run_id_override` note saying so (not an `unlinked_tickets` gap). Each
-  run is referenced by `run_id`, `run_number`, `status` and `record_sha256` (the
+  run is referenced by `run_id`, `run_number`, `status`, `capture_degraded`,
+  `degraded_capture_count`, `degraded_capture_classes` and `record_sha256` (the
   digest of its `run-record.json` bytes), plus the refs that tied it to the
-  release.
+  release. A capture-degraded run is marked `capture_degraded: true` and is not
+  presented as complete.
 - **Checks** — the `check_results` recorded against those runs, with their
   outcome (`pass` / `fail` / `error`).
 - **Skipped checks** — every seam-scoped guardrail coverage statement on each run

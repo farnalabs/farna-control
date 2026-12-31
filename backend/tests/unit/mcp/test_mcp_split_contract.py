@@ -66,6 +66,13 @@ def _stub_blob_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
+    if "execute" not in session.__dict__:
+        session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    if "begin_nested" not in session.__dict__:
+        nested = MagicMock()
+        nested.__aenter__ = AsyncMock(return_value=None)
+        nested.__aexit__ = AsyncMock(return_value=False)
+        session.begin_nested = MagicMock(return_value=nested)
     cm = AsyncMock()
     cm.__aenter__ = AsyncMock(return_value=session)
     cm.__aexit__ = AsyncMock(return_value=False)

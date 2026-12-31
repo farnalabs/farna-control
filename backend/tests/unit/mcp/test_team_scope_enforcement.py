@@ -648,6 +648,40 @@ class TestListDeletePipelineTeamScope(_OperatorAuthContext):
         assert result["error"] == "team_boundary_violation"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    async def test_list_runs_carries_capture_degraded_marker(self, mock_validate_auth: AsyncMock) -> None:
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        run = _make_run(pipeline_id=uuid.uuid4(), status="complete", owner_team_id=None)
+        mock_page = MagicMock()
+        mock_page.items = [run]
+        mock_page.total = 1
+        mock_page.next_cursor = None
+        mock_page.has_more = False
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+        session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
+        with (
+            patch("farna.api.mcp_server._session") as mock_session,
+            patch("farna.db.crud.run.list_runs", AsyncMock(return_value=mock_page)),
+            patch("farna.db.crud.run.get_child_run_rollup", AsyncMock(return_value={})),
+            patch(
+                "farna.api.mcp_tools.runs._load_capture_degradations",
+                AsyncMock(return_value=({run.id: summary}, False)),
+            ),
+        ):
+            mock_session.return_value = _make_session_context(session)
+            result = await list_runs()
+
+        item = result["items"][0]
+        assert item["capture_degraded"] is True
+        assert item["degraded_capture_count"] == 1
+        assert item["degraded_capture_classes"] == ["approval"]
+        assert item["capture_state_unknown"] is False
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
     async def test_list_runs_passes_team_id_when_no_pipeline_filter(self, mock_validate_auth: AsyncMock) -> None:
         _ctx_team_id.set(_TEAM_A)
         session = configure_mock_session(AsyncMock(), allow_empty_execute=True)

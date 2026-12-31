@@ -19,6 +19,7 @@ from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
 from farna.auth.dependencies import get_current_tenant_user, get_current_user
 from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
+from farna.db.crud.observation_capture import CaptureDegradedSummary as _EmptyCaptureDegraded
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_mock_session
 
@@ -225,7 +226,7 @@ class TestSingleRunEvidenceIsFree:
         }
         with (
             patch("farna.api.routes.audit._collect_pack_events", new=AsyncMock(return_value=([], False))),
-            patch("farna.api.routes.audit._build_run_record_extra_files", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.audit._build_run_record_extra_files", new=AsyncMock(return_value=({}, _EmptyCaptureDegraded()))),
             patch("farna.api.routes.audit.build_evidence_pack", return_value=pack),
         ):
             resp = client_no_audit.get("/api/v1/admin/audit/evidence-pack", params={"run_id": str(_EVENT_ID)})

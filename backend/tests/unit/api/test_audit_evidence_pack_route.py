@@ -9,6 +9,7 @@ pack is then verified offline by an independent verifier.
 from __future__ import annotations
 
 import base64
+import json
 import uuid
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
@@ -28,11 +29,14 @@ from farna.core.crypto import generate_keypair
 from farna.core.evidence_pack import (
     AUDIT_EVENTS_FILE,
     EvidenceSigningError,
+    canonical_json_bytes,
     decode_ndjson,
     verify_evidence_pack,
 )
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
+from farna.core.evidence_pack.redaction import CAPTURE_DEGRADED_EXCLUSION_NOTE, EXCLUSION_MANIFEST_NOTE, PACK_EXCLUDED_FIELDS
 from farna.core.hitl_manager.evidence import RUN_EVIDENCE_EVENT_TYPE
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000b1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000b2")
@@ -111,12 +115,95 @@ async def _call_pack(
     streamer = stream if stream is not None else (lambda **_: _stream(_event()))
     with (
         patch.object(route, "_audit_session_factory", return_value=MagicMock()),
-        patch.object(route, "_build_run_record_extra_files", new=AsyncMock(return_value={RUN_RECORD_FILE: _RUN_RECORD_BYTES})),
+        patch.object(
+            route,
+            "_build_run_record_extra_files",
+            new=AsyncMock(return_value=({RUN_RECORD_FILE: _RUN_RECORD_BYTES}, CaptureDegradedSummary())),
+        ),
         patch.object(route, "stream_export_chain", side_effect=streamer),
         patch.object(evidence_signing, "get_settings", lambda: _settings_namespace(key_pem)),
         patch.object(evidence_build, "get_settings", lambda: _settings_namespace(key_pem)),
     ):
         return await route.evidence_pack_endpoint(run_id=run_id, settings=MagicMock(), principal=_principal())
+
+
+_DEGRADED_SUMMARY = CaptureDegradedSummary(
+    capture_degraded=True,
+    degraded_capture_count=1,
+    degraded_capture_classes=("approval",),
+)
+_DEGRADED_RECORD_BYTES = canonical_json_bytes(
+    {
+        "record_version": "1",
+        "run_id": str(_RUN_ID),
+        "status": "complete",
+        "capture_degraded": True,
+        "degraded_capture_count": 1,
+        "degraded_capture_classes": ["approval"],
+    }
+)
+
+
+async def _call_degraded_pack(*, key_pem: str, redact: bool = False) -> dict[str, Any]:
+    streamer = lambda **_: _stream(_linked_run_events(["run.started", "run.completed"])[0])  # noqa: E731
+    with (
+        patch.object(route, "_audit_session_factory", return_value=MagicMock()),
+        patch.object(
+            route,
+            "_build_run_record_extra_files",
+            new=AsyncMock(return_value=({RUN_RECORD_FILE: _DEGRADED_RECORD_BYTES}, _DEGRADED_SUMMARY)),
+        ),
+        patch.object(
+            route,
+            "_build_redacted_run_record_extra_files",
+            new=AsyncMock(return_value=({RUN_RECORD_FILE: _DEGRADED_RECORD_BYTES}, set(), _DEGRADED_SUMMARY)),
+        ),
+        patch.object(route, "stream_export_chain", side_effect=streamer),
+        patch.object(evidence_signing, "get_settings", lambda: _settings_namespace(key_pem)),
+        patch.object(evidence_build, "get_settings", lambda: _settings_namespace(key_pem)),
+    ):
+        return await route.evidence_pack_endpoint(run_id=str(_RUN_ID), redact=redact, settings=MagicMock(), principal=_principal())
+
+
+def _assert_not_presented_complete(pack: dict[str, Any]) -> None:
+    manifest = pack["manifest"]
+    assert manifest.get("capture_degraded") is True
+    assert "not complete" in manifest["capture_degraded_note"]
+    record = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]))
+    assert record["capture_degraded"] is True
+    assert record["status"] == "complete"
+
+
+async def test_default_pack_marks_the_run_record_capture_degraded_and_never_complete() -> None:
+    private_pem, public_pem = generate_keypair()
+
+    pack = await _call_degraded_pack(key_pem=private_pem, redact=False)
+
+    _assert_not_presented_complete(pack)
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+    assert result.valid is True, result.errors
+    assert result.exclusion_manifest is None
+
+
+async def test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest() -> None:
+    private_pem, public_pem = generate_keypair()
+
+    pack = await _call_degraded_pack(key_pem=private_pem, redact=True)
+
+    _assert_not_presented_complete(pack)
+    exclusion = pack["manifest"]["exclusion_manifest"]
+    assert exclusion["capture_degraded"] is True
+    assert exclusion["degraded_capture_count"] == 1
+    assert exclusion["degraded_capture_classes"] == ["approval"]
+    assert "not complete" in exclusion["degraded_note"]
+    assert exclusion["note"] == EXCLUSION_MANIFEST_NOTE
+    assert exclusion["excluded_fields"] == list(PACK_EXCLUDED_FIELDS)
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+    assert result.valid is True, result.errors
+    assert result.exclusion_manifest is not None
+    assert result.exclusion_manifest["capture_degraded"] is True
+    assert result.exclusion_manifest["degraded_note"] == CAPTURE_DEGRADED_EXCLUSION_NOTE
+    assert "not complete" in result.exclusion_manifest["degraded_note"]
 
 
 class TestEvidencePackRoute:

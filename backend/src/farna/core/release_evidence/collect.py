@@ -38,6 +38,7 @@ from farna.core.evidence_pack.run_record import encode_run_record
 from farna.core.guardrails.coverage import SeamCoverageState, parse_seam_coverage
 from farna.core.release_evidence.model import CheckOutcome, EvidenceGap, RunReference, SkippedCheck, WaiverRecord
 from farna.core.run_field_provenance import serialize_run_agent_provenance
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
@@ -271,14 +272,18 @@ async def collect_release_records(
     snapshots_by_id = await _load_run_snapshots(session, org_id=org_id, run_rows=run_rows)
     run_ids = [run.id for run, _refs in run_rows]
     snapshots_by_run = await load_run_binding_snapshots_in_session(session, org_id=org_id, run_ids=run_ids)
+    capture_degradations = await summarize_capture_degradation_for_runs(session, run_ids=run_ids)
     run_references: list[RunReference] = []
     for run, refs in run_rows:
         # The release manifest names the SHA-256 of the exact run-record.json
         # bytes the evidence pack signs. The pack includes the frozen binding
         # snapshot when the run has one (SNAP-02), rendered and masked by the
-        # same helpers; mirror that here so the digest matches the signed bytes.
+        # same helpers, and the capture-degraded marker when the run has a
+        # degraded capture row (OBS-07); mirror all of it here so the digest
+        # matches the signed bytes.
         snapshots = snapshots_by_run.get(run.id)
         binding_snapshot = render_binding_snapshot_payload(snapshots)
+        capture_degradation = capture_degradations.get(run.id, CaptureDegradedSummary())
         run_references.append(
             RunReference(
                 run_id=str(run.id),
@@ -289,9 +294,15 @@ async def collect_release_records(
                         run,
                         agent_provenance=serialize_run_agent_provenance(snapshots_by_id.get(run.snapshot_id), run=run),
                         binding_snapshot=binding_snapshot,
+                        capture_degraded=capture_degradation.capture_degraded,
+                        degraded_capture_count=capture_degradation.degraded_capture_count,
+                        degraded_capture_classes=capture_degradation.degraded_capture_classes,
                     )
                 ),
                 matched_refs=refs,
+                capture_degraded=capture_degradation.capture_degraded,
+                degraded_capture_count=capture_degradation.degraded_capture_count,
+                degraded_capture_classes=capture_degradation.degraded_capture_classes,
             )
         )
     runs = tuple(run_references)

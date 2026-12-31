@@ -54,6 +54,8 @@ def build_evidence_pack(
     truncation: Mapping[str, Any] | None = None,
     redaction: Mapping[str, Any] | None = None,
     exclusion_manifest: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    capture_degraded_note: str | None = None,
     scope: str = "org",
 ) -> dict[str, Any]:
     """Build and sign an evidence pack over *events*.
@@ -83,6 +85,10 @@ def build_evidence_pack(
     historical manifest bytes. The caller redacts ``events``/``extra_files``
     BEFORE calling this function; the chain is derived from those redacted
     events, which is why the offline verifier re-derives the same result.
+
+    ``capture_degraded`` marks a pack whose run had a failed scrub/tombstone
+    capture row (OBS-07). The signed manifest records the marker and optional
+    note so no reader presents the record as complete.
     """
     if (truncation is not None) != truncated:
         raise ValueError("truncated and truncation must be set together: a descriptor without truncation (or truncation without a descriptor) is an inconsistent pack")
@@ -109,6 +115,8 @@ def build_evidence_pack(
         truncation=truncation,
         redaction=redaction,
         exclusion_manifest=exclusion_manifest,
+        capture_degraded=capture_degraded,
+        capture_degraded_note=capture_degraded_note,
     )
     signature = sign_manifest(manifest, resolved_key)
     return {

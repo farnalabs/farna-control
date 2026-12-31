@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import {
+  captureDegradedStatusBadgeClass,
+  captureDegradedStatusLabel,
   errorCodeDescription,
   errorCodeLabel,
   isQueueExpiredRun,
@@ -109,5 +111,35 @@ describe('queue-expiry run labelling (FAR-1883)', () => {
     // A human rejection and every non-superseded status keep the caller's fallback.
     expect(runStatusShortLabel('rejected', 'hitl.rejected', t, 'rejected')).toBe('rejected')
     expect(runStatusShortLabel('complete', null, t, 'complete')).toBe('complete')
+  })
+})
+
+
+// OBS-07: a capture-degraded complete run is never labelled plain Complete.
+describe('capture-degraded run labelling (OBS-07)', () => {
+  const degradedLabel = 'Capture degraded - not complete'
+
+  it('replaces Complete with the degraded qualifier', () => {
+    expect(captureDegradedStatusLabel('complete', 'complete', true, degradedLabel)).toBe(degradedLabel)
+    expect(captureDegradedStatusLabel('complete', 'complete', true, degradedLabel)).not.toBe('complete')
+  })
+
+  it('keeps a non-complete status and appends the qualifier by default', () => {
+    expect(captureDegradedStatusLabel('failed', 'failed', true, degradedLabel)).toBe(
+      'failed (Capture degraded - not complete)',
+    )
+    expect(captureDegradedStatusLabel('failed', 'failed', true, degradedLabel, false)).toBe('failed')
+  })
+
+  it('negative control: a clean complete run reads plain Complete', () => {
+    expect(captureDegradedStatusLabel('complete', 'complete', false, degradedLabel)).toBe('complete')
+    expect(captureDegradedStatusLabel('complete', 'complete', undefined, degradedLabel)).toBe('complete')
+    expect(captureDegradedStatusLabel('', null, true, degradedLabel)).toBe(degradedLabel)
+  })
+
+  it('switches a degraded complete badge to warning and leaves clean/failed badges alone', () => {
+    expect(captureDegradedStatusBadgeClass('complete', true)).toBe('bg-warning/10 text-warning-text')
+    expect(captureDegradedStatusBadgeClass('complete', false)).toBe(runStatusBadgeClass('complete'))
+    expect(captureDegradedStatusBadgeClass('failed', true)).toBe(runStatusBadgeClass('failed'))
   })
 })

@@ -33,7 +33,7 @@ import uuid
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from pydantic import ValidationError
@@ -238,3 +238,102 @@ class TestRunSummaryExecutionOrigin:
         half-typed stand-in FAILS validation instead of being coerced to NULL."""
         with pytest.raises(ValidationError):
             RunSummary.model_validate(_run_row(execution_origin=12345))
+
+
+# ---------------------------------------------------------------------------
+# OBS-07 capture-degraded marker on the remaining run-status surfaces
+# ---------------------------------------------------------------------------
+
+
+class TestDashboardRecentRunsCaptureDegraded:
+    async def test_degraded_complete_run_carries_the_marker_and_counts(self) -> None:
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        row = _recent_run_row(None)
+        at = datetime(2026, 1, 1, tzinfo=UTC)
+        row.created_at = at
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+        session = _RecentRunsSession([row])
+        with patch(
+            "farna.api.routes.dashboard.summarize_capture_degradation_for_runs",
+            new=AsyncMock(return_value={row.id: summary}),
+        ):
+            rows = await _load_recent_runs(session, _ORG)
+
+        assert rows[0]["status"] == "complete"
+        assert rows[0]["capture_degraded"] is True
+        assert rows[0]["degraded_capture_count"] == 1
+        assert rows[0]["degraded_capture_classes"] == ["approval"]
+
+    async def test_clean_run_does_not_claim_degraded(self) -> None:
+        row = _recent_run_row(None)
+        session = _RecentRunsSession([row])
+        with patch(
+            "farna.api.routes.dashboard.summarize_capture_degradation_for_runs",
+            new=AsyncMock(return_value={}),
+        ):
+            rows = await _load_recent_runs(session, _ORG)
+
+        assert rows[0]["capture_degraded"] is False
+        assert rows[0]["degraded_capture_count"] == 0
+        assert not rows[0]["degraded_capture_classes"]
+
+
+class TestViewmodelRunSummaryCaptureDegraded:
+    def test_degraded_fields_default_clean(self) -> None:
+        summary = RunSummary.model_validate(_run_row())
+        assert summary.capture_degraded is False
+        assert summary.degraded_capture_count == 0
+        assert not summary.degraded_capture_classes
+
+    def test_degraded_fields_round_trip_on_the_model(self) -> None:
+        summary = RunSummary.model_validate(
+            {
+                "id": uuid.uuid4(),
+                "pipeline_id": uuid.uuid4(),
+                "status": "complete",
+                "trigger_type": "manual",
+                "created_at": _NOW,
+                "capture_degraded": True,
+                "degraded_capture_count": 2,
+                "degraded_capture_classes": ["approval", "policy_decision"],
+            }
+        )
+        assert summary.capture_degraded is True
+        assert summary.degraded_capture_count == 2
+        assert summary.degraded_capture_classes == ["approval", "policy_decision"]
+
+    def test_run_summaries_attach_capture_state_from_the_batch_read(self) -> None:
+        from farna.api.routes.viewmodel import _run_summaries
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        run = _run_row(status="complete")
+        page = SimpleNamespace(items=[run], total=1)
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+
+        summaries, total = _run_summaries(page, {run.id: summary})
+
+        assert total == 1
+        assert summaries[0].capture_degraded is True
+        assert summaries[0].degraded_capture_count == 1
+        assert summaries[0].degraded_capture_classes == ["approval"]
+
+    def test_run_summaries_without_a_capture_map_reads_clean(self) -> None:
+        from farna.api.routes.viewmodel import _run_summaries
+
+        run = _run_row(status="complete")
+        page = SimpleNamespace(items=[run], total=1)
+
+        summaries, _total = _run_summaries(page)
+
+        assert summaries[0].capture_degraded is False
+        assert summaries[0].degraded_capture_count == 0
+        assert not summaries[0].degraded_capture_classes

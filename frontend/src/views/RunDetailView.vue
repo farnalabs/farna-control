@@ -11,7 +11,7 @@
       <!-- Run Header -->
       <PageHeader :title="$t('views.RunDetailView.run_detail')" :subtitle="$t('views.RunDetailView.subtitle')">
         <div class="flex flex-wrap items-center gap-3">
-            <span :class="statusBadgeClass" :title="runStatusDescription(run.status, t, run.error_code)" :aria-label="runStatusDescription(run.status, t, run.error_code)" :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span>
+            <span v-if="run.capture_degraded !== true || run.status !== 'complete'" :class="statusBadgeClass" :title="runStatusDescription(run.status, t, run.error_code)" :aria-label="runStatusDescription(run.status, t, run.error_code)" :data-testid="isSupersededRun(run.status, run.error_code) ? 'run-detail-status-superseded' : undefined"><span :class="isSupersededRun(run.status, run.error_code) ? '' : 'capitalize'">{{ runStatusShortLabel(run.status, run.error_code, $t, runStatusLabel(run.status)) }}</span></span><span v-if="run.capture_degraded === true" class="badge badge-status-warning" :title="$t('views.RunDetailView.capture_degraded_status_description')" :aria-label="$t('views.RunDetailView.capture_degraded_status_description')" data-testid="run-detail-status-capture-degraded">{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
             <!-- FAR-1141: run provenance — a dispatched run (part of its work
                  ran outside Modulo) must never read indistinguishably from one
                  Modulo executed itself. Static label, so the visible text is
@@ -58,6 +58,7 @@
         </div>
         </template>
       </PageHeader>
+      <RunCaptureDegradedNotice :run="run" />
       <!-- Run-level warnings summary strip: surfaces run-level issues at the
            top of the page so they are visible without scrolling to the
            dedicated detail sections below. -->
@@ -275,7 +276,7 @@
             >
               {{ child.run_number != null ? `#${child.run_number}` : shortId(child.run_id) }}
             </router-link>
-            <span :class="childRunBadgeClass(child.status)" class="capitalize">{{ child.status || '—' }}</span>
+            <span v-if="child.capture_degraded !== true || child.status !== 'complete'" :class="childRunBadgeClass(child.status)" class="capitalize">{{ child.status || '—' }}</span><span v-if="child.capture_degraded === true" class="badge badge-status-warning" :title="$t('views.RunDetailView.capture_degraded_status_description')">{{ $t('views.RunDetailView.capture_degraded_status_label') }}</span>
             <span v-if="child.pipeline_name" class="text-muted-foreground">{{ child.pipeline_name }}</span>
           </div>
         </div>
@@ -1092,6 +1093,7 @@ import RunNotProven from '../components/runs/RunNotProven.vue'
 import RunTimestamps from '../components/runs/RunTimestamps.vue'
 import RunBindingSnapshotCard from '../components/runs/RunBindingSnapshotCard.vue'
 import ForgeEnforcementNotice from '../components/runs/ForgeEnforcementNotice.vue'
+import RunCaptureDegradedNotice from '../components/runs/RunCaptureDegradedNotice.vue'
 import { isAnalyzableFailure, type AnalyzeRunInfo } from '../components/runs/analyzeRun'
 import Dialog from 'primevue/dialog'
 import Button from '../components/ui/Button.vue'
@@ -1108,7 +1110,6 @@ import { buildRunSupportReference } from '../lib/supportReference'
 import { attemptElapsedRows, formatCompactDuration, parseAttemptNumber, worstCaseForEvent, type AttemptElapsed, type WorstCase } from '../lib/worstCase'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
 import { Check, X, AlertTriangle, RotateCcw, Download, ChevronRight, CircleStop, Copy, LoaderCircle } from '@lucide/vue'
-
 type RunResponse = components['schemas']['RunResponse'] & {
   created_at?: string | null
   started_at?: string | null
@@ -1130,12 +1131,11 @@ type RunResponse = components['schemas']['RunResponse'] & {
 }
 type RunIOResponse = components['schemas']['RunIOResponse']
 interface ChildRunRef {
-  run_id: string
+  run_id: string; capture_degraded?: boolean | null
   run_number?: number | null
   status?: string
   pipeline_name?: string | null
 }
-
 // FAR-704: one cancelled sandbox attempt's retained triage evidence
 // (RunResponse.deadline_triage). All strings arrive pre-redacted from the
 // backend marker store.

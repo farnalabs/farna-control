@@ -17,7 +17,7 @@
                 class="inline-flex items-center gap-1.5"
               >
                 <span class="h-2 w-2 rounded-full" :class="statusDotClass"></span>
-                {{ $t(batchStatusKey) }}
+                {{ captureDegradedStatusLabel($t(batchStatusKey), batch.status, batchCaptureDegraded, $t('views.variantBatch.batchStatus.capture_degraded'), false) }}
               </output>
               <span v-if="batch.pipeline_name">{{ batch.pipeline_name }}</span>
               <span class="tabular-nums">{{ batch.runs.length }} {{ $t('views.variantBatch.runs') }}</span>
@@ -81,6 +81,11 @@
                   <span :class="statusBadgeClass(run)" data-testid="variant-batch-status-badge">
                     {{ statusLabel(run) }}
                   </span>
+                  <span
+                    v-if="run.capture_degraded === true && run.run_status !== 'complete'"
+                    class="badge badge-status-warning ml-1"
+                    data-testid="variant-batch-capture-degraded-badge"
+                  >{{ $t('views.variantBatch.status.capture_degraded') }}</span>
                 </td>
                 <td class="table-cell">
                   <span v-if="run.pass_rate !== null" :class="passRateClass(run.pass_rate)" data-testid="variant-batch-pass-rate">
@@ -216,11 +221,11 @@
                   {{ cmp.name }}
                 </router-link>
               </td>
-              <td class="table-cell">
-                  <span :class="batchStatusBadgeClass(cmp.status)">
-                    {{ batchStatusLabel(cmp.status) }}
+                <td class="table-cell">
+                  <span :class="batchStatusBadgeClass(cmp.status, cmp.capture_degraded)" :data-testid="`variant-batch-summary-status-${cmp.batch_id}`">
+                    {{ batchStatusLabel(cmp.status, cmp.capture_degraded) }}
                   </span>
-              </td>
+                </td>
               <td class="table-cell tabular-nums text-muted-foreground">{{ cmp.run_count }}</td>
               <td class="table-cell-numeric">
                 <button
@@ -269,6 +274,7 @@ import {
   type VariantNodeTokenUsage,
 } from '../lib/api/variantBatches'
 import { TERMINAL_STATUSES, NON_TERMINAL_STATUSES } from '../constants/runStatuses'
+import { captureDegradedStatusLabel } from '../utils/runUtils'
 import { formatApiError } from '../lib/api/formatError'
 
 const { t } = useI18n()
@@ -317,15 +323,20 @@ const batchStatusKey = computed(() => {
   return key
 })
 
+// Evaluated only inside the `v-if="batch"` block, so batch is loaded when this runs.
+const batchCaptureDegraded = computed(() => (batch.value as VariantBatchDetail).runs.some(r => r.capture_degraded === true))
+
 const statusDotClass = computed(() => {
-  if (batchComplete.value) return 'bg-success'
+  if (batchComplete.value) return batchCaptureDegraded.value ? 'bg-warning' : 'bg-success'
   if (batchFailed.value) return 'bg-destructive'
   if (batchRunning.value) return 'bg-warning animate-pulse'
   return 'bg-muted-foreground'
 })
 
 function statusBadgeClass(run: VariantBatchRun): string {
-  if (run.run_status === 'complete') return 'badge badge-status-success capitalize'
+  if (run.run_status === 'complete') {
+    return run.capture_degraded === true ? 'badge badge-status-warning capitalize' : 'badge badge-status-success capitalize'
+  }
   if (run.run_status === 'failed' || run.run_status === 'stalled' || run.run_status === 'budget_exceeded') {
     return 'badge badge-status-destructive capitalize'
   }
@@ -337,10 +348,18 @@ function statusBadgeClass(run: VariantBatchRun): string {
 function statusLabel(run: VariantBatchRun): string {
   const key = `views.variantBatch.status.${run.run_status}`
   const translated = t(key)
-  return translated === key ? run.run_status : translated
+  const plainLabel = translated === key ? run.run_status : translated
+  return captureDegradedStatusLabel(
+    plainLabel,
+    run.run_status,
+    run.capture_degraded,
+    t('views.variantBatch.status.capture_degraded'),
+    false,
+  )
 }
 
-function batchStatusBadgeClass(status: string): string {
+function batchStatusBadgeClass(status: string, captureDegraded?: boolean): string {
+  if (captureDegraded === true && status === 'complete') return 'badge badge-status-warning capitalize'
   if (status === 'complete') return 'badge badge-status-success capitalize'
   if (status === 'failed') return 'badge badge-status-destructive capitalize'
   if (status === 'partial' || status === 'cancelled') return 'badge badge-status-warning capitalize'
@@ -348,10 +367,17 @@ function batchStatusBadgeClass(status: string): string {
   return 'badge badge-status-muted capitalize'
 }
 
-function batchStatusLabel(status: string): string {
+function batchStatusLabel(status: string, captureDegraded?: boolean): string {
   const key = `views.variantBatch.batchStatus.${status}`
   const translated = t(key)
-  return translated === key ? status : translated
+  const plainLabel = translated === key ? status : translated
+  return captureDegradedStatusLabel(
+    plainLabel,
+    status,
+    captureDegraded,
+    t('views.variantBatch.batchStatus.capture_degraded'),
+    false,
+  )
 }
 
 

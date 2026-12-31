@@ -19,10 +19,15 @@ reads are patched at the MCP module boundary.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+from sqlalchemy.exc import ProgrammingError
 
 from farna.api.mcp_server import (
     _MCP_INPUT_PAYLOAD_MAX_DEPTH,
@@ -283,7 +288,11 @@ class TestRunStatusDetailPayloadBounds:
 class TestGetRunStatusImplParity(_McpCtx):
     @staticmethod
     async def _call(run: Run, blobs: RunBlobs | None, *, detail: bool) -> dict[str, Any]:
-        session = AsyncMock()
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        session = AsyncMock(spec=AsyncSession)
+        session.begin_nested = MagicMock(return_value=_nested_transaction())
+        session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
         with (
             patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
             patch("farna.api.mcp_server._session", return_value=make_session_context(session)),
@@ -352,3 +361,248 @@ class TestGetRunStatusImplParity(_McpCtx):
         assert loaded is None
         mock_get_run.assert_awaited_once()
         assert mock_get_run.await_args.kwargs["organisation_id"] == ORG_ID
+
+
+def test_base_carries_the_capture_degraded_marker_and_is_not_complete() -> None:
+    from farna.api.mcp_tools.runs import _run_status_base
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    result = _run_status_base(
+        _run_row(status="complete"),
+        capture_degradation=CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        ),
+    )
+
+    assert result["capture_degraded"] is True
+    assert result["degraded_capture_count"] == 1
+    assert result["degraded_capture_classes"] == ["approval"]
+    assert result["status"] == "complete"
+
+
+def test_base_without_a_summary_never_claims_not_degraded() -> None:
+    from farna.api.mcp_tools.runs import _run_status_base
+
+    result = _run_status_base(_run_row(status="complete"))
+
+    assert result["capture_degraded"] is None
+    assert result["degraded_capture_count"] is None
+    assert result["degraded_capture_classes"] is None
+
+
+def _nested_transaction() -> MagicMock:
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=None)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
+async def test_load_capture_degradation_reads_the_existing_marker() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    result_mock = MagicMock()
+    result_mock.all = MagicMock(return_value=[])
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    session.execute = AsyncMock(return_value=result_mock)
+
+    summary = await _load_capture_degradation(session, _RUN_ID)
+
+    assert summary is not None
+    assert summary.capture_degraded is False
+    session.begin_nested.assert_called_once()
+
+
+async def test_load_capture_degradation_returns_none_when_the_read_fails() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    session.execute = AsyncMock(side_effect=RuntimeError("db down"))
+
+    assert await _load_capture_degradation(session, _RUN_ID) is None
+
+
+async def test_load_capture_degradation_returns_unknown_when_the_session_cannot_nest() -> None:
+    """A session double whose nested transaction fails reads as unknown."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(side_effect=RuntimeError("nest unavailable"))
+    assert await _load_capture_degradation(session, _RUN_ID) is None
+
+
+async def test_load_capture_degradation_failed_query_leaves_transaction_usable() -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from farna.api.mcp_tools.runs import _load_capture_degradation
+
+    engine = create_async_engine("sqlite+aiosqlite://")
+    try:
+        maker = async_sessionmaker(engine, expire_on_commit=False)
+        async with maker() as session, session.begin():
+            assert await _load_capture_degradation(session, _RUN_ID) is None
+            result = await session.execute(text("SELECT 1"))
+            assert result.scalar_one() == 1
+    finally:
+        await engine.dispose()
+
+
+def test_format_run_line_marks_capture_degraded_rows_not_complete() -> None:
+    from farna.api.mcp_tools.runs import _format_run_line
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000021"),
+        status="complete",
+        trigger_type="manual",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        total_tokens=7,
+        total_cost_usd=None,
+    )
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+
+    degraded_line = _format_run_line(row, {}, None, summary)
+    clean_line = _format_run_line(row, {}, None)
+
+    assert "capture_degraded=yes" in degraded_line
+    assert "record is not complete" in degraded_line
+    assert "capture_degraded" not in clean_line
+
+
+async def test_load_capture_degradations_reads_page_summaries() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+    with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(return_value={_RUN_ID: summary})):
+        result, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+    assert result[_RUN_ID] == summary
+    assert read_failed is False
+
+    empty, empty_failed = await mcp_runs._load_capture_degradations(session, [])
+    assert not empty
+    assert empty_failed is False
+
+
+async def test_load_capture_degradations_returns_empty_on_read_failure() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    with patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=RuntimeError("db down"))):
+        result, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+    assert not result
+    assert read_failed is True
+    session.begin_nested.assert_called_once()
+
+
+async def test_load_capture_degradations_returns_unknown_when_the_session_cannot_nest() -> None:
+    """A session double whose nested transaction fails reads as unknown."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(side_effect=RuntimeError("nest unavailable"))
+    skipped, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+    assert not skipped
+    assert read_failed is True
+
+
+@pytest.mark.parametrize("exc_type", [asyncio.CancelledError, ProgrammingError])
+async def test_load_capture_degradation_reraises_control_and_programming_errors(exc_type: type[BaseException]) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    error = exc_type("stmt", {}, "boom") if exc_type is ProgrammingError else exc_type()
+    with (
+        patch.object(mcp_runs, "summarize_run_capture_degradation", new=AsyncMock(side_effect=error)),
+        pytest.raises(exc_type),
+    ):
+        await mcp_runs._load_capture_degradation(session, _RUN_ID)
+
+
+@pytest.mark.parametrize("exc_type", [asyncio.CancelledError, ProgrammingError])
+async def test_load_capture_degradations_reraises_control_and_programming_errors(exc_type: type[BaseException]) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from farna.api.mcp_tools import runs as mcp_runs
+
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(return_value=_nested_transaction())
+    error = exc_type("stmt", {}, "boom") if exc_type is ProgrammingError else exc_type()
+    with (
+        patch.object(mcp_runs, "summarize_capture_degradation_for_runs", new=AsyncMock(side_effect=error)),
+        pytest.raises(exc_type),
+    ):
+        await mcp_runs._load_capture_degradations(session, [_RUN_ID])
+
+
+def test_format_run_line_marks_unknown_capture_state_when_the_read_failed() -> None:
+    from farna.api.mcp_tools.runs import _format_run_line
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000022"),
+        status="complete",
+        trigger_type="manual",
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        total_tokens=3,
+        total_cost_usd=None,
+    )
+
+    line = _format_run_line(row, {}, None, None, True)
+
+    assert "capture_state=unknown" in line
+    assert "record completeness not verified" in line
+
+
+def test_mcp_run_item_carries_capture_degradation_and_unknown_state() -> None:
+    from farna.api.mcp_tools.runs import _mcp_run_item
+    from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+    row = SimpleNamespace(
+        id=uuid.UUID("00000000-0000-0000-0000-000000000023"),
+        pipeline_id=uuid.uuid4(),
+        status="complete",
+        trigger_type="manual",
+        execution_origin=None,
+        run_number=1,
+        created_at=datetime(2026, 1, 1, tzinfo=UTC),
+        started_at=None,
+        completed_at=None,
+        error_code=None,
+        error_detail=None,
+        total_cost_usd=None,
+    )
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+
+    degraded = _mcp_run_item(row, {}, summary)
+    clean = _mcp_run_item(row, {})
+    unknown = _mcp_run_item(row, {}, None, True)
+
+    assert degraded["capture_degraded"] is True
+    assert degraded["degraded_capture_classes"] == ["approval"]
+    assert degraded["capture_state_unknown"] is False
+    assert clean["capture_degraded"] is False
+    assert clean["capture_state_unknown"] is False
+    assert unknown["capture_degraded"] is None
+    assert unknown["capture_state_unknown"] is True

@@ -54,6 +54,7 @@ from farna.core.evidence_pack import (
 from farna.core.evidence_pack.canonical import canonical_json_bytes
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import (
+    CAPTURE_DEGRADED_EXCLUSION_NOTE,
     PACK_EXCLUDED_FIELDS,
     PACK_REDACTION_CLASSES,
     build_exclusion_manifest,
@@ -66,6 +67,7 @@ from farna.core.evidence_pack.truncation import EventRetainer
 from farna.core.evidence_redaction import REDACTED_SENTINEL
 from farna.core.run_field_provenance import serialize_run_agent_provenance
 from farna.db.background import apply_background_grant
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_run_capture_degradation
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.rls import set_rls_org
@@ -498,7 +500,7 @@ async def _collect_pack_events(settings: Settings, org_id: _UUID, run_id: _UUID)
     return retainer.finish()
 
 
-async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, PipelineSnapshot | None, dict[str, Any] | None]:
+async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[Run, PipelineSnapshot | None, dict[str, Any] | None, CaptureDegradedSummary]:
     """Load one run row, its pipeline snapshot and its minted binding snapshot.
 
     Shared by the complete and the redacted run-record builders so the DB read
@@ -512,6 +514,11 @@ async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UU
     The binding snapshot (SNAP-02) is read ONLY from the immutable
     ``run_binding_snapshots`` rows — never a live adapter, binding or
     configuration row, and never minted on this read path.
+
+    The capture-degraded summary is derived from the run's existing
+    ``observation_captures.capture_degraded`` rows (OBS-03/OBS-07) in the same
+    transaction, so the signed run record and its exclusion manifest report the
+    same degraded state as the run detail record.
     """
     factory = _audit_session_factory(settings)
     async with factory() as session, session.begin():
@@ -540,44 +547,56 @@ async def _load_run_record_source(settings: Settings, org_id: _UUID, run_id: _UU
             if isinstance(candidate, PipelineSnapshot) and candidate.organisation_id == org_id:
                 snapshot = candidate
         snapshots = await load_run_binding_snapshot_in_session(session, org_id=org_id, run_id=run_id)
-        return run, snapshot, render_binding_snapshot_payload(snapshots)
+        capture_degradation = await summarize_run_capture_degradation(session, run_id=run_id)
+        return run, snapshot, render_binding_snapshot_payload(snapshots), capture_degradation
 
 
-async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> dict[str, bytes]:
+async def _build_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID) -> tuple[dict[str, bytes], CaptureDegradedSummary]:
     """Load the run's delivery record as a signed ``extra_files`` entry (FAR-2814).
 
     The pack is scoped to one run, so the run's own status/timing/cost/error and
     delivery determination travel with the audit chain: an offline auditor sees
     the outcome the events describe, covered by the same manifest signature.
     The frozen binding snapshot values (SNAP-02) ride the same signed record.
+    A capture-degraded run (OBS-07) also carries its existing capture-degraded
+    marker in the record; the derived summary is returned so the caller can note
+    the degraded state in the signed exclusion manifest.
     """
-    run, snapshot, binding_snapshot = await _load_run_record_source(settings, org_id, run_id)
+    run, snapshot, binding_snapshot, capture_degradation = await _load_run_record_source(settings, org_id, run_id)
     agent_provenance = serialize_run_agent_provenance(snapshot, run=run)
-    return {
+    extra_files = {
         RUN_RECORD_FILE: encode_run_record(
             run,
             agent_provenance=agent_provenance,
             binding_snapshot=binding_snapshot,
+            capture_degraded=capture_degradation.capture_degraded,
+            degraded_capture_count=capture_degradation.degraded_capture_count,
+            degraded_capture_classes=capture_degradation.degraded_capture_classes,
         )
     }
+    return extra_files, capture_degradation
 
 
-async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID, classes: frozenset[str]) -> tuple[dict[str, bytes], set[str]]:
+async def _build_redacted_run_record_extra_files(settings: Settings, org_id: _UUID, run_id: _UUID, classes: frozenset[str]) -> tuple[dict[str, bytes], set[str], CaptureDegradedSummary]:
     """Load the run record, redact it under the pack rule set, and encode it.
 
-    Returns the redacted record as the ``run-record.json`` extra file plus the
-    set of field names replaced, so the caller can fold it into the signed
-    ``redaction`` descriptor. Uses the SAME any-depth walk as the event-payload
-    redaction.
+    Returns the redacted record as the ``run-record.json`` extra file, the set
+    of field names replaced, and the run's capture-degraded summary, so the
+    caller can fold the redaction fields into the signed ``redaction``
+    descriptor and note any capture-degraded state in the exclusion manifest.
+    Uses the SAME any-depth walk as the event-payload redaction.
     """
-    run, snapshot, binding_snapshot = await _load_run_record_source(settings, org_id, run_id)
+    run, snapshot, binding_snapshot, capture_degradation = await _load_run_record_source(settings, org_id, run_id)
     record = build_run_record(
         run,
         agent_provenance=serialize_run_agent_provenance(snapshot, run=run),
         binding_snapshot=binding_snapshot,
+        capture_degraded=capture_degradation.capture_degraded,
+        degraded_capture_count=capture_degradation.degraded_capture_count,
+        degraded_capture_classes=capture_degradation.degraded_capture_classes,
     )
     redacted, redacted_fields = redact_run_record(record, classes)
-    return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields
+    return {RUN_RECORD_FILE: canonical_json_bytes(redacted)}, redacted_fields, capture_degradation
 
 
 # FAR-2903: a single run's signed, offline-verifiable pack is run-level truth and
@@ -617,18 +636,23 @@ async def evidence_pack_endpoint(
     run-record fields the exporter omits. The pack is therefore signed over
     redacted-derived artefacts only and still verifies VALID offline; it proves
     the integrity of the redacted set and its chain, not linkage to the
-    unredacted source. The default (``redact=false``) is the complete pack,
-    unchanged.
+    unredacted source.
+
+    A run whose scrub failed is capture-degraded (OBS-07): its run record and
+    signed manifest carry the ``capture_degraded`` marker and the degraded note,
+    and a redacted pack's signed ``exclusion_manifest`` additionally notes the
+    degraded state. Such a record is never presented as complete. An ordinary
+    run's default ``redact=false`` path is otherwise unchanged.
     """
     run_uuid = _parse_run_id(run_id)
     try:
         # ``redact is True`` rather than plain truthiness: when the handler is
         # called directly (unit tests) an omitted argument keeps the ``Query``
         # marker object as its default, which is truthy — that must read as the
-        # documented default (False, complete pack). FastAPI resolves a real bool
+        # documented default (False, ordinary complete pack unless degraded). FastAPI resolves a real bool
         # on the routed path.
         if redact is True:
-            extra_files, record_fields = await _build_redacted_run_record_extra_files(settings, principal.organisation_id, run_uuid, frozenset(PACK_REDACTION_CLASSES))
+            extra_files, record_fields, capture_degradation = await _build_redacted_run_record_extra_files(settings, principal.organisation_id, run_uuid, frozenset(PACK_REDACTION_CLASSES))
             raw_events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
             events, redacted_event_count, event_fields = redact_event_payloads(raw_events, frozenset(PACK_REDACTION_CLASSES))
             redacted_fields = event_fields | record_fields | {"exporter_identity"}
@@ -637,6 +661,9 @@ async def evidence_pack_endpoint(
                 redacted_fields=redacted_fields,
                 excluded_fields=set(PACK_EXCLUDED_FIELDS),
                 redacted_event_count=redacted_event_count,
+                capture_degraded=capture_degradation.capture_degraded,
+                degraded_capture_count=capture_degradation.degraded_capture_count,
+                degraded_capture_classes=capture_degradation.degraded_capture_classes,
             )
             pack = build_evidence_pack(
                 organisation_id=str(principal.organisation_id),
@@ -648,10 +675,12 @@ async def evidence_pack_endpoint(
                 truncation=truncation,
                 redaction=descriptor,
                 exclusion_manifest=exclusion_manifest,
+                capture_degraded=capture_degradation.capture_degraded,
+                capture_degraded_note=CAPTURE_DEGRADED_EXCLUSION_NOTE if capture_degradation.capture_degraded else None,
                 scope="run",
             )
         else:
-            extra_files = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
+            extra_files, capture_degradation = await _build_run_record_extra_files(settings, principal.organisation_id, run_uuid)
             events, truncation = await _collect_pack_events(settings, principal.organisation_id, run_uuid)
             pack = build_evidence_pack(
                 organisation_id=str(principal.organisation_id),
@@ -660,6 +689,8 @@ async def evidence_pack_endpoint(
                 run_ids=[str(run_uuid)],
                 truncated=truncation is not None,
                 truncation=truncation,
+                capture_degraded=capture_degradation.capture_degraded,
+                capture_degraded_note=CAPTURE_DEGRADED_EXCLUSION_NOTE if capture_degradation.capture_degraded else None,
                 scope="run",
             )
     except EvidenceSigningError as exc:

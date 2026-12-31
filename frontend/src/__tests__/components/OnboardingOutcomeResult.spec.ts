@@ -275,6 +275,16 @@ describe('OnboardingOutcomeResult - success and change facts', () => {
 })
 
 describe('OnboardingOutcomeResult - evidence compact row and expander', () => {
+  it('never renders a capture-degraded complete first run as plain complete', () => {
+    const degraded = mountOutcome({ run: { ...completedRun, status: 'complete', capture_degraded: true } })
+    const status = degraded.find('[data-testid="first-run-wizard-status"]')
+    expect(status.text()).toContain('Capture degraded - not complete')
+    expect(status.text()).not.toBe('complete')
+
+    const clean = mountOutcome({ run: { ...completedRun, status: 'complete', capture_degraded: false } })
+    expect(clean.find('[data-testid="first-run-wizard-status"]').text()).toBe('complete')
+  })
+
   it('renders the compact row with status, usage, checks and output provenance', () => {
     const wrapper = mountOutcome({
       runChecks: [

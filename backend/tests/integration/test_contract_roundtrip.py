@@ -1779,6 +1779,162 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "post",
         "operation_id": "connector_code_source_operation_endpoint_api_v1_connectors__connector_id__code_source_operations_post",
     },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/notifications/in-app/mark-all-read",
+        "method": "post",
+        "operation_id": "mark_all_read_endpoint_api_v1_notifications_in_app_mark_all_read_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/notifications/in-app",
+        "method": "get",
+        "operation_id": "list_notifications_api_v1_notifications_in_app_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/notifications/in-app/{notification_id}/review-later",
+        "method": "post",
+        "operation_id": "review_later_endpoint_api_v1_notifications_in_app__notification_id__review_later_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/notifications/in-app/{notification_id}/dismiss",
+        "method": "post",
+        "operation_id": "dismiss_endpoint_api_v1_notifications_in_app__notification_id__dismiss_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps",
+        "method": "post",
+        "operation_id": "create_lifecycle_map_endpoint_api_v1_lifecycle_maps_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/import",
+        "method": "post",
+        "operation_id": "import_lifecycle_map_endpoint_api_v1_lifecycle_maps_import_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}",
+        "method": "get",
+        "operation_id": "get_lifecycle_map_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}",
+        "method": "put",
+        "operation_id": "update_lifecycle_map_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__put",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/restore",
+        "method": "post",
+        "operation_id": "restore_lifecycle_map_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__restore_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions",
+        "method": "get",
+        "operation_id": "list_lifecycle_map_versions_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__versions_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions",
+        "method": "post",
+        "operation_id": "save_lifecycle_map_version_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__versions_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version_id}",
+        "method": "put",
+        "operation_id": "update_lifecycle_map_version_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__versions__version_id__put",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version}",
+        "method": "get",
+        "operation_id": "get_lifecycle_map_version_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__versions__version__get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version_id}/stages/{stage_id}/graduate",
+        "method": "patch",
+        "operation_id": "graduate_lifecycle_map_stage_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__versions__version_id__stages__stage_id__graduate_patch",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/{kind}/{ref}",
+        "method": "get",
+        "operation_id": "get_journey_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__journeys__kind___ref__get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs",
+        "method": "get",
+        "operation_id": "list_runs_endpoint_api_v1_runs_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/stats",
+        "method": "get",
+        "operation_id": "get_run_stats_endpoint_api_v1_runs_stats_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/stats/heatmap",
+        "method": "get",
+        "operation_id": "get_run_heatmap_endpoint_api_v1_runs_stats_heatmap_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/cancel",
+        "method": "post",
+        "operation_id": "cancel_run_api_v1_runs__run_id__cancel_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/observe",
+        "method": "post",
+        "operation_id": "observe_run_node_api_v1_runs__run_id__nodes__node_id__observe_post",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/artifacts",
+        "method": "get",
+        "operation_id": "list_run_artifacts_api_v1_runs__run_id__nodes__node_id__artifacts_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/nodes/{node_id}/attempts/{attempt_key}/artifacts/{stream}",
+        "method": "get",
+        "operation_id": "get_run_artifact_api_v1_runs__run_id__nodes__node_id__attempts__attempt_key__artifacts__stream__get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/{run_id}/schema-enforcement",
+        "method": "get",
+        "operation_id": "get_run_schema_enforcement_api_v1_runs__run_id__schema_enforcement_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/runs/schema-enforcement/flip-guard",
+        "method": "get",
+        "operation_id": "get_schema_enforcement_flip_guard_api_v1_runs_schema_enforcement_flip_guard_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/variant-batches",
+        "method": "get",
+        "operation_id": "list_batches_api_v1_variant_batches_get",
+    },
+    {
+        # FAR-3427 changed this handler; pin its wire shape deterministically.
+        "path": "/api/v1/viewmodel/current",
+        "method": "get",
+        "operation_id": "viewmodel_current_api_v1_viewmodel_current_get",
+    },
 )
 
 
@@ -2601,6 +2757,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "snapshot_label": "00000000-0000-0000-0000-000000000034",
                 "input_label": None,
                 "run_status": "complete",
+                "capture_degraded": False,
+                "degraded_capture_count": 0,
+                "degraded_capture_classes": [],
                 "pass_rate": 0.5,
                 "total_cost_usd": 0.25,
                 "total_tokens": 42,
@@ -2683,6 +2842,9 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "blocked_partial_summary": None,
         "guardrail_summary": None,
         "seam_coverage": [],
+        "capture_degraded": False,
+        "degraded_capture_count": 0,
+        "degraded_capture_classes": [],
         "legacy_agent_verdict": None,
         "trigger_type": "manual",
         "execution_origin": None,
@@ -4516,6 +4678,190 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
             "updated_at": "2026-01-02T03:04:05Z",
         }
     ],
+    "/api/v1/notifications/in-app/mark-all-read": {"status": "sample", "marked": 1},
+    "/api/v1/notifications/in-app": {"items": [], "total": 1, "page": 1, "page_size": 1},
+    "/api/v1/notifications/in-app/{notification_id}/review-later": {},
+    "/api/v1/notifications/in-app/{notification_id}/dismiss": {},
+    "/api/v1/lifecycle-maps": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/lifecycle-maps/import": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/lifecycle-maps/{lifecycle_map_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "current_version": 1,
+        "stages": [],
+        "transitions": [],
+        "versions": [],
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "current_version": 1,
+        "stages": [],
+        "transitions": [],
+        "versions": [],
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "put /api/v1/lifecycle-maps/{lifecycle_map_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/restore": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "get /api/v1/lifecycle-maps/{lifecycle_map_id}/versions": [],
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions": [],
+    "post /api/v1/lifecycle-maps/{lifecycle_map_id}/versions": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "lifecycle_map_id": "00000000-0000-0000-0000-000000000001",
+        "version": 1,
+        "version_number": 1,
+        "stages": [],
+        "edges": [],
+        "created_by": "sample",
+        "created_at": "2026-01-02T03:04:05Z",
+        "notes": "sample",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version_id}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "lifecycle_map_id": "00000000-0000-0000-0000-000000000001",
+        "version": 1,
+        "version_number": 1,
+        "stages": [],
+        "edges": [],
+        "created_by": "sample",
+        "created_at": "2026-01-02T03:04:05Z",
+        "notes": "sample",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version}": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "organisation_id": "00000000-0000-0000-0000-000000000001",
+        "name": "sample",
+        "description": "sample",
+        "owner": "sample",
+        "owner_team_id": "00000000-0000-0000-0000-000000000001",
+        "visibility": "sample",
+        "version": 1,
+        "current_version": 1,
+        "stages": [],
+        "transitions": [],
+        "versions": [],
+        "content_json": {},
+        "archived_at": "2026-01-02T03:04:05Z",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/versions/{version_id}/stages/{stage_id}/graduate": {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "lifecycle_map_id": "00000000-0000-0000-0000-000000000001",
+        "version": 1,
+        "version_number": 1,
+        "stages": [],
+        "edges": [],
+        "created_by": "sample",
+        "created_at": "2026-01-02T03:04:05Z",
+        "notes": "sample",
+    },
+    "/api/v1/lifecycle-maps/{lifecycle_map_id}/journeys/{kind}/{ref}": {
+        "kind": "sample",
+        "ref": "sample",
+        "canonical_work_item_id": "00000000-0000-0000-0000-000000000001",
+        "current_stage": {"map_id": "00000000-0000-0000-0000-000000000001", "version": 1, "stage_id": "sample", "stage_name": "sample", "position": 1},
+        "status": "sample",
+        "provenance": "sample",
+        "run_count": 1,
+        "unattributed": True,
+        "latest_run_id": "00000000-0000-0000-0000-000000000001",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "runs": [],
+    },
+    "get /api/v1/runs": {},
+    "/api/v1/runs/stats": {},
+    "/api/v1/runs/stats/heatmap": [],
+    "/api/v1/runs/{run_id}/cancel": {},
+    "/api/v1/runs/{run_id}/nodes/{node_id}/observe": {"run_id": "00000000-0000-0000-0000-000000000001", "node_id": "sample", "human_observed_at": "sample", "human_observed_by": "sample"},
+    "/api/v1/runs/{run_id}/nodes/{node_id}/artifacts": {"run_id": "00000000-0000-0000-0000-000000000001", "node_id": "sample", "artifacts": []},
+    "/api/v1/runs/{run_id}/nodes/{node_id}/attempts/{attempt_key}/artifacts/{stream}": {},
+    "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/runs/schema-enforcement/flip-guard": {},
+    "/api/v1/variant-batches": {},
+    "/api/v1/viewmodel/current": {
+        "user": {"username": "sample"},
+        "org": {"org_id": "00000000-0000-0000-0000-000000000001", "org_name": "sample", "settings": {}},
+        "org_role": "sample",
+        "team_memberships": [],
+        "team_memberships_truncated": True,
+        "preferences": {},
+        "feature_flags": [],
+        "plan": {"tier": "sample", "daily_spend_limit": 1.0},
+        "pipelines": [],
+        "pipelines_total": 1,
+        "recent_runs": [],
+        "runs_total": 1,
+        "pending_hitl_reviews": [],
+        "is_system_admin": True,
+    },
 }
 
 
@@ -6718,6 +7064,15 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "tag",
     },
+    {
+        # FAR-3427 changed this handler; it answers 204 with no body.
+        "path": "/api/v1/lifecycle-maps/{lifecycle_map_id}",
+        "request_path": "/api/v1/lifecycle-maps/{lifecycle_map_id}",
+        "method": "delete",
+        "operation_id": "delete_lifecycle_map_endpoint_api_v1_lifecycle_maps__lifecycle_map_id__delete",
+        "response_shape": "empty",
+        "seed": "lifecycle_map",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -7166,7 +7521,15 @@ async def test_live_shaped_response_matches_its_contract(
     org_id, account_id = write_org
     headers = {"Authorization": f"Bearer {_token(org_id, account_id, is_system_admin=bool(sample.get('system_admin')))}"}
     url = sample.get("request_path", sample["path"])
-    if sample.get("seed") == "user_skill":
+    if sample.get("seed") == "lifecycle_map":
+        seeded = await integration_client.post(
+            "/api/v1/lifecycle-maps",
+            json={"name": f"contract-map-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded.status_code == 201, f"seed POST /api/v1/lifecycle-maps -> {seeded.status_code}: {seeded.text}"
+        url = url.replace("{lifecycle_map_id}", seeded.json()["id"])
+    elif sample.get("seed") == "user_skill":
         # A 204 delete needs the row it deletes. Create it through the same real
         # API in the fresh org, so the seeding path is exercised too.
         seeded = await integration_client.post(

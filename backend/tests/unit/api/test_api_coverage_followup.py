@@ -129,6 +129,17 @@ class TestDashboardCoverage:
         assert result is not None
         assert per_team[str(_ORG_ID)]["total_checks"] == 2
 
+    def test_attach_team_check_rates_assigns_matching_team_only(self) -> None:
+        from farna.api.routes.dashboard import _attach_team_check_rates
+
+        team_metrics = [{"id": "t-1"}, {"id": "t-2"}]
+        _attach_team_check_rates(
+            team_metrics,
+            {"t-1": {"total_checks": 2, "passed_checks": 1, "pass_rate": 50.0}},
+        )
+        assert team_metrics[0]["check_pass_rate"] == {"total_checks": 2, "passed_checks": 1, "pass_rate": 50.0}
+        assert "check_pass_rate" not in team_metrics[1]
+
 
 class TestScimCoverage:
     def test_human_guard_hides_service_account(self) -> None:

@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.exc import OperationalError, ProgrammingError
 
-from farna.api.mcp_server import cancel_run, get_run_checks, get_run_status, list_check_definitions
+from farna.api.mcp_server import cancel_run, get_run_checks, get_run_status, list_check_definitions, trigger_pipeline
 from farna.core.mcp.scope_validator import MCPAuthorizationError
 from tests.unit.api.mock_session import make_session_scope
 
@@ -52,6 +52,13 @@ def _stub_blob_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _make_session_context(session: AsyncMock) -> AsyncMock:
+    if "execute" not in session.__dict__:
+        session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
+    if "begin_nested" not in session.__dict__:
+        nested = MagicMock()
+        nested.__aenter__ = AsyncMock(return_value=None)
+        nested.__aexit__ = AsyncMock(return_value=False)
+        session.begin_nested = MagicMock(return_value=nested)
     cm = AsyncMock()
     cm.__aenter__ = AsyncMock(return_value=session)
     cm.__aexit__ = AsyncMock(return_value=False)
@@ -924,3 +931,28 @@ class TestListCheckDefinitions(_AuthContext):
         assert result["error"] == "invalid_id"
         assert result["field"] == "pipeline_id"
         mock_session.assert_not_called()
+
+
+class TestRunStatusAndTriggerErrorEnvelopes(_AuthContext):
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_tools.runs._trigger_pipeline_rate_allowed", new=AsyncMock(return_value=False))
+    async def test_trigger_pipeline_reports_rate_limited(self, mock_validate_auth: AsyncMock) -> None:
+        result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "rate_limited"
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch(
+        "farna.api.mcp_tools.runs._trigger_pipeline_impl",
+        new=AsyncMock(side_effect=MCPAuthorizationError("Insufficient scope")),
+    )
+    async def test_trigger_pipeline_maps_authorization_error(self, mock_validate_auth: AsyncMock) -> None:
+        result = await trigger_pipeline(pipeline_id=str(uuid.uuid4()))
+        assert result["error"] == "insufficient_scope"
+
+    @patch(
+        "farna.api.mcp_tools.runs._get_run_status_impl",
+        new=AsyncMock(side_effect=MCPAuthorizationError("Insufficient scope")),
+    )
+    async def test_get_run_status_maps_authorization_error(self) -> None:
+        result = await get_run_status(run_id=str(uuid.uuid4()))
+        assert result["error"] == "insufficient_scope"

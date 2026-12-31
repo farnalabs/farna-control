@@ -34,6 +34,7 @@ from farna.db.models.check import Check
 from farna.db.models.check_result import CheckResult
 from farna.db.models.collection_install import CollectionInstall
 from farna.db.models.licence_gate import LicenceGateWaiver
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -67,6 +68,7 @@ _TABLES = [
     CheckResult.__table__,
     CollectionInstall.__table__,
     LicenceGateWaiver.__table__,
+    ObservationCapture.__table__,
 ]
 
 
@@ -446,3 +448,36 @@ class TestReleaseEvidenceSnapshotMasking:
         pipeline_snapshot_queries = [statement for statement in statements if "FROM pipeline_snapshots" in statement]
         assert pipeline_snapshot_queries
         assert all("graph_json" not in statement for statement in pipeline_snapshot_queries)
+
+
+async def test_record_sha256_includes_the_capture_degraded_marker(engine: AsyncEngine) -> None:
+    await _seed(engine)
+    async with AsyncSession(engine, expire_on_commit=False) as session, session.begin():
+        session.add(
+            ObservationCapture(
+                run_id=_RUN_1,
+                capture_class="approval",
+                schema_version="1",
+                payload={"approval_id": "a1", "decision": "approved"},
+                capture_degraded=True,
+            )
+        )
+    async with AsyncSession(engine, expire_on_commit=False) as session:
+        records = await collect_release_records(session, org_id=_ORG_ID, tickets=["FAR-101"], now=_NOW)
+        run = await session.get(Run, _RUN_1)
+    assert run is not None
+    expected = sha256_hex(
+        encode_run_record(
+            run,
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+    )
+    ref = next(item for item in records.runs if item.run_id == str(_RUN_1))
+    assert ref.record_sha256 == expected
+    assert ref.record_sha256 != sha256_hex(encode_run_record(run))
+    assert ref.capture_degraded is True
+    assert ref.degraded_capture_count == 1
+    assert ref.degraded_capture_classes == ("approval",)
+    assert ref.to_json()["capture_degraded"] is True

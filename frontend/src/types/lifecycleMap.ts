@@ -89,6 +89,8 @@ export interface JourneyRunHistoryItem {
    * `unknown`, so `undefined` and `null` both read as "Modulo executed it".
    */
   execution_origin?: string | null
+  /** OBS-07: true when a capture row for the run failed the scrub check. */
+  capture_degraded?: boolean
 }
 
 export interface JourneyDetail extends JourneySummary {

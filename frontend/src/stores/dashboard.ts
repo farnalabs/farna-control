@@ -47,6 +47,8 @@ interface RecentRun {
    *  backend `_load_recent_runs` has always returned it; the type omitted it,
    *  so the dashboard could not render the provenance badge. */
   execution_origin?: string | null;
+  /** OBS-07: true when a capture row for the run failed the scrub check. */
+  capture_degraded?: boolean;
 }
 
 export interface ConfigWarning {

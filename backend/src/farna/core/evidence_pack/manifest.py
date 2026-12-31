@@ -77,6 +77,8 @@ def build_manifest(
     truncation: Mapping[str, Any] | None = None,
     redaction: Mapping[str, Any] | None = None,
     exclusion_manifest: Mapping[str, Any] | None = None,
+    capture_degraded: bool = False,
+    capture_degraded_note: str | None = None,
 ) -> dict[str, Any]:
     """Assemble the manifest payload that gets signed.
 
@@ -100,6 +102,12 @@ def build_manifest(
     ``exclusion_manifest`` is the signed inventory of redacted and excluded
     fields for a redacted-derived pack. It is added only when supplied, so
     unredacted packs keep their historical manifest shape byte-for-byte.
+
+    ``capture_degraded`` (OBS-07) marks a run whose scrub failed (a tombstone
+    capture row is marked capture-degraded). It is added only when true, along
+    with the optional ``capture_degraded_note``, so ordinary packs keep their
+    historical manifest shape byte-for-byte and a degraded pack is never
+    presented as complete.
     """
     manifest: dict[str, Any] = {
         "pack_version": EVIDENCE_PACK_VERSION,
@@ -119,4 +127,8 @@ def build_manifest(
         manifest["redaction"] = dict(redaction)
     if exclusion_manifest is not None:
         manifest["exclusion_manifest"] = dict(exclusion_manifest)
+    if capture_degraded:
+        manifest["capture_degraded"] = True
+        if capture_degraded_note is not None:
+            manifest["capture_degraded_note"] = capture_degraded_note
     return manifest

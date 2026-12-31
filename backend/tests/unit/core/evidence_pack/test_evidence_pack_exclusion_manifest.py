@@ -125,6 +125,143 @@ def _redacted_pack(private_pem: str) -> dict[str, Any]:
     )
 
 
+def _capture_degraded_pack(private_pem: str) -> dict[str, Any]:
+    redacted_events, redacted_record, redacted_fields, changed = _redacted_artifacts()
+    degraded_record = {
+        **redacted_record,
+        "capture_degraded": True,
+        "degraded_capture_count": 1,
+        "degraded_capture_classes": ["approval"],
+    }
+    descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
+    exclusion_manifest = build_exclusion_manifest(
+        redacted_fields=redacted_fields,
+        excluded_fields=set(PACK_EXCLUDED_FIELDS),
+        redacted_event_count=changed,
+        capture_degraded=True,
+        degraded_capture_count=1,
+        degraded_capture_classes=("approval",),
+    )
+    return build_evidence_pack(
+        organisation_id=_ORG,
+        events=redacted_events,
+        extra_files={RUN_RECORD_FILE: canonical_json_bytes(degraded_record)},
+        run_ids=[_RUN_ID],
+        exporter_identity=REDACTED_SENTINEL,
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        redaction=descriptor,
+        exclusion_manifest=exclusion_manifest,
+        capture_degraded=True,
+        capture_degraded_note="This run record is capture-degraded and is not complete; the affected capture record was replaced with a tombstone.",
+        scope="run",
+    )
+
+
+def test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complete(tmp_path: Path) -> None:
+    private_pem, public_pem = generate_keypair()
+    pack = _capture_degraded_pack(private_pem)
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True
+    assert result.outcome == OUTCOME_VERIFIED
+    assert result.exclusion_manifest is not None
+    assert result.exclusion_manifest["capture_degraded"] is True
+    assert result.exclusion_manifest["degraded_capture_count"] == 1
+    assert result.exclusion_manifest["degraded_capture_classes"] == ["approval"]
+    assert "not complete" in result.exclusion_manifest["degraded_note"]
+    assert result.exclusion_manifest["note"] == _EXPECTED_NOTE
+    assert pack["manifest"]["capture_degraded"] is True
+    assert "not complete" in pack["manifest"]["capture_degraded_note"]
+    record = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]))
+    assert record["capture_degraded"] is True
+    assert record["status"] == "complete"
+
+    pack_path = tmp_path / "degraded-pack.json"
+    key_path = tmp_path / "key.pem"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    key_path.write_text(public_pem, encoding="utf-8")
+    invocation = CliRunner().invoke(evidence_cli, ["verify", str(pack_path), "--public-key", str(key_path)])
+    assert invocation.exit_code == 0, invocation.output
+    assert "capture degraded: yes" in invocation.output
+    assert "not complete" in invocation.output
+    assert "record is complete" not in invocation.output
+
+
+def test_capture_degraded_default_pack_is_surfaced_by_verification() -> None:
+    private_pem, public_pem = generate_keypair()
+    record = canonical_json_bytes(
+        {
+            "record_version": "1",
+            "run_id": _RUN_ID,
+            "status": "complete",
+            "capture_degraded": True,
+            "degraded_capture_count": 1,
+            "degraded_capture_classes": ["approval"],
+        }
+    )
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=_linked_events(),
+        extra_files={RUN_RECORD_FILE: record},
+        run_ids=[_RUN_ID],
+        exporter_identity="test-suite",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        capture_degraded=True,
+        capture_degraded_note="This run record is capture-degraded and is not complete.",
+        scope="run",
+    )
+
+    result = verify_evidence_pack(pack, public_key_pem=public_pem)
+
+    assert result.valid is True
+    assert result.capture_degraded is True
+    assert result.capture_degraded_note == "This run record is capture-degraded and is not complete."
+    assert result.to_dict()["capture_degraded"] is True
+    assert result.to_dict()["capture_degraded_note"] == "This run record is capture-degraded and is not complete."
+    assert pack["manifest"]["capture_degraded"] is True
+
+
+def test_manifest_capture_degraded_without_note_omits_the_note() -> None:
+    private_pem, _public_pem = generate_keypair()
+    pack = build_evidence_pack(
+        organisation_id=_ORG,
+        events=_linked_events(),
+        run_ids=[_RUN_ID],
+        exporter_identity="test-suite",
+        created_at=_CREATED_AT,
+        private_key_pem=private_pem,
+        capture_degraded=True,
+        scope="run",
+    )
+
+    assert pack["manifest"]["capture_degraded"] is True
+    assert "capture_degraded_note" not in pack["manifest"]
+
+
+def test_cli_prints_the_capture_degraded_fallback_note_when_absent() -> None:
+    from farna.cli.evidence import _format_result
+    from farna.core.evidence_pack.verify import OfflineVerificationResult
+
+    result = OfflineVerificationResult(
+        valid=True,
+        manifest_ok=True,
+        authorship_ok=True,
+        files_ok=True,
+        chain_ok=True,
+        errors=(),
+        outcome=OUTCOME_VERIFIED,
+        exclusion_manifest={"note": _EXPECTED_NOTE, "capture_degraded": True},
+    )
+
+    output = _format_result(result)
+
+    assert "capture degraded: yes" in output
+    assert "not complete" in output
+
+
 def _pack_with_exclusion_manifest(
     private_pem: str,
     *,

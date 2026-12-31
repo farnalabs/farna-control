@@ -31,6 +31,7 @@ from farna.core.evidence_pack import (
 from farna.core.evidence_pack.manifest import RUN_RECORD_FILE
 from farna.core.evidence_pack.redaction import PACK_EXCLUDED_FIELDS, PACK_REDACTION_CLASSES
 from farna.core.evidence_redaction import REDACTED_SENTINEL
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 
 _ORG = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
 _ACCOUNT = uuid.UUID("00000000-0000-0000-0000-0000000000d2")
@@ -93,11 +94,21 @@ async def _call_pack(*, key_pem: str, redact: bool) -> dict[str, Any]:
     streamer = lambda **_: _stream(*_linked_route_events())  # noqa: E731
     with (
         patch.object(route, "_audit_session_factory", return_value=MagicMock()),
-        patch.object(route, "_build_run_record_extra_files", new=AsyncMock(return_value={RUN_RECORD_FILE: _RUN_RECORD_BYTES})),
+        patch.object(
+            route,
+            "_build_run_record_extra_files",
+            new=AsyncMock(return_value=({RUN_RECORD_FILE: _RUN_RECORD_BYTES}, CaptureDegradedSummary())),
+        ),
         patch.object(
             route,
             "_build_redacted_run_record_extra_files",
-            new=AsyncMock(return_value=({RUN_RECORD_FILE: _RUN_RECORD_REDACTED_BYTES}, {"error_detail", "delivered_pr_urls"})),
+            new=AsyncMock(
+                return_value=(
+                    {RUN_RECORD_FILE: _RUN_RECORD_REDACTED_BYTES},
+                    {"error_detail", "delivered_pr_urls"},
+                    CaptureDegradedSummary(),
+                )
+            ),
         ),
         patch.object(route, "stream_export_chain", side_effect=streamer),
         patch.object(evidence_signing, "get_settings", lambda: _settings_namespace(key_pem)),
@@ -241,7 +252,7 @@ class TestRedactedRunRecordHelper:
             patch.object(route, "_audit_session_factory", return_value=_FakeFactory(_run_row())),
             patch.object(route, "apply_background_grant", new=AsyncMock()),
         ):
-            extra_files, fields = await route._build_redacted_run_record_extra_files(MagicMock(), _ORG, _RUN_ID, frozenset(PACK_REDACTION_CLASSES))
+            extra_files, fields, _summary = await route._build_redacted_run_record_extra_files(MagicMock(), _ORG, _RUN_ID, frozenset(PACK_REDACTION_CLASSES))
 
         record = json.loads(extra_files[RUN_RECORD_FILE])
         assert record["error_detail"] == REDACTED_SENTINEL

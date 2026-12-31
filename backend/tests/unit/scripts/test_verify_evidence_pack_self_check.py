@@ -64,6 +64,9 @@ SCRIPT = Path(__file__).resolve().parents[4] / "scripts" / "verify_evidence_pack
 #: Words that would read as a verdict about the tool's own integrity.
 FORBIDDEN_VERDICT_WORDS = ("ok", "valid", "verified", "authentic", "trusted", "pass", "passed", "success")
 
+#: The single-quoted placeholder path the --help by-hand commands print.
+_QUOTED_FILE_PLACEHOLDER = "'<file>'"
+
 
 def _run(*args: str) -> subprocess.CompletedProcess[str]:
     return _run_file(SCRIPT, *args)
@@ -785,6 +788,9 @@ def test_help_documents_by_hand_commands_and_the_limit() -> None:
     assert "sha256sum" in completed.stdout
     assert "shasum -a 256" in completed.stdout
     assert "Get-FileHash -LiteralPath" in completed.stdout
+    assert f"(Get-FileHash -LiteralPath {_QUOTED_FILE_PLACEHOLDER} -Algorithm SHA256).Hash" in completed.stdout
+    assert f"sha256sum {_QUOTED_FILE_PLACEHOLDER} or shasum -a 256 {_QUOTED_FILE_PLACEHOLDER}" in completed.stdout
+    assert "\\x27" not in completed.stdout
     assert "certutil" not in completed.stdout
     assert "does NOT prove an uncompromised build" in completed.stdout
     assert "signed release manifest" in completed.stdout

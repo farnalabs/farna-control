@@ -563,3 +563,19 @@ class TestRunRecordNotProven:
         ]
         assert record["status"] == "complete"
         assert record["run_classification"]["delivered_pr_urls"] == ["https://github.com/farnalabs/farna-control/pull/1"]
+
+
+def test_capture_degraded_record_carries_the_marker_and_never_claims_complete() -> None:
+    record = build_run_record(
+        _fake_run(),
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("policy_decision", "approval"),
+    )
+
+    assert record["capture_degraded"] is True
+    assert record["degraded_capture_count"] == 2
+    assert record["degraded_capture_classes"] == ["approval", "policy_decision"]
+    assert record["status"] == "complete"
+    # Negative control: a clean record carries no capture-degraded marker.
+    assert "capture_degraded" not in build_run_record(_fake_run())

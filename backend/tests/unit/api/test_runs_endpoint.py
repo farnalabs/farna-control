@@ -40,6 +40,7 @@ from farna.core.pipeline_engine.recovery import (
     GuardrailOverrideRequiredError,
 )
 from farna.core.rate_limiter import TokenBucketRegistry
+from farna.db.crud.observation_capture import CaptureDegradedSummary
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.settings import Settings, get_settings
 from tests.unit.api.mock_session import configure_rls_preamble
@@ -360,6 +361,31 @@ def test_trigger_run_returns_202(client: TestClient) -> None:
     assert body["pipeline_id"] == str(_PIPELINE_ID)
     assert body["langgraph_thread_id"] == _THREAD_ID
     assert set_org.await_args_list[0].args[1] == _ORG_ID
+
+
+def test_trigger_run_response_carries_capture_degraded_marker(client: TestClient) -> None:
+    pipeline = _make_pipeline()
+    run = _make_run()
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("configuration_snapshot",))
+
+    with (
+        patch("farna.api.services.run_application.get_pipeline", return_value=pipeline),
+        patch(
+            "farna.api.services.run_application.create_snapshot_from_live_graph",
+            return_value=_make_snapshot(),
+        ),
+        patch("farna.api.services.run_application.create_run", return_value=run),
+        patch("farna.api.routes.runs.summarize_run_capture_degradation", new=AsyncMock(return_value=summary)),
+        patch("farna.api.routes.runs.set_rls_org"),
+        patch("farna.api.routes.runs.dispatch_run", new_callable=AsyncMock),
+    ):
+        resp = client.post("/api/v1/runs", json={"pipeline_id": str(_PIPELINE_ID)})
+
+    assert resp.status_code == 202
+    body = resp.json()
+    assert body["capture_degraded"] is True
+    assert body["degraded_capture_count"] == 1
+    assert body["degraded_capture_classes"] == ["configuration_snapshot"]
 
 
 def test_trigger_run_body_includes_thread_id(client: TestClient) -> None:
@@ -698,6 +724,61 @@ def test_get_run_carries_the_read_time_governance_posture(client: TestClient) ->
     assert posture["node_start_conformance_revalidation"]["provenance_class"] == "unavailable"
     model = runs_module.RunResponse.model_validate(body)
     assert model.governance_posture is not None
+
+
+def test_get_run_surfaces_capture_degraded_marker_and_never_claims_complete(client: TestClient) -> None:
+    """OBS-07: a run with a degraded capture row is marked capture-degraded."""
+    run = _make_run(status="complete")
+    degraded = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=2,
+        degraded_capture_classes=("approval", "configuration_snapshot"),
+    )
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capture_degradation", AsyncMock(return_value=degraded)),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capture_degraded"] is True
+    assert body["degraded_capture_count"] == 2
+    assert body["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
+    assert body["status"] == "complete"
+    assert "capture_degraded" in body
+    model = runs_module.RunResponse.model_validate(body)
+    assert model.capture_degraded is True
+
+
+def test_get_run_capture_degraded_is_false_for_a_clean_run(client: TestClient) -> None:
+    run = _make_run(status="complete")
+    with (
+        patch("farna.api.routes.runs._do_get_run", return_value=run),
+        patch("farna.api.routes.runs._do_get_capture_degradation", AsyncMock(return_value=CaptureDegradedSummary())),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get(f"/api/v1/runs/{_RUN_ID}")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["capture_degraded"] is False
+    assert body["degraded_capture_count"] == 0
+    assert not body["degraded_capture_classes"]
+
+
+async def test_do_get_capture_degradation_reads_the_existing_marker() -> None:
+    session = MagicMock()
+    summary = CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",))
+    with (
+        patch("farna.api.routes.runs.set_rls_org", new=AsyncMock()),
+        patch("farna.api.routes.runs.summarize_run_capture_degradation", new=AsyncMock(return_value=summary)) as summarize,
+    ):
+        result = await runs_module._do_get_capture_degradation(_factory_for(session), _principal(), _RUN_ID)
+
+    assert result == summary
+    summarize.assert_awaited_once_with(session, run_id=_RUN_ID)
 
 
 def test_get_run_returns_the_minted_binding_snapshot_from_the_historical_loader(client: TestClient) -> None:
@@ -1977,6 +2058,39 @@ def test_get_run_aggregate_zero_when_no_own_or_child_cost(client: TestClient) ->
     assert body["child_runs_cost_usd"] == "0.000000"
     assert body["child_runs_count"] == 0
     assert body["aggregate_cost_usd"] == "0.000000"
+
+
+def test_list_runs_surfaces_capture_degraded_marker(client: TestClient) -> None:
+    run_id = uuid.uuid4()
+    run = _make_listable_run(run_id)
+    summary = CaptureDegradedSummary(
+        capture_degraded=True,
+        degraded_capture_count=1,
+        degraded_capture_classes=("approval",),
+    )
+    with (
+        patch(
+            "farna.api.routes.runs.db_list_runs",
+            new_callable=AsyncMock,
+            return_value=_make_page([run], 1),
+        ),
+        patch("farna.api.routes.runs.get_child_run_rollup", new_callable=AsyncMock, return_value={}),
+        patch("farna.api.routes.runs.get_run_cost_breakdowns", new_callable=AsyncMock, return_value={}),
+        patch(
+            "farna.api.routes.runs.summarize_capture_degradation_for_runs",
+            new_callable=AsyncMock,
+            return_value={run_id: summary},
+        ),
+        patch("farna.api.routes.runs.set_rls_org"),
+    ):
+        resp = client.get("/api/v1/runs")
+
+    assert resp.status_code == 200
+    item = resp.json()["items"][0]
+    assert item["capture_degraded"] is True
+    assert item["degraded_capture_count"] == 1
+    assert item["degraded_capture_classes"] == ["approval"]
+    assert item["status"] == "complete"
 
 
 def test_list_runs_includes_warnings_count(client: TestClient) -> None:

@@ -77,6 +77,9 @@ const i18n = createI18n({
   locale: 'en-US',
   messages: {
     'en-US': {
+      common: {
+        capture_degraded_status_label: 'Capture degraded - not complete',
+      },
       views: {
         LifecycleMapView: {
           edit: 'Edit',
@@ -481,6 +484,40 @@ describe('LifecycleMapView journey flag gating (FAR-654)', () => {
     expect(badges).toHaveLength(1)
     expect(badges[0].attributes('data-testid')).toBe('journey-run-dispatched-r-1')
     expect(wrapper.find('[data-testid="journey-run-dispatched-r-2"]').exists()).toBe(false)
+  })
+
+  it('marks a capture-degraded complete journey run and never renders plain Complete', async () => {
+    seedPlan({}, true)
+    const wrapper = mountView()
+    await flushPromises()
+    await wrapper.find('[data-testid="lifecycle-map-show-work-items"]').setValue(true)
+    await flushPromises()
+
+    const store = useLifecycleMapsStore()
+    store.selectedJourneyKey = 'run:run-1'
+    await flushPromises()
+
+    const runs: JourneyRunHistoryItem[] = [
+      { run_id: 'r-degraded', status: 'complete', completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: true },
+      { run_id: 'r-clean', status: 'complete', completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: false },
+      { run_id: 'r-unknown', status: null, completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: true },
+    ]
+    store.journeyDetail = {
+      kind: 'run',
+      ref: 'run-1',
+      canonical_work_item_id: 'run-1',
+      current_stage: null,
+      status: 'complete',
+      provenance: 'derived',
+      run_count: 3,
+      latest_run_id: 'r-degraded',
+      updated_at: '2026-01-02T00:00:00Z',
+      runs,
+    } as JourneyDetail
+    await flushPromises()
+
+    const badgeTexts = wrapper.findAll('ul.divide-y > li span.badge').map(badge => badge.text())
+    expect(badgeTexts).toEqual(['Capture degraded - not complete', 'Completed', 'Capture degraded - not complete'])
   })
 
   it('flag flipping on after mount alone does not fetch; the checkbox completes the gate', async () => {

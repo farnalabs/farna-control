@@ -24,6 +24,8 @@ export interface NotificationResponse {
   run_status?: string | null
   run_terminal: boolean
   run_cancel_reason?: string | null
+  /** OBS-07: the linked run's capture-degraded state resolved at read time. */
+  run_capture_degraded?: boolean | null
 }
 
 export interface DashboardNotificationResponse {

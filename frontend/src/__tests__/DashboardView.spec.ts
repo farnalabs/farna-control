@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { getAccessToken } from '../lib/api/client'
 
@@ -542,6 +543,31 @@ describe('DashboardView', () => {
     expect(badgeTexts).toContain('running')
     expect(badgeTexts).toContain('failed')
     expect(badgeTexts).toContain('awaiting human')
+  })
+
+  it('marks a capture-degraded complete recent run and never renders plain Complete', async () => {
+    const original = mockGet.getMockImplementation()!
+    const degradedSummary = {
+      ...mockSummaryData,
+      recent_runs: [
+        { id: 'run-degraded', pipeline_name: 'Deploy Pipeline', status: 'complete', created_at: '2026-06-29T10:30:00Z', trigger_type: 'manual', capture_degraded: true },
+        { id: 'run-clean', pipeline_name: 'Backup Job', status: 'complete', created_at: '2026-06-28T23:00:00Z', trigger_type: 'cron', capture_degraded: false },
+      ],
+    }
+    mockGet.mockImplementation((url: string) =>
+      url === '/api/v1/dashboard/summary'
+        ? Promise.resolve({ data: degradedSummary, error: undefined })
+        : original(url),
+    )
+
+    const wrapper = mount(DashboardView)
+    await flushPromises()
+    await nextTick()
+
+    const badgeTexts = wrapper.findAll('.rounded-full').map(b => b.text())
+    expect(badgeTexts).toContain('Capture degraded - not complete')
+    expect(badgeTexts.filter(text => text === 'complete')).toHaveLength(1)
+    expect(wrapper.text()).toContain('Capture degraded - not complete')
   })
 
   it('shows trigger type for each run', async () => {

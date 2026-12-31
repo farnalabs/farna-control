@@ -91,6 +91,7 @@ from farna.core.mcp.scope_validator import MCPAuthorizationError
 from farna.core.run_field_provenance import canonicalize_run_error_code, serialize_run_agent_provenance, serialize_run_field_provenance
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.capacity import StorageExhaustedError
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs, summarize_run_capture_degradation
 from farna.db.crud.run import WorkItemRefsRequiredError
 from farna.db.crud.run_node_outputs import RunBlobs
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
@@ -98,16 +99,75 @@ from farna.db.models.run import CANCEL_REASON_AGENT_REQUESTED, HITL_ACTIONABLE_R
 from farna.db.sqlstates import LOCK_NOT_AVAILABLE_SQLSTATE, sqlstate_of
 from farna.ports import BindingRefusedError, UnboundSlotError, binding_refusal_error_message
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FAILED_TO_GET_NODE_OUTPUT = "Failed to get node output"
 
-def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str, Any]:
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FAILED_TO_GET_RUN_STATUS = "Failed to get run status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_MODEL_COST_DISPLAY_USD = "model_cost_display_usd"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_NODE_ID = "node_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_INPUT_PAYLOAD = "input_payload"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FAILED_TO_TRIGGER_PIPELINE = "Failed to trigger pipeline"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FAILED_TO_LIST_RUNS = "Failed to list runs"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DETAIL = "detail"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_NOT_FOUND = "run_not_found"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_ID = "run_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_MIGRATION_REQUIRED = "migration_required"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_INSUFFICIENT_SCOPE = "insufficient_scope"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DEGRADED_CAPTURE_CLASSES = "degraded_capture_classes"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DEGRADED_CAPTURE_COUNT = "degraded_capture_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CAPTURE_DEGRADED = "capture_degraded"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STATUS = "status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PIPELINE_ID = "pipeline_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ERROR_CODE = "error_code"
+
+
+def _mcp_run_item(
+    r: Any,
+    child_rollup: dict[Any, tuple[Any, int]],
+    capture_degradation: CaptureDegradedSummary | None = None,
+    capture_read_failed: bool = False,
+) -> dict[str, Any]:
     child_cost, child_count = child_rollup.get(r.id, (_MCP_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_mcp_cost_rollup(child_cost)
     own_cost = r.total_cost_usd if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
-    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, "error_code", None)), r.error_detail, limit=200)
+    _error_code, error_detail = present_error(canonicalize_run_error_code(getattr(r, _DUP_ERROR_CODE, None)), r.error_detail, limit=200)
     return {
         "id": str(r.id),
-        "pipeline_id": str(r.pipeline_id),
-        "status": r.status,
+        _DUP_PIPELINE_ID: str(r.pipeline_id),
+        _DUP_STATUS: r.status,
         "trigger_type": r.trigger_type,
         # FAR-1141 / ADR-042: a dispatched run must never read
         # indistinguishably from one Modulo executed. Composed from the ONE
@@ -118,12 +178,29 @@ def _mcp_run_item(r: Any, child_rollup: dict[Any, tuple[Any, int]]) -> dict[str,
         "created_at": r.created_at.isoformat() if r.created_at else None,
         "started_at": r.started_at.isoformat() if r.started_at else None,
         "completed_at": r.completed_at.isoformat() if r.completed_at else None,
-        "error_code": _error_code,
+        _DUP_ERROR_CODE: _error_code,
         "error_detail": error_detail,
         "total_cost_usd": float(r.total_cost_usd) if r.total_cost_usd is not None else None,
         "child_runs_cost_usd": float(child_cost),
         "child_runs_count": child_count,
         "aggregate_cost_usd": float(_quantize_mcp_cost_rollup(own_cost + child_cost)),
+        # OBS-07: capture-degraded marker (None means the supplemental read
+        # failed, never a confident clean claim).
+        **(
+            {
+                _DUP_CAPTURE_DEGRADED: None,
+                _DUP_DEGRADED_CAPTURE_COUNT: None,
+                _DUP_DEGRADED_CAPTURE_CLASSES: None,
+                "capture_state_unknown": True,
+            }
+            if capture_read_failed
+            else {
+                _DUP_CAPTURE_DEGRADED: (capture_degradation.capture_degraded if capture_degradation is not None else False),
+                _DUP_DEGRADED_CAPTURE_COUNT: (capture_degradation.degraded_capture_count if capture_degradation is not None else 0),
+                _DUP_DEGRADED_CAPTURE_CLASSES: (list(capture_degradation.degraded_capture_classes) if capture_degradation is not None else []),
+                "capture_state_unknown": False,
+            }
+        ),
     }
 
 
@@ -140,13 +217,13 @@ async def list_runs(
     try:
         return await _list_runs_impl(pipeline_id, status, cursor, limit)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("list_runs failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("list_runs failed")
-        return _tool_exception_error("Failed to list runs", exc, "mcp.list_runs")
+        return _tool_exception_error(_DUP_FAILED_TO_LIST_RUNS, exc, "mcp.list_runs")
 
 
 async def _list_runs_impl(
@@ -164,7 +241,7 @@ async def _list_runs_impl(
     org_id = _ctx_org_id_val()
     # FAR-1540: a malformed filter id is a client error (``invalid_id``), not a
     # generic ``internal_error`` from the wrapper's ``except Exception`` arm.
-    pid, pid_err = _parse_optional_uuid(pipeline_id, "pipeline_id")
+    pid, pid_err = _parse_optional_uuid(pipeline_id, _DUP_PIPELINE_ID)
     if pid_err is not None:
         return pid_err
     async with _session(org_id) as s:
@@ -192,7 +269,8 @@ async def _list_runs_impl(
         # page, joined in Python — never a per-row aggregate (avoids N+1).
         run_ids = [r.id for r in result.items]
         child_rollup = await get_child_run_rollup(s, run_ids) if run_ids else {}
-    items = [_mcp_run_item(r, child_rollup) for r in result.items]
+        capture_degradations, capture_read_failed = await _load_capture_degradations(s, run_ids)
+    items = [_mcp_run_item(r, child_rollup, capture_degradations.get(r.id), capture_read_failed) for r in result.items]
     return {
         "items": items,
         "total": result.total,
@@ -202,7 +280,7 @@ async def _list_runs_impl(
 
 
 def _trigger_pipeline_validate_id(pipeline_id: str) -> tuple[uuid.UUID | None, dict[str, Any] | None]:
-    return _parse_uuid_param(pipeline_id, "pipeline_id")
+    return _parse_uuid_param(pipeline_id, _DUP_PIPELINE_ID)
 
 
 def _binding_refused_detail(exc: BindingRefusedError) -> str:
@@ -236,14 +314,14 @@ async def _create_manual_run(
     uid = _ctx_user_id_val()
     pipeline = await get_pipeline(s, pid, organisation_id=org_id)
     if pipeline is None:
-        return None, None, {"error": "pipeline_not_found", "pipeline_id": pipeline_id}
+        return None, None, {"error": "pipeline_not_found", _DUP_PIPELINE_ID: pipeline_id}
     # FAR-2910: the same team check as POST /runs, on the pipeline's current owner.
     _, gate_denial = await _pipeline_team_gate(s, pid)
     if gate_denial is not None:
         return None, None, gate_denial
     snapshot = await create_snapshot_from_live_graph(s, pipeline_id=pid, account_id=uid)
     if snapshot is None:
-        return None, None, {"error": "snapshot_failed", "pipeline_id": pipeline_id}
+        return None, None, {"error": "snapshot_failed", _DUP_PIPELINE_ID: pipeline_id}
     if not snapshot.graph_json or not snapshot.graph_json.get("nodes"):
         # FAR-3381: the snapshot row is already created; raise rather than
         # returning an error dict so the enclosing _session transaction unwinds
@@ -292,7 +370,7 @@ async def _trigger_pipeline_impl(
             "ratelimit.trigger_pipeline_exceeded",
             extra={"client_key": _trigger_pipeline_client_key()},
         )
-        return {"error": "rate_limited", "detail": "Rate limit exceeded for trigger_pipeline (60/min)"}
+        return {"error": "rate_limited", _DUP_DETAIL: "Rate limit exceeded for trigger_pipeline (60/min)"}
     org_id = _ctx_org_id_val()
     pid, id_err = _trigger_pipeline_validate_id(pipeline_id)
     if id_err:
@@ -311,8 +389,8 @@ async def _trigger_pipeline_impl(
     await dispatch_run(str(run_id), str(org_id))
 
     return {
-        "run_id": str(run_id),
-        "status": "pending",
+        _DUP_RUN_ID: str(run_id),
+        _DUP_STATUS: "pending",
         "langgraph_thread_id": thread_id,
     }
 
@@ -320,8 +398,8 @@ async def _trigger_pipeline_impl(
 def _org_deleted_error_response(exc: OrgDeletedError) -> dict[str, Any]:
     _log.exception("trigger_pipeline failed — organisation deleted or missing")
     if exc.deleted:
-        return {"error": "org_deleted", "detail": f"Organisation {exc.org_id} is deleted"}
-    return {"error": "org_not_found", "detail": f"Organisation {exc.org_id} not found"}
+        return {"error": "org_deleted", _DUP_DETAIL: f"Organisation {exc.org_id} is deleted"}
+    return {"error": "org_not_found", _DUP_DETAIL: f"Organisation {exc.org_id} not found"}
 
 
 @mcp.tool(
@@ -343,14 +421,14 @@ async def trigger_pipeline(
     try:
         return await _trigger_pipeline_impl(pipeline_id, input_payload, work_item_refs)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except WorkItemRefsRequiredError as exc:
         # FAR-794 slice 2a: the pipeline declares work_item_refs_required and
         # the trigger supplied none — a caller-fixable validation failure.
         _log.info("trigger_pipeline work_item_refs_required pipeline=%s", exc.pipeline_id)
         return {
             "error": "work_item_refs_required",
-            "detail": "This pipeline requires work_item_refs but none were supplied",
+            _DUP_DETAIL: "This pipeline requires work_item_refs but none were supplied",
         }
     except SnapshotLockNotAvailableError:
         from farna.db.crud.pipeline_snapshot import SNAPSHOT_LOCK_ATTEMPTS
@@ -362,14 +440,14 @@ async def trigger_pipeline(
         )
         return {
             "error": "snapshot_lock_busy",
-            "detail": (f"Pipeline snapshot lock unavailable after {SNAPSHOT_LOCK_ATTEMPTS} attempts — retry the trigger"),
+            _DUP_DETAIL: (f"Pipeline snapshot lock unavailable after {SNAPSHOT_LOCK_ATTEMPTS} attempts — retry the trigger"),
         }
     except DeploymentDrainError as exc:
         # A deployment drain is an operator control, not an internal failure:
         # answer a typed, branchable refusal (the drain subclasses
         # TriggersPausedError, so it must be caught before the generic arm).
         _log.warning("trigger_pipeline refused — deployment drain active for pipeline=%s", pipeline_id)
-        return {"error": "deployment_drain", "detail": str(exc)}
+        return {"error": "deployment_drain", _DUP_DETAIL: str(exc)}
     except OrgDeletedError as exc:
         return _org_deleted_error_response(exc)
     except PipelineNotRunnableError as exc:
@@ -387,36 +465,36 @@ async def trigger_pipeline(
         return {
             "error": "pipeline_not_runnable",
             "state": exc.state,
-            "pipeline_id": pipeline_id,
-            "detail": f"Pipeline {pipeline_id} is {exc.state} and cannot start a run",
+            _DUP_PIPELINE_ID: pipeline_id,
+            _DUP_DETAIL: f"Pipeline {pipeline_id} is {exc.state} and cannot start a run",
         }
     except StorageExhaustedError as exc:
         _log.warning("trigger_pipeline refused — storage exhausted (FAR-426)")
-        return {"error": "storage_exhausted", "detail": str(exc)}
+        return {"error": "storage_exhausted", _DUP_DETAIL: str(exc)}
     except _EmptyPipelineGraphError:
         _log.warning("trigger_pipeline refused — pipeline graph has no nodes pipeline=%s", pipeline_id)
-        return {"error": "validation_failed", "detail": "Pipeline graph has no nodes — cannot trigger run"}
+        return {"error": "validation_failed", _DUP_DETAIL: "Pipeline graph has no nodes — cannot trigger run"}
     except UnboundSlotError as exc:
         # FAR-3381: caught at the tool level (like PipelineNotRunnableError) so
         # the transaction unwinds and the snapshot created above rolls back
         # with the refusal — a refused trigger never leaves a dangling snapshot.
         _log.warning("trigger_pipeline refused — binding unbound slot=%s", getattr(exc, "slot", "unknown"))
-        return {"error": "binding_unbound", "detail": str(exc)}
+        return {"error": "binding_unbound", _DUP_DETAIL: str(exc)}
     except BindingRefusedError as exc:
         _log.warning("trigger_pipeline refused — binding refused code=%s", getattr(exc, "code", "unknown"))
-        return {"error": "binding_refused", "detail": _binding_refused_detail(exc)}
+        return {"error": "binding_refused", _DUP_DETAIL: _binding_refused_detail(exc)}
     except EnvironmentProfileBindingError as exc:
         # FAR-3512: mint-time per-node environment-profile validation refusal is a
         # structured validation error (never a generic tool failure). Caught at the
         # tool level so the enclosing _session transaction rolls back the snapshot.
         _log.warning("trigger_pipeline refused — environment profile binding invalid code=%s", exc.error_code)
-        return {"error": "validation_failed", "error_code": exc.error_code, "detail": str(exc)}
+        return {"error": "validation_failed", _DUP_ERROR_CODE: exc.error_code, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("trigger_pipeline failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("trigger_pipeline failed")
-        return _tool_exception_error("Failed to trigger pipeline", exc, "mcp.trigger_pipeline")
+        return _tool_exception_error(_DUP_FAILED_TO_TRIGGER_PIPELINE, exc, "mcp.trigger_pipeline")
 
 
 async def _load_run_for_status(s: AsyncSession, rid: uuid.UUID, org_id: uuid.UUID) -> Any | None:
@@ -472,7 +550,7 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
         read_failed = True
         _log.warning(
             "mcp.get_run_status.governance_posture_read_failed",
-            extra={"run_id": str(getattr(run, "id", ""))},
+            extra={_DUP_RUN_ID: str(getattr(run, "id", ""))},
             exc_info=True,
         )
     return serialize_governance_posture(
@@ -483,16 +561,57 @@ async def _load_governance_posture(s: Any, run: Any, org_id: uuid.UUID) -> dict[
     )
 
 
-def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None) -> dict[str, Any]:
+async def _load_capture_degradation(s: AsyncSession, run_id: uuid.UUID) -> CaptureDegradedSummary | None:
+    """Best-effort read of the run's existing capture-degraded state (OBS-07).
+
+    A failed read marks the capture state unknown (``None``), never a confident
+    ``False`` that would present the record as complete.
+    """
+    try:
+        async with s.begin_nested():
+            return await summarize_run_capture_degradation(s, run_id=run_id)
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
+    except Exception:
+        _log.warning("mcp.get_run_status.capture_degraded_read_failed", extra={_DUP_RUN_ID: str(run_id)}, exc_info=True)
+        return None
+
+
+async def _load_capture_degradations(
+    s: AsyncSession,
+    run_ids: list[uuid.UUID],
+) -> tuple[dict[uuid.UUID, CaptureDegradedSummary], bool]:
+    """Best-effort page read of capture summaries plus a read-failed flag."""
+    if not run_ids:
+        return {}, False
+    try:
+        async with s.begin_nested():
+            return await summarize_capture_degradation_for_runs(s, run_ids=run_ids), False
+    except asyncio.CancelledError:
+        raise
+    except ProgrammingError:
+        raise
+    except Exception:
+        _log.warning("mcp.pipeline_runs.capture_degraded_read_failed", exc_info=True)
+        return {}, True
+
+
+def _run_status_base(
+    run: Run,
+    governance_posture: dict[str, Any] | None = None,
+    capture_degradation: CaptureDegradedSummary | None = None,
+) -> dict[str, Any]:
     # FAR-1862: share the REST serialiser's defensive coercions rather than a
     # second copy (a MagicMock column value must degrade to None, never fail
     # the response).
     from farna.api.routes.runs import _int_or_none, _iso_or_none, _str_or_none
 
     result: dict[str, Any] = {
-        "run_id": str(run.id),
-        "pipeline_id": str(run.pipeline_id),
-        "status": run.status,
+        _DUP_RUN_ID: str(run.id),
+        _DUP_PIPELINE_ID: str(run.pipeline_id),
+        _DUP_STATUS: run.status,
         "trigger_type": run.trigger_type,
         # FAR-1141 / ADR-042: ``get_run_status`` is a claim-ready surface, so
         # it carries the run's execution origin ('dispatched' / NULL) exactly
@@ -516,13 +635,19 @@ def _run_status_base(run: Run, governance_posture: dict[str, Any] | None = None)
         "dispatch_phase": _str_or_none(getattr(run, "dispatch_phase", None)),
         "claim_count": _int_or_none(getattr(run, "claim_count", None)),
         "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
+        # OBS-07: the run's existing capture-degraded state, derived from
+        # observation_captures.capture_degraded; ``None`` means the read could
+        # not be completed (never a confident not-degraded claim).
+        _DUP_CAPTURE_DEGRADED: (capture_degradation.capture_degraded if capture_degradation is not None else None),
+        _DUP_DEGRADED_CAPTURE_COUNT: (capture_degradation.degraded_capture_count if capture_degradation is not None else None),
+        _DUP_DEGRADED_CAPTURE_CLASSES: (list(capture_degradation.degraded_capture_classes) if capture_degradation is not None else None),
     }
     if run.started_at:
         result["started_at"] = run.started_at.isoformat()
     if run.completed_at:
         result["completed_at"] = run.completed_at.isoformat()
     if run.error_code:
-        result["error_code"] = canonicalize_run_error_code(run.error_code)
+        result[_DUP_ERROR_CODE] = canonicalize_run_error_code(run.error_code)
     if run.error_detail is not None:
         _, error_detail = present_error(canonicalize_run_error_code(run.error_code), run.error_detail, limit=5000)
         result["error_detail"] = error_detail
@@ -632,14 +757,14 @@ def _run_status_detail(run: Run, blobs: RunBlobs) -> dict[str, Any]:
     # leave a partial secret, and masking a truncated secret can miss it. The
     # REST path keeps the full masked payload; only this MCP projection is
     # bounded.
-    _raw_input_payload = getattr(run, "input_payload", None)
+    _raw_input_payload = getattr(run, _DUP_INPUT_PAYLOAD, None)
     if isinstance(_raw_input_payload, dict) and _raw_input_payload:
-        result["input_payload"] = _bound_mcp_input_payload(
+        result[_DUP_INPUT_PAYLOAD] = _bound_mcp_input_payload(
             _mask_output_value(_raw_input_payload),
             _McpPayloadBudget(_MCP_INPUT_PAYLOAD_MAX_TOTAL_ITEMS),
         )
     else:
-        result["input_payload"] = None
+        result[_DUP_INPUT_PAYLOAD] = None
     # FAR-1886 B1: the run's attempt counter is DATA on every entry — taken
     # from the SAME run row the REST detail read uses, so the two surfaces'
     # values cannot diverge.
@@ -666,21 +791,21 @@ def _run_status_node(
         status = "completed"
     elif nid in telemetry_json:
         tel_entry = telemetry_json[nid]
-        tel_status = tel_entry.get("status") if isinstance(tel_entry, dict) else None
+        tel_status = tel_entry.get(_DUP_STATUS) if isinstance(tel_entry, dict) else None
         status = "failed" if tel_status == "failed" else "processed"
     else:
         status = "processed"
     node: dict[str, Any] = {
-        "node_id": nid,
-        "status": status,
+        _DUP_NODE_ID: nid,
+        _DUP_STATUS: status,
         "input_tokens": t_in,
         "output_tokens": t_out,
         "total_tokens": usage.get("total_tokens") or (t_in + t_out),
         "cost_usd": usage.get("cost_usd", 0),
         "has_output": nid in outputs_json or nid in telemetry_json,
     }
-    if usage.get("model_cost_display_usd") is not None:
-        node["model_cost_display_usd"] = usage["model_cost_display_usd"]
+    if usage.get(_DUP_MODEL_COST_DISPLAY_USD) is not None:
+        node[_DUP_MODEL_COST_DISPLAY_USD] = usage[_DUP_MODEL_COST_DISPLAY_USD]
     return node
 
 
@@ -691,7 +816,7 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
     # enforce the node allowed_tools narrowing leg explicitly.
     _check_node_allowed_tools("get_run_status")
     org_id = _ctx_org_id_val()
-    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    rid, rid_err = _parse_uuid_param(run_id, _DUP_RUN_ID)
     if rid_err:
         return rid_err
     assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
@@ -700,14 +825,15 @@ async def _get_run_status_impl(run_id: str, detail: bool) -> dict[str, Any]:
         if run is _TEAM_SCOPE_ERROR:
             return _team_scope_error("run", run_id)
         if run is None:
-            return {"error": "run_not_found", "run_id": run_id}
+            return {"error": _DUP_RUN_NOT_FOUND, _DUP_RUN_ID: run_id}
         # FAR-583 read-switch: reassemble the blobs INSIDE the run-load
         # transaction (one batched repo query, new-table-only reader);
         # the detail body is built after the session closes. Read only when
         # detail is requested (the base response never touches the blobs).
         blobs = await read_run_blobs(s, run_id=rid, organisation_id=org_id) if detail else None
         governance_posture = await _load_governance_posture(s, run, org_id)
-    result = _run_status_base(run, governance_posture)
+        capture_degradation = await _load_capture_degradation(s, rid)
+    result = _run_status_base(run, governance_posture, capture_degradation)
     if detail and blobs is not None:
         result.update(_run_status_detail(run, blobs))
     return result
@@ -752,13 +878,13 @@ async def get_run_status(run_id: str, detail: bool = False) -> dict[str, Any]:
     try:
         return await _get_run_status_impl(run_id, detail)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("get_run_status failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("get_run_status failed")
-        return _tool_exception_error("Failed to get run status", exc, "mcp.get_run_status")
+        return _tool_exception_error(_DUP_FAILED_TO_GET_RUN_STATUS, exc, "mcp.get_run_status")
 
 
 def _resolve_run_node_output(outputs: dict[str, Any], telemetry: dict[str, Any], node_id: str) -> dict[str, Any] | None:
@@ -769,7 +895,7 @@ def _resolve_run_node_output(outputs: dict[str, Any], telemetry: dict[str, Any],
     if node_output is None and node_id in telemetry:
         node_meta = telemetry[node_id]
         if isinstance(node_meta, dict):
-            node_output = {key: node_meta[key] for key in ("status", "summary") if key in node_meta}
+            node_output = {key: node_meta[key] for key in (_DUP_STATUS, "summary") if key in node_meta}
     return cast("dict[str, Any] | None", node_output)
 
 
@@ -788,13 +914,13 @@ async def get_run_output(run_id: str, node_id: str) -> dict[str, Any]:
     try:
         return await _get_run_output_impl(run_id, node_id)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("get_run_output failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("get_run_output failed")
-        return _tool_exception_error("Failed to get node output", exc, "mcp.get_run_output")
+        return _tool_exception_error(_DUP_FAILED_TO_GET_NODE_OUTPUT, exc, "mcp.get_run_output")
 
 
 async def _get_run_output_impl(run_id: str, node_id: str) -> dict[str, Any]:
@@ -805,14 +931,14 @@ async def _get_run_output_impl(run_id: str, node_id: str) -> dict[str, Any]:
     from farna.core.node_output_split import node_stderr_artifact, node_stdout_artifact
 
     org_id = _ctx_org_id_val()
-    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    rid, rid_err = _parse_uuid_param(run_id, _DUP_RUN_ID)
     if rid_err:
         return rid_err
     assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
     async with _session(org_id) as s:
         run = await get_run(s, rid, organisation_id=org_id)
         if run is None:
-            return {"error": "run_not_found", "run_id": run_id}
+            return {"error": _DUP_RUN_NOT_FOUND, _DUP_RUN_ID: run_id}
         run_owner_team_id = await _run_owner_team_id(s, run)
         if _team_scoped_key_mismatch(run_owner_team_id):
             return _team_scope_error("run", run_id)
@@ -825,12 +951,12 @@ async def _get_run_output_impl(run_id: str, node_id: str) -> dict[str, Any]:
         telemetry = {}
     node_output = _resolve_run_node_output(outputs, telemetry, node_id)
     if node_output is None:
-        return {"error": "node_output_not_found", "run_id": run_id, "node_id": node_id}
+        return {"error": "node_output_not_found", _DUP_RUN_ID: run_id, _DUP_NODE_ID: node_id}
     masked = _mask_output_value(node_output)
     masked_fields = _detect_masked_fields(masked)
 
     return {
-        "node_id": node_id,
+        _DUP_NODE_ID: node_id,
         "output": masked,
         "masked_fields": masked_fields,
         # FAR-811 pointer (dict) or None; the transcript body is never inlined.
@@ -848,10 +974,10 @@ async def get_run_checks(run_id: str) -> dict[str, Any]:
     try:
         return await _get_run_checks_impl(run_id)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("get_run_checks failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("get_run_checks failed")
         return _tool_exception_error("Failed to get run checks", exc, "mcp.get_run_checks")
@@ -864,7 +990,7 @@ async def _get_run_checks_impl(run_id: str) -> dict[str, Any]:
     from farna.db.crud.check_run import get_run_checks as db_get_run_checks
 
     org_id = _ctx_org_id_val()
-    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    rid, rid_err = _parse_uuid_param(run_id, _DUP_RUN_ID)
     if rid_err:
         return rid_err
     assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
@@ -872,14 +998,14 @@ async def _get_run_checks_impl(run_id: str) -> dict[str, Any]:
     async with _session(org_id) as s:
         run = await get_run(s, rid, organisation_id=org_id)  # defence-in-depth org predicate (FAR-328)
         if run is None:
-            return {"error": "run_not_found", "run_id": run_id}
+            return {"error": _DUP_RUN_NOT_FOUND, _DUP_RUN_ID: run_id}
         if _team_scoped_key_mismatch(await _run_owner_team_id(s, run)):
             return _team_scope_error("run", run_id)
         checks = await db_get_run_checks(s, rid)
 
     return {
-        "run_id": run_id,
-        "status": run.status,
+        _DUP_RUN_ID: run_id,
+        _DUP_STATUS: run.status,
         "checks": _serialize_run_checks(checks),
         "check_count": len(checks),
     }
@@ -897,10 +1023,10 @@ async def cancel_run(run_id: str) -> dict[str, Any]:
     try:
         return await _cancel_run_impl(run_id)
     except MCPAuthorizationError as exc:
-        return {"error": "insufficient_scope", "detail": str(exc)}
+        return {"error": _DUP_INSUFFICIENT_SCOPE, _DUP_DETAIL: str(exc)}
     except ProgrammingError:
         _log.exception("cancel_run failed")
-        return {"error": "migration_required", "detail": _MSG_DB_MIGRATION_REQUIRED}
+        return {"error": _DUP_MIGRATION_REQUIRED, _DUP_DETAIL: _MSG_DB_MIGRATION_REQUIRED}
     except Exception as exc:
         _log.exception("cancel_run failed")
         return _tool_exception_error("Failed to cancel run", exc, "mcp.cancel_run")
@@ -914,7 +1040,7 @@ async def _cancel_run_impl(run_id: str) -> dict[str, Any]:
     from farna.db.crud.run import get_run, request_cancellation
 
     org_id = _ctx_org_id_val()
-    rid, rid_err = _parse_uuid_param(run_id, "run_id")
+    rid, rid_err = _parse_uuid_param(run_id, _DUP_RUN_ID)
     if rid_err:
         return rid_err
     assert rid is not None  # nosec B101 -- _parse_uuid_param returns (None, error) only on failure, already handled above
@@ -930,12 +1056,12 @@ async def _cancel_run_impl(run_id: str) -> dict[str, Any]:
         await set_mutation_row_lock_timeout(s)
         run = await get_run(s, rid, organisation_id=org_id)  # defence-in-depth org predicate (FAR-328)
         if run is None:
-            return {"error": "run_not_found", "run_id": run_id}
+            return {"error": _DUP_RUN_NOT_FOUND, _DUP_RUN_ID: run_id}
         if _team_scoped_key_mismatch(await _run_owner_team_id(s, run)):
             return _team_scope_error("run", run_id)
         if run.status in TERMINAL_STATUSES:
             detail = f"Run is already in terminal status: {run.status}"
-            return {"error": "cannot_cancel", "run_id": str(run_id), "detail": detail}
+            return {"error": "cannot_cancel", _DUP_RUN_ID: str(run_id), _DUP_DETAIL: detail}
         # PAUSED-then-cancelled class (awaiting_human/claimed/hitl_parked —
         # qa F10: parked runs are the awaiting_human class after expiry)
         # runs NO finalize (§4.2). A STREAMED running run cancelled
@@ -968,19 +1094,25 @@ async def _cancel_run_impl(run_id: str) -> dict[str, Any]:
             # and stop ``_RETRY_DB`` from retrying the bounded wait 3x. Any
             # other SQLAlchemy error re-raises to the tool wrapper's ladder.
             if sqlstate_of(exc) == LOCK_NOT_AVAILABLE_SQLSTATE:
-                _log.warning("mcp.cancel_run.lock_timeout", extra={"run_id": str(run_id), "org_id": str(org_id)})
+                _log.warning("mcp.cancel_run.lock_timeout", extra={_DUP_RUN_ID: str(run_id), "org_id": str(org_id)})
                 return {
                     "error": "lock_timeout",
-                    "run_id": run_id,
-                    "detail": ("Timed out waiting for a lock on this run; another change is in progress. Re-issue the cancel once the other change completes."),
+                    _DUP_RUN_ID: run_id,
+                    _DUP_DETAIL: ("Timed out waiting for a lock on this run; another change is in progress. Re-issue the cancel once the other change completes."),
                 }
             raise
     if run is None:
-        return {"error": "run_not_found", "run_id": run_id}
-    return {"run_id": run_id, "cancellation_requested": True}
+        return {"error": _DUP_RUN_NOT_FOUND, _DUP_RUN_ID: run_id}
+    return {_DUP_RUN_ID: run_id, "cancellation_requested": True}
 
 
-def _format_run_line(r: Any, child_rollups: dict[Any, tuple[Any, int]], cost_breakdown: Any) -> str:
+def _format_run_line(
+    r: Any,
+    child_rollups: dict[Any, tuple[Any, int]],
+    cost_breakdown: Any,
+    capture_degradation: CaptureDegradedSummary | None = None,
+    capture_read_failed: bool = False,
+) -> str:
     """Render a single run row as a text line for MCP resources.
 
     ``cost_breakdown`` is passed in pre-loaded by the caller because it is a
@@ -994,6 +1126,10 @@ def _format_run_line(r: Any, child_rollups: dict[Any, tuple[Any, int]], cost_bre
     own_cost = Decimal(str(r.total_cost_usd)) if r.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
     aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
     line = f"- Run {r.id} | status={r.status} | trigger={r.trigger_type} | created={r.created_at.isoformat()} | tokens={r.total_tokens or 0} | cost=${r.total_cost_usd or 0} | child_count={child_count} | child_cost=${child_cost} | aggregate_cost=${aggregate_cost}"
+    if capture_read_failed:
+        line += " | capture_state=unknown (record completeness not verified)"
+    elif capture_degradation is not None and capture_degradation.capture_degraded:
+        line += " | capture_degraded=yes (record is not complete)"
     if cost_breakdown is not None:
         breakdown = _sanitize_cost_breakdown(cost_breakdown)
         if breakdown:
@@ -1034,12 +1170,35 @@ async def resource_pipeline_runs(pipeline_id: str) -> str:
         # ``MissingGreenlet`` under asyncio even here with the session open.
         # ONE query for the whole page (no N+1).
         cost_breakdowns = await get_run_cost_breakdowns(s, run_ids) if run_ids else {}
+        capture_degradations, capture_read_failed = await _load_capture_degradations(s, run_ids)
 
     if not result.items:
         return f"Pipeline '{pipeline.name}' has no runs."
 
-    lines = [_format_run_line(r, child_rollups, cost_breakdowns.get(r.id)) for r in result.items]
+    lines = [
+        _format_run_line(
+            r,
+            child_rollups,
+            cost_breakdowns.get(r.id),
+            capture_degradations.get(r.id),
+            capture_read_failed,
+        )
+        for r in result.items
+    ]
     return f"Runs for pipeline {pipeline.name} ({result.total} total):\n" + "\n".join(lines)
+
+
+def _format_capture_status_and_note(capture_degradation: CaptureDegradedSummary | None) -> tuple[str, str | None]:
+    """Return the status-line suffix and optional degraded note for a run resource."""
+    if capture_degradation is None:
+        return " (capture state unknown; record completeness not verified)", None
+    if not capture_degradation.capture_degraded:
+        return "", None
+    note = f"Capture degraded: yes - this run record is capture-degraded and is not complete ({capture_degradation.degraded_capture_count} degraded capture record(s)"
+    classes = ", ".join(capture_degradation.degraded_capture_classes)
+    if classes:
+        note += f"; classes: {classes}"
+    return " (capture-degraded; record is not complete)", note + ")."
 
 
 @mcp.resource("modulo://runs/{run_id}")
@@ -1067,13 +1226,17 @@ async def resource_run(run_id: str) -> str:
         child_cost, child_count = child_rollups.get(rid, (_MCP_COST_ROLLUP_ZERO, 0))
         own_cost = Decimal(str(run.total_cost_usd)) if run.total_cost_usd is not None else _MCP_COST_ROLLUP_ZERO
         aggregate_cost = _quantize_mcp_cost_rollup(own_cost + child_cost)
+        capture_degradation = await _load_capture_degradation(s, rid)
+    capture_suffix, capture_note = _format_capture_status_and_note(capture_degradation)
     parts = [
         f"Run: {run.id}",
         f"Pipeline: {run.pipeline_id}",
-        f"Status: {run.status}",
+        f"Status: {run.status}{capture_suffix}",
         f"Trigger: {run.trigger_type}",
         f"Created: {run.created_at.isoformat()}",
     ]
+    if capture_note is not None:
+        parts.append(capture_note)
     if run.error_code:
         parts.append(f"Error: {canonicalize_run_error_code(run.error_code)}")
     if run.total_cost_usd is not None:

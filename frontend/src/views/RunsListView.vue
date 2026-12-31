@@ -97,6 +97,8 @@
           <template #cell-status="{ value, row }">
             <div class="flex flex-wrap items-center gap-1">
               <span
+                v-if="!((row as RunListItem).capture_degraded === true && value === 'complete')"
+                :data-testid="`runs-list-status-${row.run_id}`"
                 :class="runStatusBadgeClass(value as string)"
                 class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium capitalize"
                 :title="runStatusDescription(value as string, t, (row as RunListItem).error_code)"
@@ -104,6 +106,13 @@
               >
                 {{ runStatusShortLabel(value as string, (row as RunListItem).error_code, $t, value as string) }}
               </span>
+              <span
+                v-if="(row as RunListItem).capture_degraded === true"
+                :data-testid="`runs-list-status-capture-degraded-${row.run_id}`"
+                :title="$t('views.RunsListView.capture_degraded_status_description')"
+                :aria-label="$t('views.RunsListView.capture_degraded_status_description')"
+                class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-warning/10 text-warning-text"
+              >{{ $t('views.RunsListView.capture_degraded_status_label') }}</span>
               <!-- STATE-5 (ux-conformance): a capacity-blocked run must say *why*
                    it is waiting, not just "queued". The cell keeps the short
                    label for scannability; the full reason is the accessible

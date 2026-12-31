@@ -7101,8 +7101,13 @@ export interface paths {
          *     run-record fields the exporter omits. The pack is therefore signed over
          *     redacted-derived artefacts only and still verifies VALID offline; it proves
          *     the integrity of the redacted set and its chain, not linkage to the
-         *     unredacted source. The default (``redact=false``) is the complete pack,
-         *     unchanged.
+         *     unredacted source.
+         *
+         *     A run whose scrub failed is capture-degraded (OBS-07): its run record and
+         *     signed manifest carry the ``capture_degraded`` marker and the degraded note,
+         *     and a redacted pack's signed ``exclusion_manifest`` additionally notes the
+         *     degraded state. Such a record is never presented as complete. An ordinary
+         *     run's default ``redact=false`` path is otherwise unchanged.
          */
         get: operations["evidence_pack_endpoint_api_v1_admin_audit_evidence_pack_get"];
         put?: never;
@@ -19484,6 +19489,11 @@ export interface components {
             provenance?: string | null;
             /** Execution Origin */
             execution_origin?: string | null;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
         };
         /**
          * JourneySelfReportRequest
@@ -21078,6 +21088,8 @@ export interface components {
             run_terminal: boolean;
             /** Run Cancel Reason */
             run_cancel_reason?: string | null;
+            /** Run Capture Degraded */
+            run_capture_degraded?: boolean | null;
         };
         /** OAuthClientItem */
         OAuthClientItem: {
@@ -24719,6 +24731,12 @@ export interface components {
             seam_coverage?: components["schemas"]["SeamCoverageStatement"][] | null;
             /** Not Proven */
             not_proven?: string[] | null;
+            /** Capture Degraded */
+            capture_degraded?: boolean | null;
+            /** Degraded Capture Count */
+            degraded_capture_count?: number | null;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[] | null;
             /** Legacy Agent Verdict */
             legacy_agent_verdict?: string | null;
             /** Trigger Type */
@@ -24796,6 +24814,18 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
         };
         /** RunVariantBatchResponse */
         RunVariantBatchResponse: {
@@ -28021,6 +28051,18 @@ export interface components {
             input_label: string | null;
             /** Run Status */
             run_status: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
             /** Pass Rate */
             pass_rate: number | null;
             /** Total Cost Usd */

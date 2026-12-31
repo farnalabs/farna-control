@@ -39,6 +39,7 @@ from farna.core.feature_flags import PlanContext
 from farna.core.run_provenance import run_provenance_fields
 from farna.db.crud.check_run import non_guardrail_check_results_clause
 from farna.db.crud.daily_run_count import org_level_predicate
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.models.check_result import CheckResult
 from farna.db.models.daily_run_count import OrgDailyRunCount
 from farna.db.models.feedback_record import FeedbackRecord
@@ -58,6 +59,69 @@ from farna.lifecycle import (
     TERMINAL_STATUSES,
 )
 from farna.settings import get_settings
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RESOLVED_COUNT = "resolved_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FEEDBACK_COUNT = "feedback_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_REJECTION_RATE = "rejection_rate"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_AVG_TIME_TO_APPROVE_MS = "avg_time_to_approve_ms"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_REJECTED_COUNT = "rejected_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_APPROVED_COUNT = "approved_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_APPROVED = "approved"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CORRECTING_COUNT = "correcting_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TOTAL_DECISIONS = "total_decisions"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_COUNT = "run_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PASS_RATE = "pass_rate"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PASSED_CHECKS = "passed_checks"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TOTAL_CHECKS = "total_checks"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CHECK_PASS_RATE = "check_pass_rate"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_AVG_DURATION_MS = "avg_duration_ms"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_SUCCESS_RATE = "success_rate"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TOKENS = "tokens"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_COUNTS_BY_STATUS = "run_counts_by_status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ACTIVE_PIPELINES = "active_pipelines"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TOTAL_RUNS = "total_runs"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PASSED = "passed"
 
 _MSG_DATABASE_TEMPORARILY_UNAVAILABLE = "The database is temporarily unavailable."
 _CODE_DASHBOARD_DAILY_RUN_COUNTS = "dashboard.daily_run_counts"
@@ -224,7 +288,7 @@ async def _check_rate_window(
         await session.execute(
             select(
                 func.count().label("total"),
-                func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+                func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label(_DUP_PASSED),
             ).where(
                 CheckResult.organisation_id == org_id,
                 CheckResult.evaluated_at >= window_start,
@@ -278,13 +342,13 @@ async def _compute_period_metrics(
     return {
         "days": days,
         "metrics": {
-            "total_runs": _period_metric(current_facts["total_runs"], previous_facts["total_runs"]),
-            "active_pipelines": _period_metric(current_facts["active_pipelines"], previous_facts["active_pipelines"]),
-            "run_counts_by_status": status_metrics,
-            "tokens": _period_metric(current_facts["tokens"], previous_facts["tokens"]),
-            "success_rate": _period_metric(current_facts["success_rate"], previous_facts["success_rate"]),
-            "avg_duration_ms": _period_metric(current_facts["avg_duration_ms"], previous_facts["avg_duration_ms"]),
-            "check_pass_rate": _period_metric(current_check, previous_check),
+            _DUP_TOTAL_RUNS: _period_metric(current_facts[_DUP_TOTAL_RUNS], previous_facts[_DUP_TOTAL_RUNS]),
+            _DUP_ACTIVE_PIPELINES: _period_metric(current_facts[_DUP_ACTIVE_PIPELINES], previous_facts[_DUP_ACTIVE_PIPELINES]),
+            _DUP_RUN_COUNTS_BY_STATUS: status_metrics,
+            _DUP_TOKENS: _period_metric(current_facts[_DUP_TOKENS], previous_facts[_DUP_TOKENS]),
+            _DUP_SUCCESS_RATE: _period_metric(current_facts[_DUP_SUCCESS_RATE], previous_facts[_DUP_SUCCESS_RATE]),
+            _DUP_AVG_DURATION_MS: _period_metric(current_facts[_DUP_AVG_DURATION_MS], previous_facts[_DUP_AVG_DURATION_MS]),
+            _DUP_CHECK_PASS_RATE: _period_metric(current_check, previous_check),
             "spend": _period_metric(current_spend, previous_spend),
         },
     }
@@ -394,10 +458,10 @@ async def _load_team_metrics(
             {
                 "id": tid,
                 "name": team.name,
-                "total_runs": team_total,
+                _DUP_TOTAL_RUNS: team_total,
                 "completed_runs": completed,
-                "active_pipelines": team_pipeline_data.get(tid, 0),
-                "run_counts_by_status": team_statuses,
+                _DUP_ACTIVE_PIPELINES: team_pipeline_data.get(tid, 0),
+                _DUP_RUN_COUNTS_BY_STATUS: team_statuses,
             }
         )
     return team_metrics
@@ -415,7 +479,7 @@ async def _load_check_stats(
     check_totals_query = (
         select(
             func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label(_DUP_PASSED),
         )
         .select_from(CheckResult)
         .where(
@@ -433,7 +497,7 @@ async def _load_check_stats(
             Run.owner_team_id,
             Run.pipeline_id,
             func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label(_DUP_PASSED),
         )
         .select_from(CheckResult)
         .join(Run, CheckResult.run_id == Run.id)
@@ -455,30 +519,30 @@ async def _load_check_stats(
         passed = int(row.passed)
         pr = round(passed / total * 100, 1) if total > 0 else 0.0
         per_team_pipeline.setdefault(team_id, {})[pipeline_id] = {
-            "total_checks": total,
-            "passed_checks": passed,
-            "pass_rate": pr,
+            _DUP_TOTAL_CHECKS: total,
+            _DUP_PASSED_CHECKS: passed,
+            _DUP_PASS_RATE: pr,
         }
         # Derive per-team aggregates
-        team_entry = per_team_check.setdefault(team_id, {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0})  # nosec B105 — numeric zero default, not a password
-        team_entry["total_checks"] += total
-        team_entry["passed_checks"] += passed
-        team_entry["pass_rate"] = round(team_entry["passed_checks"] / team_entry["total_checks"] * 100, 1) if team_entry["total_checks"] > 0 else 0.0
+        team_entry = per_team_check.setdefault(team_id, {_DUP_TOTAL_CHECKS: 0, _DUP_PASSED_CHECKS: 0, _DUP_PASS_RATE: 0.0})  # nosec B105 — numeric zero default, not a password
+        team_entry[_DUP_TOTAL_CHECKS] += total
+        team_entry[_DUP_PASSED_CHECKS] += passed
+        team_entry[_DUP_PASS_RATE] = round(team_entry[_DUP_PASSED_CHECKS] / team_entry[_DUP_TOTAL_CHECKS] * 100, 1) if team_entry[_DUP_TOTAL_CHECKS] > 0 else 0.0
         # Derive per-pipeline aggregates
         pipe_entry = per_pipeline.setdefault(
             pipeline_id,
-            {"total_checks": 0, "passed_checks": 0, "pass_rate": 0.0},  # nosec B105 — numeric zero default, not a password
+            {_DUP_TOTAL_CHECKS: 0, _DUP_PASSED_CHECKS: 0, _DUP_PASS_RATE: 0.0},  # nosec B105 — numeric zero default, not a password
         )
-        pipe_entry["total_checks"] += total
-        pipe_entry["passed_checks"] += passed
-        pipe_entry["pass_rate"] = round(pipe_entry["passed_checks"] / pipe_entry["total_checks"] * 100, 1) if pipe_entry["total_checks"] > 0 else 0.0
+        pipe_entry[_DUP_TOTAL_CHECKS] += total
+        pipe_entry[_DUP_PASSED_CHECKS] += passed
+        pipe_entry[_DUP_PASS_RATE] = round(pipe_entry[_DUP_PASSED_CHECKS] / pipe_entry[_DUP_TOTAL_CHECKS] * 100, 1) if pipe_entry[_DUP_TOTAL_CHECKS] > 0 else 0.0
 
     check_pass_rate: dict[str, Any] | None = None
     if check_total > 0:
         check_pass_rate = {
             "overall_pass_rate": round(check_passed / check_total * 100, 1),
-            "total_checks": check_total,
-            "passed_checks": check_passed,
+            _DUP_TOTAL_CHECKS: check_total,
+            _DUP_PASSED_CHECKS: check_passed,
             "per_pipeline": per_pipeline,
             "per_team_pipeline": per_team_pipeline,
         }
@@ -489,7 +553,7 @@ def _attach_team_check_rates(team_metrics: list[dict[str, Any]], per_team_check:
     """Attach each team's aggregated check pass-rate data to its metrics entry."""
     for team_entry in team_metrics:
         if team_check_data := per_team_check.get(team_entry["id"]):
-            team_entry["check_pass_rate"] = team_check_data
+            team_entry[_DUP_CHECK_PASS_RATE] = team_check_data
 
 
 async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[dict[str, Any]]:
@@ -500,7 +564,7 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
     daily_query = (
         select(
             OrgDailyRunCount.run_date,
-            func.sum(OrgDailyRunCount.run_count).label("run_count"),
+            func.sum(OrgDailyRunCount.run_count).label(_DUP_RUN_COUNT),
             func.sum(OrgDailyRunCount.total_spend_usd).label("total_spend"),
         )
         .where(
@@ -523,7 +587,7 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
         select(
             cast(CheckResult.evaluated_at, Date).label("check_date"),
             func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label(_DUP_PASSED),
         )
         .where(
             CheckResult.organisation_id == org_id,
@@ -547,8 +611,8 @@ async def _load_daily_trend(session: AsyncSession, org_id: uuid.UUID) -> list[di
         trend.append(
             {
                 "date": d.isoformat(),
-                "run_count": rc,
-                "check_pass_rate": daily_check_map.get(d),
+                _DUP_RUN_COUNT: rc,
+                _DUP_CHECK_PASS_RATE: daily_check_map.get(d),
                 "token_spend_usd": sp,
             }
         )
@@ -576,7 +640,9 @@ async def _load_recent_runs(session: AsyncSession, org_id: uuid.UUID) -> list[di
         .order_by(Run.created_at.desc())
         .limit(10)
     )
-    recent_runs_rows = (await session.execute(recent_runs_query)).all()
+    recent_runs_rows = list((await session.execute(recent_runs_query)).all())
+    latest_run_ids = [row.id for row in recent_runs_rows]
+    capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=latest_run_ids) if latest_run_ids else {}
     return [
         {
             "id": str(row.id),
@@ -590,6 +656,10 @@ async def _load_recent_runs(session: AsyncSession, org_id: uuid.UUID) -> list[di
             # from the shared run-provenance serializer (FAR-1565), reading the
             # column this projection explicitly SELECTs above.
             **run_provenance_fields(row),
+            # OBS-07: a degraded complete run must never read as plain Complete.
+            "capture_degraded": capture_by_run.get(row.id, CaptureDegradedSummary()).capture_degraded,
+            "degraded_capture_count": capture_by_run.get(row.id, CaptureDegradedSummary()).degraded_capture_count,
+            "degraded_capture_classes": list(capture_by_run.get(row.id, CaptureDegradedSummary()).degraded_capture_classes),
         }
         for row in recent_runs_rows
     ]
@@ -724,11 +794,11 @@ async def build_dashboard_summary(
 
         total_runs = sum(v for k, v in status_counts.items() if k not in _IDLE_STATUSES)
         result: dict[str, Any] = {
-            "total_runs": total_runs,
-            "active_pipelines": active_pipelines,
-            "run_counts_by_status": status_counts,
+            _DUP_TOTAL_RUNS: total_runs,
+            _DUP_ACTIVE_PIPELINES: active_pipelines,
+            _DUP_RUN_COUNTS_BY_STATUS: status_counts,
             "teams": team_metrics,
-            "check_pass_rate": check_pass_rate,
+            _DUP_CHECK_PASS_RATE: check_pass_rate,
             "trend": trend,
             "recent_runs": recent_runs,
             "config_warnings": config_warnings,
@@ -768,7 +838,7 @@ async def _load_trend_check_rates(session: AsyncSession, org_id: uuid.UUID, star
         select(
             cast(CheckResult.evaluated_at, Date).label("check_date"),
             func.count().label("total"),
-            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label("passed"),
+            func.sum(case((CheckResult.passed.is_(True), 1), else_=0)).label(_DUP_PASSED),
         )
         .where(
             CheckResult.organisation_id == org_id,
@@ -786,9 +856,9 @@ async def _load_trend_check_rates(session: AsyncSession, org_id: uuid.UUID, star
         check_rates.append(
             {
                 "date": str(row.check_date),
-                "total_checks": total,
-                "passed_checks": passed,
-                "pass_rate": round(passed / total * 100, 1) if total > 0 else None,
+                _DUP_TOTAL_CHECKS: total,
+                _DUP_PASSED_CHECKS: passed,
+                _DUP_PASS_RATE: round(passed / total * 100, 1) if total > 0 else None,
             }
         )
     return check_rates
@@ -798,7 +868,7 @@ async def _load_trend_run_and_spend(session: AsyncSession, org_id: uuid.UUID, st
     daily_query = (
         select(
             OrgDailyRunCount.run_date,
-            func.sum(OrgDailyRunCount.run_count).label("run_count"),
+            func.sum(OrgDailyRunCount.run_count).label(_DUP_RUN_COUNT),
             func.sum(OrgDailyRunCount.total_spend_usd).label("total_spend"),
         )
         .where(
@@ -811,7 +881,7 @@ async def _load_trend_run_and_spend(session: AsyncSession, org_id: uuid.UUID, st
     )
     daily_result = await session.execute(daily_query)
     all_rows = daily_result.all()
-    run_counts = [{"date": str(row.run_date), "run_count": int(row.run_count)} for row in all_rows]
+    run_counts = [{"date": str(row.run_date), _DUP_RUN_COUNT: int(row.run_count)} for row in all_rows]
     token_spend = [{"date": str(row.run_date), "total_spend_usd": float(row.total_spend) if row.total_spend else 0.0} for row in all_rows]
     return run_counts, token_spend
 
@@ -827,10 +897,10 @@ async def _load_hitl_series(
     hitl_decision_query = (
         select(
             cast(HitlClaim.decision_at, Date).label("decision_date"),
-            func.count().label("total_decisions"),
-            func.sum(case((HitlClaim.decision == "approved", 1), else_=0)).label("approved_count"),
-            func.sum(case((HitlClaim.decision == "rejected", 1), else_=0)).label("rejected_count"),
-            func.avg(func.extract("epoch", HitlClaim.decision_at - HitlClaim.created_at) * 1000).label("avg_time_to_approve_ms"),
+            func.count().label(_DUP_TOTAL_DECISIONS),
+            func.sum(case((HitlClaim.decision == _DUP_APPROVED, 1), else_=0)).label(_DUP_APPROVED_COUNT),
+            func.sum(case((HitlClaim.decision == "rejected", 1), else_=0)).label(_DUP_REJECTED_COUNT),
+            func.avg(func.extract("epoch", HitlClaim.decision_at - HitlClaim.created_at) * 1000).label(_DUP_AVG_TIME_TO_APPROVE_MS),
         )
         .where(
             HitlClaim.organisation_id == org_id,
@@ -850,11 +920,11 @@ async def _load_hitl_series(
         approved = int(row.approved_count)
         rejected = int(row.rejected_count)
         hitl_by_date[d] = {
-            "total_decisions": total,
-            "approved_count": approved,
-            "rejected_count": rejected,
-            "rejection_rate": round(rejected / total * 100, 1) if total > 0 else 0.0,
-            "avg_time_to_approve_ms": (round(float(row.avg_time_to_approve_ms), 1) if row.avg_time_to_approve_ms else None),
+            _DUP_TOTAL_DECISIONS: total,
+            _DUP_APPROVED_COUNT: approved,
+            _DUP_REJECTED_COUNT: rejected,
+            _DUP_REJECTION_RATE: round(rejected / total * 100, 1) if total > 0 else 0.0,
+            _DUP_AVG_TIME_TO_APPROVE_MS: (round(float(row.avg_time_to_approve_ms), 1) if row.avg_time_to_approve_ms else None),
         }
 
     hitl_volume: list[dict[str, Any]] = []
@@ -863,18 +933,18 @@ async def _load_hitl_series(
         entry = hitl_by_date.get(
             d,
             {
-                "total_decisions": 0,
-                "approved_count": 0,
-                "rejected_count": 0,
-                "rejection_rate": 0.0,
-                "avg_time_to_approve_ms": None,
+                _DUP_TOTAL_DECISIONS: 0,
+                _DUP_APPROVED_COUNT: 0,
+                _DUP_REJECTED_COUNT: 0,
+                _DUP_REJECTION_RATE: 0.0,
+                _DUP_AVG_TIME_TO_APPROVE_MS: None,
             },
         )
         entry["date"] = d
         hitl_volume.append(entry)
 
     # Rejection-rate trend (rolling 3-day average for smoothing)
-    raw_rates = [h["rejection_rate"] for h in hitl_volume]
+    raw_rates = [h[_DUP_REJECTION_RATE] for h in hitl_volume]
     rejection_trend: list[dict[str, Any]] = []
     for i, h in enumerate(hitl_volume):
         window = raw_rates[max(0, i - 2) : i + 1]
@@ -883,17 +953,17 @@ async def _load_hitl_series(
             {
                 "date": h["date"],
                 "rolling_rejection_rate": smoothed,
-                "raw_rejection_rate": h["rejection_rate"],
+                "raw_rejection_rate": h[_DUP_REJECTION_RATE],
             }
         )
 
     # Correlation: check pass rate vs rejection rate per day
-    check_rate_map: dict[str, float | None] = {r["date"]: r.get("pass_rate") for r in check_rates}
+    check_rate_map: dict[str, float | None] = {r["date"]: r.get(_DUP_PASS_RATE) for r in check_rates}
     correlation = [
         {
             "date": h["date"],
-            "rejection_rate": h["rejection_rate"],
-            "check_pass_rate": check_rate_map.get(h["date"]),
+            _DUP_REJECTION_RATE: h[_DUP_REJECTION_RATE],
+            _DUP_CHECK_PASS_RATE: check_rate_map.get(h["date"]),
         }
         for h in hitl_volume
     ]
@@ -904,9 +974,9 @@ async def _load_feedback_volume(session: AsyncSession, org_id: uuid.UUID, start_
     feedback_volume_query = (
         select(
             cast(FeedbackRecord.created_at, Date).label("feedback_date"),
-            func.count().label("feedback_count"),
-            func.sum(case((FeedbackRecord.feedback_status == "resolved", 1), else_=0)).label("resolved_count"),
-            func.sum(case((FeedbackRecord.feedback_status == "correcting", 1), else_=0)).label("correcting_count"),
+            func.count().label(_DUP_FEEDBACK_COUNT),
+            func.sum(case((FeedbackRecord.feedback_status == "resolved", 1), else_=0)).label(_DUP_RESOLVED_COUNT),
+            func.sum(case((FeedbackRecord.feedback_status == "correcting", 1), else_=0)).label(_DUP_CORRECTING_COUNT),
         )
         .where(
             FeedbackRecord.organisation_id == org_id,
@@ -920,9 +990,9 @@ async def _load_feedback_volume(session: AsyncSession, org_id: uuid.UUID, start_
     feedback_by_date: dict[str, dict[str, Any]] = {}
     for row in feedback_rows:
         feedback_by_date[str(row.feedback_date)] = {
-            "feedback_count": int(row.feedback_count),
-            "resolved_count": int(row.resolved_count),
-            "correcting_count": int(row.correcting_count),
+            _DUP_FEEDBACK_COUNT: int(row.feedback_count),
+            _DUP_RESOLVED_COUNT: int(row.resolved_count),
+            _DUP_CORRECTING_COUNT: int(row.correcting_count),
         }
 
     feedback_volume: list[dict[str, Any]] = []
@@ -931,9 +1001,9 @@ async def _load_feedback_volume(session: AsyncSession, org_id: uuid.UUID, start_
         entry = feedback_by_date.get(
             d,
             {
-                "feedback_count": 0,
-                "resolved_count": 0,
-                "correcting_count": 0,
+                _DUP_FEEDBACK_COUNT: 0,
+                _DUP_RESOLVED_COUNT: 0,
+                _DUP_CORRECTING_COUNT: 0,
             },
         )
         entry["date"] = d

@@ -44,6 +44,78 @@ from typing import Any
 
 import pytest
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VERIFIED = "verified"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TAMPERED = "tampered"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_UNCHECKED = "unchecked"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CAPTURE_DEGRADED = "capture_degraded"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_JSON = "--json"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_BUILD_FIXTURE = "build_fixture"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_2026_01_01T00_00_00_00_00 = "2026-01-01T00:00:00+00:00"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_STARTED = "run.started"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_EXCLUSION_MANIFEST = "exclusion_manifest"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_EXPORTER_IDENTITY = "exporter_identity"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STATUS = "status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RAW_OUTPUT = "raw_output"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PACK_VERSION = "pack_version"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_SIGNATURE = "signature"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_MANIFEST = "manifest"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_NOTES_TXT = "notes.txt"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CREATED_AT = "created_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PREVIOUS_HASH = "previous_hash"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_REQUEST_ID = "request_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PAYLOAD_JSON = "payload_json"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RESOURCE_ID = "resource_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RESOURCE_TYPE = "resource_type"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ACTOR_USER_ID = "actor_user_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_EVENT_TYPE = "event_type"
+
 ORG = "00000000-0000-0000-0000-0000000000aa"
 CREATED_AT = "2026-12-12T12:00:00+00:00"
 
@@ -97,26 +169,26 @@ def _linked_events(count: int = 2) -> list[dict[str, Any]]:
     for index in range(count):
         event: dict[str, Any] = {
             "id": f"00000000-0000-0000-0000-{index:012d}",
-            "event_type": f"event.{index}",
-            "actor_user_id": None,
-            "resource_type": "run",
-            "resource_id": None,
-            "payload_json": {"n": index},
-            "request_id": None,
-            "previous_hash": previous,
-            "created_at": f"2026-01-01T00:00:{index:02d}+00:00",
+            _DUP_EVENT_TYPE: f"event.{index}",
+            _DUP_ACTOR_USER_ID: None,
+            _DUP_RESOURCE_TYPE: "run",
+            _DUP_RESOURCE_ID: None,
+            _DUP_PAYLOAD_JSON: {"n": index},
+            _DUP_REQUEST_ID: None,
+            _DUP_PREVIOUS_HASH: previous,
+            _DUP_CREATED_AT: f"2026-01-01T00:00:{index:02d}+00:00",
         }
         previous = api.compute_event_hash(
-            event["event_type"],
-            event["actor_user_id"],
-            event["resource_type"],
-            event["resource_id"],
-            event["payload_json"],
-            event["request_id"],
+            event[_DUP_EVENT_TYPE],
+            event[_DUP_ACTOR_USER_ID],
+            event[_DUP_RESOURCE_TYPE],
+            event[_DUP_RESOURCE_ID],
+            event[_DUP_PAYLOAD_JSON],
+            event[_DUP_REQUEST_ID],
             previous,
             event["id"],
             ORG,
-            event["created_at"],
+            event[_DUP_CREATED_AT],
         )
         events.append(event)
     return events
@@ -125,7 +197,7 @@ def _linked_events(count: int = 2) -> list[dict[str, Any]]:
 def _broken_events() -> list[dict[str, Any]]:
     """A chain whose second link points at a predecessor that does not exist."""
     events = _linked_events(2)
-    events[1]["previous_hash"] = "deadbeef"
+    events[1][_DUP_PREVIOUS_HASH] = "deadbeef"
     return events
 
 
@@ -135,6 +207,8 @@ def _build_pack(
     events: list[dict[str, Any]] | None = None,
     extra_files: dict[str, bytes] | None = None,
     scope: str = "org",
+    capture_degraded: bool = False,
+    capture_degraded_note: str | None = None,
 ) -> dict[str, Any]:
     return _api().build_evidence_pack(
         organisation_id=ORG,
@@ -145,6 +219,8 @@ def _build_pack(
         created_at=CREATED_AT,
         private_key_pem=private_pem,
         scope=scope,
+        capture_degraded=capture_degraded,
+        capture_degraded_note=capture_degraded_note,
     )
 
 
@@ -159,7 +235,7 @@ def _truncated_pack(private_pem: str) -> dict[str, Any]:
         "retained_event_count": 1,
         "total_event_count": 2,
         "first_retained_id": retained["id"],
-        "first_retained_previous_hash": retained["previous_hash"],
+        "first_retained_previous_hash": retained[_DUP_PREVIOUS_HASH],
         "pinned_event_count": 0,
         "pinned_event_types": [],
     }
@@ -189,15 +265,15 @@ def _fixture_valid() -> tuple[str, str, dict[str, Any] | None]:
 
 def _fixture_digest_mismatch() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
-    pack = _build_pack(private_pem, extra_files={"notes.txt": b"hello"})
-    pack["files"]["notes.txt"]["content_b64"] = base64.b64encode(b"HELLO").decode("ascii")
+    pack = _build_pack(private_pem, extra_files={_DUP_NOTES_TXT: b"hello"})
+    pack["files"][_DUP_NOTES_TXT]["content_b64"] = base64.b64encode(b"HELLO").decode("ascii")
     return json.dumps(pack), public_pem, pack
 
 
 def _fixture_manifest_edited_after_signing() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["created_at"] = "2030-01-01T00:00:00+00:00"
+    pack[_DUP_MANIFEST][_DUP_CREATED_AT] = "2030-01-01T00:00:00+00:00"
     return json.dumps(pack), public_pem, pack
 
 
@@ -211,9 +287,9 @@ def _fixture_falsified_chain_resigned() -> tuple[str, str, dict[str, Any] | None
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["audit_chain"]["head_hash"] = "0" * 64
-    pack["manifest"]["audit_chain"]["valid"] = False
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST]["audit_chain"]["head_hash"] = "0" * 64
+    pack[_DUP_MANIFEST]["audit_chain"]["valid"] = False
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -227,8 +303,8 @@ def _fixture_unsupported_pack_version() -> tuple[str, str, dict[str, Any] | None
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = "2"
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = "2"
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -237,8 +313,8 @@ def _fixture_non_string_pack_version() -> tuple[str, str, dict[str, Any] | None]
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = 2
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = 2
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -247,8 +323,8 @@ def _fixture_overlong_pack_version() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = "x" * 100
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = "x" * 100
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -257,8 +333,8 @@ def _fixture_integer_one_pack_version() -> tuple[str, str, dict[str, Any] | None
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = 1
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = 1
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -267,8 +343,8 @@ def _fixture_float_one_pack_version() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = 1.0
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = 1.0
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -281,8 +357,8 @@ def _fixture_unsupported_envelope_pack_version() -> tuple[str, str, dict[str, An
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    assert pack["manifest"]["pack_version"] == "1"
-    pack["pack_version"] = "2"
+    assert pack[_DUP_MANIFEST][_DUP_PACK_VERSION] == "1"
+    pack[_DUP_PACK_VERSION] = "2"
     return json.dumps(pack), public_pem, pack
 
 
@@ -291,8 +367,8 @@ def _fixture_non_string_envelope_pack_version() -> tuple[str, str, dict[str, Any
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    assert pack["manifest"]["pack_version"] == "1"
-    pack["pack_version"] = 2
+    assert pack[_DUP_MANIFEST][_DUP_PACK_VERSION] == "1"
+    pack[_DUP_PACK_VERSION] = 2
     return json.dumps(pack), public_pem, pack
 
 
@@ -306,9 +382,33 @@ def _fixture_unsupported_version_in_both() -> tuple[str, str, dict[str, Any] | N
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _build_pack(private_pem)
-    pack["manifest"]["pack_version"] = "2"
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
-    pack["pack_version"] = "2"
+    pack[_DUP_MANIFEST][_DUP_PACK_VERSION] = "2"
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
+    pack[_DUP_PACK_VERSION] = "2"
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_capture_degraded() -> tuple[str, str, dict[str, Any] | None]:
+    """OBS-07: a signed manifest carrying the capture-degraded marker and note."""
+    private_pem, public_pem = _api().generate_keypair()
+    pack = _build_pack(
+        private_pem,
+        capture_degraded=True,
+        capture_degraded_note="This run record is capture-degraded and is not complete.",
+    )
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_capture_degraded_without_note() -> tuple[str, str, dict[str, Any] | None]:
+    """OBS-07: degraded marker with no note exercises the shared fallback wording."""
+    private_pem, public_pem = _api().generate_keypair()
+    pack = _build_pack(private_pem, capture_degraded=True)
+    return json.dumps(pack), public_pem, pack
+
+
+def _fixture_redacted_capture_degraded() -> tuple[str, str, dict[str, Any] | None]:
+    """OBS-07: a redacted pack whose signed exclusion manifest notes the degraded state."""
+    _private_pem, public_pem, pack = _build_redacted_pack(capture_degraded=True)
     return json.dumps(pack), public_pem, pack
 
 
@@ -317,7 +417,7 @@ def _fixture_gapped_run_chain() -> tuple[str, str, dict[str, Any] | None]:
     events = _linked_events(2)
     # A foreign predecessor for the second event: the run-scope walk records a
     # gap instead of a break, and re-anchors on the recorded hash.
-    events[1]["previous_hash"] = "f" * 64
+    events[1][_DUP_PREVIOUS_HASH] = "f" * 64
     pack = _build_pack(private_pem, events=events, scope="run")
     return json.dumps(pack), public_pem, pack
 
@@ -332,12 +432,12 @@ def _fixture_truncation_anchor_mismatch() -> tuple[str, str, dict[str, Any] | No
     api = _api()
     private_pem, public_pem = api.generate_keypair()
     pack = _truncated_pack(private_pem)
-    pack["manifest"]["truncation"]["first_retained_previous_hash"] = "deadbeef"
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST]["truncation"]["first_retained_previous_hash"] = "deadbeef"
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
-def _build_redacted_pack() -> tuple[str, str, dict[str, Any]]:
+def _build_redacted_pack(*, capture_degraded: bool = False) -> tuple[str, str, dict[str, Any]]:
     from farna.core.evidence_pack.redaction import (
         PACK_EXCLUDED_FIELDS,
         PACK_REDACTION_CLASSES,
@@ -351,38 +451,41 @@ def _build_redacted_pack() -> tuple[str, str, dict[str, Any]]:
     private_pem, public_pem = api.generate_keypair()
     events: list[dict[str, Any]] = []
     previous: str | None = None
-    for index, payload in enumerate(({"raw_output": "secret", "seq": 1}, {"status": "ok", "seq": 2})):
+    for index, payload in enumerate(({_DUP_RAW_OUTPUT: "secret", "seq": 1}, {_DUP_STATUS: "ok", "seq": 2})):
         event = {
             "id": f"00000000-0000-0000-0000-{index:012d}",
-            "event_type": f"run.event.{index}",
-            "actor_user_id": None,
-            "resource_type": "run",
-            "resource_id": "run-1",
-            "payload_json": payload,
-            "request_id": None,
-            "previous_hash": previous,
-            "created_at": f"2026-01-01T00:00:{index:02d}+00:00",
+            _DUP_EVENT_TYPE: f"run.event.{index}",
+            _DUP_ACTOR_USER_ID: None,
+            _DUP_RESOURCE_TYPE: "run",
+            _DUP_RESOURCE_ID: "run-1",
+            _DUP_PAYLOAD_JSON: payload,
+            _DUP_REQUEST_ID: None,
+            _DUP_PREVIOUS_HASH: previous,
+            _DUP_CREATED_AT: f"2026-01-01T00:00:{index:02d}+00:00",
         }
         previous = api.compute_event_hash(
-            event["event_type"],
-            event["actor_user_id"],
-            event["resource_type"],
-            event["resource_id"],
-            event["payload_json"],
-            event["request_id"],
+            event[_DUP_EVENT_TYPE],
+            event[_DUP_ACTOR_USER_ID],
+            event[_DUP_RESOURCE_TYPE],
+            event[_DUP_RESOURCE_ID],
+            event[_DUP_PAYLOAD_JSON],
+            event[_DUP_REQUEST_ID],
             previous,
             event["id"],
             ORG,
-            event["created_at"],
+            event[_DUP_CREATED_AT],
         )
         events.append(event)
     redacted_events, changed, fields = redact_event_payloads(events, frozenset(PACK_REDACTION_CLASSES))
-    redacted_fields = fields | {"exporter_identity"}
+    redacted_fields = fields | {_DUP_EXPORTER_IDENTITY}
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
     exclusion_manifest = build_exclusion_manifest(
         redacted_fields=redacted_fields,
         excluded_fields=set(PACK_EXCLUDED_FIELDS),
         redacted_event_count=changed,
+        capture_degraded=capture_degraded,
+        degraded_capture_count=1 if capture_degraded else 0,
+        degraded_capture_classes=("approval",) if capture_degraded else (),
     )
     pack = api.build_evidence_pack(
         organisation_id=ORG,
@@ -394,6 +497,8 @@ def _build_redacted_pack() -> tuple[str, str, dict[str, Any]]:
         redaction=descriptor,
         exclusion_manifest=exclusion_manifest,
         scope="run",
+        capture_degraded=capture_degraded,
+        capture_degraded_note=("This run record is capture-degraded and is not complete." if capture_degraded else None),
     )
     return private_pem, public_pem, pack
 
@@ -405,15 +510,15 @@ def _fixture_redacted_pack() -> tuple[str, str, dict[str, Any] | None]:
 
 def _fixture_redacted_malformed_exclusion_manifest() -> tuple[str, str, dict[str, Any] | None]:
     _private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"] = "not-an-object"
+    pack[_DUP_MANIFEST][_DUP_EXCLUSION_MANIFEST] = "not-an-object"
     return json.dumps(pack), public_pem, pack
 
 
 def _fixture_redacted_tampered_exclusion_manifest() -> tuple[str, str, dict[str, Any] | None]:
     api = _api()
     private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"]["redacted_fields"] = []
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_EXCLUSION_MANIFEST]["redacted_fields"] = []
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -421,8 +526,8 @@ def _fixture_redacted_exclusion_manifest_object_item() -> tuple[str, str, dict[s
     """FAR-3424: an object item in redacted_fields is a manifest shape error (unchecked)."""
     api = _api()
     private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"]["redacted_fields"] = [{"field": "raw_output"}]
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_EXCLUSION_MANIFEST]["redacted_fields"] = [{"field": _DUP_RAW_OUTPUT}]
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -430,8 +535,8 @@ def _fixture_redacted_exclusion_manifest_array_item() -> tuple[str, str, dict[st
     """FAR-3424: an array item in excluded_fields is a manifest shape error (unchecked)."""
     api = _api()
     private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = [["input_payload"]]
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_EXCLUSION_MANIFEST]["excluded_fields"] = [["input_payload"]]
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -441,8 +546,8 @@ def _fixture_redacted_exclusion_manifest_missing_real_field() -> tuple[str, str,
 
     api = _api()
     private_pem, public_pem, pack = _build_redacted_pack()
-    pack["manifest"]["exclusion_manifest"]["excluded_fields"] = [field for field in PACK_EXCLUDED_FIELDS if field != "input_payload"]
-    pack["signature"] = api.sign_manifest(pack["manifest"], private_pem)
+    pack[_DUP_MANIFEST][_DUP_EXCLUSION_MANIFEST]["excluded_fields"] = [field for field in PACK_EXCLUDED_FIELDS if field != "input_payload"]
+    pack[_DUP_SIGNATURE] = api.sign_manifest(pack[_DUP_MANIFEST], private_pem)
     return json.dumps(pack), public_pem, pack
 
 
@@ -464,19 +569,19 @@ def _fixture_redacted_binding_snapshot_default_params() -> tuple[str, str, dict[
     private_pem, public_pem = api.generate_keypair()
     event = {
         "id": "00000000-0000-0000-0000-0000000000d3",
-        "event_type": "run.started",
-        "actor_user_id": None,
-        "resource_type": "run",
-        "resource_id": "run-1",
-        "payload_json": {"status": "ok"},
-        "request_id": None,
-        "previous_hash": None,
-        "created_at": "2026-01-01T00:00:00+00:00",
+        _DUP_EVENT_TYPE: _DUP_RUN_STARTED,
+        _DUP_ACTOR_USER_ID: None,
+        _DUP_RESOURCE_TYPE: "run",
+        _DUP_RESOURCE_ID: "run-1",
+        _DUP_PAYLOAD_JSON: {_DUP_STATUS: "ok"},
+        _DUP_REQUEST_ID: None,
+        _DUP_PREVIOUS_HASH: None,
+        _DUP_CREATED_AT: _DUP_2026_01_01T00_00_00_00_00,
     }
     record = {
         "record_version": "1",
         "run_id": "run-1",
-        "status": "complete",
+        _DUP_STATUS: "complete",
         "error_detail": "INTERNAL-ERR",
         "binding_snapshot": seal_binding_snapshot_payload(
             {
@@ -501,7 +606,7 @@ def _fixture_redacted_binding_snapshot_default_params() -> tuple[str, str, dict[
         ),
     }
     redacted_record, record_fields = redact_run_record(record, frozenset(PACK_REDACTION_CLASSES))
-    redacted_fields = record_fields | {"exporter_identity"}
+    redacted_fields = record_fields | {_DUP_EXPORTER_IDENTITY}
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, 0)
     exclusion_manifest = build_exclusion_manifest(
         redacted_fields=redacted_fields,
@@ -538,17 +643,17 @@ def _fixture_redacted_provenance_nested_redacted() -> tuple[str, str, dict[str, 
     private_pem, public_pem = api.generate_keypair()
     event = {
         "id": "00000000-0000-0000-0000-0000000000d4",
-        "event_type": "run.started",
-        "actor_user_id": None,
-        "resource_type": "run",
-        "resource_id": "run-1",
-        "payload_json": {"field_provenance": [{"field": "custom", "value": {"raw_output": "SECRET"}}]},
-        "request_id": None,
-        "previous_hash": None,
-        "created_at": "2026-01-01T00:00:00+00:00",
+        _DUP_EVENT_TYPE: _DUP_RUN_STARTED,
+        _DUP_ACTOR_USER_ID: None,
+        _DUP_RESOURCE_TYPE: "run",
+        _DUP_RESOURCE_ID: "run-1",
+        _DUP_PAYLOAD_JSON: {"field_provenance": [{"field": "custom", "value": {_DUP_RAW_OUTPUT: "SECRET"}}]},
+        _DUP_REQUEST_ID: None,
+        _DUP_PREVIOUS_HASH: None,
+        _DUP_CREATED_AT: _DUP_2026_01_01T00_00_00_00_00,
     }
     redacted_events, changed, event_fields = redact_event_payloads([event], frozenset(PACK_REDACTION_CLASSES))
-    redacted_fields = event_fields | {"exporter_identity"}
+    redacted_fields = event_fields | {_DUP_EXPORTER_IDENTITY}
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, redacted_fields, changed)
     exclusion_manifest = build_exclusion_manifest(
         redacted_fields=redacted_fields,
@@ -582,14 +687,14 @@ def _fixture_redacted_provenance_nested_unredacted() -> tuple[str, str, dict[str
     private_pem, public_pem = api.generate_keypair()
     event = {
         "id": "00000000-0000-0000-0000-0000000000d5",
-        "event_type": "run.started",
-        "actor_user_id": None,
-        "resource_type": "run",
-        "resource_id": "run-1",
-        "payload_json": {"field_provenance": [{"field": "custom", "value": {"raw_output": "PLAINTEXT"}}]},
-        "request_id": None,
-        "previous_hash": None,
-        "created_at": "2026-01-01T00:00:00+00:00",
+        _DUP_EVENT_TYPE: _DUP_RUN_STARTED,
+        _DUP_ACTOR_USER_ID: None,
+        _DUP_RESOURCE_TYPE: "run",
+        _DUP_RESOURCE_ID: "run-1",
+        _DUP_PAYLOAD_JSON: {"field_provenance": [{"field": "custom", "value": {_DUP_RAW_OUTPUT: "PLAINTEXT"}}]},
+        _DUP_REQUEST_ID: None,
+        _DUP_PREVIOUS_HASH: None,
+        _DUP_CREATED_AT: _DUP_2026_01_01T00_00_00_00_00,
     }
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
     exclusion_manifest = build_exclusion_manifest(
@@ -627,14 +732,14 @@ def _fixture_deeply_nested_event_payload() -> tuple[str, str, dict[str, Any] | N
         nested = {"n": nested}
     event = {
         "id": "00000000-0000-0000-0000-0000000000d1",
-        "event_type": "run.started",
-        "actor_user_id": None,
-        "resource_type": "run",
-        "resource_id": "run-1",
-        "payload_json": {"nested": nested},
-        "request_id": None,
-        "previous_hash": None,
-        "created_at": "2026-01-01T00:00:00+00:00",
+        _DUP_EVENT_TYPE: _DUP_RUN_STARTED,
+        _DUP_ACTOR_USER_ID: None,
+        _DUP_RESOURCE_TYPE: "run",
+        _DUP_RESOURCE_ID: "run-1",
+        _DUP_PAYLOAD_JSON: {"nested": nested},
+        _DUP_REQUEST_ID: None,
+        _DUP_PREVIOUS_HASH: None,
+        _DUP_CREATED_AT: _DUP_2026_01_01T00_00_00_00_00,
     }
     descriptor = build_redaction_descriptor(PACK_REDACTION_CLASSES, set(), 0)
     exclusion_manifest = build_exclusion_manifest(redacted_fields=set(), excluded_fields=set(PACK_EXCLUDED_FIELDS), redacted_event_count=0)
@@ -672,14 +777,14 @@ def _fixture_embedded_key_mismatch() -> tuple[str, str, dict[str, Any] | None]:
 def _fixture_unsigned() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     pack = _build_pack(private_pem)
-    del pack["signature"]
+    del pack[_DUP_SIGNATURE]
     return json.dumps(pack), public_pem, pack
 
 
 def _fixture_non_ed25519_signature() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     pack = _build_pack(private_pem)
-    pack["signature"] = {"algorithm": "rsa", "value": "x"}
+    pack[_DUP_SIGNATURE] = {"algorithm": "rsa", "value": "x"}
     return json.dumps(pack), public_pem, pack
 
 
@@ -692,15 +797,15 @@ def _fixture_unlisted_file() -> tuple[str, str, dict[str, Any] | None]:
 
 def _fixture_missing_listed_file() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
-    pack = _build_pack(private_pem, extra_files={"notes.txt": b"hello"})
-    del pack["files"]["notes.txt"]
+    pack = _build_pack(private_pem, extra_files={_DUP_NOTES_TXT: b"hello"})
+    del pack["files"][_DUP_NOTES_TXT]
     return json.dumps(pack), public_pem, pack
 
 
 def _fixture_unknown_key_id() -> tuple[str, str, dict[str, Any] | None]:
     private_pem, public_pem = _api().generate_keypair()
     pack = _build_pack(private_pem)
-    pack["signature"]["key_id"] = "0" * 16
+    pack[_DUP_SIGNATURE]["key_id"] = "0" * 16
     return json.dumps(pack), public_pem, pack
 
 
@@ -743,6 +848,9 @@ _CASES = [
     pytest.param(_fixture_unsupported_envelope_pack_version, id="unsupported-envelope-pack-version"),
     pytest.param(_fixture_non_string_envelope_pack_version, id="non-string-envelope-pack-version"),
     pytest.param(_fixture_unsupported_version_in_both, id="unsupported-version-in-both"),
+    pytest.param(_fixture_capture_degraded, id="capture-degraded"),
+    pytest.param(_fixture_capture_degraded_without_note, id="capture-degraded-without-note"),
+    pytest.param(_fixture_redacted_capture_degraded, id="redacted-capture-degraded"),
     pytest.param(_fixture_gapped_run_chain, id="gapped-run-chain"),
     pytest.param(_fixture_truncated_pack, id="truncated-pack"),
     pytest.param(_fixture_truncation_anchor_mismatch, id="truncation-anchor-mismatch"),
@@ -822,7 +930,7 @@ def _run_script(pack_path: Path, key_path: Path, *extra: str) -> subprocess.Comp
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("build_fixture", _CASES)
+@pytest.mark.parametrize(_DUP_BUILD_FIXTURE, _CASES)
 def test_standalone_verifier_matches_platform(build_fixture: Any, tmp_path: Path) -> None:
     api = _api()
     pack_text, key_text, pack_obj = build_fixture()
@@ -831,7 +939,7 @@ def test_standalone_verifier_matches_platform(build_fixture: Any, tmp_path: Path
     platform_result = _platform_result(pack_path, key_text, pack_obj)
     platform_code = api.exit_code_for_result(platform_result)
 
-    completed = _run_script(pack_path, key_path, "--json")
+    completed = _run_script(pack_path, key_path, _DUP_JSON)
 
     standalone = json.loads(completed.stdout)
     assert completed.returncode == platform_code, completed.stderr
@@ -839,7 +947,74 @@ def test_standalone_verifier_matches_platform(build_fixture: Any, tmp_path: Path
 
 
 @pytest.mark.parametrize(
-    ("build_fixture", "expected_got"),
+    _DUP_BUILD_FIXTURE,
+    [
+        pytest.param(_fixture_capture_degraded, id="capture-degraded"),
+        pytest.param(_fixture_capture_degraded_without_note, id="capture-degraded-without-note"),
+        pytest.param(_fixture_redacted_capture_degraded, id="redacted-capture-degraded"),
+    ],
+)
+def test_standalone_text_and_json_surface_capture_degraded_like_platform(build_fixture: Any, tmp_path: Path) -> None:
+    """OBS-07 parity: the standalone verifier surfaces the degraded marker and note.
+
+    Without the marker in the standalone result, a degraded pack read
+    ``VALID verified`` with no degraded mention (the platform printed
+    ``capture degraded: yes - ...``), and the generic JSON parity test passed
+    because it had no degraded fixture. This pins the standalone JSON fields, the
+    exact platform human output, and a negative control on a clean pack.
+    """
+    from farna.cli.evidence import _format_result
+
+    api = _api()
+    pack_text, key_text, pack_obj = build_fixture()
+    assert pack_obj is not None
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
+
+    platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
+    assert platform_result.capture_degraded is True
+    platform_json = platform_result.to_dict()
+    assert platform_json[_DUP_CAPTURE_DEGRADED] is True
+    if "capture_degraded_note" in platform_json:
+        assert "not complete" in platform_json["capture_degraded_note"]
+
+    completed = _run_script(pack_path, key_path, _DUP_JSON)
+    standalone = json.loads(completed.stdout)
+    assert completed.returncode == api.exit_code_for_result(platform_result), completed.stderr
+    assert standalone == platform_json
+    assert standalone[_DUP_CAPTURE_DEGRADED] is True
+
+    text_result = _run_script(pack_path, key_path)
+    assert text_result.returncode == 0, text_result.stderr
+    assert "capture degraded: yes - " in text_result.stdout
+    assert "not complete" in text_result.stdout
+    assert text_result.stdout == _format_result(platform_result) + "\n"
+
+
+def test_clean_pack_has_no_capture_degraded_surface(tmp_path: Path) -> None:
+    """Negative control: a clean pack's JSON and text never mention capture degradation.
+
+    Fails if the degraded qualifier leaks onto an ordinary pack.
+    """
+    pack_text, key_text, pack_obj = _fixture_valid()
+    assert pack_obj is not None
+    pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
+
+    platform_result = _api().verify_evidence_pack(pack_obj, public_key_pem=key_text)
+    assert platform_result.capture_degraded is None
+    assert _DUP_CAPTURE_DEGRADED not in platform_result.to_dict()
+
+    completed = _run_script(pack_path, key_path, _DUP_JSON)
+    standalone = json.loads(completed.stdout)
+    assert _DUP_CAPTURE_DEGRADED not in standalone
+    assert completed.returncode == 0, completed.stderr
+
+    text_result = _run_script(pack_path, key_path)
+    assert text_result.returncode == 0, text_result.stderr
+    assert "capture degraded" not in text_result.stdout
+
+
+@pytest.mark.parametrize(
+    (_DUP_BUILD_FIXTURE, "expected_got"),
     [
         pytest.param(_fixture_unsupported_pack_version, "'2'", id="unsupported-version"),
         pytest.param(_fixture_non_string_pack_version, "int", id="non-string-version"),
@@ -865,15 +1040,15 @@ def test_unrecognised_pack_version_reads_unchecked_in_both_verifiers(build_fixtu
     pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
 
     platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
-    assert platform_result.outcome == "unchecked"
+    assert platform_result.outcome == _DUP_UNCHECKED
     assert platform_result.valid is False
     assert api.exit_code_for_result(platform_result) == 2
-    assert any(message.endswith(f"; got {expected_got}") and "pack_version" in message for message in platform_result.errors)
+    assert any(message.endswith(f"; got {expected_got}") and _DUP_PACK_VERSION in message for message in platform_result.errors)
 
-    completed = _run_script(pack_path, key_path, "--json")
+    completed = _run_script(pack_path, key_path, _DUP_JSON)
     standalone = json.loads(completed.stdout)
     assert completed.returncode == 2, completed.stderr
-    assert standalone["outcome"] == "unchecked"
+    assert standalone["outcome"] == _DUP_UNCHECKED
 
 
 def test_the_same_bad_version_in_both_places_is_reported_once(tmp_path: Path) -> None:
@@ -889,21 +1064,21 @@ def test_the_same_bad_version_in_both_places_is_reported_once(tmp_path: Path) ->
     pack_path, key_path = _write_inputs(tmp_path, pack_text, key_text)
 
     platform_result = api.verify_evidence_pack(pack_obj, public_key_pem=key_text)
-    version_errors = [message for message in platform_result.errors if "pack_version" in message]
+    version_errors = [message for message in platform_result.errors if _DUP_PACK_VERSION in message]
     assert version_errors == ["manifest 'pack_version' must be a supported version string (supported: 1); got '2'"]
 
-    completed = _run_script(pack_path, key_path, "--json")
+    completed = _run_script(pack_path, key_path, _DUP_JSON)
     standalone = json.loads(completed.stdout)
     assert completed.returncode == 2, completed.stderr
-    assert standalone["outcome"] == "unchecked"
+    assert standalone["outcome"] == _DUP_UNCHECKED
     assert standalone["errors"] == list(platform_result.errors)
 
 
 @pytest.mark.parametrize(
-    "build_fixture",
+    _DUP_BUILD_FIXTURE,
     [
         pytest.param(_fixture_valid, id="valid"),
-        pytest.param(_fixture_manifest_edited_after_signing, id="tampered"),
+        pytest.param(_fixture_manifest_edited_after_signing, id=_DUP_TAMPERED),
     ],
 )
 def test_human_output_first_line_matches_platform_validity(build_fixture: Any, tmp_path: Path) -> None:
@@ -1010,18 +1185,18 @@ def test_supported_pack_version_set_matches_the_platform_supported_set() -> None
 
 
 @pytest.mark.parametrize(
-    ("build_fixture", "expected_outcome"),
+    (_DUP_BUILD_FIXTURE, "expected_outcome"),
     [
-        pytest.param(_fixture_redacted_pack, "verified", id="redacted-valid"),
-        pytest.param(_fixture_redacted_malformed_exclusion_manifest, "unchecked", id="redacted-malformed-exclusion"),
-        pytest.param(_fixture_redacted_tampered_exclusion_manifest, "tampered", id="redacted-tampered-exclusion"),
-        pytest.param(_fixture_redacted_exclusion_manifest_object_item, "unchecked", id="redacted-exclusion-object-item"),
-        pytest.param(_fixture_redacted_exclusion_manifest_array_item, "unchecked", id="redacted-exclusion-array-item"),
-        pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, "tampered", id="redacted-exclusion-missing-real-field"),
-        pytest.param(_fixture_redacted_binding_snapshot_default_params, "verified", id="redacted-binding-snapshot-default-params"),
-        pytest.param(_fixture_redacted_provenance_nested_redacted, "verified", id="redacted-provenance-nested-redacted"),
-        pytest.param(_fixture_redacted_provenance_nested_unredacted, "tampered", id="redacted-provenance-nested-unredacted"),
-        pytest.param(_fixture_deeply_nested_event_payload, "unchecked", id="deeply-nested-event-payload"),
+        pytest.param(_fixture_redacted_pack, _DUP_VERIFIED, id="redacted-valid"),
+        pytest.param(_fixture_redacted_malformed_exclusion_manifest, _DUP_UNCHECKED, id="redacted-malformed-exclusion"),
+        pytest.param(_fixture_redacted_tampered_exclusion_manifest, _DUP_TAMPERED, id="redacted-tampered-exclusion"),
+        pytest.param(_fixture_redacted_exclusion_manifest_object_item, _DUP_UNCHECKED, id="redacted-exclusion-object-item"),
+        pytest.param(_fixture_redacted_exclusion_manifest_array_item, _DUP_UNCHECKED, id="redacted-exclusion-array-item"),
+        pytest.param(_fixture_redacted_exclusion_manifest_missing_real_field, _DUP_TAMPERED, id="redacted-exclusion-missing-real-field"),
+        pytest.param(_fixture_redacted_binding_snapshot_default_params, _DUP_VERIFIED, id="redacted-binding-snapshot-default-params"),
+        pytest.param(_fixture_redacted_provenance_nested_redacted, _DUP_VERIFIED, id="redacted-provenance-nested-redacted"),
+        pytest.param(_fixture_redacted_provenance_nested_unredacted, _DUP_TAMPERED, id="redacted-provenance-nested-unredacted"),
+        pytest.param(_fixture_deeply_nested_event_payload, _DUP_UNCHECKED, id="deeply-nested-event-payload"),
     ],
 )
 def test_redacted_parity_fixtures_have_expected_verdicts(build_fixture: Any, expected_outcome: str) -> None:

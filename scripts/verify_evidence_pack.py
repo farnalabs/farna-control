@@ -157,12 +157,16 @@ _LIT_33 = "truncated"
 _LIT_34 = "utf-8"
 _LIT_35 = "valid"
 _LIT_36 = "value"
+_LIT_37 = "capture_degraded"
+_LIT_38 = "capture_degraded_note"
+_LIT_39 = "degraded_note"
 OUTCOME_VERIFIED = "verified"
 OUTCOME_TAMPERED = "tampered"
 OUTCOME_UNCHECKED = "unchecked"
 OUTCOME_UNSIGNED = "unsigned"
 OUTCOME_NOT_VERIFIED = "outcome_not_verified"
 EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
+_CAPTURE_DEGRADED_FALLBACK_NOTE = "the run record is capture-degraded and is not complete"
 _REDACTED_SENTINEL = "[REDACTED]"
 
 #: Mirror of ``farna.core.redaction_vocabulary`` (this file must not import farna).
@@ -347,6 +351,10 @@ _MAX_CHECKSUMS_BYTES = 4 * 1024 * 1024
 #: comparison, case-insensitively. One definition so the printed label, the
 #: accepted-prefix check and the prefix length can never drift apart.
 _SHA256_PREFIX = "sha256:"
+
+#: Placeholder path used by the ``--help`` by-hand reproduction commands. It is
+#: single-quoted per shell so the printed command is runnable as printed.
+_QUOTED_FILE_PLACEHOLDER = "'<file>'"
 
 #: Defensive ceiling on a single bundle file, and the equivalent base64 length.
 _MAX_FILE_BYTES = 512 * 1024 * 1024
@@ -607,6 +615,11 @@ class OfflineVerificationResult:
     outcome: str
     redaction: Mapping[str, Any] | None = None
     exclusion_manifest: Mapping[str, Any] | None = None
+    # OBS-07: the signed manifest's capture-degraded marker, surfaced after
+    # authorship verifies. ``None`` on a clean pack (or an old pack without
+    # the field) so the serialized result stays byte-identical for it.
+    capture_degraded: bool | None = None
+    capture_degraded_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -622,6 +635,10 @@ class OfflineVerificationResult:
             payload[_LIT_29] = self.redaction
         if self.exclusion_manifest is not None:
             payload[_LIT_10] = self.exclusion_manifest
+        if self.capture_degraded is not None:
+            payload[_LIT_37] = self.capture_degraded
+        if self.capture_degraded_note is not None:
+            payload[_LIT_38] = self.capture_degraded_note
         return payload
 
 
@@ -729,7 +746,21 @@ def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Of
         outcome=outcome,
         redaction=dict(manifest[_LIT_29]) if authorship_ok and isinstance(manifest.get(_LIT_29), Mapping) else None,
         exclusion_manifest=dict(manifest[_LIT_10]) if authorship_ok and isinstance(manifest.get(_LIT_10), Mapping) else None,
+        capture_degraded=_capture_degraded_descriptor(manifest) if authorship_ok else None,
+        capture_degraded_note=_capture_degraded_note(manifest) if authorship_ok else None,
     )
+
+
+def _capture_degraded_descriptor(manifest: Mapping[str, Any]) -> bool | None:
+    """The signed capture-degraded marker, surfaced after authorship verifies."""
+    value = manifest.get(_LIT_37)
+    return value if isinstance(value, bool) else None
+
+
+def _capture_degraded_note(manifest: Mapping[str, Any]) -> str | None:
+    """The signed degraded note, surfaced after authorship verifies."""
+    value = manifest.get(_LIT_38)
+    return value if isinstance(value, str) and value else None
 
 
 def _classify_outcome(
@@ -1800,6 +1831,14 @@ def format_result(result: OfflineVerificationResult) -> str:
     if result.exclusion_manifest:
         note = result.exclusion_manifest.get(_LIT_20)
         lines.append(f"  exclusions:   signed manifest present; {note}")
+    exclusion_degraded = result.exclusion_manifest.get(_LIT_37) is True if result.exclusion_manifest else False
+    if result.capture_degraded is True or exclusion_degraded:
+        degraded_note = result.capture_degraded_note
+        if not degraded_note and result.exclusion_manifest:
+            degraded_note = result.exclusion_manifest.get(_LIT_39)
+        if not isinstance(degraded_note, str) or not degraded_note:
+            degraded_note = _CAPTURE_DEGRADED_FALLBACK_NOTE
+        lines.append(f"  capture degraded: yes - {degraded_note}")
     if result.redaction:
         rule_set = result.redaction.get("rule_set")
         rule_set_text = _LIT_2.join(map(str, rule_set)) if isinstance(rule_set, (list, tuple)) else _LIT_0
@@ -1917,8 +1956,8 @@ def _build_parser() -> argparse.ArgumentParser:
             "swapped file; it does NOT prove an uncompromised build. The stronger "
             "anchors are the signed release manifest, build provenance, and "
             "reading this script itself. Reproduce the digest by hand: "
-            "sha256sum '<file>' or shasum -a 256 '<file>' on Linux and macOS; "
-            "(Get-FileHash -LiteralPath \\x27<file>\\x27 -Algorithm SHA256).Hash on Windows. "
+            f"sha256sum {_QUOTED_FILE_PLACEHOLDER} or shasum -a 256 {_QUOTED_FILE_PLACEHOLDER} on Linux and macOS; "
+            f"(Get-FileHash -LiteralPath {_QUOTED_FILE_PLACEHOLDER} -Algorithm SHA256).Hash on Windows. "
             "The path is single-quoted for each shell so a legal path containing "
             "shell metacharacters is passed through literally."
         ),

@@ -27,6 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from farna.api.dependencies import get_db_session
+from farna.api.routes.lifecycle_maps import get_journey_endpoint
 from farna.api.routes.lifecycle_maps import router as lifecycle_maps_router
 from farna.auth.dependencies import get_current_tenant_user, get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
@@ -45,6 +46,7 @@ from farna.db.models.base import Base
 from farna.db.models.journey import Journey
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.organisation import Organisation
 from farna.db.models.pipeline import Pipeline
 from farna.db.models.run import Run
@@ -72,6 +74,7 @@ _TABLES: list[Table] = cast(
         Run.__table__,
         Pipeline.__table__,
         TeamMembership.__table__,
+        ObservationCapture.__table__,
     ],
 )
 
@@ -831,6 +834,52 @@ class TestViewerAccountTeamScope:
         assert await get_map_journey(session, map_id=_MAP, kind="github_issue", ref="a/b#5") is not None
 
 
+class TestJourneyDetailRouteRealSession:
+    async def test_detail_reads_degraded_capture_inside_the_transaction_on_autobegin_false_session(self, engine: AsyncEngine) -> None:
+        """FAR-3427: the capture-degraded lookup must run inside the route's
+        transaction. With the production autobegin=False session factory, a
+        query issued after ``session.begin()`` exits raises InvalidRequestError
+        and turns every journey with run history into a 500."""
+        maker = async_sessionmaker(engine, expire_on_commit=False, autobegin=False)
+        async with maker() as seed_session, seed_session.begin():
+            await _seed_org(seed_session)
+            await _seed_map(seed_session)
+            await _seed_stage(seed_session)
+            await _seed_journey(seed_session, kind="linear", ref="FAR-1", map_id=_MAP)
+            run = await _seed_run(
+                seed_session,
+                kind="linear",
+                ref="FAR-1",
+                completed_at=datetime(2026, 1, 5, tzinfo=UTC),
+            )
+            seed_session.add(
+                ObservationCapture(
+                    run_id=run.id,
+                    capture_class="approval",
+                    payload={},
+                    capture_degraded=True,
+                )
+            )
+
+        principal = TenantPrincipal(
+            username="admin",
+            organisation_id=_ORG,
+            account_id=_ACCOUNT,
+            org_role="admin",
+        )
+        async with maker() as route_session:
+            response = await get_journey_endpoint(
+                lifecycle_map_id=_MAP,
+                kind="linear",
+                ref="FAR-1",
+                session=route_session,
+                principal=principal,
+                _=principal,
+            )
+
+        assert response.runs[0].capture_degraded is True
+
+
 # ---------------------------------------------------------------------------
 # Route layer — permissions, team scope, errors, wire shape
 # ---------------------------------------------------------------------------
@@ -1154,6 +1203,10 @@ class TestRoutes:
             ),
             patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
             patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={}),
+            ),
             TestClient(app) as c,
         ):
             resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")
@@ -1173,6 +1226,7 @@ class TestRoutes:
                 "completed_at": "2026-01-05T00:00:00Z",
                 "provenance": "manual",
                 "execution_origin": None,
+                "capture_degraded": False,
             }
         ]
 
@@ -1199,6 +1253,10 @@ class TestRoutes:
             ),
             patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
             patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={}),
+            ),
             TestClient(app) as c,
         ):
             resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")
@@ -1209,6 +1267,47 @@ class TestRoutes:
         # The run-history ``provenance`` stays the run's trigger type even for a
         # dispatched run — FAR-1693 composes only ``execution_origin`` here.
         assert resp.json()["runs"][0]["provenance"] == "manual"
+
+    def test_detail_run_history_carries_capture_degraded_marker(self, mock_session: AsyncMock) -> None:
+        """OBS-07: a degraded complete journey run carries the marker on the wire."""
+        from farna.db.crud.observation_capture import CaptureDegradedSummary
+
+        app = _make_app()
+
+        async def override_session() -> AsyncGenerator[AsyncSession, None]:
+            yield mock_session
+
+        app.dependency_overrides[get_db_session] = override_session
+        journey = _make_journey_mock()
+        run = MagicMock()
+        run.id = uuid.uuid4()
+        run.status = "complete"
+        run.completed_at = datetime(2026, 1, 5, tzinfo=UTC)
+        run.trigger_type = "manual"
+        run.execution_origin = None
+        summary = CaptureDegradedSummary(
+            capture_degraded=True,
+            degraded_capture_count=1,
+            degraded_capture_classes=("approval",),
+        )
+        with (
+            patch(
+                "farna.api.routes.lifecycle_maps.get_lifecycle_map",
+                new=AsyncMock(return_value=_make_map_mock()),
+            ),
+            patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
+            patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={run.id: summary}),
+            ),
+            TestClient(app) as c,
+        ):
+            resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")
+        app.dependency_overrides.clear()
+
+        assert resp.status_code == 200
+        assert resp.json()["runs"][0]["capture_degraded"] is True
 
     def test_detail_empty_run_history(self, mock_session: AsyncMock) -> None:
         app = _make_app()
