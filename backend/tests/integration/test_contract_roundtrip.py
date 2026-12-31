@@ -76,6 +76,8 @@ from sqlalchemy import text
 
 from farna.auth.jwt import create_access_token, decode_principal
 from farna.capture.activity import AGENT_ACTIVITY_SCOPE_NOTE
+from farna.component_compatibility import ComponentCompatibilityReport, ComponentCompatibilitySelection
+from farna.components_inventory import ComponentsInventory
 from farna.core.evidence_pack import EvidenceSigningError
 from farna.detection_only import DETECTION_ONLY_DISCLOSURE, find_prevention_claims
 from farna.settings import get_settings
@@ -4131,6 +4133,35 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                 "curatorial_health": {"state": "complete", "reasons": []},
                 "compatibility": [
                     {
+                        "stack_tuple": "python-uv-pytest",
+                        "stack_name": "Python with uv and pytest",
+                        "stack_status": "not_yet_supported",
+                        "stack_versions": {
+                            "language": "3.12.4",
+                            "toolchain": "0.11.13",
+                            "package_manager": "0.11.13",
+                            "test": "9.1.1",
+                            "lint": "0.17.8",
+                        },
+                        "status": "incompatible",
+                        "compatible": False,
+                        "versions": [],
+                        "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
+                        "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
+                        "provenance": "declared",
+                        "field_provenance": {
+                            "stack_tuple": "declared",
+                            "stack_name": "declared",
+                            "stack_status": "declared",
+                            "stack_versions": "declared",
+                            "status": "declared",
+                            "compatible": "derived",
+                            "versions": "declared",
+                            "reason": "declared",
+                            "reference": "derived",
+                        },
+                    },
+                    {
                         "stack_tuple": "typescript-pnpm-vitest",
                         "stack_name": "TypeScript with pnpm and vitest",
                         "stack_status": "supported",
@@ -4158,7 +4189,7 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
                             "reason": "declared",
                             "reference": "derived",
                         },
-                    }
+                    },
                 ],
             }
         ],
@@ -5595,6 +5626,15 @@ def test_sampled_routes_have_a_generated_frontend_type() -> None:
             )
 
     assert not problems, "\n".join(problems)
+
+
+def test_components_contract_samples_validate_against_production_models() -> None:
+    inventory = ComponentsInventory.model_validate(SAMPLE_PAYLOADS["/api/v1/components"])
+    report = ComponentCompatibilityReport.model_validate(SAMPLE_PAYLOADS["/api/v1/components/compatibility"])
+    selection = ComponentCompatibilitySelection.model_validate(SAMPLE_PAYLOADS["/api/v1/components/compatibility/selection"])
+    assert inventory.schema_version == 3
+    assert report.stack_tuple == "typescript-pnpm-vitest"
+    assert selection.component_id == "postgres"
 
 
 def test_checker_catches_camelcase_snake_case_mismatch() -> None:
