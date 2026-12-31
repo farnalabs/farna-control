@@ -177,8 +177,11 @@ export function useCheckPolicyGate({
       } else {
         gate = data ?? null
       }
-    } catch {
-      // Network-level failure only — treat as "no gate known".
+    } catch (err) {
+      console.warn(
+        '[check-policy-gate] could not load the policy gate; treating it as no gate known',
+        formatApiError(err),
+      )
       gate = null
     }
     if (gate && typeof gate.action === 'string' && isKnownPolicyGateAction(gate.action)) {

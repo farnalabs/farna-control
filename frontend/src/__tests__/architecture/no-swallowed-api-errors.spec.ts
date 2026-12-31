@@ -193,7 +193,11 @@ function isPromiseAllCall(call: ts.CallExpression): boolean {
 function functionReadsErrorOnParam(fn: FunctionNode, paramIndex: number): boolean {
   const param = fn.parameters[paramIndex]
   if (!param || !fn.body) return false
-  if (ts.isObjectBindingPattern(param.name)) return objectErrorBindingName(param.name) !== null
+  if (ts.isObjectBindingPattern(param.name)) {
+    const local = objectErrorBindingName(param.name)
+    if (local === null) return false
+    return identifierUsedIn(fn.body, local, param.name.getEnd(), () => true)
+  }
   if (!ts.isIdentifier(param.name)) return false
   const paramName = param.name.text
   let found = false
@@ -226,25 +230,32 @@ function functionReadsErrorOnParam(fn: FunctionNode, paramIndex: number): boolea
         holder &&
         ts.isVariableDeclaration(holder) &&
         holder.initializer === up &&
-        ts.isObjectBindingPattern(holder.name) &&
-        objectErrorBindingName(holder.name) !== null
+        ts.isObjectBindingPattern(holder.name)
       ) {
-        found = true
-        return
+        const local = objectErrorBindingName(holder.name)
+        if (local !== null && identifierUsedIn(fn.body!, local, holder.getEnd(), () => true)) {
+          found = true
+          return
+        }
       }
     }
-    if (
-      ts.isVariableDeclaration(node) &&
-      ts.isObjectBindingPattern(node.name) &&
-      objectErrorBindingName(node.name) !== null
-    ) {
-      let init: ts.Expression | undefined = node.initializer
-      while (init && (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init) || ts.isAsExpression(init))) {
-        init = init.expression
-      }
-      if (init && ts.isCallExpression(init) && ts.isIdentifier(init.expression) && init.expression.text === paramName) {
-        found = true
-        return
+    if (ts.isVariableDeclaration(node) && ts.isObjectBindingPattern(node.name)) {
+      const local = objectErrorBindingName(node.name)
+      if (local !== null) {
+        let init: ts.Expression | undefined = node.initializer
+        while (init && (ts.isAwaitExpression(init) || ts.isParenthesizedExpression(init) || ts.isAsExpression(init))) {
+          init = init.expression
+        }
+        if (
+          init &&
+          ts.isCallExpression(init) &&
+          ts.isIdentifier(init.expression) &&
+          init.expression.text === paramName &&
+          identifierUsedIn(fn.body!, local, node.getEnd(), () => true)
+        ) {
+          found = true
+          return
+        }
       }
     }
     ts.forEachChild(node, walk)
@@ -428,11 +439,14 @@ function derivedValueReadsError(expr: ts.Expression, depth = 0): boolean {
     if (parent.name.text === 'error' || parent.name.text === 'response') return true
     const call = parent.parent
     if (ts.isCallExpression(call) && call.expression === parent) {
-      if (ITERATION_METHODS.has(parent.name.text)) {
-        if (iterationCallbackReadsError(parent.name.text, call.arguments[0])) return true
-        if (ELEMENT_PRESERVING_METHODS.has(parent.name.text)) {
-          return derivedValueReadsError(call, depth + 1)
-        }
+      if (
+        ITERATION_METHODS.has(parent.name.text) &&
+        iterationCallbackReadsError(parent.name.text, call.arguments[0])
+      ) {
+        return true
+      }
+      if (ELEMENT_PRESERVING_METHODS.has(parent.name.text)) {
+        return derivedValueReadsError(call, depth + 1)
       }
     }
     return false
@@ -843,14 +857,34 @@ describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
   })
 
   it('accepts an error read derived from the result through array iteration', () => {
-    const { violations } = scanSource(
+    const accepted = [
       `export async function check() {
         const responses = await Promise.all([api.GET('/api/v1/a'), api.GET('/api/v1/b')])
         return responses.some((r) => r.response?.status === 403)
       }`,
+      `export async function first() {
+        const responses = await Promise.all([api.GET('/api/v1/a'), api.GET('/api/v1/b')])
+        if (responses.slice(0, 1).some((r) => r.error)) throw new Error('failed')
+        return responses
+      }`,
+    ]
+    for (const source of accepted) {
+      expect(scanSource(source, 'synthetic.ts').violations, source).toEqual([])
+    }
+  })
+
+  it('flags a result passed to a helper whose destructured error is never used', () => {
+    const { violations } = scanSource(
+      `function pick({ data, error }: { data?: string; error?: unknown }) {
+        return data
+      }
+      export async function load() {
+        return pick(await api.GET('/api/v1/things'))
+      }`,
       'synthetic.ts',
     )
-    expect(violations).toEqual([])
+    expect(violations).toHaveLength(1)
+    expect(violations[0].reason).toBe('argument-to:pick')
   })
 
   it('flags a discarded result and a .then that drops the error', () => {

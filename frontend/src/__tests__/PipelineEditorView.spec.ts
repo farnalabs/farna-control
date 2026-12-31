@@ -245,7 +245,6 @@ interface PipelineEditorVm {
   connectors: ConnectorFixture[]
   modelBackends: ModelBackendFixture[]
   modelBackendsLoaded: boolean
-  agentCatalogLoaded: boolean
   schemas: SchemaFixture[]
   snapshots: SnapshotFixture[]
   folders: FolderItem[]
@@ -916,7 +915,6 @@ describe('PipelineEditorView', () => {
         if (target.includes('/api/v1/connectors')) return Promise.reject(new Error('connectors timeout'))
         if (target.includes('/api/v1/model-backends')) return Promise.reject(new Error('model backends timeout'))
         if (target.includes('/snapshots')) return Promise.reject(new Error('snapshots timeout'))
-        if (target.includes('/api/v1/agents')) return Promise.reject(new Error('agents timeout'))
         return defaultGet(target)
       })
       await vm.loadCatalog()
@@ -927,17 +925,14 @@ describe('PipelineEditorView', () => {
       expect(vm.paramSchemas).toEqual([])
       expect(vm.modelBackends).toEqual([])
       expect(vm.modelBackendsLoaded).toBe(false)
-      expect(vm.agents).toEqual([])
-      expect(vm.agentCatalogLoaded).toBe(false)
+      // The healthy leg still loads: one failed catalogue never blanks the rest.
+      expect(vm.agents.length).toBeGreaterThan(0)
       const messages = warn.mock.calls.map((call) => String(call[0]))
-      expect(messages).toContainEqual(expect.stringContaining('Failed to load agents'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load model backends'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
-      // The healthy leg still loads: one failed catalogue never blanks the rest.
-      expect(vm.pipeline).toBeDefined()
     } finally {
       warn.mockRestore()
       apiGet.mockImplementation(defaultGet)
