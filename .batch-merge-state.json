@@ -1,7 +1,7 @@
 {
   "attempt": 2,
   "base_sha": "57671cb12b34185b993dda1993fde2b9b1f49581",
-  "batch_head_sha": "45f7a72430a3221df4bdbadd76503ec64ac37e80",
+  "batch_head_sha": "68bfb747bf3a9a68e124c47fb0eb3bef79c0b599",
   "batch_id": "1798664763-c5deb9ea",
   "branch": "batch/1798664763-c5deb9ea",
   "checkpointed_at": "2026-12-30T21:06:18Z",
@@ -550,9 +550,18 @@
       "group_total": 3,
       "partial": false,
       "sha": "45f7a72430a3221df4bdbadd76503ec64ac37e80"
+    },
+    {
+      "attempt": 2,
+      "completed": true,
+      "group_index": 3,
+      "group_key": "job:Validation: new issues gate (SonarCloud)",
+      "group_total": 3,
+      "partial": false,
+      "sha": "68bfb747bf3a9a68e124c47fb0eb3bef79c0b599"
     }
   ],
-  "repair_commit": "45f7a72430a3221df4bdbadd76503ec64ac37e80",
+  "repair_commit": "68bfb747bf3a9a68e124c47fb0eb3bef79c0b599",
   "repair_progress": {
     "groups": [
       {
@@ -584,12 +593,13 @@
     ],
     "groups_done": [
       "file:tests/docker/test_two_runners_capacity_e2e.py",
-      "job:Validation: backend lint"
+      "job:Validation: backend lint",
+      "job:Validation: new issues gate (SonarCloud)"
     ],
     "run_id": 52861817821
   },
   "run_id": 52861817821,
-  "updated_at": "2026-12-31T00:01:55Z",
+  "updated_at": "2026-12-31T00:03:57Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5003,
   "version": 1
