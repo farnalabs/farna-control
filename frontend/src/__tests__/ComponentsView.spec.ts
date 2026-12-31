@@ -888,6 +888,27 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.findAll('[data-testid="components-compatibility-result"]').length).toBeGreaterThan(0)
   })
 
+  it('does not refetch compatibility on retry when no stack tuple is selected', async () => {
+    mockGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/components/compatibility') {
+        return Promise.resolve({ data: undefined, error: 'compat down', response: { status: 500 } })
+      }
+      return Promise.resolve(ok(inventory()))
+    })
+
+    const wrapper = await mountView()
+    expect(wrapper.get('[data-testid="components-compatibility-error"]').text()).toContain('compat down')
+    const callsBefore = mockGet.mock.calls.filter(([path]) => path === '/api/v1/components/compatibility').length
+
+    wrapper.findComponent(AppSelect).vm.$emit('update:modelValue', '')
+    await flushPromises()
+    await wrapper.get('[data-testid="components-compatibility-retry"]').trigger('click')
+    await flushPromises()
+
+    const callsAfter = mockGet.mock.calls.filter(([path]) => path === '/api/v1/components/compatibility').length
+    expect(callsAfter).toBe(callsBefore)
+  })
+
   it('shows an incomplete compatibility response error', async () => {
     mockGet.mockImplementation((path: string) => {
       if (path === '/api/v1/components/compatibility') return Promise.resolve(ok({ items: [] }))

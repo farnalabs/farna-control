@@ -454,7 +454,7 @@ function isSafeLicenceUrl(url: string | null | undefined): boolean {
 }
 
 function safeLicenceLinks(component: ComponentItem): ComponentItem['licence_links'] {
-  return (component.licence_links ?? []).filter((link) => isSafeLicenceUrl(link.url))
+  return component.licence_links.filter((link) => isSafeLicenceUrl(link.url))
 }
 
 function curatorialHealthLabel(state: string): string {
@@ -528,7 +528,7 @@ function stackLanguageVersion(tuple: StackTupleItem | undefined): string {
 }
 
 function componentCompatibility(component: ComponentItem): ComponentCompatibility[] {
-  return Array.isArray(component.compatibility) ? component.compatibility : []
+  return component.compatibility
 }
 
 // A declaration is only shown as compatible when it is declared compatible AND
