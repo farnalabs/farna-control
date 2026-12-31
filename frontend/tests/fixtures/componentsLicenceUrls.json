@@ -6,6 +6,7 @@
     "https://redis.io/legal/licenses/",
     "https://example.com",
     "https://example.com:8443/path?x=1#y",
+    "https://example.com$foo/licence",
     "https://[2001:db8::1]/licence"
   ],
   "invalid": [
@@ -28,6 +29,9 @@
     "https://example.com%2F@evil.com",
     "https://exa%6dple.com/",
     "https://user%40x@example.com",
+    "https://999.999.999.999",
+    "https://1.2.3.4.5",
+    "https://256.1.1.1",
     "https://example.com:badport",
     "https://[bad",
     "https://[::1]x",
