@@ -139,10 +139,10 @@ def test_release_evidence_records_migration_enables_and_forces_rls() -> None:
 
 
 def test_run_trace_refs_migration_enables_and_forces_rls() -> None:
-    """Migration 0413 owns RLS for run_trace_refs; FORCE must not be lost."""
-    migration = _load_version_module("0413_run_trace_refs.py")
-    source = (_VERSIONS / "0413_run_trace_refs.py").read_text(encoding="utf-8")
-    assert migration.revision == "0413_run_trace_refs"
+    """Migration 0417 owns RLS for run_trace_refs; FORCE must not be lost."""
+    migration = _load_version_module("0417_run_trace_refs.py")
+    source = (_VERSIONS / "0417_run_trace_refs.py").read_text(encoding="utf-8")
+    assert migration.revision == "0417_run_trace_refs"
     assert "ALTER TABLE public.run_trace_refs ENABLE ROW LEVEL SECURITY" in source
     assert "ALTER TABLE public.run_trace_refs FORCE ROW LEVEL SECURITY" in source
     assert "CREATE POLICY rls_org_isolation ON public.run_trace_refs" in source
