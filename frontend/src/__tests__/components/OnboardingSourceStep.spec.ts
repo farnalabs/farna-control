@@ -1075,6 +1075,9 @@ describe('OnboardingSourceStep', () => {
       connectors: fail(500, 'list down'),
       health: ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' }),
     })
+    // Cleanup of the rejected connector also fails, so the connection failure
+    // feedback and its Change action must stay visible instead of falling back
+    // to the connect form.
     deleteMock.mockImplementation(async () => fail(500, 'delete down'))
     const wrapper = mountStep()
     await settle()
