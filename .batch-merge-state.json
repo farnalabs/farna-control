@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "b9c20a5e8759a7ee27ab6047345d51db287abcf6",
+  "batch_head_sha": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -423,9 +423,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "b9c20a5e8759a7ee27ab6047345d51db287abcf6"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 13,
+      "group_key": "file:tests/unit/api/test_admin_spend_limits_gating.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca"
     }
   ],
-  "repair_commit": "b9c20a5e8759a7ee27ab6047345d51db287abcf6",
+  "repair_commit": "6a5c93d3b2906cbe7fad2ff87ad3fbe19c5b48ca",
   "repair_progress": {
     "groups": [
       {
@@ -731,12 +740,13 @@
       "file:tests/unit/api/test_admin_hitl_review_window.py",
       "file:tests/unit/api/test_admin_monitor_config.py",
       "file:tests/unit/api/test_admin_orgs_coverage_gaps.py",
-      "file:tests/unit/api/test_admin_run_data_retention.py"
+      "file:tests/unit/api/test_admin_run_data_retention.py",
+      "file:tests/unit/api/test_admin_spend_limits_gating.py"
     ],
     "run_id": 52999857883
   },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T17:37:57Z",
+  "updated_at": "2026-12-31T17:40:42Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
