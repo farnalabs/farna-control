@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "7b362dd523aff3bc46d63e7542931fc99c8ff715",
+  "batch_head_sha": "de122a411cd943ab7864a4dd43b38f170b063b93",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -532,9 +532,18 @@
       "group_total": 14,
       "partial": false,
       "sha": "7b362dd523aff3bc46d63e7542931fc99c8ff715"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 9,
+      "group_key": "job:Validation: frontend e2e slices",
+      "group_total": 14,
+      "partial": false,
+      "sha": "de122a411cd943ab7864a4dd43b38f170b063b93"
     }
   ],
-  "repair_commit": "7b362dd523aff3bc46d63e7542931fc99c8ff715",
+  "repair_commit": "de122a411cd943ab7864a4dd43b38f170b063b93",
   "repair_progress": {
     "groups": [
       {
@@ -664,12 +673,13 @@
       "job:Validation: backend lint",
       "job:Validation: backend non-unit suites",
       "job:Validation: bdd (full suite)",
-      "job:Validation: frontend checks and build"
+      "job:Validation: frontend checks and build",
+      "job:Validation: frontend e2e slices"
     ],
     "run_id": 52884005678
   },
   "run_id": 52884005678,
-  "updated_at": "2026-12-31T02:58:20Z",
+  "updated_at": "2026-12-31T02:59:15Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
