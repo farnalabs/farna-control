@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "21eacbb93d38175292746b5c8f0c2d3aac5c816c",
+  "batch_head_sha": "44e5cc0ba31d1f8695650309167a2b58950772c3",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -159,13 +159,7 @@
       ],
       "number": 4981,
       "title": "fix: Remove the explanatory comment added in the fixture change to satisfy the repository comment ban."
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3748-login-redis",
       "head_sha": "3157dea2f4370b30758cb09a7cc31f07a3fd832b",
@@ -177,7 +171,13 @@
       ],
       "number": 4982,
       "title": "fix(FAR-3748): fail closed with 503 when the auth rate-limit store is unavailable"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3739-run-priority",
       "head_sha": "d561d84e76bbb418739ab6a1be19fdc009be51d0",
@@ -299,6 +299,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T00:58:02Z",
+  "updated_at": "2026-12-31T01:01:35Z",
   "version": 1
 }
