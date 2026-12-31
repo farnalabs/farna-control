@@ -1138,8 +1138,6 @@ async def _resolve_agent_trace_credentials(
             secret_key = await resolve_credential(backend, secret_key_ref)
     except asyncio.CancelledError:
         raise
-    except AgentTraceUnavailableError:
-        raise
     except CredentialReferenceError as exc:
         raise AgentTraceUnavailableError(f"agent trace credentials could not be resolved: {exc}") from None
     except Exception as exc:
@@ -1170,6 +1168,10 @@ async def _resolve_agent_trace_payload(
     try:
         org_uuid = uuid.UUID(str(org_id))
     except (ValueError, AttributeError, TypeError):
+        _log.warning(
+            "sandbox_agent.agent_trace.invalid_org_context",
+            extra={"org_id": org_id},
+        )
         return None
     config = await _read_org_otel_config_best_effort(session_factory, org_uuid)
     if not isinstance(config, dict):

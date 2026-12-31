@@ -101,6 +101,8 @@ def test_node_supports_opencode_trace_determines_harness() -> None:
     assert supported is True
     supported, _reason = node_supports_opencode_trace({"agent_commands": ["opencode run --auto"]}, "llm")
     assert supported is True
+    supported, _reason = node_supports_opencode_trace({"template_id": "custom", "agent_command": "opencode run --auto"}, "llm")
+    assert supported is True
     supported, _reason = node_supports_opencode_trace({"harness": "opencodev1", "template_id": "custom"}, "llm")
     assert supported is True
     supported, _reason = node_supports_opencode_trace({"template_id": "opencode"}, "script")

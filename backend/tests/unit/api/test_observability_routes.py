@@ -824,3 +824,72 @@ class TestAgentTraceSettings:
             )
         assert resp.status_code == 200
         assert resp.json()["agent_trace"]["enabled"] is False
+
+
+class TestAgentTraceValidationBranches:
+    def test_put_rejects_malformed_secretref_missing_key(self, free_client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.observability.update_otel_config", new=AsyncMock()) as update_mock,
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={
+                    "agent_trace": {
+                        "enabled": True,
+                        "provider": "langfuse",
+                        "host": "https://langfuse.example.com",
+                        "project_id": "proj-1",
+                        "public_key_ref": "secretref://",
+                        "secret_key_ref": "secretref://langfuse-secret",
+                    }
+                },
+            )
+        assert resp.status_code == 422
+        assert "not a valid secretref:// reference" in resp.json()["detail"]
+        update_mock.assert_not_awaited()
+
+    def test_put_rejects_enabled_with_empty_provider(self, free_client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.observability.update_otel_config", new=AsyncMock()) as update_mock,
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={"agent_trace": {"enabled": True, "provider": ""}},
+            )
+        assert resp.status_code == 422
+        assert "when agent tracing is enabled" in resp.json()["detail"]
+        update_mock.assert_not_awaited()
+
+    def test_put_disable_without_refs_skips_ref_validation(self, free_client: TestClient) -> None:
+        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
+            return {**dict(_DEFAULT_OTEL_CONFIG), **updates}
+
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value={})),
+            patch("farna.api.routes.observability.update_otel_config", new=_update),
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={"agent_trace": {"enabled": False}},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["agent_trace"]["enabled"] is False
+
+    def test_put_accepts_existing_non_dict_trace_block(self, free_client: TestClient) -> None:
+        existing = {**dict(_DEFAULT_OTEL_CONFIG), "agent_trace": "corrupt"}
+
+        async def _update(session: object, org_id: object, updates: dict[str, object]) -> dict[str, object]:
+            return {**existing, **updates}
+
+        with (
+            patch("farna.api.routes.observability.get_otel_config", new=AsyncMock(return_value=existing)),
+            patch("farna.api.routes.observability.update_otel_config", new=_update),
+        ):
+            resp = free_client.put(
+                "/api/v1/settings/observability",
+                json={"agent_trace": {"enabled": False, "provider": ""}},
+            )
+        assert resp.status_code == 200
+        assert resp.json()["agent_trace"]["enabled"] is False

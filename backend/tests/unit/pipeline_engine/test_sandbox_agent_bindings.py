@@ -831,3 +831,196 @@ def test_build_sandbox_envs_injects_trace_env_and_merges_plugin(caplog: pytest.L
     assert parsed["provider"]["opencode"]["options"]["apiKey"] == envs[EGRESS_BROKER_TOKEN_ENV]
     assert "sk-lf-test-value" not in caplog.text
     assert "pk-lf-test-value" not in caplog.text
+
+
+async def test_resolve_agent_trace_payload_rejects_missing_setting() -> None:
+    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    config = {"agent_trace": {**_LANGFUSE_TRACE_CONFIG["agent_trace"], "project_id": ""}}
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        pytest.raises(AgentTraceUnavailableError) as exc_info,
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+    assert "project_id" in str(exc_info.value)
+
+
+async def test_resolve_agent_trace_payload_rejects_unsupported_provider() -> None:
+    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    config = {"agent_trace": {**_LANGFUSE_TRACE_CONFIG["agent_trace"], "provider": "jaeger"}}
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        pytest.raises(AgentTraceUnavailableError) as exc_info,
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+    assert "not supported" in str(exc_info.value)
+
+
+async def test_resolve_agent_trace_payload_returns_none_for_invalid_org_id(caplog: pytest.LogCaptureFixture) -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory()
+    with caplog.at_level(logging.WARNING):
+        payload = await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id="not-a-uuid",
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+    assert payload is None
+    assert "sandbox_agent.agent_trace.invalid_org_context" in caplog.text
+
+
+async def test_resolve_agent_trace_payload_rejects_literal_ref() -> None:
+    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    config = {"agent_trace": {**_LANGFUSE_TRACE_CONFIG["agent_trace"], "public_key_ref": "pk-lf-literal"}}
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=config)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        pytest.raises(AgentTraceUnavailableError) as exc_info,
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+    assert "secretref://" in str(exc_info.value)
+
+
+async def test_resolve_agent_trace_payload_reraises_cancelled_settings_read() -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+
+
+async def test_resolve_agent_trace_payload_reraises_cancelled_credential_resolution() -> None:
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=_LANGFUSE_TRACE_CONFIG)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        patch("farna.core.secrets_backend.create_secrets_backend", new=MagicMock(return_value=MagicMock())),
+        patch("farna.core.secrets_backend.resolve_credential", new=AsyncMock(side_effect=asyncio.CancelledError())),
+        patch("farna.settings.get_settings", new=MagicMock(return_value=MagicMock(fernet_key="a" * 32))),
+        pytest.raises(asyncio.CancelledError),
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+
+
+async def test_resolve_agent_trace_payload_wraps_unexpected_credential_error() -> None:
+    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+    from farna.core.pipeline_engine.node_sandbox_commands import _resolve_agent_trace_payload
+
+    factory = _fake_trace_session_factory()
+    with (
+        patch("farna.db.crud.observability.get_otel_config", new=AsyncMock(return_value=_LANGFUSE_TRACE_CONFIG)),
+        patch("farna.db.rls.set_rls_org", new=AsyncMock()),
+        patch("farna.core.secrets_backend.create_secrets_backend", new=MagicMock(side_effect=RuntimeError("vault down"))),
+        patch("farna.settings.get_settings", new=MagicMock(return_value=MagicMock(fernet_key="a" * 32))),
+        pytest.raises(AgentTraceUnavailableError) as exc_info,
+    ):
+        await _resolve_agent_trace_payload(
+            session_factory=factory,
+            org_id=_ORG_ID,
+            run_id="run-1",
+            node_id="node-1",
+            attempt_key="run:run-1:node:node-1:4",
+            node_def={"template_id": "opencode"},
+            sandbox_mode="llm",
+        )
+    assert "RuntimeError" in str(exc_info.value)
+
+
+def test_build_sandbox_envs_creates_trace_config_without_existing_content() -> None:
+    import json
+
+    from farna.core.pipeline_engine.node_sandbox_commands import _build_sandbox_envs
+
+    envs = _build_sandbox_envs(
+        run_id="run-1",
+        pipeline_id="pipe-1",
+        org_id=_ORG_ID,
+        input_json="{}",
+        sandbox_mode="llm",
+        env_vars_extra={},
+        agent_trace=_trace_payload(),
+    )
+    parsed = json.loads(envs["OPENCODE_CONFIG_CONTENT"])
+    assert parsed["plugin"] == [
+        [
+            "@langfuse/opencode-observability-plugin",
+            {"tags": ["farna:run_id=run-1", "farna:node_id=node-1", "farna:attempt=4"]},
+        ]
+    ]
+
+
+def test_build_sandbox_envs_fails_loud_when_existing_opencode_config_is_invalid() -> None:
+    from farna.core.opencode_trace_config import AgentTraceUnavailableError
+    from farna.core.pipeline_engine.node_sandbox_commands import _build_sandbox_envs
+
+    with pytest.raises(AgentTraceUnavailableError):
+        _build_sandbox_envs(
+            run_id="run-1",
+            pipeline_id="pipe-1",
+            org_id=_ORG_ID,
+            input_json="{}",
+            sandbox_mode="llm",
+            env_vars_extra={"OPENCODE_CONFIG_CONTENT": "not-json"},
+            agent_trace=_trace_payload(),
+        )
