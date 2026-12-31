@@ -882,6 +882,47 @@ _SAFE_DO_EXECUTE_PATTERNS: tuple[re.Pattern[str], ...] = (
 )
 
 
+_SIMPLE_ESCAPES = {"b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"}
+_HEX_DIGITS = frozenset("0123456789abcdefABCDEF")
+_HEX_DIGIT_RE = re.compile(r"[0-9A-Fa-f]+")
+_OCTAL_DIGITS = frozenset("01234567")
+
+
+def _decode_escape_sequence(sql: str, i: int) -> tuple[str, int]:
+    """Decode one backslash escape in a PostgreSQL ``E''`` string, from *i*.
+
+    Mirrors PostgreSQL's escape-string lexer (``\\xHH``, ``\\ooo``,
+    ``\\uXXXX``, ``\\UXXXXXXXX`` and ``\\<char>`` simple escapes) so the
+    classifier inspects the same text PostgreSQL executes.
+    """
+    if i + 1 >= len(sql):
+        return "", len(sql)
+    nxt = sql[i + 1]
+    if nxt in _SIMPLE_ESCAPES:
+        return _SIMPLE_ESCAPES[nxt], i + 2
+    if nxt in _OCTAL_DIGITS:
+        j = i + 1
+        while j < len(sql) and j < i + 4 and sql[j] in _OCTAL_DIGITS:
+            j += 1
+        return chr(int(sql[i + 1 : j], 8) & 0xFF), j
+    if nxt == "x":
+        j = i + 2
+        while j < len(sql) and j < i + 4 and sql[j] in _HEX_DIGITS:
+            j += 1
+        if j > i + 2:
+            return chr(int(sql[i + 2 : j], 16)), j
+        return nxt, i + 2
+    if nxt in ("u", "U"):
+        width = 4 if nxt == "u" else 8
+        digits = sql[i + 2 : i + 2 + width]
+        if len(digits) == width and _HEX_DIGIT_RE.fullmatch(digits) is not None:
+            code = int(digits, 16)
+            if code <= 0x10FFFF and not 0xD800 <= code <= 0xDFFF:
+                return chr(code), i + 2 + width
+        return nxt, i + 2
+    return nxt, i + 2
+
+
 def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
     """Read a quoted or dollar-quoted literal at *i*; return its content and next index."""
     if i >= len(sql):
@@ -897,12 +938,9 @@ def _read_quoted_content(sql: str, i: int) -> tuple[str, int] | None:
         while i < length:
             char = sql[i]
             if backslash and char == "\\":
-                if i + 1 < length:
-                    characters.append(sql[i + 1])
-                    i += 2
-                    continue
-                i += 1
-                break
+                decoded, i = _decode_escape_sequence(sql, i)
+                characters.append(decoded)
+                continue
             if char == "'":
                 if i + 1 < length and sql[i + 1] == "'":
                     characters.append("'")

@@ -766,6 +766,37 @@ def test_execute_additive_sql_do_block_rejects_multi_statement_literals(tmp_path
     assert "unresolved DO" in violations[0].detail
 
 
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "DO E'BEGIN \\x43REATE TABLE evil (id int); END';",
+        "DO $$ BEGIN EXECUTE E'GRANT SELECT ON TABLE public.runs TO app \\x3b DROP TABLE public.runs'; END $$;",
+        "DO E'BEGIN \\103REATE TABLE evil (id int); END';",
+        "DO $$ BEGIN EXECUTE E'GRANT SELECT ON TABLE public.runs TO app \\073 DROP TABLE public.runs'; END $$;",
+        "DO E'BEGIN \\u0043REATE TABLE evil (id int); END';",
+        "DO E'BEGIN \\U00000043REATE TABLE evil (id int); END';",
+    ],
+    ids=[
+        "hex-escape-do-body",
+        "hex-escape-execute-literal",
+        "octal-escape-do-body",
+        "octal-escape-execute-literal",
+        "unicode-escape-do-body",
+        "long-unicode-escape-do-body",
+    ],
+)
+def test_execute_additive_sql_do_block_decodes_escape_strings_before_classifying(tmp_path: Path, sql: str) -> None:
+    path = _write(
+        tmp_path,
+        "raw_do_escape_bypass.py",
+        f"from alembic import op\n\ndef upgrade():\n    op.execute({sql!r})  # migration-gate: additive-sql\n",
+    )
+    violations = gate.classify_file(path)
+    assert len(violations) == 1
+    assert violations[0].operation == "op.execute"
+    assert "unresolved DO" in violations[0].detail or "contraction token" in violations[0].detail
+
+
 def test_bind_execute_additive_sql_unresolved_do_block_is_rejected(tmp_path: Path) -> None:
     path = _write(
         tmp_path,
@@ -918,6 +949,29 @@ def test_escape_string_helpers_cover_boundary_cases() -> None:
     assert gate._read_quoted_content("$$abc", 0) is None
     assert gate._read_quoted_content("abc", 0) is None
     assert gate._read_quoted_content("E'abc\\", 0) is None
+
+
+def test_read_quoted_content_decodes_postgres_escape_sequences() -> None:
+    escaped = "E'a\\nb\\tc\\rd\\be\\ff\\\\g\\'h' rest"
+    content, next_index = gate._read_quoted_content(escaped, 0)
+    assert content == "a\nb\tc\rd\be\ff\\g'h"
+    assert next_index == len("E'a\\nb\\tc\\rd\\be\\ff\\\\g\\'h'")
+    numeric = "E'\\x41\\x4\\101\\1\\777\\12A'"
+    assert gate._read_quoted_content(numeric, 0) == (
+        "A" + chr(4) + "A" + chr(1) + chr(255) + chr(10) + "A",
+        len(numeric),
+    )
+    unicode_literals = "E'\\U0001F600\\u00e9'"
+    assert gate._read_quoted_content(unicode_literals, 0) == ("\U0001f600\u00e9", len(unicode_literals))
+
+
+def test_decode_escape_sequence_falls_back_on_malformed_escapes() -> None:
+    malformed = "E'\\xG\\x4G\\u12\\uD800\\U00110000\\q'"
+    assert gate._read_quoted_content(malformed, 0) == (
+        "xG" + chr(4) + "Gu12uD800U00110000q",
+        len(malformed),
+    )
+    assert gate._decode_escape_sequence("\\", 0) == ("", 1)
 
 
 def test_skip_double_quoted_identifier_handles_doubled_quotes_and_unterminated() -> None:
