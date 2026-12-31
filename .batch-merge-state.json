@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f687b543b966c63fc5ad93d88e7cce72932992c8",
-  "batch_head_sha": "fd5e8df9258a70a9da65326f95d81c9308523a21",
+  "batch_head_sha": "3fe534f7683b3c46f95125dc8629fa4739b8b7bd",
   "batch_id": "1798709133-f1b152ab",
   "branch": "batch/1798709133-f1b152ab",
   "checkpointed_at": "2026-12-31T09:25:49Z",
@@ -173,13 +173,7 @@
       ],
       "number": 4995,
       "title": "feat(FAR-3776): add generic Implementer, Reviewer and Fixer starter roles"
-    }
-  ],
-  "options": {
-    "batch_size": 8,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3757-model-backend-list-sweep",
       "head_sha": "ad35423e534f3f83c605a29ffba4785dbe077e67",
@@ -190,7 +184,13 @@
       ],
       "number": 4997,
       "title": "fix(FAR-3757): paginate every model backend list read through one helper"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 8,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3758-api-error-swallow-sweep",
       "head_sha": "448d277bd11a206100ea58333e31da14fe8bf532",
@@ -252,6 +252,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T09:29:49Z",
+  "updated_at": "2026-12-31T09:30:23Z",
   "version": 1
 }
