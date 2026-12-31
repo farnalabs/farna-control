@@ -415,6 +415,44 @@ def test_loaded_inventory_model_rejects_schema_version_licence_duplicate_and_dec
     empty_licence["components"][0]["licence"] = " "
     assert_rejected(empty_licence, "component licence must be non-empty")
 
+    blank_compatible_version = copy.deepcopy(base)
+    blank_compatible_version["components"][0]["compatibility"][1]["versions"] = ["  "]
+    assert_rejected(blank_compatible_version, "must not record a blank version")
+
+    duplicate_compatible_version = copy.deepcopy(base)
+    duplicate_compatible_version["components"][0]["compatibility"][1]["versions"] = ["6.0.2", "6.0.2"]
+    assert_rejected(duplicate_compatible_version, "must not repeat a declared version")
+
+    pending_without_reason = copy.deepcopy(base)
+    pending_without_reason["components"][3].update({"status": "pending", "pending_reason": None})
+    pending_without_reason["components"][3]["curatorial_health"] = {"state": "pending", "reasons": ["pending"]}
+    assert_rejected(pending_without_reason, "pending component must record a pending reason")
+
+    pending_with_present_health = copy.deepcopy(base)
+    pending_with_present_health["components"][3].update({"status": "pending", "pending_reason": "pending reason"})
+    pending_with_present_health["components"][3]["curatorial_health"] = {"state": "complete", "reasons": []}
+    assert_rejected(pending_with_present_health, "pending component curatorial health must be pending")
+
+    present_with_pending_health = copy.deepcopy(base)
+    present_with_pending_health["components"][0]["curatorial_health"] = {"state": "pending", "reasons": ["pending"]}
+    assert_rejected(present_with_pending_health, "present component curatorial health must not be pending")
+
+    mismatched_stack_name = copy.deepcopy(base)
+    mismatched_stack_name["components"][0]["compatibility"][1]["stack_name"] = "Other stack"
+    assert_rejected(mismatched_stack_name, "stack_name must match")
+
+    blank_stack_id = copy.deepcopy(base)
+    blank_stack_id["supported_stack_tuples"][0]["id"] = " "
+    assert_rejected(blank_stack_id, "stack tuple id must be non-empty")
+
+    blank_stack_name = copy.deepcopy(base)
+    blank_stack_name["supported_stack_tuples"][0]["name"] = " "
+    assert_rejected(blank_stack_name, "stack tuple name must be non-empty")
+
+    blank_licence_link_licence = copy.deepcopy(base)
+    blank_licence_link_licence["components"][0]["licence_links"][0]["licence"] = " "
+    assert_rejected(blank_licence_link_licence, "licence link licence must be non-empty")
+
 
 def test_components_inventory_rejects_a_component_missing_a_compatibility_declaration() -> None:
     manifest = load_manifest()

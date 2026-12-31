@@ -250,20 +250,17 @@
               <div>
                 <dt class="text-xs font-medium text-muted-foreground">{{ $t('views.ComponentsView.field_licence') }}</dt>
                 <dd class="mt-0.5 break-words font-medium" data-testid="components-item-licence">
-                  <span v-if="safeLicenceLinks(component).length > 0">
-                    <span v-for="(link, index) in safeLicenceLinks(component)" :key="`${link.url}-${index}`">
-                      <span v-if="index > 0">; </span>
-                      <a
-                        :href="link.url"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        class="text-primary-text underline underline-offset-2 hover:no-underline"
-                        data-testid="components-item-licence-link"
-                        :aria-label="$t('views.ComponentsView.licence_link_aria', { component: component.name, licence: link.licence })"
-                      >{{ link.licence }}</a>
-                    </span>
+                  <span v-for="(link, index) in safeLicenceLinks(component)" :key="`${link.url}-${index}`">
+                    <span v-if="index > 0">; </span>
+                    <a
+                      :href="link.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      class="text-primary-text underline underline-offset-2 hover:no-underline"
+                      data-testid="components-item-licence-link"
+                      :aria-label="$t('views.ComponentsView.licence_link_aria', { component: component.name, licence: link.licence })"
+                    >{{ link.licence }}</a>
                   </span>
-                  <span v-else>{{ component.licence }}</span>
                 </dd>
               </div>
               <div>
@@ -468,8 +465,8 @@ function curatorialHealthVariant(state: ComponentItem['curatorial_health']['stat
   return CURATORIAL_HEALTH_VARIANTS[state]
 }
 
-function plainOr(value: string | null | undefined, fallback: string): string {
-  const trimmed = (value ?? '').trim()
+function plainOr(value: string, fallback: string): string {
+  const trimmed = value.trim()
   return trimmed.length > 0 ? trimmed : fallback
 }
 
@@ -480,7 +477,7 @@ function lowercaseFirst(text: string): string {
 function capabilityDeltaSentence(delta: ComponentCapabilityDelta): string {
   const source = plainOr(delta.source_identity, t('views.ComponentsView.delta_source_unknown'))
   const capability = plainOr(delta.capability, t('views.ComponentsView.delta_capability_unknown'))
-  const rawEffect = (delta.effect ?? '').trim()
+  const rawEffect = delta.effect.trim()
   let normalizedEffect = rawEffect
   while (normalizedEffect.endsWith('.')) {
     normalizedEffect = normalizedEffect.slice(0, -1)
@@ -507,6 +504,8 @@ const allStackTuples = computed<StackTupleItem[]>(() => {
 const stackOptions = computed(() =>
   allStackTuples.value.map((tuple) => ({ label: `${tuple.name} (${tuple.id})`, value: tuple.id })),
 )
+
+const stackStatusById = computed(() => new Map(allStackTuples.value.map((tuple) => [tuple.id, tuple.status] as const)))
 
 function stackTupleById(id: string): StackTupleItem | undefined {
   return allStackTuples.value.find((tuple) => tuple.id === id)
@@ -582,7 +581,7 @@ async function loadCompatibility(): Promise<void> {
       compatibilityError.value = formatApiError(error)
       return
     }
-    if (!isCompatibilityReport(data)) {
+    if (!isCompatibilityReport(data, stackStatusById.value)) {
       compatibilityReport.value = null
       compatibilityError.value = t('views.ComponentsView.compatibility_invalid_response')
       return

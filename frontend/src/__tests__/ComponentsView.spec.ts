@@ -39,6 +39,9 @@ const DECISION_FIELD_PROVENANCE = {
   reference: 'derived',
 }
 
+const TS_STACK_VERSIONS = { language: '6.0.2', toolchain: '12.31.0', package_manager: '12.31.0', test: '5.1.2', lint: '10.17.0' }
+const PY_STACK_VERSIONS = { language: '3.12.4', toolchain: '0.11.13', package_manager: '0.11.13', test: '9.1.1', lint: '0.17.8' }
+
 function ok<T>(data: T) {
   return { data, error: undefined, response: { status: 200 } }
 }
@@ -126,13 +129,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
         name: 'TypeScript with pnpm and vitest',
         milestone: 'v1',
         status: 'supported',
-        versions: {
-          language: '6.0.2',
-          toolchain: '12.31.0',
-          package_manager: '12.31.0',
-          test: '5.1.2',
-          lint: '10.17.0',
-        },
+        versions: TS_STACK_VERSIONS,
         support_window: 'Node 26 with TypeScript 6.0 through 6.x',
         repository_probe: 'Pass',
         declined_outcome: 'Decline with a named reason',
@@ -146,13 +143,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
         name: 'Python with uv and pytest',
         milestone: 'Beta',
         status: 'not_yet_supported',
-        versions: {
-          language: '3.12.4',
-          toolchain: '0.11.13',
-          package_manager: '0.11.13',
-          test: '9.1.1',
-          lint: '0.17.8',
-        },
+        versions: PY_STACK_VERSIONS,
         support_window: 'Python 3.12 through 3.14',
         repository_probe: 'Pass',
         declined_outcome: 'Decline with a named reason',
@@ -187,7 +178,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             stack_tuple: 'typescript-pnpm-vitest',
             stack_name: 'TypeScript with pnpm and vitest',
             stack_status: 'supported',
-            stack_versions: { language: '6.0.2' },
+            stack_versions: TS_STACK_VERSIONS,
             status: 'incompatible',
             compatible: false,
             versions: [],
@@ -200,7 +191,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             stack_tuple: 'python-uv-pytest',
             stack_name: 'Python with uv and pytest',
             stack_status: 'not_yet_supported',
-            stack_versions: { language: '3.12.4' },
+            stack_versions: PY_STACK_VERSIONS,
             status: 'incompatible',
             compatible: false,
             versions: [],
@@ -227,7 +218,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             stack_tuple: 'typescript-pnpm-vitest',
             stack_name: 'TypeScript with pnpm and vitest',
             stack_status: 'supported',
-            stack_versions: { language: '6.0.2' },
+            stack_versions: TS_STACK_VERSIONS,
             status: 'incompatible',
             compatible: false,
             versions: [],
@@ -240,7 +231,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             stack_tuple: 'python-uv-pytest',
             stack_name: 'Python with uv and pytest',
             stack_status: 'not_yet_supported',
-            stack_versions: { language: '3.12.4' },
+            stack_versions: PY_STACK_VERSIONS,
             status: 'incompatible',
             compatible: false,
             versions: [],
@@ -535,17 +526,19 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
             component({
               id: 'worker',
               name: 'Worker',
+              status: 'pending',
               version: null,
               version_source: 'backend/pyproject.toml [project].version',
               digest: null,
               digest_pinned: false,
+              pending_reason: 'pending reason',
               curatorial_health: { state: 'pending', reasons: ['pending reason'] },
               compatibility: [
                 {
                   stack_tuple: 'typescript-pnpm-vitest',
                   stack_name: 'TypeScript with pnpm and vitest',
                   stack_status: 'supported',
-                  stack_versions: { language: '6.0.2' },
+                  stack_versions: { language: '6.0.2', toolchain: null },
                   status: 'compatible',
                   compatible: true,
                   versions: ['6.0.2'],
@@ -558,7 +551,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                   stack_tuple: 'python-uv-pytest',
                   stack_name: 'Python with uv and pytest',
                   stack_status: 'planned',
-                  stack_versions: { language: null },
+                  stack_versions: {},
                   status: 'incompatible',
                   compatible: false,
                   versions: [],
@@ -633,7 +626,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 stack_tuple: 'python-uv-pytest',
                 stack_name: 'Python with uv and pytest',
                 stack_status: 'not_yet_supported',
-                stack_versions: { language: '3.12.4' },
+                stack_versions: PY_STACK_VERSIONS,
                 status: 'compatible',
                 compatible: true,
                 versions: ['3.12.4'],

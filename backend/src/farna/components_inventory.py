@@ -88,6 +88,8 @@ class LicenceLinkRecord(BaseModel):
 
     @model_validator(mode="after")
     def _validate_url(self) -> LicenceLinkRecord:
+        if not self.licence.strip():
+            raise ValueError("licence link licence must be non-empty")
         problem = licence_url_problem(self.url)
         if problem is not None:
             raise ValueError(f"licence link {self.url!r} {problem}")
@@ -122,6 +124,10 @@ class ComponentCompatibilityRecord(BaseModel):
         if self.compatible:
             if not self.versions:
                 raise ValueError("component compatibility compatible declaration must record at least one declared version")
+            if any(not version.strip() for version in self.versions):
+                raise ValueError("component compatibility compatible declaration must not record a blank version")
+            if len(set(self.versions)) != len(self.versions):
+                raise ValueError("component compatibility compatible declaration must not repeat a declared version")
             if self.reason is not None:
                 raise ValueError("component compatibility compatible declaration must not record a reason")
         else:
@@ -164,6 +170,13 @@ class ComponentRecord(BaseModel):
             raise ValueError("component name must be non-empty")
         if not self.licence.strip():
             raise ValueError("component licence must be non-empty")
+        if self.status == "pending":
+            if self.pending_reason is None or not self.pending_reason.strip():
+                raise ValueError("pending component must record a pending reason")
+            if self.curatorial_health.state != "pending":
+                raise ValueError("pending component curatorial health must be pending")
+        if self.status == "present" and self.curatorial_health.state == "pending":
+            raise ValueError("present component curatorial health must not be pending")
         return self
 
 
@@ -235,6 +248,11 @@ class ComponentsInventory(BaseModel):
         stack_ids = [stack.id for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)]
         if len(stack_ids) != len(set(stack_ids)):
             raise ValueError("stack tuple ids must be unique across the Components inventory")
+        for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples):
+            if not stack.id.strip():
+                raise ValueError("stack tuple id must be non-empty")
+            if not stack.name.strip():
+                raise ValueError("stack tuple name must be non-empty")
         stack_by_id = {stack.id: stack for stack in (*self.supported_stack_tuples, *self.declared_stack_tuples)}
         component_ids = [component.id for component in self.components]
         if len(component_ids) != len(set(component_ids)):
@@ -247,10 +265,12 @@ class ComponentsInventory(BaseModel):
             if missing:
                 raise ValueError(f"component {component.id!r} must declare compatibility for every declared stack tuple; missing: {', '.join(missing)}")
             for declaration in component.compatibility:
-                stack = stack_by_id.get(declaration.stack_tuple)
-                if stack is None or stack.status != declaration.stack_status:
+                matching_stack = stack_by_id.get(declaration.stack_tuple)
+                if matching_stack is None or matching_stack.status != declaration.stack_status:
                     raise ValueError(f"component {component.id!r} compatibility stack_status must match the declared stack tuple {declaration.stack_tuple!r}")
-                expected_versions = {key: stack.versions.get(key) for key in TUPLE_VERSION_KEYS}
+                if matching_stack.name != declaration.stack_name:
+                    raise ValueError(f"component {component.id!r} compatibility stack_name must match the declared stack tuple {declaration.stack_tuple!r}")
+                expected_versions = {key: matching_stack.versions.get(key) for key in TUPLE_VERSION_KEYS}
                 if declaration.stack_versions != expected_versions:
                     raise ValueError(f"component {component.id!r} compatibility stack_versions must match the declared stack tuple {declaration.stack_tuple!r}")
         return self
