@@ -540,7 +540,7 @@ function declarationCompatible(declaration: ComponentCompatibility): boolean {
 }
 
 function declarationVersionText(declaration: ComponentCompatibility): string {
-  const versions = Array.isArray(declaration.versions) ? declaration.versions : []
+  const versions = declaration.versions
   if (versions.length === 0) return ''
   return t('views.ComponentsView.compatibility_declaration_versions', { versions: versions.join(', ') })
 }

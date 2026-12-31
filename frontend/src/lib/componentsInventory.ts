@@ -5,7 +5,8 @@
  * mismatch between the frontend bundle and an older backend (or a stale E2E
  * fixture) must fail closed: a missing schema_version, missing stack tuples or
  * a component without its compatibility declarations is an incomplete payload,
- * never a clean empty page.
+ * never a clean empty page. Nested entries are validated too, so a malformed
+ * array element cannot crash the view while rendering.
  */
 
 import type { components } from './api/schema'
@@ -19,6 +20,50 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function isStringOrNull(value: unknown): boolean {
+  return value === null || typeof value === 'string'
+}
+
+function isStackTuple(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (typeof value.id !== 'string') return false
+  if (typeof value.name !== 'string') return false
+  if (typeof value.milestone !== 'string') return false
+  if (!['supported', 'not_yet_supported', 'planned'].includes(String(value.status))) return false
+  if (value.versions !== undefined && !isRecord(value.versions)) return false
+  return true
+}
+
+function isLicenceLink(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (typeof value.licence !== 'string') return false
+  return isStringOrNull(value.url)
+}
+
+function isCuratorialHealth(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  if (typeof value.state !== 'string') return false
+  if (!Array.isArray(value.reasons)) return false
+  return value.reasons.every((reason) => typeof reason === 'string')
+}
+
+function isCapabilityDelta(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  const fields = [
+    'port',
+    'contract_version',
+    'adapter_identifier',
+    'adapter_version',
+    'capability',
+    'requirement',
+    'reason',
+    'effect',
+    'reference',
+    'source_identity',
+  ]
+  return fields.every((field) => value[field] === undefined || typeof value[field] === 'string')
+}
+
 function isCompatibilityDeclaration(value: unknown): boolean {
   if (!isRecord(value)) return false
   if (typeof value.stack_tuple !== 'string') return false
@@ -27,7 +72,12 @@ function isCompatibilityDeclaration(value: unknown): boolean {
   if (!['supported', 'not_yet_supported', 'planned'].includes(value.stack_status)) return false
   if (!['compatible', 'incompatible'].includes(String(value.status))) return false
   if (typeof value.compatible !== 'boolean') return false
+  if (!Array.isArray(value.versions)) return false
+  if (!value.versions.every((version) => typeof version === 'string')) return false
   if (typeof value.reference !== 'string') return false
+  if (value.provenance !== 'declared') return false
+  if (value.stack_versions !== undefined && !isRecord(value.stack_versions)) return false
+  if (value.reason !== undefined && !isStringOrNull(value.reason)) return false
   return true
 }
 
@@ -36,9 +86,11 @@ function isComponentRecord(value: unknown): boolean {
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
   if (!['present', 'pending'].includes(String(value.status))) return false
+  if (typeof value.digest_pinned !== 'boolean') return false
   if (typeof value.licence !== 'string') return false
   if (!Array.isArray(value.licence_links)) return false
-  if (!isRecord(value.curatorial_health)) return false
+  if (!value.licence_links.every(isLicenceLink)) return false
+  if (!isCuratorialHealth(value.curatorial_health)) return false
   if (!Array.isArray(value.compatibility)) return false
   return value.compatibility.every(isCompatibilityDeclaration)
 }
@@ -54,9 +106,13 @@ export function isComponentsInventory(data: unknown): data is ComponentsInventor
     || typeof data.reference_stack.stack_tuple !== 'string'
   ) return false
   if (!Array.isArray(data.supported_stack_tuples)) return false
+  if (!data.supported_stack_tuples.every(isStackTuple)) return false
   if (!Array.isArray(data.declared_stack_tuples)) return false
+  if (!data.declared_stack_tuples.every(isStackTuple)) return false
   if (!Array.isArray(data.components)) return false
   if (!Array.isArray(data.capability_deltas)) return false
+  if (!data.capability_deltas.every(isCapabilityDelta)) return false
+  if (data.curatorial_health_signal !== 'curation_only') return false
   if (typeof data.curatorial_health_note !== 'string') return false
   return data.components.every(isComponentRecord)
 }

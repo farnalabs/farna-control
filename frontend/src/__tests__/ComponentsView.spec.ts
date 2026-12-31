@@ -169,6 +169,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             versions: [],
             reason: 'The reference stack licence policy blocks the Redis 8 queue.',
             reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
+            provenance: 'declared',
           },
           {
             stack_tuple: 'python-uv-pytest',
@@ -180,6 +181,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             versions: [],
             reason: 'The reference stack licence policy blocks the Redis 8 queue.',
             reference: 'version_manifest.components.queue.compatibility:python-uv-pytest',
+            provenance: 'declared',
           },
         ],
       }),
@@ -205,6 +207,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             versions: [],
             reason: 'The reference runner image is not built yet.',
             reference: 'version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest',
+            provenance: 'declared',
           },
         ],
       }),
@@ -368,7 +371,26 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
   })
 
   it('renders explicit placeholders when a capability delta reports no source capability requirement or effect', async () => {
-    mockGet.mockResolvedValue(ok(inventory({ capability_deltas: [{ capability: '' }] })))
+    mockGet.mockResolvedValue(
+      ok(
+        inventory({
+          capability_deltas: [
+            delta({
+              port: '',
+              contract_version: '',
+              adapter_identifier: '',
+              adapter_version: '',
+              capability: '',
+              requirement: '',
+              reason: '',
+              effect: '',
+              reference: '',
+              source_identity: '',
+            }),
+          ],
+        }),
+      ),
+    )
 
     const wrapper = await mountView()
 
@@ -769,7 +791,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(result.get('[data-testid="components-compatibility-result-reason"]').text()).toContain('no passing end-to-end proof is recorded yet.')
   })
 
-  it('renders compatibility declarations with missing versions without crashing', async () => {
+  it('renders compatibility declarations with empty version lists without crashing', async () => {
     mockComponentsWithReport(
       inventory({
         components: [
@@ -787,6 +809,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 versions: [],
                 reason: null,
                 reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
+                provenance: 'declared',
               },
             ],
           }),
@@ -801,9 +824,10 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 stack_versions: { language: '6.0.2' },
                 status: 'compatible',
                 compatible: true,
-                versions: null,
+                versions: [],
                 reason: null,
                 reference: 'version_manifest.components.postgres.compatibility:typescript-pnpm-vitest',
+                provenance: 'declared',
               },
             ],
           }),

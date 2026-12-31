@@ -10,6 +10,8 @@ import { isCompatibilityReport, isComponentsInventory } from '../lib/componentsI
 
 const component = MOCK_COMPONENTS_INVENTORY.components[0]
 const declaration = component.compatibility[0]
+const supportedStack = MOCK_COMPONENTS_INVENTORY.supported_stack_tuples[0]
+const delta = MOCK_COMPONENTS_INVENTORY.capability_deltas[0]
 
 const invalidInventories: Array<[string, unknown]> = [
   ['null', null],
@@ -22,17 +24,34 @@ const invalidInventories: Array<[string, unknown]> = [
   ['reference-stack-version', { ...MOCK_COMPONENTS_INVENTORY, reference_stack: { ...MOCK_COMPONENTS_INVENTORY.reference_stack, version: 1 } }],
   ['reference-stack-tuple', { ...MOCK_COMPONENTS_INVENTORY, reference_stack: { ...MOCK_COMPONENTS_INVENTORY.reference_stack, stack_tuple: 1 } }],
   ['supported-stack-tuples', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: null }],
+  ['supported-stack-entry-not-record', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [null] }],
+  ['supported-stack-id', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, id: 1 }] }],
+  ['supported-stack-name', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, name: 1 }] }],
+  ['supported-stack-milestone', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, milestone: 1 }] }],
+  ['supported-stack-status', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, status: 'unknown' }] }],
+  ['supported-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: 'bad' }] }],
   ['declared-stack-tuples', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: null }],
+  ['declared-stack-entry-not-record', { ...MOCK_COMPONENTS_INVENTORY, declared_stack_tuples: [null] }],
   ['components-not-array', { ...MOCK_COMPONENTS_INVENTORY, components: null }],
-  ['capability-deltas', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: null }],
+  ['capability-deltas-not-array', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: null }],
+  ['capability-delta-not-record', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [null] }],
+  ['capability-delta-field-type', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [{ ...delta, effect: 1 }] }],
+  ['curatorial-health-signal', { ...MOCK_COMPONENTS_INVENTORY, curatorial_health_signal: 'other' }],
   ['health-note', { ...MOCK_COMPONENTS_INVENTORY, curatorial_health_note: 1 }],
   ['component-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [null] }],
   ['component-id', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, id: 1 }] }],
   ['component-name', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, name: 1 }] }],
   ['component-status', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, status: 'missing' }] }],
+  ['component-digest-pinned', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, digest_pinned: 'yes' }] }],
   ['component-licence', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence: 1 }] }],
   ['component-licence-links', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: null }] }],
+  ['component-licence-link-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [null] }] }],
+  ['component-licence-link-licence', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 1, url: 'https://example.com' }] }] }],
+  ['component-licence-link-url', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 1 }] }] }],
   ['component-health', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: null }] }],
+  ['component-health-state', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 1, reasons: [] } }] }],
+  ['component-health-reasons', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'complete', reasons: null } }] }],
+  ['component-health-reason-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'complete', reasons: [1] } }] }],
   ['component-compatibility-missing', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: undefined }] }],
   ['declaration-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [null] }] }],
   ['declaration-stack-tuple', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_tuple: 1 }] }] }],
@@ -41,7 +60,12 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-stack-status-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_status: 'unknown' }] }] }],
   ['declaration-status', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, status: 'maybe' }] }] }],
   ['declaration-compatible', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, compatible: 'yes' }] }] }],
+  ['declaration-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: null }] }] }],
+  ['declaration-version-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: [1] }] }] }],
   ['declaration-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: 1 }] }] }],
+  ['declaration-provenance', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, provenance: 'inferred' }] }] }],
+  ['declaration-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: 'bad' }] }] }],
+  ['declaration-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: 1 }] }] }],
 ]
 
 const validReport = mockCompatibilityReport('typescript-pnpm-vitest', '6.0.2')
@@ -70,6 +94,18 @@ describe('Components E2E mock fixture and route matcher', () => {
       expect(Array.isArray(item.compatibility)).toBe(true)
       expect(item.compatibility.length).toBeGreaterThan(0)
     }
+  })
+
+  it('accepts a stack tuple that omits the optional versions object and a null licence link URL', () => {
+    const minimalTuple = { ...supportedStack }
+    delete (minimalTuple as { versions?: unknown }).versions
+    expect(
+      isComponentsInventory({
+        ...MOCK_COMPONENTS_INVENTORY,
+        supported_stack_tuples: [minimalTuple],
+        components: [{ ...component, licence_links: [{ licence: 'MIT', url: null }] }],
+      }),
+    ).toBe(true)
   })
 
   for (const [label, candidate] of invalidInventories) {
