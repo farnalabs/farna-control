@@ -307,6 +307,22 @@ async def _merge_and_validate_agent_trace_settings(
     return merged
 
 
+async def _prepare_agent_trace_nested_patch(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_trace: AgentTraceSettingsUpdate | None,
+) -> dict[str, dict[str, Any]] | None:
+    """Validate the supplied agent_trace update and return the atomic nested patch."""
+    if agent_trace is None:
+        return None
+    current = await get_otel_config(session, org_id)
+    await _merge_and_validate_agent_trace_settings(current.get("agent_trace"), agent_trace)
+    supplied_fields = _agent_trace_supplied_fields(agent_trace)
+    if not supplied_fields:
+        return None
+    return {"agent_trace": supplied_fields}
+
+
 async def _fetch_config_from_db(session: AsyncSession, org_id: uuid.UUID) -> dict[str, Any]:
     raw = await asyncio.wait_for(get_otel_config(session, org_id), timeout=_DB_TIMEOUT)
     return {**_DEFAULT_OTEL_CONFIG, **raw}
@@ -398,21 +414,15 @@ async def update_observability_settings(
     try:
         async with asyncio.timeout(_DB_TIMEOUT), session.begin():
             await set_rls_org(session, principal.organisation_id)
-            nested_patch: dict[str, dict[str, Any]] | None = None
-            if req.agent_trace is not None:
-                current = await get_otel_config(session, principal.organisation_id)
-                # Validate the effective block (stored + supplied) without
-                # writing it back as a whole: the write below is a single
-                # atomic nested patch of only the supplied sub-fields, so
-                # concurrent partial PUTs compose under the row lock instead
-                # of clobbering each other.
-                await _merge_and_validate_agent_trace_settings(
-                    current.get("agent_trace"),
-                    req.agent_trace,
-                )
-                supplied_fields = _agent_trace_supplied_fields(req.agent_trace)
-                if supplied_fields:
-                    nested_patch = {"agent_trace": supplied_fields}
+            # Validate the effective block (stored + supplied) without writing
+            # it back as a whole: the write below is a single atomic nested
+            # patch of only the supplied sub-fields, so concurrent partial PUTs
+            # compose under the row lock instead of clobbering each other.
+            nested_patch = await _prepare_agent_trace_nested_patch(
+                session,
+                principal.organisation_id,
+                req.agent_trace,
+            )
             merged = await update_otel_config(
                 session,
                 principal.organisation_id,
