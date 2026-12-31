@@ -20,8 +20,10 @@ from farna.core.error_tracking import metrics as metrics_mod
 from farna.db.crud.error_tracking import (
     MAX_UNATTRIBUTED_ERROR_AGGREGATES,
     UNATTRIBUTED_ERROR_DEDUPE_WINDOW_SECONDS,
+    count_error_groups,
     count_unattributed_errors,
     create_error_event,
+    get_error_groups,
     list_unattributed_errors,
     record_unattributed_error,
     unattributed_dedupe_key,
@@ -33,6 +35,7 @@ from farna.db.models.error_event import (
     ErrorEvent,
     UnattributedErrorAggregate,
 )
+from farna.db.models.error_group import ErrorGroup
 from tests.unit.api.plan_stubs import all_features
 
 _ORG_ID = uuid.UUID("11111111-1111-1111-1111-111111111111")
@@ -56,7 +59,7 @@ class _SqliteDb:
             await conn.run_sync(
                 lambda sync_conn: ErrorEvent.__table__.metadata.create_all(
                     sync_conn,
-                    tables=[ErrorEvent.__table__, UnattributedErrorAggregate.__table__],
+                    tables=[ErrorEvent.__table__, UnattributedErrorAggregate.__table__, ErrorGroup.__table__],
                 )
             )
 
@@ -680,6 +683,92 @@ class TestUnattributedReads:
         assert [row.message for row in by_search] == ["refresh beta"]
         assert count_by_status == 1
         assert count_by_search == 1
+
+    async def test_search_treats_percent_and_underscore_literally(self, sqlite_db: _SqliteDb) -> None:
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        async with sqlite_db.factory() as session, session.begin():
+            await record_unattributed_error(
+                session,
+                route="/api/v1/a",
+                status_code=500,
+                error_class="Percent",
+                message="literal 100% failure",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/a",
+                status_code=500,
+                error_class="Digits",
+                message="literal 1000 failure",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/a",
+                status_code=500,
+                error_class="Underscore",
+                message="literal a_b failure",
+                now=now,
+            )
+            await record_unattributed_error(
+                session,
+                route="/api/v1/a",
+                status_code=500,
+                error_class="Letters",
+                message="literal axb failure",
+                now=now,
+            )
+        async with sqlite_db.factory() as session, session.begin():
+            by_percent = await list_unattributed_errors(session, search="100%")
+            by_underscore = await list_unattributed_errors(session, search="a_b")
+            count_percent = await count_unattributed_errors(session, search="100%")
+            count_underscore = await count_unattributed_errors(session, search="a_b")
+        assert [row.message for row in by_percent] == ["literal 100% failure"]
+        assert [row.message for row in by_underscore] == ["literal a_b failure"]
+        assert count_percent == 1
+        assert count_underscore == 1
+
+    async def test_organisation_search_treats_percent_and_underscore_literally(self, sqlite_db: _SqliteDb) -> None:
+        now = datetime(2026, 12, 30, 12, 0, 5, tzinfo=UTC)
+        messages = [
+            ("percent-fp", "literal 100% failure"),
+            ("digits-fp", "literal 1000 failure"),
+            ("underscore-fp", "literal a_b failure"),
+            ("letters-fp", "literal axb failure"),
+        ]
+        async with sqlite_db.factory() as session, session.begin():
+            for fingerprint, message in messages:
+                session.add(
+                    ErrorEvent(
+                        organisation_id=_ORG_ID,
+                        fingerprint=fingerprint,
+                        level="error",
+                        message=message,
+                        source="backend",
+                        attribution=ATTRIBUTION_ORGANISATION,
+                    )
+                )
+                session.add(
+                    ErrorGroup(
+                        organisation_id=_ORG_ID,
+                        fingerprint=fingerprint,
+                        status="new",
+                        level_peak="error",
+                        count=1,
+                        first_seen=now,
+                        last_seen=now,
+                    )
+                )
+        async with sqlite_db.factory() as session, session.begin():
+            by_percent = await get_error_groups(session, org_id=_ORG_ID, search="100%")
+            by_underscore = await get_error_groups(session, org_id=_ORG_ID, search="a_b")
+            count_percent = await count_error_groups(session, org_id=_ORG_ID, search="100%")
+            count_underscore = await count_error_groups(session, org_id=_ORG_ID, search="a_b")
+        assert [row.fingerprint for row in by_percent] == ["percent-fp"]
+        assert [row.fingerprint for row in by_underscore] == ["underscore-fp"]
+        assert count_percent == 1
+        assert count_underscore == 1
 
     def test_unattributed_route_rejects_non_numeric_status(self) -> None:
         with TestClient(_make_route_app(is_system_admin=True)) as client:

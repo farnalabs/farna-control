@@ -1,3 +1,9 @@
+"""CRUD for error tracking (error_events, error_groups and unattributed aggregates).
+
+Organisation-scoped functions filter by ``organisation_id``; the unattributed
+aggregate reads are deliberately org-less.
+"""
+
 from __future__ import annotations
 
 import hashlib
@@ -241,6 +247,11 @@ async def record_unattributed_error(
     return existing
 
 
+def _escape_like_search(search: str) -> str:
+    """Escape LIKE/ILIKE metacharacters so user search matches literally."""
+    return search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 def _unattributed_filtered_query(
     *,
     route: str | None = None,
@@ -265,7 +276,7 @@ def _unattributed_filtered_query(
     if error_class is not None:
         q = q.where(UnattributedErrorAggregate.error_class == error_class)
     if search is not None:
-        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{search}%"))
+        q = q.where(UnattributedErrorAggregate.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
     return q
 
 
@@ -416,7 +427,7 @@ async def get_error_groups(
         if environment is not None:
             event_sub = event_sub.where(ErrorEvent.environment == environment)
         if search is not None:
-            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{search}%"))
+            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
         q = q.where(ErrorGroup.fingerprint.in_(event_sub))
 
     q = q.order_by(ErrorGroup.last_seen.desc()).offset(offset).limit(limit)
@@ -454,7 +465,7 @@ async def count_error_groups(
         if environment is not None:
             event_sub = event_sub.where(ErrorEvent.environment == environment)
         if search is not None:
-            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{search}%"))
+            event_sub = event_sub.where(ErrorEvent.message.ilike(f"%{_escape_like_search(search)}%", escape="\\"))
         q = q.where(ErrorGroup.fingerprint.in_(event_sub))
 
     try:

@@ -23,6 +23,13 @@ from pythonjsonlogger.json import JsonFormatter
 from sqlalchemy.exc import ProgrammingError
 
 correlation_id_var: ContextVar[str | None] = ContextVar("correlation_id", default=None)
+#: Organisation whose context an ERROR record is attributed to. Set ONLY at
+#: the points where the organisation becomes known — the auth/principal
+#: resolution dependencies (``farna.auth.dependencies.bind_principal_context``,
+#: plus its catch-all re-bind in ``api/middleware/catch_all.py``) and the SAQ
+#: worker's ``before_process`` hook (``core/saq_worker.py``). A record logged
+#: while this is ``None`` is retained as an unattributed error record (absent
+#: attribution), never guessed to a tenant organisation.
 org_id_var: ContextVar[str | None] = ContextVar("org_id", default=None)
 _UNATTRIBUTED_METRIC_EVENT = "ErrorTrackingLogHandler.unattributed_metric_failed"
 UNATTRIBUTED_SUPPRESSION_SECONDS = 5.0
@@ -320,6 +327,14 @@ def _log_async_emit_error(future: asyncio.Task[None]) -> None:
 
 
 class ErrorTrackingLogHandler(logging.Handler):
+    """Forward ERROR+ log records to ErrorIngestionService.
+
+    Organisation-bound records are rate-limited: at most 1 write per 5 seconds
+    per org_id. Records with no organisation are retained as unattributed error
+    aggregates (or discarded with a metric when a cap is hit). Drops records
+    when the pending-task count exceeds the backlog limit.
+    """
+
     _last_write_time: ClassVar[dict[str, float]] = {}
 
     def __init__(self, level: int = logging.ERROR) -> None:
@@ -337,20 +352,7 @@ class ErrorTrackingLogHandler(logging.Handler):
         limit = getattr(self, "_backlog_limit", 20)
         request_ctx = request_context_var.get()
         if org_id is None and request_ctx is not None:
-            if request_ctx.flushed:
-                _log.warning(
-                    "ErrorTrackingLogHandler.unattributed_late_record — dropping record",
-                    extra={"error_tracking_skip": True},
-                )
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
-                return
-            if len(request_ctx.pending_records) >= limit:
-                _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
-                record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
-                return
-            record.__dict__["_farna_unattributed"] = True
-            record.__dict__["_farna_correlation_id"] = correlation_id_var.get()
-            request_ctx.pending_records.append(record)
+            self._queue_unattributed_for_request(record, request_ctx, limit)
             return
         if self._pending_tasks >= limit:
             _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
@@ -379,10 +381,26 @@ class ErrorTrackingLogHandler(logging.Handler):
                 )
                 record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
 
+    @staticmethod
+    def _queue_unattributed_for_request(record: logging.LogRecord, request_ctx: RequestContext, limit: int) -> None:
+        """Queue a request-scoped unattributed record, or drop it at a cap."""
+        if request_ctx.flushed:
+            _log.warning("ErrorTrackingLogHandler.unattributed_late_record — dropping record", extra={"error_tracking_skip": True})
+            record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+            return
+        if len(request_ctx.pending_records) >= limit:
+            _log.warning("ErrorTrackingLogHandler.backlog_full — dropping record", extra={"error_tracking_skip": True})
+            record_unattributed_outcome("discarded", logger=_log, event=_UNATTRIBUTED_METRIC_EVENT)
+            return
+        record.__dict__["_farna_unattributed"] = True
+        record.__dict__["_farna_correlation_id"] = correlation_id_var.get()
+        request_ctx.pending_records.append(record)
+
     def _decrement_pending(self, _future: asyncio.Task[None]) -> None:
         self._pending_tasks -= 1
 
     async def _async_emit(self, record: logging.LogRecord) -> None:
+        """Async emit — routes an org-bound record to ErrorIngestionService or an unbound one to unattributed storage."""
         try:
             from farna.api.dependencies import (
                 get_or_create_engine,

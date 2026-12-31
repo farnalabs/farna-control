@@ -4239,6 +4239,22 @@ async def _rollback_catchup_advance(
 
 @asynccontextmanager
 async def _bound_org(org_id: uuid.UUID) -> AsyncIterator[None]:  # NOSONAR S7503 - async context-manager seam
+    """Bind *org_id* into ``org_id_var`` for one per-org tick (FAR-1484).
+
+    ``fire_due_triggers`` is an org-less SYSTEM cron at the job level — the
+    SAQ ``before_process`` hook correctly binds ``None`` for it — but the loop
+    body below scans ONE organisation per iteration, and every ERROR it logs
+    there (``cron read failed (org ...)``, enqueue/advance/catch-up failures)
+    has a resolvable org that ``ErrorTrackingLogHandler`` can attribute. Bind
+    for the duration of the tick and reset in ``finally`` so the caller's
+    context (and the next org's tick) never inherits it.
+
+    Failures OUTSIDE the per-org loop (org collection, the pause read, the
+    liveness heartbeat) have no organisation and are retained as unattributed
+    ERROR records, never guessed to an organisation — recording them against a
+    tenant would need the system/unknown organisation schema decision reported
+    under FAR-1417/FAR-1484.
+    """
     token = org_id_var.set(str(org_id))
     try:
         yield
@@ -9927,7 +9943,10 @@ async def _reconcile_boxes(
     for org_id in org_ids:
         # FAR-1501: the whole per-org tick runs with THIS org bound so every
         # ERROR emitted below — ``read failed (org ...)``, terminalizer
-        # failures, per-row re-enqueue/Redis failures — is attributed by
+        # failures, per-row re-enqueue/Redis failures — is attributed to that
+        # org by ErrorTrackingLogHandler; unbound ERROR records are retained
+        # with absent attribution. ``_bound_org`` resets in finally, so neither
+        # the pre-loop phases nor the next org's tick inherit the binding.
         async with _bound_org(org_id):
             if stage is not None:
                 stage["op"] = f"reconcile_org:{org_id}"

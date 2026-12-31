@@ -70,6 +70,11 @@ async def expire_stale_claims(
     now = datetime.now(UTC)
     for org_id in org_ids:
         # FAR-1501: bind this org for the whole per-org tick so the failures
+        # logged below (audit-event write, notification dispatch) are
+        # attributed to that org by ErrorTrackingLogHandler; unbound ERROR
+        # records are retained with absent attribution. ``_bound_org`` resets
+        # in finally, so the next org's tick never inherits the previous org's
+        # context.
         async with _bound_org(org_id):
             await _expire_org_claims(factory, org_id, notifier, now, all_expired)
 
