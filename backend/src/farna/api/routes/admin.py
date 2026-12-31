@@ -339,7 +339,13 @@ async def _lock_current_org_scim_teams(
     org_id: uuid.UUID,
     account: Account,
 ) -> set[uuid.UUID]:
-    """Pre-lock current-org team rows, refuse a SCIM-locked team, return locked ids."""
+    """Lock (or re-lock) current-org team rows, refuse a SCIM-locked team, return locked ids.
+
+    After the cross-org deactivation guard has locked every relevant
+    organisation's teams, the current-org rows are already held, so this is a
+    re-lock on that path; it remains for the single-org path and membership
+    changes.
+    """
     prelocked_team_ids, scim_locked_team_ids = await scim_team_locks_for_account(
         session,
         settings,
@@ -403,13 +409,14 @@ def _raise_if_membership_scim_locked(
             _raise_scim_managed(SCIM_MANAGED_USER_DETAIL)
 
 
-async def _team_org_map_for_enforced_orgs(
+async def _team_org_map_for_orgs(
     session: AsyncSession,
     user_id: uuid.UUID,
-    enforced_org_ids: list[uuid.UUID],
+    org_ids: list[uuid.UUID],
 ) -> dict[uuid.UUID, uuid.UUID]:
+    """Map every target team id to its organisation across *org_ids*."""
     team_org_by_id: dict[uuid.UUID, uuid.UUID] = {}
-    for org_id in enforced_org_ids:
+    for org_id in org_ids:
         await set_rls_org(session, org_id)
         team_ids = list(
             (
@@ -426,17 +433,41 @@ async def _team_org_map_for_enforced_orgs(
     return team_org_by_id
 
 
-async def _refuse_scim_locked_target_teams(
+async def _lock_target_teams(
     session: AsyncSession,
-    settings: Settings,
-    account: Account,
     team_org_by_id: dict[uuid.UUID, uuid.UUID],
-) -> None:
+) -> list[tuple[uuid.UUID, Any]]:
+    """Lock every target team row in one ascending team-id order.
+
+    Every team across all relevant organisations is locked before any SCIM
+    refusal decision, so concurrent deactivations acquire team locks in the
+    same global order regardless of which organisation is the caller's current
+    one.
+    """
+    locked: list[tuple[uuid.UUID, Any]] = []
     for team_id in sorted(team_org_by_id):
         org_id = team_org_by_id[team_id]
         await set_rls_org(session, org_id)
         team = await get_team_for_update(session, team_id)
-        if not account_is_scim_exempt(account) and await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+        locked.append((org_id, team))
+    return locked
+
+
+async def _refuse_scim_locked_target_teams(
+    session: AsyncSession,
+    settings: Settings,
+    account: Account,
+    enforced_org_ids: set[uuid.UUID],
+    locked_teams: list[tuple[uuid.UUID, Any]],
+) -> None:
+    """Refuse a SCIM-locked target team only in a SCIM-enforced organisation."""
+    if account_is_scim_exempt(account):
+        return
+    for org_id, team in locked_teams:
+        if org_id not in enforced_org_ids:
+            continue
+        await set_rls_org(session, org_id)
+        if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
             _raise_scim_managed(SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
 
 
@@ -452,11 +483,12 @@ async def _refuse_cross_org_scim_managed_deactivation(
     ``deactivate_break_glass`` tombstones the target's active memberships in
     every organisation where the caller is a live admin, not only the caller's
     current organisation. The guard therefore locks the target memberships in
-    ascending organisation-id order through the bootstrap grant, checks the
-    locked membership state and SCIM-enforced team locks, and locks every
-    target team in ascending team-id order before the definer runs.
-    Organisation RLS is restored to the caller's organisation even when a
-    refusal raises.
+    ascending organisation-id order through the bootstrap grant, then collects
+    and locks every target team across ALL relevant organisations in one
+    ascending team-id order before taking any refusal decision. Only teams in
+    an organisation where SCIM is enforced can refuse (exempt accounts are
+    never refused). Organisation RLS is restored to the caller's organisation
+    even when a refusal raises.
     """
     locked, caller_admin_org_ids = await _lock_deactivation_target_memberships(session, current_user, user_id)
     relevant = [membership for membership in locked if membership.organisation_id in caller_admin_org_ids and membership.deactivated_at is None]
@@ -468,9 +500,9 @@ async def _refuse_cross_org_scim_managed_deactivation(
     try:
         enforced_org_ids = await _enforced_scim_org_ids(session, settings, relevant_org_ids)
         _raise_if_membership_scim_locked(account, relevant, enforced_org_ids)
-        enforced_orgs = [org_id for org_id in relevant_org_ids if org_id in enforced_org_ids]
-        team_org_by_id = await _team_org_map_for_enforced_orgs(session, user_id, enforced_orgs)
-        await _refuse_scim_locked_target_teams(session, settings, account, team_org_by_id)
+        team_org_by_id = await _team_org_map_for_orgs(session, user_id, relevant_org_ids)
+        locked_teams = await _lock_target_teams(session, team_org_by_id)
+        await _refuse_scim_locked_target_teams(session, settings, account, enforced_org_ids, locked_teams)
     finally:
         await set_rls_org(session, current_org_id)
 

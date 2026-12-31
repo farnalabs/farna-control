@@ -22,7 +22,7 @@ There is no override.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable
 from contextlib import asynccontextmanager
 from typing import Any, Final
 
@@ -58,10 +58,23 @@ def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
     return _configured_target_org(settings) == org_id
 
 
-async def _clear_rls_org(session: AsyncSession) -> None:
+async def _bind_dialect_name(session: AsyncSession) -> str:
+    """Return the session bind's dialect name, awaiting an AsyncSession bind.
+
+    ``AsyncSession.get_bind()`` can return an awaitable that must be awaited
+    (matching ``db.rls._ensure_active_transaction`` and
+    ``last_admin_guard._dialect_name``); reading ``.dialect`` synchronously on
+    the un-awaited object resolves to an empty name and would skip the
+    Postgres clear path.
+    """
     bind = session.get_bind()
-    dialect = getattr(getattr(bind, "dialect", None), "name", "")
-    if dialect == "postgresql":
+    if isinstance(bind, Awaitable):
+        bind = await bind
+    return str(getattr(getattr(bind, "dialect", None), "name", "") or "")
+
+
+async def _clear_rls_org(session: AsyncSession) -> None:
+    if await _bind_dialect_name(session) == "postgresql":
         await session.execute(text("SELECT set_config('app.organisation_id', '', true)"))
         return
     info = getattr(session, "info", None)
