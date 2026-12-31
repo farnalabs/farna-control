@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "bd62b7361125db803bb9d8f1be66fe2ab3edfe85",
+  "batch_head_sha": "ebaa489b7eab92ac2742afe12d09d6b03d34af67",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -264,13 +264,7 @@
       ],
       "number": 4989,
       "title": "test(FAR-3175) [partial]: type PipelineEditorViewMobileFit.spec.ts"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "slop/FAR-3293-next7",
       "head_sha": "c04692c2970ffccd43c2caf2ac7a0a15f0da2b41",
@@ -282,7 +276,13 @@
       ],
       "number": 4990,
       "title": "refactor(FAR-3293) [partial]: extract run dialog and graph save flow from PipelineEditorView"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "far-1177-autonomy-demotion",
       "head_sha": "a0a0f6a71302bfb732be6b1eae739bc33f05f7ad",
@@ -300,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:46:23Z",
+  "updated_at": "2026-12-31T01:51:22Z",
   "version": 1
 }
