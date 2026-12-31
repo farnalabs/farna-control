@@ -53,6 +53,7 @@ from farna.core.check_engine.policy_gate_escalation import (
     policy_gate_escalation_exemption,
     policy_gate_escalation_interrupt_payload,
 )
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.core.node_output_split import (
     DEFAULT_NODE_TYPE,
     SPLITTABLE_NODE_TYPES,
@@ -141,12 +142,14 @@ def _normalize_required_team_id(review_id: str, raw: Any) -> str | None:
 class ApprovalRevisionStaleError(RuntimeError):
     """A human gate decision was bound to a code revision the run has left.
 
-    FAR-2837: an approval (``approved`` / ``deliver_manual``) is recorded
-    against the revision the gate was raised for (``hitl_claims.revision``, the
-    run's ``input_hash`` at fire time). On resume the decision is re-validated
-    against the run's CURRENT ``input_hash``; when the revision has moved the
-    approval no longer covers the artefact the run would proceed on, so it must
-    NOT be honoured. This exception is raised from the resume seam
+    FAR-2837 / FAR-3694: an approval (``approved`` / ``deliver_manual``) is
+    recorded against the revision the gate was raised for
+    (``hitl_claims.revision``, the composite digest of the run's
+    ``input_hash`` and the governance-content fingerprint of its frozen
+    snapshot at fire time). On resume the decision is re-validated against the
+    run's recomputed composite revision; when the stored revision does not
+    match, the approval was bound to a different input or governance snapshot,
+    so it must NOT be honoured. This exception is raised from the resume seam
     (``_validate_approved_revision``) and the executor terminalises the run with
     ``error_code="hitl.approval_stale"`` — the operator re-triggers to obtain a
     fresh gate against the new revision, rather than silently applying an
@@ -551,12 +554,17 @@ async def _validate_approved_revision(
 ) -> None:
     """Refuse a gate decision given for a revision the run has since left.
 
-    FAR-2837. The gate row records the revision it was raised for
-    (``hitl_claims.revision`` = the run's ``input_hash`` at fire time, stamped
-    by ``HITLManager.create_gate``). On resume we compare that bound revision
-    with the run's CURRENT ``input_hash``; when they differ the human decided
-    on an artefact the run no longer carries, so the decision is stale and a
-    fresh human decision is required (``ApprovalRevisionStaleError``).
+    FAR-2837 / FAR-3694. The gate row records the revision it was raised for
+    (``hitl_claims.revision`` = the composite digest of the run's
+    ``input_hash`` and the governance-content fingerprint of its frozen
+    snapshot at fire time, stamped by ``HITLManager.create_gate``). On resume
+    we recompute that composite revision from the run's ``input_hash`` and its
+    frozen snapshot's governance content and compare it with the stored value.
+    A mismatch means the stored revision was bound to a different input
+    content or governance configuration (the snapshot is immutable per run, so
+    this is a stored revision from another input/snapshot or a moved input
+    hash), and the decision requires a fresh human decision
+    (``ApprovalRevisionStaleError``).
 
     Scoping / failure policy:
 
@@ -565,8 +573,10 @@ async def _validate_approved_revision(
       regardless of revision (the caller gates the call).
     * Skipped entirely when the check itself cannot run: no ``session_factory``
       / ``org_id`` / ``state["_run_id"]`` (e.g. a pure-function resume unit
-      test), a legacy gate with a NULL ``revision``, or a run row with no
-      ``input_hash``. NULL means "cannot validate", never "stale".
+      test), or a legacy gate whose STORED ``revision`` is NULL (cannot
+      validate, never fabricated).
+    * A run whose current composite revision cannot be resolved (missing run
+      row or snapshot, missing ``input_hash``) is STALE, never equal.
     * A failure READING the revision (transient DB error) fails OPEN with a
       warning, mirroring the other post-decision best-effort HITL seams
       (``_ground_human_gate_evidence``): the human's decision already committed
@@ -583,6 +593,7 @@ async def _validate_approved_revision(
     from sqlalchemy import select
 
     from farna.db.models.hitl_claim import HitlClaim
+    from farna.db.models.pipeline_snapshot import PipelineSnapshot
     from farna.db.models.run import Run
 
     approved_revision: str | None
@@ -604,7 +615,18 @@ async def _validate_approved_revision(
                 # Legacy gate / no bound revision — cannot validate; never
                 # fabricate staleness.
                 return
-            current_revision = (await session.execute(select(Run.input_hash).where(Run.id == run_id, Run.organisation_id == org_id))).scalar_one_or_none()
+            run_row = (
+                await session.execute(
+                    select(Run.input_hash, PipelineSnapshot)
+                    .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+                    .where(
+                        Run.id == run_id,
+                        Run.organisation_id == org_id,
+                        PipelineSnapshot.organisation_id == org_id,
+                    )
+                )
+            ).one_or_none()
+            current_revision = revision_for_snapshot(run_row[0], run_row[1]) if run_row is not None else None
     except asyncio.CancelledError:
         raise
     except Exception:
@@ -612,8 +634,6 @@ async def _validate_approved_revision(
             "hitl_review.revision_revalidation_failed",
             extra={_REVIEW_ID_KEY: review_id, _RUN_ID_KEY: str(run_id)},
         )
-        return
-    if current_revision is None:
         return
     if approved_revision != current_revision:
         _log.warning(
@@ -1765,9 +1785,10 @@ def make_hitl_review_fn(
         # --- Conditional gate (Section 8.17) — evaluate condition against state. ---
         # FAR-688: on the fire (truthy) path the MATCHED value rides in the
         # interrupt payload as ``condition_result`` so the executor's briefing
-        # capture records what made the condition true. The FAR-604 coalescing
-        # hash is over ``Run.input_hash``, never this payload — adding a
-        # member cannot change coalescing outcomes.
+        # capture records what made the condition true. The coalescing revision
+        # is the composite of ``Run.input_hash`` and the governance-content
+        # fingerprint of the run's frozen snapshot, never this payload —
+        # adding a member cannot change coalescing outcomes.
         condition_skip, condition_result = _hitl_review_condition_evaluate(review_id, condition_expr, state)
         if condition_skip is not None:
             return _attach_exemptions(condition_skip)

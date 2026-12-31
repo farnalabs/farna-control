@@ -1018,6 +1018,7 @@ def _add_pipeline(session: AsyncSession, pipeline_id: uuid.UUID, *, max_concurre
             name=f"pipeline-{pipeline_id.hex[:6]}",
             account_id=_ACCOUNT,
             max_concurrent_runs=max_concurrent_runs,
+            workspace_id=uuid.uuid4(),
         )
     )
 

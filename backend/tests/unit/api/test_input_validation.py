@@ -111,7 +111,7 @@ def test_pipeline_create_valid_minimal(client: TestClient) -> None:
         patch("farna.api.routes.pipelines.create_pipeline_idempotent", return_value=(pipeline, False)),
         patch("farna.api.routes.pipelines.set_rls_org"),
     ):
-        resp = client.post("/api/v1/pipelines", json={"name": "Test"})
+        resp = client.post("/api/v1/pipelines", json={"name": "Test", "workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"})
     assert resp.status_code == 201
 
 

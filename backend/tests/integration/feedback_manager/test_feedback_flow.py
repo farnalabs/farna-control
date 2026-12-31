@@ -316,7 +316,7 @@ async def _create_seed_run(
     profile_id = await insert_local_profile(session, org_id=org_id, account_id=user_id)
     await session.execute(
         text(
-            "INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile)",
+            ("INSERT INTO pipelines (id, organisation_id, name, account_id, run_context_defaults, graph_nodes_json, environment_profile_id, workspace_id) VALUES (:id, :org_id, :name, :uid, '{}'::json, '[]'::json, :profile, test_default_workspace(:org_id))"),
         ),
         {
             "id": str(pipeline_id),

@@ -72,6 +72,7 @@ async def _seed_pipeline(
         account_id=_ACCOUNT,
         graph_nodes_json=nodes,
         deleted_at=datetime.now(UTC) if deleted else None,
+        workspace_id=uuid.uuid4(),
     )
     session.add(pipeline)
     await session.flush()

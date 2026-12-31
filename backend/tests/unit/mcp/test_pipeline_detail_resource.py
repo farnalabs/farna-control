@@ -3,11 +3,12 @@
 import uuid
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from farna.api.mcp_server import resource_pipeline_detail
+from farna.api.mcp_server import resource_pipeline_detail, resource_pipelines
 
 _PLACEHOLDER_ORG_ID = uuid.UUID("00000000-0000-0000-0000-000000000001")
 _API_KEY = "mk_testprefix_testsecretkey1234567890abc"
 _PIPELINE_ID = uuid.uuid4()
+_WORKSPACE_ID = uuid.uuid4()
 
 
 def _make_mock_pipeline(
@@ -21,6 +22,7 @@ def _make_mock_pipeline(
     p.name = name
     p.description = description
     p.visibility = "org"
+    p.workspace_id = _WORKSPACE_ID
     p.graph_nodes_json = graph_nodes_json or []
     p.created_at = MagicMock()
     p.created_at.isoformat.return_value = "2026-01-15T10:00:00+00:00"
@@ -128,6 +130,7 @@ class TestResourcePipelineDetailSuccess:
         assert "A test pipeline" in result
         assert "active" in result
         assert "org" in result
+        assert f"Workspace: {_WORKSPACE_ID}" in result
         assert "2026-01-15T10:00:00+00:00" in result
         assert "Node count: 2" in result
         assert "Edge count: 3" in result
@@ -219,3 +222,35 @@ class TestResourcePipelineDetailSuccess:
 
         assert "Invalid UUID" in result
         mock_session.return_value.__aenter__.assert_not_called()
+
+
+class TestResourcePipelinesList:
+    def setup_method(self) -> None:
+        from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role
+
+        _ctx_org_id.set(_PLACEHOLDER_ORG_ID)
+        _ctx_role.set("operator")
+        _ctx_auth_token.set(_API_KEY)
+        _ctx_auth_type.set("api_key")
+
+    def teardown_method(self) -> None:
+        from farna.api.mcp_server import _ctx_auth_token, _ctx_auth_type, _ctx_org_id, _ctx_role
+
+        _ctx_org_id.set(None)
+        _ctx_role.set(None)
+        _ctx_auth_token.set(None)
+        _ctx_auth_type.set(None)
+
+    @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
+    @patch("farna.api.mcp_server._session")
+    async def test_list_resource_includes_workspace_id(self, mock_session: AsyncMock, mock_validate_auth: AsyncMock) -> None:
+        from types import SimpleNamespace
+
+        from farna.db.crud.base import PageResult
+
+        pipeline = SimpleNamespace(id=_PIPELINE_ID, name="Listed Pipeline", visibility="org", workspace_id=_WORKSPACE_ID)
+        page = PageResult(items=[pipeline], total=1, page=1, page_size=50, has_more=False)
+        mock_session.return_value.__aenter__.return_value = AsyncMock()
+        with patch("farna.db.crud.pipeline.list_pipelines", new=AsyncMock(return_value=page)):
+            result = await resource_pipelines()
+        assert result == f"Pipelines (1 total):\n- Listed Pipeline (id={_PIPELINE_ID}, visibility=org, workspace_id={_WORKSPACE_ID})"

@@ -1392,6 +1392,7 @@ async def test_create_pipeline_from_simplest_workflow_binds_a_real_agent() -> No
                 description=options.get("description"),
                 visibility="org",
                 run_context_defaults=options.get("run_context_defaults") or {},
+                workspace_id=uuid.uuid4(),
             )
             session.add(pipeline)
             await session.flush()

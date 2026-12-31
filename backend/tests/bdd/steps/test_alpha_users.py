@@ -201,7 +201,7 @@ def create_pipeline(name: str, request):
         patch("farna.api.routes.pipelines.set_rls_user_context"),
     ):
         m.return_value = (_pipeline_mock(name=name), False)
-        resp = c.post("/api/v1/pipelines", json={"name": name})
+        resp = c.post("/api/v1/pipelines", json={"workspace_id": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", "name": name})
     request.node._resp = resp
 
 

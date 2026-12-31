@@ -109,7 +109,7 @@ async def _seed(session: AsyncSession) -> Run:
     session.add(Account(id=_ACCOUNT, email="admin@example.com", display_name="admin"))
     await session.flush()
     for pipeline_id, name in ((_PARENT_PIPELINE, "parent"), (_CHILD_PIPELINE, "child")):
-        session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=name, account_id=_ACCOUNT, visibility="org"))
+        session.add(Pipeline(id=pipeline_id, organisation_id=_ORG, name=name, account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     profile_id = await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT)
     session.add(

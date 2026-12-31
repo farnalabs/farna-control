@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from collections.abc import Generator
@@ -33,7 +34,6 @@ from farna.db.models.agent_version import AgentVersion, AgentVersionSecretRef
 from farna.db.models.composite_template import CompositeTemplate
 from farna.db.models.environment_profile import EnvironmentProfile
 from farna.db.models.library_primitive import LibraryPrimitive
-from farna.db.models.pipeline import Pipeline
 from farna.db.models.snippet import Snippet, SnippetVersion
 from tests.integration.conftest import _create_database, _drop_database, _with_database
 
@@ -174,15 +174,17 @@ async def test_migration_0395_stamps_pre_existing_bindings_and_rls_isolates_them
                     parent_version_id=_VERSION_ID,
                 )
             )
-            session.add(
-                Pipeline(
-                    id=_PIPELINE_ID,
-                    organisation_id=_ORG_ID,
-                    account_id=_ACCOUNT_ID,
-                    name="grandfather-pipeline",
-                    graph_nodes_json=[node],
-                    visibility="org",
-                )
+            # Raw insert: this test runs against the pre-0412 schema, whose
+            # pipelines table predates the ORM's workspace_id column.
+            await session.execute(
+                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, visibility) VALUES (:id, :org, :acct, :name, CAST(:graph AS json), 'org')"),
+                {
+                    "id": str(_PIPELINE_ID),
+                    "org": str(_ORG_ID),
+                    "acct": str(_ACCOUNT_ID),
+                    "name": "grandfather-pipeline",
+                    "graph": json.dumps([node]),
+                },
             )
             session.add(
                 CompositeTemplate(

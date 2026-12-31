@@ -24,7 +24,7 @@ verified against a real tenant).
 
 - A self-hosted Farna Control install reachable at a stable HTTPS URL through
   the shipped front door. The [acceptance contract](acceptance-contract.md)
-  records PostgreSQL 16 and a recorded build SHA as part of the environment.
+  records PostgreSQL 17.11 and a recorded build SHA as part of the environment.
 - SCIM enabled with a strong token and an explicit target organisation:
 
   ```text
@@ -119,9 +119,13 @@ A malformed or unsupported filter returns `400` with `scimType: invalidFilter`.
 
 - Every request carries `Authorization: Bearer <token>`, the shared
   `FARNA_CONTROL_SCIM_TOKEN` for this single-organisation install.
-- The token is boot-only. Rotating it is an environment change plus a restart
-  of every process; an admin UI runtime-config override is rejected. See
-  [provisioning.md](provisioning.md) and
+- The token is hot-reloadable and durable through the admin runtime-config API
+  or UI: a strong override is encrypted and persisted in the deployment-wide
+  store, rotates it without a restart across processes/replicas (new token
+  accepted, old refused) within a bounded 5-second in-process refresh window,
+  and survives a restart. Clearing reverts to the
+  boot-time environment token; update the environment value too for a permanent
+  rotation. See [provisioning.md](provisioning.md) and
   [`docs/configuration-reference.md`](../configuration-reference.md).
 - A missing or invalid token returns `401` with `WWW-Authenticate: Bearer` and
   a SCIM error document. Repeated authentication failures trigger the

@@ -31,6 +31,7 @@ from tests.factories import (
     PipelineFactory,
     PipelineSnapshotFactory,
     RunFactory,
+    WorkspaceFactory,
 )
 
 pytestmark = pytest.mark.integration
@@ -102,6 +103,9 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
     # / ck_library_primitives_review_count) is ORM-declared and present in the
     # DB, so no migration-owned CHECK remains for this table. Stale entries
     # here would mask a future accidental re-add.
+    # FAR-3678 (0412): pipelines require a workspace via a validation-only DB
+    # CHECK (expand-only keeps the column nullable; the ORM column is nullable).
+    "pipelines": frozenset({"ck_pipelines_workspace_id_required"}),
     "notification_delivery_log": frozenset({"ck_notification_delivery_attempt_count"}),
     "notification_endpoints": frozenset({"ck_notification_endpoint_dead_letter"}),
     "org_daily_run_counts": frozenset({"ck_daily_run_count_run_count"}),
@@ -465,6 +469,7 @@ async def test_persisted_factories_insert_valid_relationships(db_engine: AsyncEn
             factories = (
                 AccountFactory,
                 OrganisationFactory,
+                WorkspaceFactory,
                 PipelineFactory,
                 PipelineSnapshotFactory,
                 RunFactory,

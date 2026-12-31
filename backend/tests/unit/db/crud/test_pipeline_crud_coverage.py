@@ -416,3 +416,73 @@ class TestResolveReadSessionFactory:
         session.get_bind.side_effect = InvalidRequestError("no bind", {}, None)
         with pytest.raises(RuntimeError, match="cannot derive"):
             _resolve_read_session_factory(session, None)
+
+
+# ---------------------------------------------------------------------------
+# workspace resolution on create / clone
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_create_pipeline_with_explicit_workspace_checks_it_is_open() -> None:
+    session = _mock_session()
+    workspace_id = uuid.uuid4()
+    with patch("farna.db.crud.pipeline.require_workspace_open", new=AsyncMock()) as require_open:
+        pipeline = await create_pipeline(
+            session,
+            org_id=uuid.uuid4(),
+            name="explicit-workspace",
+            account_id=uuid.uuid4(),
+            workspace_id=workspace_id,
+            org_role="operator",
+        )
+    require_open.assert_awaited_once()
+    assert require_open.await_args.kwargs["workspace_id"] == workspace_id
+    assert pipeline.workspace_id == workspace_id
+
+
+@pytest.mark.asyncio
+async def test_create_pipeline_without_workspace_uses_default_workspace() -> None:
+    from types import SimpleNamespace
+
+    session = _mock_session()
+    workspace_id = uuid.uuid4()
+    with patch(
+        "farna.db.crud.pipeline.ensure_default_workspace",
+        new=AsyncMock(return_value=SimpleNamespace(id=workspace_id)),
+    ) as ensure_default:
+        pipeline = await create_pipeline(
+            session,
+            org_id=uuid.uuid4(),
+            name="default-workspace",
+            account_id=uuid.uuid4(),
+        )
+    ensure_default.assert_awaited_once()
+    assert ensure_default.await_args.kwargs["org_id"] == pipeline.organisation_id
+    assert pipeline.workspace_id == workspace_id
+
+
+@pytest.mark.asyncio
+async def test_offset_list_covers_archived_folder_workspace_team_and_deleted_filters() -> None:
+    count_result = MagicMock()
+    count_result.scalar_one.return_value = 0
+    rows_result = MagicMock()
+    rows_result.scalars.return_value = []
+    session = _mock_session()
+    session.execute = AsyncMock(side_effect=[count_result, rows_result])
+
+    result = await list_pipelines(
+        session,
+        page=1,
+        page_size=20,
+        include_archived=True,
+        include_deleted=True,
+        folder_id=uuid.uuid4(),
+        workspace_id=uuid.uuid4(),
+        team_id=uuid.uuid4(),
+        organisation_id=uuid.uuid4(),
+    )
+
+    assert result.total == 0
+    assert result.has_more is False
+    assert session.execute.await_count == 2

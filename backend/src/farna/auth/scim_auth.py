@@ -4,14 +4,20 @@ Separate from the JWT-based auth used by the main API. ``/scim/v2`` accepts two
 bearer credentials and nothing else: the static token below, and a short-lived
 access token minted by ``POST /scim/oauth/token`` for an OAuth client
 credentials client (``farna.auth.scim_oauth``, FAR-3657). The static token is a
-shared secret configured via environment variable. It is BOOT-ONLY:
-there is deliberately no runtime-config override, because an in-memory override
-would be lost on restart and the boot-time (possibly leaked) value would
-return — rotation is the environment plus a restart. The value read here has
-already cleared the minimum strength bar in the boot guard
+shared secret configured via environment variable and overridable at runtime
+through the authenticated runtime-configuration surface. A rotation is encrypted
+and persisted in the deployment-wide ``system_config`` store (see
+``farna.core.runtime_config.store.RuntimeConfigStore``): the SCIM request path
+refreshes that durable override into the in-memory store before any token
+comparison, so the effective token is resolved per request (runtime override wins
+over the boot-time Settings value), a rotation takes effect immediately without
+a restart across processes and survives a restart, and the old token is refused
+immediately. The boot-time value still clears the minimum strength bar in the
+boot guard
 (``farna.settings.validate_scim_boot_config``, called from the
-``farna.api.main`` lifespan before the application serves requests), so an enabled
-surface never serves a weak token.
+``farna.api.main`` lifespan before the application serves requests), and a
+runtime override is held to the same strength check by the admin runtime-config
+route, so an enabled surface never serves a weak token.
 Both credentials operate on the organisation named explicitly by
 FARNA_CONTROL_SCIM_DEFAULT_ORG_ID and on no other: when SCIM is enabled without
 that setting the request fails closed rather than guessing (FAR-2956). The whole
@@ -151,7 +157,7 @@ async def get_scim_oauth_principal(
     """Resolve an OAuth access token; ``None`` when the bearer is not one."""
     if credentials is None or not is_scim_access_token(credentials.credentials):
         return None
-    if matches_static_token(credentials.credentials, settings.scim_token):
+    if matches_static_token(credentials.credentials, override_or("FARNA_CONTROL_SCIM_TOKEN", settings.scim_token)):
         return None
     try:
         claims = decode_access_token(credentials.credentials, settings.secret_key)
@@ -206,10 +212,10 @@ def get_scim_principal(
     if isinstance(oauth_principal, ScimPrincipal):
         return oauth_principal
 
-    # FAR-3233: the token is boot-only, so the Settings value IS the effective
-    # value — there is no runtime override to layer on top. Reading the store
-    # here is what made a rotation through the admin UI evaporate on restart.
-    scim_token = settings.scim_token
+    # The token is resolved per request so a runtime-config rotation takes
+    # effect immediately without a restart. The
+    # boot-time Settings value is the fallback; the runtime override wins.
+    scim_token = override_or("FARNA_CONTROL_SCIM_TOKEN", settings.scim_token)
     if not scim_token:
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,

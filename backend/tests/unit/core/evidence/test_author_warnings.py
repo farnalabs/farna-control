@@ -78,6 +78,7 @@ async def _seed_pipeline(
             name="warnings-pipe",
             graph_nodes_json=nodes or [],
             retry_policy={},
+            workspace_id=uuid.uuid4(),
         )
     )
     for source, target in edges or []:
