@@ -116,14 +116,12 @@ async function mountEditor() {
 }
 
 function teamsGetCalls(): unknown[][] {
-  return vi
-    .mocked(api.GET)
+  return (api.GET as ReturnType<typeof vi.fn>)
     .mock.calls.filter((call) => String(call[0]).includes('/api/v1/teams'))
 }
 
 function planGetCalls(): unknown[][] {
-  return vi
-    .mocked(api.GET)
+  return (api.GET as ReturnType<typeof vi.fn>)
     .mock.calls.filter((call) => String(call[0]).includes('/api/v1/plan'))
 }
 
