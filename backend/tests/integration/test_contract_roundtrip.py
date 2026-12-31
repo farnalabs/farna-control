@@ -1952,6 +1952,14 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "method": "delete",
         "operation_id": "revoke_client_api_v1_admin_scim_clients__client_row_id__delete",
     },
+    {
+        # The opt-in agent trace settings extended update_observability_settings.
+        # The PUT needs an authenticated org admin plus a DB write, so pin the
+        # wire shape deterministically against ``OtelSettingsResponse``.
+        "path": "/api/v1/settings/observability",
+        "method": "put",
+        "operation_id": "update_observability_settings_api_v1_settings_observability_put",
+    },
 )
 
 
@@ -2140,6 +2148,27 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "account_id": "00000000-0000-0000-0000-000000000041",
         "email": "admin@example.com",
         "organisation_id": "00000000-0000-0000-0000-000000000001",
+    },
+    # The opt-in agent trace settings extended the observability wire shape.
+    # The PUT requires an authenticated org admin plus a DB write, so pin the
+    # deterministic ``OtelSettingsResponse`` shape (including the agent_trace
+    # block and its has_*_ref booleans, never the vault references themselves).
+    "/api/v1/settings/observability": {
+        "otlp_endpoint": "http://otel-collector:4318",
+        "otlp_headers": {"Authorization": "masked"},
+        "export_interval_seconds": 10,
+        "langsmith_enabled": False,
+        "has_langsmith_api_key": False,
+        "effective_otlp_endpoint": "http://otel-collector:4318",
+        "env_override_active": False,
+        "agent_trace": {
+            "enabled": True,
+            "provider": "langfuse",
+            "host": "https://langfuse.example.com",
+            "project_id": "contract-project",
+            "has_public_key_ref": True,
+            "has_secret_key_ref": True,
+        },
     },
     # CONTRACT-ONLY samples for the FAR-2888 changed handlers. Payloads carry
     # every required wire key; a created pipeline has no graph yet and the two
