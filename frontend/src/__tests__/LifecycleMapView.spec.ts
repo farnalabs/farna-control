@@ -500,6 +500,7 @@ describe('LifecycleMapView journey flag gating (FAR-654)', () => {
     const runs: JourneyRunHistoryItem[] = [
       { run_id: 'r-degraded', status: 'complete', completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: true },
       { run_id: 'r-clean', status: 'complete', completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: false },
+      { run_id: 'r-unknown', status: null, completed_at: '2026-01-01T00:00:00Z', provenance: 'derived', capture_degraded: true },
     ]
     store.journeyDetail = {
       kind: 'run',
@@ -508,7 +509,7 @@ describe('LifecycleMapView journey flag gating (FAR-654)', () => {
       current_stage: null,
       status: 'complete',
       provenance: 'derived',
-      run_count: 2,
+      run_count: 3,
       latest_run_id: 'r-degraded',
       updated_at: '2026-01-02T00:00:00Z',
       runs,
