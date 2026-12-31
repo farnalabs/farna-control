@@ -22,6 +22,7 @@ from farna.core.binding_snapshot_render import render_binding_snapshot_payload
 from farna.core.capability_manifest import ProvenanceRecord
 from farna.core.capability_manifest.provenance import ProvenanceClass
 from farna.core.first_run.readiness import RunnerReadiness, resolve_runner_readiness
+from farna.core.repository_probe import ProbeOutcome, RepositoryProbeResult, probe_repository_path
 from farna.core.runtime_provider import configured_runner_providers
 from farna.core.team_visibility import (
     connector_team_mismatch,
@@ -45,6 +46,7 @@ from farna.db.background import background_session
 from farna.db.crud.pipeline import create_pipeline
 from farna.db.crud.run import create_run, update_run_status
 from farna.db.crud.runner_probe import list_runner_probe_cache
+from farna.db.crud.workspace import ensure_default_workspace
 from farna.db.crud.workspace_rules import load_workspace_rules
 from farna.db.lifecycle_refs import canonicalise_ref
 from farna.db.models.connector_instance import ConnectorInstance
@@ -96,6 +98,7 @@ _FIELD_MODEL_ACTIVE_BACKENDS = "model_routing.active_backend_names"
 _FIELD_EXECUTION_PROFILE = "execution_environment.profile"
 _CODE_RECEIPT_UNAVAILABLE = "first_run.reference_stack.receipt_unavailable"
 _CODE_INVALID_INPUT = "first_run.reference_stack.invalid_input"
+_CODE_REPOSITORY_PROBE_DECLINED = "first_run.reference_stack.repository_probe_declined"
 
 ConnectorBindingBuilder = Callable[[str, Mapping[str, Any] | None], object | None]
 
@@ -160,10 +163,19 @@ class WorkspaceRulesFacts:
 
 @dataclass(frozen=True, slots=True)
 class ExecutionEnvironmentFacts:
-    """The runner readiness answer and the configured environment profile name."""
+    """The runner readiness answer, the configured environment profile name and team visibility."""
 
     profile_name: str | None
     readiness: RunnerReadiness
+    team_private: bool = False
+
+
+class ReferenceStackStopState(BaseModel):
+    """One unmet dispatch requirement: its failure code, one sentence and named remedy."""
+
+    code: str
+    sentence: str
+    remedy: str
 
 
 class ReferenceStackStep(BaseModel):
@@ -185,6 +197,7 @@ class ReferenceStackPreflight(BaseModel):
     packaging_shape: str
     ready_to_run: bool
     steps: list[ReferenceStackStep]
+    stop_state: ReferenceStackStopState | None = None
 
 
 class ReferenceStackSnapshotIdentity(BaseModel):
@@ -265,6 +278,139 @@ class ReferenceStackRunRequirements:
     environment_ready: bool = False
     environment_not_ready_reason: str | None = None
     environment_not_ready_remedy: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceStackRequirementStatus:
+    """The dispatch requirements as booleans, shared by preflight and run refusal."""
+
+    tracker_present: bool
+    source_host_present: bool
+    model_routing_present: bool
+    environment_profile_present: bool
+    environment_ready: bool
+    tracker_team_private: bool = False
+    tracker_capability_missing: bool = False
+    source_host_team_private: bool = False
+    source_host_capability_missing: bool = False
+    environment_profile_team_private: bool = False
+    environment_not_ready_reason: str | None = None
+    environment_not_ready_remedy: str | None = None
+
+
+def _tracker_requirement_stop(status: ReferenceStackRequirementStatus) -> ReferenceStackStopState:
+    if status.tracker_team_private:
+        return ReferenceStackStopState(
+            code="first_run.reference_stack.tracker_connection_team_private",
+            sentence="The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.",
+        )
+    if status.tracker_capability_missing:
+        return ReferenceStackStopState(
+            code="first_run.reference_stack.connection_capability_missing",
+            sentence="The connected ticket tracker does not provide the required capabilities.",
+            remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
+        )
+    return ReferenceStackStopState(
+        code="first_run.reference_stack.tracker_connection_missing",
+        sentence="No active ticket tracker connection is configured.",
+        remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
+    )
+
+
+def _source_host_requirement_stop(status: ReferenceStackRequirementStatus) -> ReferenceStackStopState:
+    if status.source_host_team_private:
+        return ReferenceStackStopState(
+            code="first_run.reference_stack.source_host_connection_team_private",
+            sentence="The only active source host connection is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Connections and add an organisation-wide source host connection, then run the wizard again.",
+        )
+    if status.source_host_capability_missing:
+        return ReferenceStackStopState(
+            code="first_run.reference_stack.connection_capability_missing",
+            sentence="The connected source host does not provide the required capabilities.",
+            remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
+        )
+    return ReferenceStackStopState(
+        code="first_run.reference_stack.source_host_connection_missing",
+        sentence="No active source host connection is configured.",
+        remedy="Open Connections and add a source host connection, then run the wizard again.",
+    )
+
+
+def _model_routing_requirement_stop(_status: ReferenceStackRequirementStatus) -> ReferenceStackStopState:
+    return ReferenceStackStopState(
+        code="first_run.reference_stack.model_routing_missing",
+        sentence="No active model backend is configured.",
+        remedy="Open Model routing and activate a model backend, then run the wizard again.",
+    )
+
+
+def _environment_profile_requirement_stop(status: ReferenceStackRequirementStatus) -> ReferenceStackStopState:
+    if status.environment_profile_team_private:
+        return ReferenceStackStopState(
+            code="first_run.reference_stack.execution_environment_team_private",
+            sentence="The only active runner environment profile is team-private and cannot be used by the organisation-wide wizard.",
+            remedy="Open Runners and create or enable an organisation-wide runner environment profile, then run the wizard again.",
+        )
+    return ReferenceStackStopState(
+        code="first_run.reference_stack.execution_environment_missing",
+        sentence="No runner environment profile is configured.",
+        remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
+    )
+
+
+def _environment_ready_requirement_stop(status: ReferenceStackRequirementStatus) -> ReferenceStackStopState:
+    sentence = "The configured runner environment is not ready to accept a run."
+    reason = status.environment_not_ready_reason
+    if reason:
+        sentence = f"{sentence[:-1]}: {reason.rstrip('.')}."
+    remedy = status.environment_not_ready_remedy or "Open Runners and configure a usable execution environment, then run the wizard again."
+    return ReferenceStackStopState(
+        code="first_run.reference_stack.execution_environment_not_ready",
+        sentence=sentence,
+        remedy=remedy,
+    )
+
+
+def reference_stack_requirement_stop(status: ReferenceStackRequirementStatus) -> ReferenceStackStopState | None:
+    """The single stop state for the first unmet dispatch requirement, or None."""
+    if not status.tracker_present:
+        return _tracker_requirement_stop(status)
+    if not status.source_host_present:
+        return _source_host_requirement_stop(status)
+    if not status.model_routing_present:
+        return _model_routing_requirement_stop(status)
+    if not status.environment_profile_present:
+        return _environment_profile_requirement_stop(status)
+    if not status.environment_ready:
+        return _environment_ready_requirement_stop(status)
+    return None
+
+
+def reference_stack_requirements_status(requirements: ReferenceStackRunRequirements) -> ReferenceStackRequirementStatus:
+    """Project the resolved run requirements onto the shared requirement status."""
+    tracker_present = requirements.tracker is not None
+    source_host_present = requirements.source_host is not None
+    profile_present = requirements.environment_profile_id is not None
+    return ReferenceStackRequirementStatus(
+        tracker_present=tracker_present,
+        source_host_present=source_host_present,
+        model_routing_present=bool(requirements.active_model_backends),
+        environment_profile_present=profile_present,
+        environment_ready=profile_present and requirements.environment_ready,
+        tracker_team_private=not tracker_present and requirements.tracker_team_private,
+        tracker_capability_missing=not tracker_present and requirements.tracker_capability_missing,
+        source_host_team_private=not source_host_present and requirements.source_host_team_private,
+        source_host_capability_missing=not source_host_present and requirements.source_host_capability_missing,
+        environment_profile_team_private=not profile_present and requirements.environment_profile_team_private,
+        environment_not_ready_reason=requirements.environment_not_ready_reason,
+        environment_not_ready_remedy=requirements.environment_not_ready_remedy,
+    )
+
+
+def _stop_refused_error(stop: ReferenceStackStopState) -> ReferenceStackRunRefusedError:
+    return ReferenceStackRunRefusedError(code=stop.code, message=stop.sentence, remedy=stop.remedy)
 
 
 def _step_provenance(records: Sequence[ProvenanceRecord]) -> list[ProvenanceRecord]:
@@ -496,6 +642,30 @@ def _components_step(manifest: VersionManifest) -> ReferenceStackStep:
     )
 
 
+def _preflight_requirement_status(
+    connections: ConnectionsFacts,
+    model_routing: ModelRoutingFacts,
+    execution_environment: ExecutionEnvironmentFacts,
+) -> ReferenceStackRequirementStatus:
+    tracker_present = bool(connections.tracker_connectors)
+    source_host_present = bool(connections.source_host_connectors)
+    profile_present = execution_environment.profile_name is not None
+    return ReferenceStackRequirementStatus(
+        tracker_present=tracker_present,
+        source_host_present=source_host_present,
+        model_routing_present=bool(model_routing.active_backends),
+        environment_profile_present=profile_present,
+        environment_ready=profile_present and execution_environment.readiness.state == "ready",
+        tracker_team_private=connections.tracker_team_private and not tracker_present,
+        tracker_capability_missing=connections.tracker_capability_missing and not tracker_present,
+        source_host_team_private=connections.source_host_team_private and not source_host_present,
+        source_host_capability_missing=connections.source_host_capability_missing and not source_host_present,
+        environment_profile_team_private=execution_environment.team_private and not profile_present,
+        environment_not_ready_reason=execution_environment.readiness.reason,
+        environment_not_ready_remedy=execution_environment.readiness.fix,
+    )
+
+
 def build_reference_stack_preflight(
     *,
     connections: ConnectionsFacts,
@@ -515,14 +685,14 @@ def build_reference_stack_preflight(
     ]
     stack = next((entry for entry in resolved_manifest.supported_stacks if entry.id == resolved_manifest.reference_stack.stack_tuple), None)
     stack_status = stack.status if stack is not None else "not_yet_supported"
-    gating_keys = {STEP_CONNECTIONS, STEP_MODEL_ROUTING, STEP_EXECUTION_ENVIRONMENT}
-    ready_to_run = all(step.state == "ready" for step in steps if step.key in gating_keys)
+    stop_state = reference_stack_requirement_stop(_preflight_requirement_status(connections, model_routing, execution_environment))
     return ReferenceStackPreflight(
         stack_tuple=resolved_manifest.reference_stack.stack_tuple,
         stack_status=stack_status,
         packaging_shape=resolved_manifest.ci_matrix.base_cell.packaging_shape,
-        ready_to_run=ready_to_run,
+        ready_to_run=stop_state is None,
         steps=steps,
+        stop_state=stop_state,
     )
 
 
@@ -768,7 +938,8 @@ async def load_reference_stack_preflight(
     resolved_manifest = manifest if manifest is not None else load_manifest()
     connector_rows = await _connector_rows(session, organisation_id)
     model_rows = await _model_backend_rows(session, organisation_id)
-    profiles = _wizard_usable_profiles(await _active_environment_profiles(session, organisation_id))
+    all_profiles = await _active_environment_profiles(session, organisation_id)
+    profiles = _wizard_usable_profiles(all_profiles)
     probe_rows = await list_runner_probe_cache(session, org_id=organisation_id)
     preferred_profile, readiness = _select_execution_environment(
         profiles,
@@ -807,6 +978,7 @@ async def load_reference_stack_preflight(
         execution_environment=ExecutionEnvironmentFacts(
             profile_name=preferred_profile.name if preferred_profile is not None else None,
             readiness=readiness,
+            team_private=preferred_profile is None and any(not _profile_usable_by_wizard(profile) for profile in all_profiles),
         ),
         manifest=resolved_manifest,
     )
@@ -890,86 +1062,36 @@ async def resolve_reference_stack_run_requirements(
 def _require_tracker_connection(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
     if requirements.tracker is not None:
         return requirements.tracker
-    if requirements.tracker_team_private:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.tracker_connection_team_private",
-            message="The only active ticket tracker connection is team-private and cannot be used by the organisation-wide wizard.",
-            remedy="Open Connections and add an organisation-wide ticket tracker connection, then run the wizard again.",
-        )
-    if requirements.tracker_capability_missing:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.connection_capability_missing",
-            message="The connected ticket tracker does not provide the required capabilities.",
-            remedy="Reconnect a supported ticket tracker on the Connections page, then run the wizard again.",
-        )
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.tracker_connection_missing",
-        message="No active ticket tracker connection is configured.",
-        remedy="Open Connections and add a ticket tracker connection, then run the wizard again.",
-    )
+    stop = _tracker_requirement_stop(reference_stack_requirements_status(requirements))
+    raise _stop_refused_error(stop)
 
 
 def _require_source_host_connection(requirements: ReferenceStackRunRequirements) -> ResolvedConnector:
     if requirements.source_host is not None:
         return requirements.source_host
-    if requirements.source_host_team_private:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.source_host_connection_team_private",
-            message="The only active source host connection is team-private and cannot be used by the organisation-wide wizard.",
-            remedy="Open Connections and add an organisation-wide source host connection, then run the wizard again.",
-        )
-    if requirements.source_host_capability_missing:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.connection_capability_missing",
-            message="The connected source host does not provide the required capabilities.",
-            remedy="Reconnect a supported source host on the Connections page, then run the wizard again.",
-        )
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.source_host_connection_missing",
-        message="No active source host connection is configured.",
-        remedy="Open Connections and add a source host connection, then run the wizard again.",
-    )
+    stop = _source_host_requirement_stop(reference_stack_requirements_status(requirements))
+    raise _stop_refused_error(stop)
 
 
 def _require_model_routing(requirements: ReferenceStackRunRequirements) -> None:
     if requirements.active_model_backends:
         return
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.model_routing_missing",
-        message="No active model backend is configured.",
-        remedy="Open Model routing and activate a model backend, then run the wizard again.",
-    )
+    stop = _model_routing_requirement_stop(reference_stack_requirements_status(requirements))
+    raise _stop_refused_error(stop)
 
 
 def _require_environment_profile(requirements: ReferenceStackRunRequirements) -> uuid.UUID:
     if requirements.environment_profile_id is not None:
         return requirements.environment_profile_id
-    if requirements.environment_profile_team_private:
-        raise ReferenceStackRunRefusedError(
-            code="first_run.reference_stack.execution_environment_team_private",
-            message="The only active runner environment profile is team-private and cannot be used by the organisation-wide wizard.",
-            remedy="Open Runners and create or enable an organisation-wide runner environment profile, then run the wizard again.",
-        )
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.execution_environment_missing",
-        message="No runner environment profile is configured.",
-        remedy="Open Runners and create or enable a runner environment profile, then run the wizard again.",
-    )
+    stop = _environment_profile_requirement_stop(reference_stack_requirements_status(requirements))
+    raise _stop_refused_error(stop)
 
 
 def _require_environment_ready(requirements: ReferenceStackRunRequirements) -> None:
     if requirements.environment_ready:
         return
-    reason = requirements.environment_not_ready_reason
-    message = "The configured runner environment is not ready to accept a run."
-    if reason:
-        message = f"{message[:-1]}: {reason.rstrip('.')}."
-    remedy = requirements.environment_not_ready_remedy or "Open Runners and configure a usable execution environment, then run the wizard again."
-    raise ReferenceStackRunRefusedError(
-        code="first_run.reference_stack.execution_environment_not_ready",
-        message=message,
-        remedy=remedy,
-    )
+    stop = _environment_ready_requirement_stop(reference_stack_requirements_status(requirements))
+    raise _stop_refused_error(stop)
 
 
 def check_reference_stack_run_requirements(
@@ -1206,6 +1328,10 @@ async def _get_or_create_wizard_pipeline(
                 remedy="Re-enable the pipeline on the Pipelines page, then run the wizard again.",
             )
         return existing
+    # ADR 077 §10: pipeline create requires an explicit workspace. The wizard
+    # is org-scoped, so resolve the org's Default workspace explicitly instead
+    # of relying on a hidden CRUD fallback.
+    workspace = await ensure_default_workspace(session, org_id=organisation_id, created_by=account_id)
     try:
         return await create_pipeline(
             session,
@@ -1213,6 +1339,7 @@ async def _get_or_create_wizard_pipeline(
             name=WIZARD_PIPELINE_NAME,
             account_id=account_id,
             visibility="org",
+            workspace_id=workspace.id,
             description="Pipeline that records the first-run wizard's governed ticket-to-PR run.",
         )
     except IntegrityError as exc:
@@ -1309,6 +1436,35 @@ async def _create_wizard_run(
             ) from exc
         await update_run_status(session, run.id, "running")
         return run.id
+
+
+def repository_probe_declined_error(result: RepositoryProbeResult) -> ReferenceStackRunRefusedError:
+    """The named refusal for a repository the stack probe declines."""
+    assert result.reason is not None
+    stack_label = result.stack_name or result.stack_id
+    return ReferenceStackRunRefusedError(
+        code=_CODE_REPOSITORY_PROBE_DECLINED,
+        message=result.reason,
+        remedy=f"Point the wizard at a repository that matches the {stack_label} stack, then run the wizard again.",
+    )
+
+
+def require_reference_stack_repository_probe(
+    repository_path: str,
+    *,
+    base_root: str | None = None,
+    manifest: VersionManifest | None = None,
+) -> RepositoryProbeResult:
+    """Probe the repository for the reference stack; a decline stops setup before any run."""
+    resolved_manifest = manifest if manifest is not None else load_manifest()
+    result = probe_repository_path(
+        resolved_manifest.reference_stack.stack_tuple,
+        repository_path,
+        base_root=base_root,
+    )
+    if result.outcome is not ProbeOutcome.PASS:
+        raise repository_probe_declined_error(result)
+    return result
 
 
 def _normalise_reference_stack_run_inputs(
@@ -1672,6 +1828,7 @@ __all__ = [
     "ReferenceStackRunRequirements",
     "ReferenceStackSnapshotIdentity",
     "ReferenceStackStep",
+    "ReferenceStackStopState",
     "ResolvedConnector",
     "WorkspaceRulesFacts",
     "build_receipt_provenance",
@@ -1679,5 +1836,7 @@ __all__ = [
     "check_reference_stack_run_requirements",
     "execute_reference_stack_run",
     "load_reference_stack_preflight",
+    "reference_stack_requirement_stop",
+    "require_reference_stack_repository_probe",
     "resolve_reference_stack_run_requirements",
 ]

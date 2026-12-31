@@ -1904,11 +1904,28 @@ unusable), a `local_docker` profile is reported not ready with a remedy because
 it is not dispatch-capable, and model routing counts only organisation-visible
 active model backends. The manifest marks `python-uv-pytest` `not_yet_supported`, so the
 preflight reports that status and the packaging shape (`Linux amd64, Docker
-Engine, Compose v2, one host, one runner`) rather than claiming support.
+Engine, Compose v2, one host, one runner`) rather than claiming support. When
+any dispatch requirement is unmet, the preflight carries a single `stop_state`
+with one failure code, its one-sentence explanation and a named remedy, built
+from the same requirement vocabulary the governed run refuses with; the wizard
+stops at that requirement, shows the code, sentence and remedy and offers a
+re-check action, so an unmet requirement leaves no dead-end state. Every
+requirement condition (missing, team-private or capability-missing tracker or
+source host, missing model routing, missing or team-private runner profile and
+not-ready runner environment) maps to exactly one code, one sentence and one
+named remedy, and the run refusal returns them separately as the problem
+`code`, the one-sentence `detail` and the named `remedy` extension.
 
 `POST /api/v1/onboarding/reference-stack/run` validates and trims its ticket
-reference, repository and base branch at the request boundary (HTTP 422 on
-blank or unusable input, before any row is written), canonicalises the ticket
+reference, repository, base branch and repository path at the request boundary
+(HTTP 422 on blank or unusable input, before any row is written), probes the
+repository against the reference stack tuple before any requirement resolution
+or run creation, and refuses a declined probe with HTTP 409 carrying
+`first_run.reference_stack.repository_probe_declined`, the named decline reason
+as its one-sentence explanation and a remedy naming the stack, creating no
+pipeline, snapshot, delivery or run. The wizard runs the repository probe first
+and stops with the decline reason without requesting a run when it declines.
+The endpoint canonicalises the ticket
 reference before the advisory lock, delivery lookup and run creation (so
 `far-3388` and `FAR 3388` resolve to one canonical `FAR-3388` delivery), creates
 the wizard pipeline and its snapshot, starts one governed ticket-to-PR run

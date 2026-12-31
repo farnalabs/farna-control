@@ -125,6 +125,20 @@ class BackendCredentialsMissingError(BackendDecryptError):
 
 
 class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
+    """Raised when a registered backend could not be initialised (FAR-1526/3744).
+
+    Subclasses BOTH :class:`BackendNotFoundError` and
+    :class:`BackendUnavailableError` deliberately: the backend is registered but
+    unusable, and every existing handler of either family keeps catching it
+    unchanged (the judge path maps it to a coded no-verdict configuration
+    error, rotation treats it as unavailable), so an initialisation failure
+    never escapes as a raw 500. It is a distinct class so the real cause —
+    credential fetch/decryption failure (including a malformed secret) or a
+    provider-build failure, carried in
+    ``reason`` and the exception message — is still typed and identifiable
+    instead of collapsing to a generic "not found" or "unavailable" error.
+    """
+
     def __init__(
         self,
         *,
@@ -136,6 +150,7 @@ class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
         self.backend_id = backend_id
         self.backend_name = backend_name
         self.reason = reason
+        self.credentials_failed = credentials_failed
         label = f"Model backend {backend_id}"
         if backend_name:
             label = f"{label} ({backend_name!r})"
@@ -143,11 +158,23 @@ class BackendInitialisationError(BackendNotFoundError, BackendUnavailableError):
         Exception.__init__(self, f"{label} exists but could not be initialised: {problem} ({reason})")
 
 
+class BackendConfigurationError(ValueError):
+    pass
+
+
 @dataclass(frozen=True)
 class _BackendInitFailure:
     backend_name: str | None
     reason: str
     credentials_failed: bool
+
+
+def _init_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, BackendDecryptError):
+        return f"{type(exc).__name__}: {exc}"
+    if isinstance(exc, BackendConfigurationError):
+        return str(exc)
+    return f"{type(exc).__name__}: invalid model backend configuration or credentials"
 
 
 class ModelBackendHub:
@@ -305,16 +332,17 @@ class ModelBackendHub:
             if fallback_ids is not None:
                 self._fallbacks[row.id] = fallback_ids
         except (AttributeError, TypeError, ValueError, KeyError) as exc:
+            reason = _init_failure_reason(exc)
             if not registered:
                 self._record_init_failure(
                     row,
-                    reason=f"{type(exc).__name__}: {exc}",
+                    reason=reason,
                     credentials_failed=isinstance(exc, BackendDecryptError),
                 )
             # FAR-1526: hub.initialise() runs at the start of EVERY run, so
             # a permanently-broken backend row used to log a full traceback
             # on every run (observed as a KeyError hot-loop every ~40-70s).
-            # Log the full detail once per backend id per process, then a
+            # Log the sanitised detail once per backend id per process, then a
             # compact repeat line that still names the backend — never
             # silent, never a traceback flood.
             if row.id in _INIT_FAILURE_WARNED:
@@ -324,7 +352,7 @@ class ModelBackendHub:
                 )
             else:
                 _INIT_FAILURE_WARNED.add(row.id)
-                logger.exception("Failed to initialise backend %s", row.id)
+                logger.warning("Failed to initialise backend %s: %s", row.id, sanitise_log_value(reason))
         return registered
 
     def _record_init_failure(self, row: Any, *, reason: str, credentials_failed: bool) -> None:
@@ -437,6 +465,9 @@ class ModelBackendHub:
     ) -> ModelBackendBase:
         """Return the backend, trying fallbacks if the primary is unhealthy.
 
+        Raises BackendInitialisationError if the backend was registered but
+        failed initialisation (checked before the not-found case; it subclasses
+        both BackendNotFoundError and BackendUnavailableError).
         Raises BackendNotFoundError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
         Raises AirGapModelBackendRefusedError if air-gap mode is on and the
@@ -473,6 +504,9 @@ class ModelBackendHub:
         scanning all registered backends if no configured fallback is healthy.
 
         Returns a RotatedResult so the caller can detect when a fallback was used.
+        Raises BackendInitialisationError if the backend was registered but
+        failed initialisation (checked before the unavailable case; it
+        subclasses both BackendNotFoundError and BackendUnavailableError).
         Raises BackendUnavailableError if the backend is not registered.
         Raises BackendUnavailableError if no backend (primary or fallback) is healthy.
         Raises AirGapModelBackendRefusedError if air-gap mode is on and the
@@ -926,13 +960,13 @@ def _build_backend(
         backend = builder(provider, model_id, creds, params, custom_base_url)
         if backend is not None:
             return backend
-    raise ValueError(f"Unknown model backend provider: {provider!r}")
+    raise BackendConfigurationError(f"Unknown model backend provider: {provider!r}")
 
 
 def _require_api_key(provider: str, creds: dict[str, Any]) -> None:
     """Raise when a provider requires an api_key and the credentials omit it."""
     if provider in _API_KEY_REQUIRED_PROVIDERS and "api_key" not in creds:
-        raise ValueError(f"Missing 'api_key' in credentials for provider {provider!r}")
+        raise BackendConfigurationError(f"Missing 'api_key' in credentials for provider {provider!r}")
 
 
 def _build_bedrock_backend(
@@ -945,9 +979,9 @@ def _build_bedrock_backend(
     if provider != "bedrock":
         return None
     if "aws_access_key_id" not in creds:
-        raise ValueError("Missing 'aws_access_key_id' in credentials for provider 'bedrock'")
+        raise BackendConfigurationError("Missing 'aws_access_key_id' in credentials for provider 'bedrock'")
     if "aws_secret_access_key" not in creds:
-        raise ValueError("Missing 'aws_secret_access_key' in credentials for provider 'bedrock'")
+        raise BackendConfigurationError("Missing 'aws_secret_access_key' in credentials for provider 'bedrock'")
     return _backend_class("bedrock", NON_OPENAI_ADAPTER_CLASSES["bedrock"])(
         aws_access_key_id=creds["aws_access_key_id"],
         aws_secret_access_key=creds["aws_secret_access_key"],
@@ -967,7 +1001,7 @@ def _build_vertexai_backend(
     if provider != "vertexai":
         return None
     if "project" not in creds:
-        raise ValueError("Missing 'project' in credentials for provider 'vertexai'")
+        raise BackendConfigurationError("Missing 'project' in credentials for provider 'vertexai'")
     return _backend_class("vertexai", NON_OPENAI_ADAPTER_CLASSES["vertexai"])(
         project=creds["project"],
         model_id=model_id,
@@ -1083,7 +1117,7 @@ def _build_azure_openai_backend(
     _require_api_key(provider, creds)
     azure_endpoint = creds.get("azure_endpoint", "")
     if not azure_endpoint:
-        raise ValueError("Missing 'azure_endpoint' in credentials for provider 'azure_openai'")
+        raise BackendConfigurationError("Missing 'azure_endpoint' in credentials for provider 'azure_openai'")
     api_version = creds.get("api_version", "2024-10-01-preview")
     return _backend_class("azure_openai", NON_OPENAI_ADAPTER_CLASSES["azure_openai"])(
         api_key=creds["api_key"],
@@ -1105,7 +1139,7 @@ def _build_watsonx_backend(
         return None
     _require_api_key(provider, creds)
     if "project_id" not in creds:
-        raise ValueError("Missing 'project_id' in credentials for provider 'watsonx'")
+        raise BackendConfigurationError("Missing 'project_id' in credentials for provider 'watsonx'")
     return _backend_class("watsonx", NON_OPENAI_ADAPTER_CLASSES["watsonx"])(
         api_key=creds["api_key"],
         model_id=model_id,
@@ -1127,10 +1161,10 @@ def _build_plugin_backend(
         return None
     api_key = creds.get("api_key")
     if not api_key:
-        raise ValueError(f"Missing 'api_key' in credentials for provider {provider!r}")
+        raise BackendConfigurationError(f"Missing 'api_key' in credentials for provider {provider!r}")
     try:
         return registry.build_model_backend(provider, model_id, api_key, **params)
     except asyncio.CancelledError:
         raise
     except Exception as exc:
-        raise ValueError(f"Failed to build plugin model backend for provider {provider!r}: {exc}") from exc
+        raise BackendConfigurationError(f"Failed to build plugin model backend for provider {provider!r}") from exc

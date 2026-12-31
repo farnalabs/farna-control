@@ -79,6 +79,17 @@ class _NestedTransaction:
         return False
 
 
+_IMPORT_WORKSPACE_ID = uuid.uuid4()
+
+
+@pytest.fixture(autouse=True)
+def _mock_import_default_workspace(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """FAR-3746: imports resolve the Default workspace explicitly; stub it here."""
+    resolver = AsyncMock(return_value=SimpleNamespace(id=_IMPORT_WORKSPACE_ID))
+    monkeypatch.setattr("farna.db.crud.workspace.ensure_default_workspace", resolver)
+    return resolver
+
+
 class _FakeSession:
     """Async mock session that also supports ``async with session.begin_nested()``."""
 
@@ -2152,6 +2163,8 @@ async def test_materialize_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     assert created["pipeline"].await_args.kwargs["queue_timeout_seconds"] == 3600
     assert created["pipeline"].await_args.kwargs["config_json"] == policy
     assert created["pipeline"].await_args.kwargs["owner_team_id"] is None
+    # FAR-3746 / ADR 077 §10: import resolves and passes an explicit workspace id.
+    assert created["pipeline"].await_args.kwargs["workspace_id"] == _IMPORT_WORKSPACE_ID
     assert created["pipeline"].await_args.kwargs["visibility"] == "org"
     assert created["prim"].await_args.kwargs["slug"] == "imported"
     assert created["prim"].await_args.kwargs["tags"] == ["imported"]

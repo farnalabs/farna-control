@@ -156,12 +156,16 @@ class TestCrudCreate:
     async def test_create_with_threshold_persists_and_audits(self) -> None:
         session = _crud_session()
         audit = AsyncMock()
-        with patch(f"{_CRUD}append_audit_event", new=audit):
+        with (
+            patch(f"{_CRUD}append_audit_event", new=audit),
+            patch(f"{_CRUD}require_workspace_open", new=AsyncMock()),
+        ):
             pipeline = await create_pipeline(
                 session,
                 org_id=_ORG_ID,
                 name="p",
                 account_id=_USER_ID,
+                workspace_id=uuid.uuid4(),
                 circuit_breaker_threshold=25.5,
             )
 
@@ -176,8 +180,11 @@ class TestCrudCreate:
     async def test_create_without_threshold_writes_no_audit(self) -> None:
         session = _crud_session()
         audit = AsyncMock()
-        with patch(f"{_CRUD}append_audit_event", new=audit):
-            pipeline = await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID)
+        with (
+            patch(f"{_CRUD}append_audit_event", new=audit),
+            patch(f"{_CRUD}require_workspace_open", new=AsyncMock()),
+        ):
+            pipeline = await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID, workspace_id=uuid.uuid4())
 
         assert pipeline.circuit_breaker_threshold is None
         audit.assert_not_awaited()
@@ -185,7 +192,7 @@ class TestCrudCreate:
     async def test_create_rejects_invalid_threshold(self) -> None:
         session = _crud_session()
         with pytest.raises(ValueError, match="greater than 0"):
-            await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID, circuit_breaker_threshold=0)
+            await create_pipeline(session, org_id=_ORG_ID, name="p", account_id=_USER_ID, workspace_id=uuid.uuid4(), circuit_breaker_threshold=0)
         session.add.assert_not_called()
 
 

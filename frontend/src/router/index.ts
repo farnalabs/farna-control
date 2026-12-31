@@ -762,19 +762,6 @@ const router = createRouter({
       meta: { bare: true },
     },
     {
-      // FAR-1196 one-release redirects: legacy Remy paths must not 404.
-      path: '/remy',
-      redirect: '/assistant',
-    },
-    {
-      path: '/settings/remy',
-      redirect: '/settings/assistant',
-    },
-    {
-      path: '/admin/remy',
-      redirect: '/admin/assistant',
-    },
-    {
       // FAR-2664: the locked page a below-tier deep link lands on. It is the
       // refusal surface for a capability the caller cannot open, not a
       // navigable product page, so it renders no sidebar entry and needs no

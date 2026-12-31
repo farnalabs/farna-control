@@ -2466,7 +2466,7 @@
 import { ref, computed, reactive, watch, nextTick, onMounted, onBeforeUnmount, markRaw, provide, type Component } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { useRoute, useRouter } from 'vue-router'
-import { VueFlow, useVueFlow, MarkerType, type Connection } from '@vue-flow/core'
+import { VueFlow, useVueFlow, MarkerType } from '@vue-flow/core'
 import { Background } from '@vue-flow/background'
 import '@vue-flow/core/dist/style.css'
 import '@vue-flow/core/dist/theme-default.css'
@@ -2474,6 +2474,7 @@ import { useDataFetch } from '../composables/useDataFetch'
 import { usePipelineRestore } from '../composables/usePipelineRestore'
 import { usePipelineVersionQuery } from '../composables/usePipelineVersionQuery'
 import { usePipelineEditorCanvasKeys } from '../composables/usePipelineEditorCanvasKeys'
+import { usePipelineEditorCanvasInteraction } from '../composables/usePipelineEditorCanvasInteraction'
 import { usePipelineEditorLayout } from '../composables/usePipelineEditorLayout'
 import { usePipelineEditorPopovers } from '../composables/usePipelineEditorPopovers'
 import { usePipelineEditorHistoricView, type VersionDetailStatus } from '../composables/usePipelineEditorHistoricView'
@@ -2521,7 +2522,6 @@ import { withTimeout } from '../lib/requestTimeout'
 import { CANVAS_EDGE_STROKE, PIPELINE_EDITOR_VIRTUALIZATION_THRESHOLD } from '../constants/canvas'
 import { api } from '../lib/api/client'
 import type { components } from '../lib/api/schema'
-import { validateCanonicalGraph, type CanonicalPipelineGraphUpdate } from '../types/pipeline-graph'
 import { invalidFolderListMessage, isFolderList, type FolderItem } from '../lib/api/folders'
 import { useApi } from '../composables/useApi'
 import { useCurrentUser } from '../composables/useCurrentUser'
@@ -2542,12 +2542,12 @@ import PipelineQueuePriorityControl from '../components/pipeline/PipelineQueuePr
 import NodeRunnerSection from '../components/pipeline/NodeRunnerSection.vue'
 import { isNodeRunnerServerMessage } from '../components/pipeline/nodeRunner'
 import {
-  type AgentRecord, type CanvasEdgeClickEvent, type CanvasNodeClickEvent, type ConnectorRecord, type EditorEdge, type EditorNode, type ModelBackendRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
+  type AgentRecord, type ConnectorRecord, type EditorEdge, type EditorNode, type ModelBackendRecord, type PipelineRecord, type SchemaRecord, type SnapshotRecord,
 } from './pipelineEditorTypes'
 import { convertBackendEdge, convertBackendNode } from './pipelineEditorGraph'
 import { buildEdgePayload, buildNodePayload, nodeCommandFields } from './pipelineEditorPayloads'
 import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeForm'
-import { narrowValueMap, onTextInput, textValue } from './parameterValues'
+import { onTextInput, textValue } from './parameterValues'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
 import { usePipelineEditorRunFlow } from '../composables/usePipelineEditorRunFlow'
@@ -2668,7 +2668,6 @@ const defaultEdgeOptions = {
   domAttributes: { tabindex: '0' },
 }
 
-const connectionAnnouncement = ref('')
 const canvasAnnouncement = ref('')
 
 // Docked-toolbar divider. The toolbar's action classes are gone: every control
@@ -2773,9 +2772,6 @@ const saveAsNodeOptions = computed(() =>
 )
 const saveAsError = ref<string | null>(null)
 const saving = ref(false)
-
-const savingEdge = ref(false)
-const edgeSaveError = ref<string | null>(null)
 
 // `undefined` is a real state: the typed client resolves a body-less response
 // with `data: undefined`, which every reader tests by truthiness.
@@ -3110,6 +3106,45 @@ const {
   runErrorNeedsModelBackend,
 })
 
+const {
+  connectionAnnouncement,
+  savingEdge,
+  edgeSaveError,
+  onNodeClick,
+  onEdgeClick,
+  saveEdgeConfig,
+  onPaneClick,
+  onConnect,
+} = usePipelineEditorCanvasInteraction({
+  pipelineId,
+  rawNodes,
+  rawEdges,
+  selectedNodeData,
+  selectedEdgeData,
+  graphReadOnly,
+  edgeForm,
+  hitlDescriptionTooShort,
+  inspectSourceNodes: () => inspectSourceNodes.value,
+  inspectSourceEdges: () => inspectSourceEdges.value,
+  keyboardConnectSourceId: () => keyboardConnectSourceId.value,
+  clearKeyboardConnectSourceId: () => {
+    keyboardConnectSourceId.value = null
+  },
+  connectNodes: (sourceId, targetId) => connectNodes(sourceId, targetId),
+  loadConnectorNodeFields,
+  nodeCapabilityScope,
+  capabilityToolInput,
+  capabilityContextInput,
+  selectedNodeParamSetId,
+  selectedNodeOverrides,
+  loadParamSets,
+  closeCanvasPalette: () => {
+    canvasPaletteOpen.value = false
+  },
+  showSaveAsDropdown,
+  loadGraph,
+})
+
 const canConvert = computed(() => pickerAgentId.value !== '__all__' && pickerConnectorId.value !== '__all__')
 
 const {
@@ -3347,132 +3382,6 @@ async function loadCurrentVersionSnapshot() {
     currentVersionSnapshots.value = []
     versionChipError.value = formatApiError(e)
   }
-}
-
-function onNodeClick(event: CanvasNodeClickEvent) {
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  const node = event.node
-  if (!node) return
-  if (keyboardConnectSourceId.value && keyboardConnectSourceId.value !== node.id && !graphReadOnly.value) {
-    connectNodes(keyboardConnectSourceId.value, node.id)
-    keyboardConnectSourceId.value = null
-  }
-  // FAR-1812: the inspector reads the graph the canvas is SHOWING — the
-  // frozen snapshot while viewing, the live graph otherwise.
-  const backendNode = inspectSourceNodes.value.find((n) => n.id === node.id)
-  selectedNodeData.value = backendNode || null
-  loadConnectorNodeFields(backendNode || null)
-  // Populate capability scope (narrow-not-widen)
-  const scope = backendNode?.capability_scope
-  nodeCapabilityScope.allowed_connectors = Array.isArray(scope?.allowed_connectors) ? [...scope.allowed_connectors] : []
-  nodeCapabilityScope.allowed_tools = Array.isArray(scope?.allowed_tools) ? [...scope.allowed_tools] : []
-  nodeCapabilityScope.context_scope = Array.isArray(scope?.context_scope) ? [...scope.context_scope] : []
-  // Populate parameter set + overrides
-  if (backendNode?.parameter_set_id) {
-    selectedNodeParamSetId.value = backendNode.parameter_set_id
-    selectedNodeOverrides.value = narrowValueMap(backendNode.parameter_overrides)
-    void loadParamSets()
-  } else {
-    selectedNodeParamSetId.value = undefined
-    selectedNodeOverrides.value = {}
-  }
-}
-
-function onEdgeClick(event: CanvasEdgeClickEvent) {
-  selectedNodeData.value = null
-  const edge = event.edge
-  if (!edge) return
-  const backendEdge = inspectSourceEdges.value.find((e) => e.id === edge.id)
-  if (backendEdge) {
-    selectedEdgeData.value = backendEdge
-    populateEdgeForm(edgeForm, backendEdge)
-    const labelFor = (id: string): string =>
-      inspectSourceNodes.value.find((node) => node.id === id)?.label || id
-    connectionAnnouncement.value = t('views.PipelineEditorView.connection_selected', {
-      source: labelFor(backendEdge.source_node_id),
-      target: labelFor(backendEdge.target_node_id),
-      type: backendEdge.edge_type || 'normal',
-    })
-  }
-}
-
-async function saveEdgeConfig() {
-  if (graphReadOnly.value) return
-  if (!selectedEdgeData.value) return
-  // FAR-613: a HITL gate must explain WHY it exists — the backend rejects
-  // saves whose gate config carries no usable description (min 20 trimmed
-  // chars, counted as code points to match Python's len()), so block
-  // client-side first with a clear, localised message (FAR-688 single const).
-  if (hitlDescriptionTooShort.value) {
-    edgeSaveError.value = t('views.PipelineEditorView.hitl_description_required')
-    return
-  }
-  savingEdge.value = true
-  edgeSaveError.value = null
-
-  const selectedEdgeId = selectedEdgeData.value.id
-  const updatedEdges = rawEdges.value.map((e) => {
-    if (e.id === selectedEdgeId) {
-      return {
-        ...buildEdgePayload(e),
-        edge_type: edgeForm.edge_type,
-        condition_expression: edgeForm.condition_expression || null,
-        // FAR-2457: the form owns the routing metadata for the edge being
-        // edited. The buildEdgePayload spread carries the persisted values, so
-        // without these overrides a user edit to a loop's max_iterations (or
-        // an llm edge's routing_label) would silently save the stale value.
-        max_iterations: edgeForm.edge_type === 'loop' ? (edgeForm.max_iterations || 0) : undefined,
-        routing_label: edgeForm.edge_type === 'llm' ? (edgeForm.routing_label || undefined) : undefined,
-        hitl_review_config: buildHitlReviewConfig(edgeForm, selectedEdgeData.value?.hitl_review_config, t('views.PipelineEditorView.review_gate')),
-      }
-    }
-    return buildEdgePayload(e)
-  })
-
-  try {
-    const graphPayload: CanonicalPipelineGraphUpdate = validateCanonicalGraph({
-      nodes: rawNodes.value.map(buildNodePayload),
-      edges: updatedEdges,
-    })
-    throwOnError(await withTimeout((signal) => api.PUT('/api/v1/pipelines/{pipeline_id}/graph', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: graphPayload as unknown as components['schemas']['PipelineGraphUpdate'],
-      signal,
-    })))
-    await loadGraph()
-    const updatedEdge = rawEdges.value.find((e) => e.id === selectedEdgeId)
-    if (updatedEdge) {
-      selectedEdgeData.value = updatedEdge
-      populateEdgeForm(edgeForm, updatedEdge)
-    }
-  } catch (e: unknown) {
-    edgeSaveError.value = formatApiError(e)
-  } finally {
-    savingEdge.value = false
-  }
-}
-
-function onPaneClick() {
-  canvasPaletteOpen.value = false
-  keyboardConnectSourceId.value = null
-  selectedNodeData.value = null
-  selectedEdgeData.value = null
-  connectionAnnouncement.value = ''
-  showSaveAsDropdown.value = false
-  selectedNodeParamSetId.value = undefined
-  selectedNodeOverrides.value = {}
-  nodeCapabilityScope.allowed_connectors = []
-  nodeCapabilityScope.allowed_tools = []
-  nodeCapabilityScope.context_scope = []
-  capabilityToolInput.value = ''
-  capabilityContextInput.value = ''
-  loadConnectorNodeFields(null)
-}
-
-/** A drag from one node's source handle to another node's target handle. */
-function onConnect(connection: Connection): void {
-  connectNodes(connection.source, connection.target)
 }
 
 // The canvas region. Focusable (`tabindex="-1"`) so it can receive focus as the

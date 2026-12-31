@@ -225,7 +225,7 @@ const MOCK_PLAN = {
 const MOCK_ADMIN_FEATURE_FLAGS = {
   license: { tier: 'enterprise', has_license_key: true, is_valid: true },
   flags: [
-    { name: 'assistant', description: 'Assistant (Remy) configuration', tier: 'community', currently_active: true, depends_on: null },
+    { name: 'assistant', description: 'Assistant configuration', tier: 'community', currently_active: true, depends_on: null },
     { name: 'sso', description: 'Single sign-on', tier: 'team', currently_active: true, depends_on: null },
     { name: 'audit_viewer', description: 'Audit viewer', tier: 'team', currently_active: true, depends_on: null },
   ],

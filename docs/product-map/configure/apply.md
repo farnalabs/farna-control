@@ -60,7 +60,13 @@ FAR-2748 for System Maps). Plan-time `credential_ref` validation
 also reads the org vault through the MCP `list_secrets` tool. The matching UI
 surfaces are `/admin/model-backends` and `/settings/triggers`; there is no
 dedicated CLI page in the nav. Built on the
-schemas, model-backends, pipelines, triggers and System Maps features. For a copy-paste
+schemas, model-backends, pipelines, triggers and System Maps features. Every
+declared pipeline carries a **required** `workspace` field (a workspace name
+matched case-insensitively, or a workspace UUID), resolved through
+`GET /api/v1/workspaces` at plan time and sent as the explicit `workspace_id`
+on `POST /api/v1/pipelines` (ADR 077 §10 — no hidden server-side active
+workspace default; pipelines never move workspace, so a workspace mismatch
+blocks the entity). For a copy-paste
 Terraform-style CI loop (plan on every pull request, apply on merge to `main`),
 see the [`farna-control apply` GitHub Actions example](../../farna-control-apply-github-actions.md).
 

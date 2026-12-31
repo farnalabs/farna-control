@@ -62,8 +62,41 @@
       </BaseCard>
     </ol>
 
+    <Notice
+      v-if="activeStop"
+      variant="warning"
+      :icon="false"
+      live="polite"
+      class="space-y-2"
+      data-testid="reference-stack-stop-state"
+      :data-stop-source="activeStopSource"
+    >
+      <p class="text-sm font-medium">{{ $t('components.onboarding.ReferenceStackWizard.stop_title') }}</p>
+      <p class="text-sm" data-testid="reference-stack-stop-sentence">{{ activeStop.sentence }}</p>
+      <p v-if="activeStop.remedy" class="text-xs text-muted-foreground" data-testid="reference-stack-stop-remedy">
+        {{ $t('components.onboarding.ReferenceStackWizard.remedy_label', { remedy: activeStop.remedy }) }}
+      </p>
+      <p v-if="activeStop.code" class="text-xs text-muted-foreground">
+        <span>{{ $t('components.onboarding.ReferenceStackWizard.stop_code_label') }}:</span>
+        <code class="font-mono break-all" data-testid="reference-stack-stop-code">{{ activeStop.code }}</code>
+      </p>
+      <template #actions>
+        <Button
+          type="button"
+          variant="secondary"
+          size="sm"
+          :loading="stopBusy"
+          :disabled="stopBusy"
+          data-testid="reference-stack-stop-retry"
+          @click="handleStopAction"
+        >
+          {{ stopActionLabel }}
+        </Button>
+      </template>
+    </Notice>
+
     <div v-if="preflight" class="space-y-3" data-testid="reference-stack-run-form">
-      <div class="grid gap-3 sm:grid-cols-3">
+      <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div class="space-y-1">
           <label for="reference-stack-ticket-ref" class="block text-sm font-medium">
             {{ $t('components.onboarding.ReferenceStackWizard.ticket_ref_label') }}
@@ -72,7 +105,7 @@
             id="reference-stack-ticket-ref"
             v-model="ticketRef"
             type="text"
-            :disabled="running"
+            :disabled="busy"
             :placeholder="$t('components.onboarding.ReferenceStackWizard.ticket_ref_placeholder')"
             :aria-label="$t('components.onboarding.ReferenceStackWizard.ticket_ref_label')"
             data-testid="reference-stack-ticket-ref"
@@ -86,7 +119,7 @@
             id="reference-stack-repository"
             v-model="repository"
             type="text"
-            :disabled="running"
+            :disabled="busy"
             :placeholder="$t('components.onboarding.ReferenceStackWizard.repository_placeholder')"
             :aria-label="$t('components.onboarding.ReferenceStackWizard.repository_label')"
             data-testid="reference-stack-repository"
@@ -100,38 +133,35 @@
             id="reference-stack-base-branch"
             v-model="baseBranch"
             type="text"
-            :disabled="running"
+            :disabled="busy"
             :placeholder="$t('components.onboarding.ReferenceStackWizard.base_branch_placeholder')"
             :aria-label="$t('components.onboarding.ReferenceStackWizard.base_branch_label')"
             data-testid="reference-stack-base-branch"
           />
         </div>
+        <div class="space-y-1">
+          <label for="reference-stack-repository-path" class="block text-sm font-medium">
+            {{ $t('components.onboarding.ReferenceStackWizard.repository_path_label') }}
+          </label>
+          <Input
+            id="reference-stack-repository-path"
+            v-model="repositoryPath"
+            type="text"
+            :disabled="busy"
+            :placeholder="$t('components.onboarding.ReferenceStackWizard.repository_path_placeholder')"
+            :aria-label="$t('components.onboarding.ReferenceStackWizard.repository_path_label')"
+            data-testid="reference-stack-repository-path"
+          />
+        </div>
       </div>
       <div class="flex flex-wrap items-center gap-2">
-        <Button type="button" :disabled="!canRun" :loading="running" data-testid="reference-stack-run" @click="handleRun">
-          {{ running ? $t('components.onboarding.ReferenceStackWizard.running') : $t('components.onboarding.ReferenceStackWizard.run') }}
+        <Button type="button" :disabled="!canRun" :loading="running || probing" data-testid="reference-stack-run" @click="handleRun">
+          {{ running || probing ? $t('components.onboarding.ReferenceStackWizard.running') : $t('components.onboarding.ReferenceStackWizard.run') }}
         </Button>
         <p v-if="preflight && !preflight.ready_to_run && receipt === null" class="text-xs text-muted-foreground" data-testid="reference-stack-run-blocked">
           {{ $t('components.onboarding.ReferenceStackWizard.run_blocked') }}
         </p>
       </div>
-      <ErrorAlert
-        v-if="runError"
-        class="space-y-2"
-        data-testid="reference-stack-run-error"
-      >
-        <p class="text-sm">{{ runError }}</p>
-        <Button
-          type="button"
-          variant="link"
-          size="sm"
-          class="ml-2"
-          data-testid="reference-stack-run-retry"
-          @click="handleRun"
-        >
-          {{ $t('components.onboarding.ReferenceStackWizard.run_retry') }}
-        </Button>
-      </ErrorAlert>
     </div>
 
     <BaseCard v-if="receipt" variant="muted" padding="sm" class="space-y-3" data-testid="reference-stack-receipt">
@@ -186,12 +216,13 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import BaseCard from '../ui/BaseCard.vue'
 import Button from '../ui/Button.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
 import Input from '../ui/Input.vue'
+import Notice from '../shared/Notice.vue'
 import RunFieldProvenance from '../runs/RunFieldProvenance.vue'
 import SkeletonBlock from '../shared/SkeletonBlock.vue'
 import { useReferenceStackWizard } from '../../composables/useReferenceStackWizard'
@@ -203,24 +234,48 @@ const {
   loading,
   loadError,
   running,
-  runError,
+  probing,
+  busy,
+  stopState,
+  preflightStopState,
   receipt,
   steps,
   readyToRun,
   stackTuple,
   stackStatus,
   packagingShape,
+  clearStopState,
 } = wizard
 
+const REPOSITORY_PROBE_STACK_ID = 'python-uv-pytest'
 const ticketRef = ref('')
 const repository = ref('')
 const baseBranch = ref('main')
+const repositoryPath = ref('')
+
+const activeStop = computed(() => preflightStopState.value ?? stopState.value)
+const activeStopSource = computed<'preflight' | 'run'>(() =>
+  preflightStopState.value ? 'preflight' : 'run',
+)
+const stopBusy = computed(() => loading.value || running.value || probing.value)
+const stopActionLabel = computed(() =>
+  activeStopSource.value === 'preflight'
+    ? t('components.onboarding.ReferenceStackWizard.stop_recheck')
+    : t('components.onboarding.ReferenceStackWizard.stop_retry'),
+)
+
+watch([ticketRef, repository, baseBranch, repositoryPath], () => {
+  if (stopState.value) clearStopState()
+})
 
 const canRun = computed(
   () =>
     readyToRun.value
+    && preflightStopState.value === null
     && ticketRef.value.trim().length > 0
-    && repository.value.trim().length > 0,
+    && repository.value.trim().length > 0
+    && repositoryPath.value.trim().length > 0
+    && !busy.value,
 )
 
 const STATE_LABEL_KEYS: Record<string, string> = {
@@ -250,7 +305,8 @@ const stackStatusText = computed(() => {
 const announcement = computed(() => {
   if (loading.value) return t('components.onboarding.ReferenceStackWizard.announce_loading')
   if (loadError.value) return t('components.onboarding.ReferenceStackWizard.announce_load_error')
-  if (running.value) return t('components.onboarding.ReferenceStackWizard.announce_running')
+  if (running.value || probing.value) return t('components.onboarding.ReferenceStackWizard.announce_running')
+  if (activeStop.value) return t('components.onboarding.ReferenceStackWizard.announce_stop')
   if (receipt.value) return t('components.onboarding.ReferenceStackWizard.announce_receipt')
   if (steps.value.length > 0) return t('components.onboarding.ReferenceStackWizard.announce_loaded')
   return ''
@@ -276,11 +332,23 @@ async function loadSteps(): Promise<void> {
 }
 
 async function handleRun(): Promise<void> {
+  const stackId = stackTuple.value ?? REPOSITORY_PROBE_STACK_ID
+  const probe = await wizard.probeRepository(stackId, repositoryPath.value.trim())
+  if (probe?.outcome !== 'pass') return
   await wizard.run({
     ticket_ref: ticketRef.value.trim(),
     repository: repository.value.trim(),
     base_branch: baseBranch.value.trim() || 'main',
+    repository_path: repositoryPath.value.trim(),
   })
+}
+
+async function handleStopAction(): Promise<void> {
+  if (activeStopSource.value === 'preflight') {
+    await loadSteps()
+    return
+  }
+  await handleRun()
 }
 
 onMounted(() => {

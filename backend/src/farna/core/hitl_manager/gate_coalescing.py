@@ -205,9 +205,30 @@ async def evaluate_gate_coalescing(
     # rather than an unbounded wait. The shared ``unpark_parked_run`` stays
     # unbounded — FAR-1601.
     await set_mutation_row_lock_timeout(session)
+    payload_row = (
+        await session.execute(
+            select(Run.input_payload).where(
+                Run.id == run_id,
+                Run.organisation_id == org_id,
+            )
+        )
+    ).first()
+    if payload_row is None:
+        return "raise"
+    entity_key = read_coalesce_key(payload_row[0])
+    if not entity_key:
+        # Non-webhook (or replay) runs carry no coalesce key — never coalesced.
+        # Return BEFORE resolving the frozen snapshot/revision: a key-less run
+        # has no coalescing decision to make, so the snapshot read and revision
+        # fingerprint are pointless work on this hot path.
+        return "raise"
+
+    # Only a coalesce-key-bearing run needs the governance revision. Join the
+    # run's frozen snapshot and bind both rows to the caller's organisation;
+    # a missing run or snapshot row leaves nothing to compare, so raise fresh.
     run_row = (
         await session.execute(
-            select(Run.input_payload, Run.input_hash, PipelineSnapshot)
+            select(Run.input_hash, PipelineSnapshot)
             .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
             .where(
                 Run.id == run_id,
@@ -218,12 +239,8 @@ async def evaluate_gate_coalescing(
     ).first()
     if run_row is None:
         return "raise"
-    run_payload, run_hash, run_snapshot = run_row[0], run_row[1], run_row[2]
+    run_hash, run_snapshot = run_row[0], run_row[1]
     run_revision = revision_for_snapshot(run_hash, run_snapshot)
-    entity_key = read_coalesce_key(run_payload)
-    if not entity_key:
-        # Non-webhook (or replay) runs carry no coalesce key — never coalesced.
-        return "raise"
 
     # qa F2: concurrent duplicate deliveries for this work item serialise
     # before any of them scans (the lock lives to transaction end).

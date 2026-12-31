@@ -45,6 +45,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       description: Sample pipeline
       max_concurrent_runs: 3{extra}
 """
@@ -75,28 +76,28 @@ def _names(report: dict, status: str) -> list[str]:
 
 class TestModel:
     def test_undeclared_run_enabled_is_unmanaged(self) -> None:
-        entity = PipelineEntity(name="p")
+        entity = PipelineEntity(name="p", workspace="Default")
         assert entity.manages_run_enabled is False
         assert "run_enabled" not in entity.managed_view()
 
     def test_declared_false_is_managed(self) -> None:
         """Without the managed-view guard this FAILS: the key never enters the
         drift hash, so a running pipeline never shows as drift."""
-        entity = PipelineEntity(name="p", run_enabled=False)
+        entity = PipelineEntity(name="p", workspace="Default", run_enabled=False)
         assert entity.manages_run_enabled is True
         assert entity.managed_view()["run_enabled"] is False
 
     def test_true_is_rejected_at_config_load(self) -> None:
         """REGRESSION: a config can NEVER express a resume."""
         with pytest.raises(ValueError, match="run_enabled may only be declared as"):
-            PipelineEntity(name="p", run_enabled=True)
+            PipelineEntity(name="p", workspace="Default", run_enabled=True)
 
     def test_null_is_rejected(self) -> None:
         """An explicit null is 'declared but meaningless' — the managed-view
         guard keys on declaration, so null would hash drift with nothing to
         write. Omitting the key is the way to leave the live state alone."""
         with pytest.raises(ValueError, match="run_enabled may only be declared as"):
-            PipelineEntity(name="p", run_enabled=None)
+            PipelineEntity(name="p", workspace="Default", run_enabled=None)
 
     def test_true_rejected_through_the_yaml_loader(self) -> None:
         """The rejection fires at YAML LOAD (ApplyLoadError), not mid-apply."""

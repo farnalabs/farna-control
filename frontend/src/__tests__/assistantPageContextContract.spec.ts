@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import fixture from './fixtures/assistantPageContextPayload.json'
@@ -8,6 +10,8 @@ import type { PageContext, PageContextDirtyEntry, PageContextValue } from '../ty
 type SchemaPageContext = components['schemas']['AssistantPageContext']
 type SchemaPageContextValue = NonNullable<SchemaPageContext['visible']>[number]
 type SchemaPageContextDirtyEntry = NonNullable<SchemaPageContext['dirty']>[number]
+const SCHEMA_SOURCE = readFileSync(resolve(__dirname, '../lib/api/schema.ts'), 'utf8')
+
 type Expect<T extends true> = T
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false
 
@@ -65,5 +69,10 @@ describe('assistant page-context wire contract', () => {
     }
     expect(streamBody.page_context?.route).toBe('pipeline-editor')
     expect(streamBody.page_context?.entities).toEqual(fixture.entities)
+  })
+
+  it('generated schema carries the append-message description from the backend docstring', () => {
+    expect(SCHEMA_SOURCE).toContain('Persist a transcript message only; it does not run a model turn.')
+    expect(SCHEMA_SOURCE).toContain('Chat messages use ``POST /sessions/{id}/stream``')
   })
 })

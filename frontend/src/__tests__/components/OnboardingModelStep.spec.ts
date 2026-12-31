@@ -283,6 +283,28 @@ describe('OnboardingModelStep', () => {
     expect(wrapper.find('[data-testid="first-run-wizard-model-loading"]').exists()).toBe(true)
   })
 
+  it('uses an eligible backend that only appears on a later page', async () => {
+    mockApi({})
+    const firstPage = Array.from({ length: 100 }, (_, index) =>
+      backend({ id: `ineligible-${index}`, has_credentials: false }),
+    )
+    const secondPage = [backend({ id: 'backend-page-2', display_name: 'Page Two Model' })]
+    getMock.mockImplementation(async (url: string, options?: { params?: { query?: { page?: number } } }) => {
+      if (url === '/api/v1/model-backends/presets') return { data: presets, error: undefined }
+      if (url === '/api/v1/model-backends') {
+        const page = options?.params?.query?.page
+        return { data: { items: page === 2 ? secondPage : firstPage, total: 101 }, error: undefined }
+      }
+      return { data: null, error: undefined }
+    })
+    mountStep()
+    await settle()
+
+    expect(postMock).toHaveBeenCalledWith('/api/v1/model-backends/{backend_id}/health-check', {
+      params: { path: { backend_id: 'backend-page-2' } },
+    })
+  })
+
   it('retries after a backend list error', async () => {
     mockApi({ listError: { detail: 'list offline' } })
     const wrapper = mountStep()

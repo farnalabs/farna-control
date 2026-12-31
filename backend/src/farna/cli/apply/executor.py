@@ -67,6 +67,7 @@ _PATH_SCHEMAS = "/schemas"
 # checks (list route filters soft-deleted rows).
 _PATH_CHECKS = "/checks"
 _PATH_ENVIRONMENT_PROFILES = "/environment-profiles"
+_PATH_WORKSPACES = "/workspaces"
 _PATH_AUTH_PERMISSIONS = "/auth/permissions"
 _SECRET_USE_PERMISSION = "secret.use"
 
@@ -251,6 +252,10 @@ class _PipelineBundle(NamedTuple):
     checks_error: str | None
     environment_profiles: dict[str, dict[str, Any]]
     environment_profiles_error: str | None
+    # GET /api/v1/workspaces lookup maps for explicit pipeline workspaces (ADR 077).
+    workspace_ids_by_name: dict[str, str]
+    workspace_ids_by_id: dict[str, str]
+    workspaces_error: str | None
 
 
 class ApplyExecutor:
@@ -937,6 +942,7 @@ class ApplyExecutor:
         needs_users = any(entity.business_owner_email or entity.reliability_owner_email for entity in config.entities.pipelines)
         needs_checks = any(entity.graph is not None and any(node.policy_gate is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
         needs_environment_profiles = any(entity.graph is not None and any(node.environment_profile_id is not None for node in entity.graph.nodes) for entity in config.entities.pipelines)
+        # ADR 077: every declared pipeline requires workspace resolution.
         # /pipelines is fetched once here: BOTH helpers need it (graph
         # normalisation reads pipeline ids, the trigger identity map reads
         # pipeline id -> name).
@@ -1005,6 +1011,9 @@ class ApplyExecutor:
             "checks_error": bundle.checks_error,
             "environment_profiles": bundle.environment_profiles,
             "environment_profiles_error": bundle.environment_profiles_error,
+            "workspace_ids_by_name": bundle.workspace_ids_by_name,
+            "workspace_ids_by_id": bundle.workspace_ids_by_id,
+            "workspaces_error": bundle.workspaces_error,
             "ambiguous_agent_names": bundle.ambiguous_agent_names,
             "ambiguous_pipeline_names": bundle.ambiguous_pipeline_names,
             "ambiguous_system_map_names": ambiguous_system_map_names,
@@ -1071,15 +1080,12 @@ class ApplyExecutor:
                 checks_error = str(exc)
                 _log.warning("apply.fetch_checks_failed: %s", checks_error)
 
-        environment_profiles: dict[str, dict[str, Any]] = {}
-        environment_profiles_error: str | None = None
-        if needs_environment_profiles:
-            try:
-                environment_profiles_list = self._get_paginated(_PATH_ENVIRONMENT_PROFILES)
-                environment_profiles = {str(item["id"]): item for item in environment_profiles_list if item.get("id") is not None}
-            except ApplyHttpError as exc:
-                environment_profiles_error = str(exc)
-                _log.warning("apply.fetch_environment_profiles_failed: %s", environment_profiles_error)
+        environment_profiles, environment_profiles_error = self._fetch_environment_profile_lookup(
+            enabled=needs_environment_profiles,
+        )
+        workspace_ids_by_name, workspace_ids_by_id, workspaces_error = self._fetch_workspace_lookup(
+            enabled=wants_pipelines,
+        )
 
         ambiguous_agent_names = _duplicate_name_counts(agents_list)
         agents = {item["name"]: item["id"] for item in agents_list if item.get("name") is not None and item["name"] not in ambiguous_agent_names}
@@ -1102,7 +1108,55 @@ class ApplyExecutor:
             checks_error=checks_error,
             environment_profiles=environment_profiles,
             environment_profiles_error=environment_profiles_error,
+            workspace_ids_by_name=workspace_ids_by_name,
+            workspace_ids_by_id=workspace_ids_by_id,
+            workspaces_error=workspaces_error,
         )
+
+    def _fetch_environment_profile_lookup(
+        self,
+        *,
+        enabled: bool,
+    ) -> tuple[dict[str, dict[str, Any]], str | None]:
+        """Fetch the environment-profile lookup lazily, storing a fetch failure."""
+        environment_profiles: dict[str, dict[str, Any]] = {}
+        environment_profiles_error: str | None = None
+        if not enabled:
+            return environment_profiles, environment_profiles_error
+        try:
+            environment_profiles_list = self._get_paginated(_PATH_ENVIRONMENT_PROFILES)
+            environment_profiles = {str(item["id"]): item for item in environment_profiles_list if item.get("id") is not None}
+        except ApplyHttpError as exc:
+            environment_profiles_error = str(exc)
+            _log.warning("apply.fetch_environment_profiles_failed: %s", environment_profiles_error)
+        return environment_profiles, environment_profiles_error
+
+    def _fetch_workspace_lookup(
+        self,
+        *,
+        enabled: bool,
+    ) -> tuple[dict[str, str], dict[str, str], str | None]:
+        """Fetch the workspace lookup lazily, storing a fetch failure."""
+        workspace_ids_by_name: dict[str, str] = {}
+        workspace_ids_by_id: dict[str, str] = {}
+        workspaces_error: str | None = None
+        if not enabled:
+            return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
+        try:
+            workspaces_list = self._get_paginated(_PATH_WORKSPACES)
+            for workspace_item in workspaces_list:
+                workspace_uuid = workspace_item.get("id")
+                workspace_name = workspace_item.get("name")
+                if workspace_uuid is None:
+                    continue
+                workspace_id_text = str(workspace_uuid)
+                workspace_ids_by_id[workspace_id_text.lower()] = workspace_id_text
+                if workspace_name is not None:
+                    workspace_ids_by_name[str(workspace_name).lower()] = workspace_id_text
+        except ApplyHttpError as exc:
+            workspaces_error = str(exc)
+            _log.warning("apply.fetch_workspaces_failed: %s", workspaces_error)
+        return workspace_ids_by_name, workspace_ids_by_id, workspaces_error
 
     def _normalize_pipeline_graphs(
         self,
@@ -1578,6 +1632,9 @@ def _empty_current() -> dict[str, Any]:
         "declared_agents": {},
         "users": {},
         "users_error": None,
+        "workspace_ids_by_name": {},
+        "workspace_ids_by_id": {},
+        "workspaces_error": None,
         "checks": {},
         "checks_error": None,
         "ambiguous_agent_names": {},
