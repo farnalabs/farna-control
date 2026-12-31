@@ -12,12 +12,13 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status  # nosemgrep: loopvar-shadows-import
 from pydantic import BaseModel, ConfigDict, Field
 
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import require_permission_any_credential
+from farna.auth.dependencies import get_current_tenant_user_or_api_key
 from farna.auth.jwt import TenantPrincipal
 from farna.component_compatibility import (
     ComponentCompatibilityRefusalError,
@@ -28,6 +29,7 @@ from farna.component_compatibility import (
     select_component_compatibility,
 )
 from farna.components_inventory import ComponentsInventory, ComponentsInventoryError, load_generated_components_inventory
+from farna.core.audit_coverage import audited
 
 router = APIRouter(prefix="/api/v1", tags=["components"])
 
@@ -101,6 +103,15 @@ async def get_components_compatibility(
         409: {"description": "Unsupported stack, version or component declaration"},
         500: {"description": "Internal Server Error"},
     },
+    dependencies=[
+        Depends(
+            audited(
+                "component_compatibility_selected",
+                "component_compatibility",
+                principal_dep=get_current_tenant_user_or_api_key,
+            )
+        )
+    ],
 )
 @handle_db_errors("components.select_compatibility")
 async def select_component_compatibility_endpoint(

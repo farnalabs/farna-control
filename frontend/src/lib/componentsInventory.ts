@@ -54,6 +54,8 @@ export function isSafeLicenceUrl(url: string | null | undefined): boolean {
   if (!SAFE_LICENCE_URL.test(url)) return false
   const afterScheme = url.slice('https://'.length)
   if (/^[/?#]/.test(afterScheme)) return false
+  const authority = afterScheme.split(/[/?#]/, 1)[0]
+  if (authority.includes('%')) return false
   try {
     const parsed = new URL(url)
     return parsed.protocol === 'https:' && parsed.hostname.length > 0
