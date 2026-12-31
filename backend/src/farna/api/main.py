@@ -368,10 +368,12 @@ async def _run_bootstrap(settings: Settings) -> None:
     re-applied after the migration's grants land (ADR-047/018 amendment). The
     role URLs are read from the process environment or the env file (like
     env.py); a present-but-empty value counts as unset, and the admin URL falls
-    back to the app URL when unset. Env-file values are exported for the
-    duration of the bootstrap call and restored afterwards: the bootstrap reads
-    them synchronously before its first await, and the lifespan boot phases run
-    sequentially, so no concurrent reader observes the temporary values.
+    back to the app URL when unset. An env-file read failure is logged and
+    ignored (fail open, like the alignment check), so process-env URLs still
+    bootstrap. Env-file values are exported for the duration of the bootstrap
+    call and restored afterwards: the bootstrap reads them synchronously before
+    its first await, and the lifespan boot phases run sequentially, so no
+    concurrent reader observes the temporary values.
 
     The bootstrap emits explicit role attributes (LOGIN/NOLOGIN,
     BYPASSRLS/NOBYPASSRLS) so every boot drives the roles toward the asserted
@@ -384,7 +386,11 @@ async def _run_bootstrap(settings: Settings) -> None:
     """
     from farna.db.bootstrap_role import bootstrap_roles
 
-    env_urls = _env_file_role_urls()
+    try:
+        env_urls = _env_file_role_urls()
+    except Exception:
+        logger.warning("startup.role_bootstrap_env_file_failed -- proceeding with process env", exc_info=True)
+        env_urls = {}
     admin_url = os.environ.get("DATABASE_ADMIN_URL", "").strip() or env_urls.get("DATABASE_ADMIN_URL", "") or settings.database_url
     previous_env = {key: os.environ.get(key) for key in env_urls}
     try:

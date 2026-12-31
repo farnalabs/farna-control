@@ -1440,6 +1440,29 @@ async def test_alignment_report_fails_open_when_env_file_read_fails(monkeypatch:
 
 
 @pytest.mark.anyio
+async def test_run_bootstrap_fails_open_when_env_file_read_fails(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
+    exported = "postgresql+asyncpg://exported:pw@localhost:5434/farna_control"
+    monkeypatch.setenv("DATABASE_ADMIN_URL", exported)
+    monkeypatch.delenv("FARNA_CONTROL_SYSTEM_DATABASE_URL", raising=False)
+
+    def _boom(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("dotenv unavailable")
+
+    monkeypatch.setattr("farna.db.migrations.env.load_env_file", _boom)
+    bootstrap_roles = AsyncMock()
+    monkeypatch.setattr("farna.db.bootstrap_role.bootstrap_roles", bootstrap_roles)
+    settings = _make_settings()
+
+    with caplog.at_level(logging.WARNING, logger="farna.api.main"):
+        await main._run_bootstrap(settings)
+
+    bootstrap_roles.assert_awaited_once_with(exported, settings.database_url)
+    assert "startup.role_bootstrap_env_file_failed" in caplog.text
+    assert os.environ["DATABASE_ADMIN_URL"] == exported
+    assert "FARNA_CONTROL_SYSTEM_DATABASE_URL" not in os.environ
+
+
+@pytest.mark.anyio
 async def test_run_bootstrap_break_glass_posture_is_non_fatal(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     monkeypatch.setattr(
         "farna.db.bootstrap_role.bootstrap_roles",
