@@ -1061,10 +1061,10 @@ and cannot be modified. `DELETE /scim/v2/Groups/{id}` removes the group (team).
 
 SCIM marks an organisation membership or team when SCIM writes it. While SCIM
 is operating for the organisation (`FARNA_CONTROL_SCIM_ENABLED=true`, a
-configured `FARNA_CONTROL_SCIM_TOKEN`, the organisation named by
-`FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and a plan that includes the `scim`
-feature), the marked records are locked against hand edits of the fields the
-identity provider owns:
+configured `FARNA_CONTROL_SCIM_TOKEN` or a live SCIM OAuth client, the
+organisation named by `FARNA_CONTROL_SCIM_DEFAULT_ORG_ID`, and a plan that
+includes the `scim` feature), the marked records are locked against hand edits
+of the fields the identity provider owns:
 
 - A SCIM-managed organisation membership: `PUT /api/v1/admin/users/{user_id}`
   refuses a changed `is_active`; `POST /api/v1/admin/users/{user_id}/deactivate`

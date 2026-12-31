@@ -34,8 +34,10 @@ from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
+from farna.db.rls import set_rls_org
 from farna.settings import get_settings
 from tests.unit.scim.helpers import ORG_ID, make_settings
 
@@ -52,6 +54,7 @@ _TABLES = [
     OrgMembership.__table__,
     Team.__table__,
     TeamMembership.__table__,
+    ScimOAuthClient.__table__,
 ]
 
 
@@ -281,6 +284,38 @@ def test_bulk_helper_short_circuits_when_scim_is_not_operating(database: _Databa
     result = database.run(lambda session: account_ids_scim_managed_anywhere(session, _settings(**settings_overrides), accounts))
 
     assert result == set()
+
+
+def test_bulk_helper_enforces_an_oauth_client_without_static_token(database: _Database) -> None:
+    settings = _settings(scim_token="")
+    account = database.account(_MEMBER_ID)
+
+    def _add_client(session: AsyncSession) -> None:
+        session.add(
+            ScimOAuthClient(
+                organisation_id=_OTHER_ORG_ID,
+                client_id=f"client-{uuid.uuid4().hex}",
+                client_secret_hash="0" * 64,
+                name="idp",
+                generation=1,
+                account_id=_ADMIN_ID,
+            )
+        )
+
+    async def _run(session: AsyncSession) -> set[uuid.UUID]:
+        await set_rls_org(session, _OTHER_ORG_ID)
+        return await account_ids_scim_managed_anywhere(session, settings, [account])
+
+    async def _go() -> Any:
+        async with database.maker() as session, session.begin():
+            _add_client(session)
+        async with database.maker() as session, session.begin():
+            with patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())):
+                return await _run(session)
+
+    results = asyncio.run(_go())
+
+    assert results == {_MEMBER_ID}
 
 
 def test_bulk_helper_handles_no_candidates_and_no_marks(database: _Database) -> None:

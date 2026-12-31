@@ -2,10 +2,11 @@
 
 A user (an organisation membership) or team carries ``scim_managed`` once SCIM
 has written it. Hand edits of the fields the identity provider owns are refused
-only while SCIM is actually operating for that organisation: enabled, a token
-configured, the organisation is the SCIM target and its plan includes SCIM.
-Turning SCIM off (or removing the token) therefore lifts every lock, so a record
-can never be stranded with no one able to change it. The marker is kept, so the
+only while SCIM is actually operating for that organisation: enabled, a
+credential configured (the static token or a live OAuth client), the
+organisation is the SCIM target and its plan includes SCIM. Turning SCIM off
+(or removing every credential) therefore lifts every lock, so a record can
+never be stranded with no one able to change it. The marker is kept, so the
 locks return when SCIM does.
 
 A membership of a SCIM-managed team is also protected from hand removal
@@ -34,8 +35,9 @@ from farna.db.crud.org_membership import lock_memberships_for_account
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.team import get_team_for_update
 from farna.db.models.org_membership import OrgMembership
+from farna.db.models.scim_oauth_client import ScimOAuthClient
 from farna.db.models.team_membership import TeamMembership
-from farna.db.rls import bootstrap_read
+from farna.db.rls import bootstrap_read, clear_rls_org, read_rls_org, set_rls_org
 from farna.settings import Settings
 
 SCIM_MANAGED_USER_DETAIL: Final = "scim_managed: This user is managed by SCIM. Change their status, name, email and membership in your identity provider."
@@ -55,9 +57,45 @@ def _targets_org(settings: Settings, org_id: uuid.UUID) -> bool:
     return _configured_target_org_id(settings) == org_id
 
 
+async def _has_live_scim_oauth_client(session: AsyncSession, org_id: uuid.UUID) -> bool:
+    """Whether *org_id* has a non-revoked SCIM OAuth client.
+
+    The SCIM OAuth client table is org-scoped under RLS, so a cross-org
+    enforcement check switches to the target organisation for the lookup and
+    restores the caller's previous context afterwards.
+    """
+    previous = await read_rls_org(session)
+    switched = previous != org_id
+    if switched:
+        await set_rls_org(session, org_id)
+    try:
+        result = await session.execute(
+            select(ScimOAuthClient.id)
+            .where(
+                ScimOAuthClient.organisation_id == org_id,
+                ScimOAuthClient.revoked_at.is_(None),
+            )
+            .limit(1)
+        )
+        return result.first() is not None
+    finally:
+        if switched:
+            if previous is None:
+                await clear_rls_org(session)
+            else:
+                await set_rls_org(session, previous)
+
+
+async def _scim_credential_configured(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
+    """Whether SCIM can authenticate for *org_id* (static token or OAuth client)."""
+    return bool(settings.scim_token) or await _has_live_scim_oauth_client(session, org_id)
+
+
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
     """Whether SCIM is operating for *org_id*, so its records are locked."""
-    if not settings.scim_enabled or not settings.scim_token or not _targets_org(settings, org_id):
+    if not settings.scim_enabled or not _targets_org(settings, org_id):
+        return False
+    if not await _scim_credential_configured(session, settings, org_id):
         return False
     org = await get_organisation(session, org_id)
     plan = await resolve_plan_context(settings, session, org=org)
@@ -175,7 +213,7 @@ async def account_ids_scim_managed_anywhere(
     managed. SCIM enforcement is resolved at most once per organisation, and
     the helper short-circuits when SCIM is not enabled or has no valid target.
     """
-    if not settings.scim_enabled or not settings.scim_token or _configured_target_org_id(settings) is None:
+    if not settings.scim_enabled or _configured_target_org_id(settings) is None:
         return set()
     candidates = {account.id: account for account in accounts if getattr(account, "id", None) is not None}
     if not candidates:
