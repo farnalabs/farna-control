@@ -1033,15 +1033,21 @@ five-field `jwt_only` entry with a non-empty reason and named owner, update
 `jwt_only` and `read routes total` together so the frozen header stays
 consistent, and obtain the human-applied per-PR GitHub label
 `read-credential-addition-approved`. CI reads that label from the trusted
-`pull_request` event payload; the merge train accepts it only through the
-`approved_read_credential_addition` caller input (default false), and a
-malformed event/marker fails closed. The approval is per-PR and outside the
-diff. Removing the label reverts to shrink-only and the same addition fails;
-a label on another PR does not approve this diff. A kind change on an existing
-route and a new `shared_secret` route outside `/scim/v2/` always fail, even
-with the label (the sanctioned SCIM shared-secret addition is unchanged). An
-approved addition is printed as an `ALLOWED ADDED jwt_only ... via PR approval
-label ...; owner ...` evidence line. Precedent: FAR-3752 folded a new pre-auth
+`pull_request` event payload of a PR-bearing event only; the merge train
+accepts it only through the `approved_read_credential_addition` caller input, a
+JSON object `{"pr": <int>, "entries": ["<METHOD> /path", ...]}` that binds the
+approval to the owning PR and the exact added routes (empty default;
+fail-closed on a malformed value, and a bare boolean is rejected because it
+cannot be attributed per-PR). A merge-train approval authorizes only the routes
+it names, so one labelled PR cannot approve another PR's addition in a composed
+batch. The approval is outside the diff. Removing the label reverts to
+shrink-only and the same addition fails; a label on another PR does not approve
+this diff. A kind change on an existing route and a new `shared_secret` route
+outside `/scim/v2/` always fail, even with the label (the sanctioned SCIM
+shared-secret addition is unchanged). An approved addition is printed as an
+`ALLOWED ADDED jwt_only ... via ...; owner ...` evidence line naming only the
+provenance actually read (the PR label on the event path, or the approval input
+and owning PR number on the merge-train path). Precedent: FAR-3752 folded a new pre-auth
 error read into an already-listed route because no sanctioned addition path
 existed then; that was a workaround, not the fix — it hid a new read under an
 existing entry instead of declaring the route on its own with a reason, owner

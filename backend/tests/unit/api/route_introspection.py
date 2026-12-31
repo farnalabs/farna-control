@@ -100,10 +100,14 @@ new human-only / non-mk_ admin read is the two-step path:
   b) obtain the human-applied per-PR GitHub label
      `{READ_CREDENTIAL_APPROVAL_LABEL}` on THIS PR. CI reads the approval from
      the trusted pull_request event payload; the merge train accepts it only via
-     the `approved_read_credential_addition` caller input (default false).
+     the `approved_read_credential_addition` caller input, a JSON object
+     binding the exact added routes to the owning PR (empty default; a bare
+     boolean or malformed value fails closed).
 
 The approval is per-PR and external to the diff: a diff cannot approve itself,
-and a label on a different PR does not approve this one. Removing the label
+and a label on a different PR does not approve this one. A merge-train approval
+only authorizes the routes it names against their owning PR, so one labelled PR
+cannot authorize another PR. Removing the label
 reverts to shrink-only, so the same added entry fails again. A kind change on
 an existing route and a new `shared_secret` route outside `/scim/v2/` NEVER use
 this path and fail even with the label (the SCIM shared-secret route addition
