@@ -77,7 +77,12 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.discovery_judge import build_discovery_model_judge_callable
 from farna.core.check_engine.typed_judge import JudgeOutcome
-from farna.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError, ModelBackendHub
+from farna.core.model_backend_hub import (
+    BackendInitialisationError,
+    BackendNotFoundError,
+    BackendUnavailableError,
+    ModelBackendHub,
+)
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.system_map_persistence import SystemMapDiscoveryRepository, SystemMapNameConflictError
 from farna.core.system_maps_ai_discovery import (
@@ -2266,6 +2271,14 @@ async def _resolve_discovery_backend(hub: ModelBackendHub, model_backend_id: uui
     """Resolve the backend from the hub, mapping hub errors onto HTTP errors."""
     try:
         return await hub.get(model_backend_id)
+    except BackendInitialisationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "model_backend_unavailable",
+                "message": f"Selected model backend could not be initialised: {exc}",
+            },
+        ) from exc
     except BackendNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2357,12 +2370,6 @@ async def _run_ai_discovery(
     except BaseException:
         await hub.__aexit__(None, None, None)
         raise
-    if model_backend_id not in hub.backend_ids:
-        await hub.__aexit__(None, None, None)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "model_backend_unavailable", "message": "Selected model backend is unavailable"},
-        )
     try:
         backend = await _resolve_discovery_backend(hub, model_backend_id)
         candidate, ai_outcome = await enhance_discovery_with_outcome(
