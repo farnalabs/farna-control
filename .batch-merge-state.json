@@ -1,7 +1,7 @@
 {
   "attempt": 6,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "6f712207fb99b2a9285123380190d63adaffbd22",
+  "batch_head_sha": "bf472ddaa511f2155e08516a544634b6b4bbc314",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -700,9 +700,18 @@
       "group_total": 2,
       "partial": false,
       "sha": "6f712207fb99b2a9285123380190d63adaffbd22"
+    },
+    {
+      "attempt": 6,
+      "completed": true,
+      "group_index": 2,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 2,
+      "partial": false,
+      "sha": "bf472ddaa511f2155e08516a544634b6b4bbc314"
     }
   ],
-  "repair_commit": "6f712207fb99b2a9285123380190d63adaffbd22",
+  "repair_commit": "bf472ddaa511f2155e08516a544634b6b4bbc314",
   "repair_progress": {
     "groups": [
       {
@@ -725,7 +734,8 @@
       }
     ],
     "groups_done": [
-      "file:src/__tests__/FeedbackInboxView.spec.ts"
+      "file:src/__tests__/FeedbackInboxView.spec.ts",
+      "job:Validation: sonarcloud"
     ],
     "run_id": 52913740372
   },
@@ -742,7 +752,7 @@
       "timestamp": "2026-12-31T06:08:43Z"
     }
   ],
-  "updated_at": "2026-12-31T06:49:14Z",
+  "updated_at": "2026-12-31T06:51:21Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5007,
   "version": 1
