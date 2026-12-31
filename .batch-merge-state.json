@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "380a972b2bac5553eb4135e4355e143162f8bc7e",
-  "batch_head_sha": "34e838cfd0b9e34567b4038b088e940d939c72fc",
+  "batch_head_sha": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc",
   "batch_id": "1798754435-0f671e92",
   "branch": "batch/1798754435-0f671e92",
   "checkpointed_at": "2026-12-31T22:01:03Z",
@@ -32,7 +32,7 @@
   "continuation_run_id": "9ef38a6a-5dff-4f82-9d58-a7350d98f554",
   "created_at": "2026-12-31T22:00:36Z",
   "deterministic_repair": {
-    "at": "2026-12-31T22:48:49Z",
+    "at": "2026-12-31T22:53:50Z",
     "attempt": 1,
     "attempted_transforms": [],
     "changed_paths": [],
@@ -265,60 +265,37 @@
   },
   "phase": "failed_validation",
   "previous_run_ids": [],
-  "repair_retries": {
-    "53045216385::job:Validation: new issues gate (SonarCloud)": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "checkpointed": false,
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "5o88PLP\",\"type\":\"step-start\"}}\n{\"type\":\"text\",\"timestamp\":1798757569042,\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"part\":{\"id\":\"prt_2ce4e5015001crII9MCMKpU13G\",\"messageID\":\"msg_2ce4e4152001Bltay8TrY6wF2b\",\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"type\":\"text\",\"text\":\"Fixed the single SonarCloud blocking issue (`python:S3776`, cognitive complexity 22) by extracting `_case_variants` and `_tally_variants` helpers from `measure_guardrail` in `backend/src/farna/core/guardrails/evasion.py`, preserving behaviour.\\n\\nVerification:\\n- `tests/unit/core/test_guardrail_evasion.py`: 33 passed (via bounded `uv run --offline --frozen`).\\n- `ruff check` and `ruff format --check` on the changed file: passed.\\n- `python3.12 -m py_compile` and `git diff --check`: passed.\",\"time\":{\"start\":1798757568533,\"end\":1798757568991}}}\n{\"type\":\"step_finish\",\"timestamp\":1798757569042,\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"part\":{\"id\":\"prt_2ce4e51e3001qUK3Kp3KGApSBu\",\"reason\":\"stop\",\"messageID\":\"msg_2ce4e4152001Bltay8TrY6wF2b\",\"sessionID\":\"ses_d31b2edabffe1xCKfb95o88PLP\",\"type\":\"step-finish\",\"tokens\":{\"total\":49041,\"input\":316,\"output\":140,\"reasoning\":201,\"cache\":{\"write\":0,\"read\":48384}},\"cost\":0}}\n",
-        "quick_gate_failure": "- python_syntax: File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax"
-      },
-      "forbidden_paths": [],
+  "repair_checkpointed": true,
+  "repair_checkpoints": [
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 1,
       "group_key": "job:Validation: new issues gate (SonarCloud)",
-      "last_failure_at": "2026-12-31T22:52:49Z",
-      "last_reason": "repair_failed_quick_gate",
-      "quick_gate": {
-        "changed_paths": [
-          "backend/src/farna/core/guardrails/evasion.py"
-        ],
-        "checks": [
-          {
-            "name": "git_diff_check",
-            "status": "passed"
-          },
-          {
-            "detail": "File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax",
-            "name": "python_syntax",
-            "status": "failed"
-          },
-          {
-            "name": "ruff_check",
-            "status": "passed"
-          },
-          {
-            "name": "ruff_format",
-            "status": "passed"
-          }
-        ],
-        "failures": [
-          {
-            "detail": "File \"backend/src/farna/core/guardrails/evasion.py\", line 123\n    type Transformation = Callable[[str], str]\n         ^^^^^^^^^^^^^^\nSyntaxError: invalid syntax",
-            "name": "python_syntax"
-          }
-        ],
-        "ok": false,
-        "skipped": [],
-        "warnings": []
-      },
-      "run_id": 53045216385,
-      "timed_out": false,
-      "timeout_seconds": 1800.0
+      "group_total": 1,
+      "partial": false,
+      "sha": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc"
     }
+  ],
+  "repair_commit": "7208dafa7dc96ecd9be6c6eba7a33f4279a7fbfc",
+  "repair_progress": {
+    "groups": [
+      {
+        "jobs": [
+          "Validation: new issues gate (SonarCloud)"
+        ],
+        "key": "job:Validation: new issues gate (SonarCloud)",
+        "kind": "job",
+        "paths": []
+      }
+    ],
+    "groups_done": [
+      "job:Validation: new issues gate (SonarCloud)"
+    ],
+    "run_id": 53045216385
   },
   "run_id": 53045216385,
-  "updated_at": "2026-12-31T22:52:52Z",
+  "updated_at": "2026-12-31T22:58:42Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5045,
   "version": 1
