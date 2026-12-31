@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
   "batch_head_sha": "e0e39c52e8551cabbbd669e2c767c8ff849a0907",
   "batch_id": "1798678658-c2e5d54e",
@@ -22,7 +22,6 @@
       "pr_number": 4981
     }
   ],
-  "continuation_run_id": "68264819-9b8b-4b00-a618-5536de882c5f",
   "created_at": "2026-12-31T00:57:39Z",
   "deterministic_repair": {
     "at": "2026-12-31T02:53:09Z",
@@ -36,7 +35,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2026-12-31T02:08:49Z",
+  "dispatched_at": "2026-12-31T03:18:21Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -153,137 +152,6 @@
       "title": "chore(deps): bump minimatch from 11.0.19 to 11.0.31 in /frontend"
     }
   ],
-  "failed_at": "2026-12-31T02:31:02Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 163719435389,
-      "name": "Validation: frontend unit (shard 1/2)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435744,
-      "name": "Validation: bdd (full suite)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435784,
-      "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435796,
-      "name": "Validation: backend lint"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435797,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435835,
-      "name": "Validation: frontend checks and build"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435838,
-      "name": "Validation: tier1b testcontainers (light)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435863,
-      "name": "Validation: frontend unit parity (4 workers)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719435873,
-      "name": "Validation: frontend e2e slices"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719666050,
-      "name": "Validation: integration shard 2/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719666052,
-      "name": "Validation: integration shard 1/4"
-    },
-    {
-      "conclusion": "failure",
-      "id": 163719666053,
-      "name": "Validation: integration shard 3/4"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 163719435389,
-        "name": "Validation: frontend unit (shard 1/2)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435744,
-        "name": "Validation: bdd (full suite)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435784,
-        "name": "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435796,
-        "name": "Validation: backend lint"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435797,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435835,
-        "name": "Validation: frontend checks and build"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435838,
-        "name": "Validation: tier1b testcontainers (light)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435863,
-        "name": "Validation: frontend unit parity (4 workers)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719435873,
-        "name": "Validation: frontend e2e slices"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719666050,
-        "name": "Validation: integration shard 2/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719666052,
-        "name": "Validation: integration shard 1/4"
-      },
-      {
-        "conclusion": "failure",
-        "id": 163719666053,
-        "name": "Validation: integration shard 3/4"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 52884005678
-  },
   "included": [
     {
       "head_ref": "renovate/javascript-dependencies",
@@ -439,8 +307,10 @@
     "batch_size": 12,
     "max_batch_size": 12
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    52884005678
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -589,148 +459,8 @@
     }
   ],
   "repair_commit": "e0e39c52e8551cabbbd669e2c767c8ff849a0907",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "file:frontend/src/__tests__/PipelineEditorView.spec.ts",
-        "kind": "test_file",
-        "paths": [
-          "frontend/src/__tests__/PipelineEditorView.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "file:frontend/src/__tests__/PipelineEditorViewBranch.spec.ts",
-        "kind": "test_file",
-        "paths": [
-          "frontend/src/__tests__/PipelineEditorViewBranch.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit (shard 1/2)"
-        ],
-        "key": "file:frontend/src/__tests__/RunsListLegibility.spec.ts",
-        "kind": "test_file",
-        "paths": [
-          "frontend/src/__tests__/RunsListLegibility.spec.ts"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + socket-proxy + dind)"
-        ],
-        "key": "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend lint"
-        ],
-        "key": "job:Validation: backend lint",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "job:Validation: backend non-unit suites",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: bdd (full suite)"
-        ],
-        "key": "job:Validation: bdd (full suite)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend checks and build"
-        ],
-        "key": "job:Validation: frontend checks and build",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend e2e slices"
-        ],
-        "key": "job:Validation: frontend e2e slices",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: frontend unit parity (4 workers)"
-        ],
-        "key": "job:Validation: frontend unit parity (4 workers)",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 1/4"
-        ],
-        "key": "job:Validation: integration shard 1/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 2/4"
-        ],
-        "key": "job:Validation: integration shard 2/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: integration shard 3/4"
-        ],
-        "key": "job:Validation: integration shard 3/4",
-        "kind": "job",
-        "paths": []
-      },
-      {
-        "jobs": [
-          "Validation: tier1b testcontainers (light)"
-        ],
-        "key": "job:Validation: tier1b testcontainers (light)",
-        "kind": "job",
-        "paths": []
-      }
-    ],
-    "groups_done": [
-      "file:frontend/src/__tests__/PipelineEditorView.spec.ts",
-      "file:frontend/src/__tests__/PipelineEditorViewBranch.spec.ts",
-      "file:frontend/src/__tests__/RunsListLegibility.spec.ts",
-      "job:Validation: Bundled Runner harness (compose + socket-proxy + dind) / Bundled Runner harness (compose + ~1b1475c7ed06",
-      "job:Validation: backend lint",
-      "job:Validation: backend non-unit suites",
-      "job:Validation: bdd (full suite)",
-      "job:Validation: frontend checks and build",
-      "job:Validation: frontend e2e slices",
-      "job:Validation: frontend unit parity (4 workers)",
-      "job:Validation: integration shard 1/4",
-      "job:Validation: integration shard 2/4",
-      "job:Validation: integration shard 3/4",
-      "job:Validation: tier1b testcontainers (light)"
-    ],
-    "run_id": 52884005678
-  },
-  "run_id": 52884005678,
-  "updated_at": "2026-12-31T03:18:18Z",
-  "validation_conclusion": "failure",
+  "run_id": 52892808496,
+  "updated_at": "2026-12-31T03:18:52Z",
   "validation_pr_number": 5007,
   "version": 1
 }
