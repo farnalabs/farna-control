@@ -281,19 +281,16 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
-    # FAR-3613 — budget-reservation admission in db.crud.daily_run_count takes
-    # the per-org cost-state advisory lock BEFORE reading reserves/ledger, the
-    # same lock the terminal-spend recording in core.cost_controller/finalize
-    # holds. The DB layer only invokes the shared transaction-scoped lock
-    # helper; the lock namespace and ordering contract stay in core.
-    # Run-admission daily budget reservation takes the same per-org cost-state
-    # advisory lock as terminal spend recording (check_and_record_spend) so a
-    # concurrent terminalisation cannot commit spend between the reservation's
-    # ledger read and its commit. The DB layer only invokes the lock helper (a
-    # session-scoped pg_advisory_xact_lock taken after the bounded
-    # lock_timeout); all lock-key derivation and cost-state semantics stay in
-    # core.runner_capacity. Same narrow cross-boundary category as the FAR-795
-    # db.crud.run -> core.runtime_config.mint_budget exemption above.
+    # FAR-3613 / FAR-1833 — run-budget reservation admission in
+    # db.crud.daily_run_count.reserve_run_budget serialises against terminal
+    # spend recording on the shared per-org cost-state advisory lock
+    # (lock_org_cost_state), so a concurrent finalisation cannot commit spend
+    # between this admission's ledger read and its commit. The lock primitive
+    # and its key namespace live in core.runner_capacity because the finalize
+    # gate/accrual path owns them; the DB layer only invokes the lock helper.
+    # Importing the same helper avoids duplicating the lock-key namespace
+    # (mismatched keys would silently lose the serialisation). Same narrow
+    # cross-boundary seam category as the exemptions above.
     farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
