@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy.exc import ProgrammingError
+from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 
 from farna.api.dependencies import _get_engine, get_db_session, get_plan_context
 from farna.api.main import app
@@ -207,6 +207,46 @@ class TestViewModelCurrentErrorPaths:
 
         assert resp.status_code == 501
         assert "migrations" in resp.json()["detail"].lower()
+
+    def test_me_programming_error_501(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.viewmodel.set_rls_org"),
+            patch("farna.api.routes.viewmodel.set_rls_user_context"),
+            patch("farna.api.routes.viewmodel.list_team_memberships_for_account", return_value=[]),
+            patch(
+                "farna.api.routes.viewmodel.get_account_by_id",
+                side_effect=ProgrammingError("stmt", "params", "orig"),
+            ),
+        ):
+            resp = client.get("/api/v1/me")
+        assert resp.status_code == 501
+
+    def test_me_sqlalchemy_error_503(self, client: TestClient) -> None:
+        with (
+            patch("farna.api.routes.viewmodel.set_rls_org"),
+            patch("farna.api.routes.viewmodel.set_rls_user_context"),
+            patch("farna.api.routes.viewmodel.list_team_memberships_for_account", return_value=[]),
+            patch(
+                "farna.api.routes.viewmodel.get_account_by_id",
+                side_effect=SQLAlchemyError("database unavailable"),
+            ),
+        ):
+            resp = client.get("/api/v1/me")
+        assert resp.status_code == 503
+
+    def test_viewmodel_current_sqlalchemy_error_503(self, client: TestClient) -> None:
+        org = _make_org()
+        user = _make_user()
+        with (
+            patch("farna.api.routes.viewmodel.set_rls_org"),
+            patch("farna.api.routes.viewmodel.set_rls_user_context"),
+            patch("farna.api.routes.viewmodel.get_organisation", return_value=org),
+            patch("farna.api.routes.viewmodel.get_account_by_id", return_value=user),
+            patch("farna.api.routes.viewmodel.list_team_memberships_for_account", return_value=[]),
+            patch("farna.api.routes.viewmodel.list_pipelines", side_effect=SQLAlchemyError("database unavailable")),
+        ):
+            resp = client.get("/api/v1/viewmodel/current")
+        assert resp.status_code == 503
 
     def test_programming_error_resolve_plan_context_501(self, client: TestClient) -> None:
         org = _make_org()

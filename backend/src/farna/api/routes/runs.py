@@ -2950,7 +2950,7 @@ async def get_run_work_item_enrichment(
             if await _run_owned_by_another_team(session, principal, run):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             refs = run.work_item_refs
-            raw_payload = getattr(run, _DUP_INPUT_PAYLOAD, None)
+            raw_payload = getattr(run, "input_payload", None)
             payload = raw_payload if isinstance(raw_payload, dict) else None
     except HTTPException:
         raise
@@ -3405,7 +3405,7 @@ async def get_run_node_output(
     if node_output is None:
         node_meta = node_telemetry(telemetry, outputs, node_id)
         if isinstance(node_meta, dict):
-            derived = {key: node_meta[key] for key in (_DUP_STATUS, "summary") if key in node_meta}
+            derived = {key: node_meta[key] for key in ("status", "summary") if key in node_meta}
             masked = _mask_output_value(derived)
             return NodeOutputResponse(
                 run_id=run_id,
@@ -5075,7 +5075,7 @@ async def _load_attempt_row(
                 )
             ).scalar_one_or_none()
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, _CODE_RUN_ARTIFACT)
+        raise_session_contract_error(exc, "runs.get_run_artifact")
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,

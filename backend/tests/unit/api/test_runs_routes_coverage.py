@@ -1414,3 +1414,9 @@ def test_telemetry_artifact_pointer_returns_none_for_unknown_stream() -> None:
     )
 
     assert result is None
+
+
+def test_extract_legacy_agent_verdict_reports_failed_self_report() -> None:
+    outputs = {"node-a": {"output": {"agent_status": "failed"}}}
+    assert runs_module._extract_legacy_agent_verdict(outputs) == "failed"
+    assert runs_module._extract_legacy_agent_verdict({"node-a": {"status": "failed"}}) is None
