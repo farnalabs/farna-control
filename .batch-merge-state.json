@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "74e0b887933ee3854577a1a5b498b3070060b466",
-  "batch_head_sha": "301d09b8979dbf5dd44fe55980f01374515b4315",
+  "batch_head_sha": "8c3981cc226da7676df2fc668d8815e3651b6529",
   "batch_id": "1798678658-c2e5d54e",
   "branch": "batch/1798678658-c2e5d54e",
   "checkpointed_at": "2026-12-31T00:57:59Z",
@@ -22,25 +22,6 @@
       "pr_number": 4981
     }
   ],
-  "conflict_retries": {
-    "1798678658-c2e5d54e::4986": {
-      "agent_returncode": 0,
-      "attempts": 1,
-      "batch_id": "1798678658-c2e5d54e",
-      "diagnostics": {
-        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
-        "agent_stdout": "\":\"text\",\"text\":\"Resolved all 4 conflicted paths:\\n\\n- `backend/.importlinter`: kept the single shared `daily_run_count` exemption with the detailed PR comment.\\n- `docs/product-map/auth/scim-provisioning.md`: kept durable hot-reloadable rotation and merged the PR's OAuth secret-generation bucket keying.\\n- `backend/tests/architecture/behaviour_bindings_baseline.json`: updated `scim-provisioning-17` to the recomputed fingerprint `44de5651d61e4b87` of the merged bullet.\\n- `docs/scim/security-questionnaire.md`: kept durable rotation and merged the OAuth bucket-keying clarification.\\n\\nQuick gates: no conflict markers, `git diff --check` exit 0, baseline JSON parses, no trailing whitespace. No `.py` files changed. Working tree left unstaged for the orchestrator.\",\"time\":{\"start\":1798680378955,\"end\":1798680379617}}}\n{\"type\":\"step_finish\",\"timestamp\":1798680379688,\"sessionID\":\"ses_d364d29f7ffeGFUIjewvY9MJHG\",\"part\":{\"id\":\"prt_2c9b480e5001xMgQ8apZoHL61U\",\"reason\":\"stop\",\"messageID\":\"msg_2c9b46d73001ze51O48Hw0sqgn\",\"sessionID\":\"ses_d364d29f7ffeGFUIjewvY9MJHG\",\"type\":\"step-finish\",\"tokens\":{\"total\":76656,\"input\":143,\"output\":186,\"reasoning\":39,\"cache\":{\"write\":0,\"read\":76288}},\"cost\":0}}\n"
-      },
-      "forbidden_paths": [
-        "backend/tests/architecture/behaviour_bindings_baseline.json"
-      ],
-      "last_failure_at": "2026-12-31T01:26:19Z",
-      "last_reason": "conflict_forbidden_paths",
-      "pr_number": 4986,
-      "timed_out": false,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "7080e670-6023-4225-a3ba-c9c5c772156b",
   "created_at": "2026-12-31T00:57:39Z",
   "dispatched_at": null,
@@ -234,13 +215,7 @@
       ],
       "number": 4985,
       "title": "feat(FAR-3735) [partial]: report-only directory membership checks (Okta and Entra)"
-    }
-  ],
-  "options": {
-    "batch_size": 12,
-    "max_batch_size": 12
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3657-followups",
       "head_sha": "663e25ded9430b1c782a7f0623f5a13eaad5493b",
@@ -253,7 +228,13 @@
       ],
       "number": 4986,
       "title": "fix(FAR-3657): key SCIM OAuth budget by secret generation and record lost writes"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 12,
+    "max_batch_size": 12
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3700-reservation-prune",
       "head_sha": "38475ac0a0f83f1d54bca2169edb230d9d09d106",
@@ -319,6 +300,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2026-12-31T01:27:21Z",
+  "updated_at": "2026-12-31T01:32:15Z",
   "version": 1
 }
