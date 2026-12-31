@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "a606c8a331d96e9604150445f075836ddebc6731",
-  "batch_head_sha": "806bafea952a96c1c7e31d77403d64e9e28264d2",
+  "batch_head_sha": "4e9c2c04e8591507e4fd4e304bdf924734eadb42",
   "batch_id": "1798733608-65f5a7d7",
   "branch": "batch/1798733608-65f5a7d7",
   "checkpointed_at": "2026-12-31T16:13:41Z",
@@ -351,9 +351,18 @@
       "group_total": 21,
       "partial": false,
       "sha": "806bafea952a96c1c7e31d77403d64e9e28264d2"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 5,
+      "group_key": "file:tests/unit/api/routes/test_admin_system_config.py",
+      "group_total": 21,
+      "partial": false,
+      "sha": "4e9c2c04e8591507e4fd4e304bdf924734eadb42"
     }
   ],
-  "repair_commit": "806bafea952a96c1c7e31d77403d64e9e28264d2",
+  "repair_commit": "4e9c2c04e8591507e4fd4e304bdf924734eadb42",
   "repair_progress": {
     "groups": [
       {
@@ -651,12 +660,13 @@
       "bucket:overflow",
       "file:tests/unit/api/middleware/test_demo_rate_limit_middleware.py",
       "file:tests/unit/api/middleware/test_security_headers.py",
-      "file:tests/unit/api/routes/test_admin_capacity.py"
+      "file:tests/unit/api/routes/test_admin_capacity.py",
+      "file:tests/unit/api/routes/test_admin_system_config.py"
     ],
     "run_id": 52999857883
   },
   "run_id": 52999857883,
-  "updated_at": "2026-12-31T17:06:25Z",
+  "updated_at": "2026-12-31T17:11:08Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5031,
   "version": 1
