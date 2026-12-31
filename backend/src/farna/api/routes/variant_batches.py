@@ -40,6 +40,27 @@ from farna.db.models.run import Run
 from farna.db.models.run import Run as RunModel
 from farna.db.rls import set_rls_org, set_rls_user_context
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CREATED_AT = "created_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STATUS = "status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PIPELINE_NAME = "pipeline_name"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_BATCH_ID = "batch_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CAPTURE_DEGRADED = "capture_degraded"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VARIANT_NAME = "variant_name"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PENDING = "pending"
+
 router = APIRouter(prefix="/api/v1/variant-batches", tags=["variant-batches"])
 
 _log = logging.getLogger(__name__)
@@ -112,7 +133,7 @@ _CANCELLED = {"cancelled", "rejected"}
 def _compute_batch_status(run_statuses: list[str]) -> str:
     """Derive VariantBatchStatus from the set of run statuses."""
     if not run_statuses:
-        return "pending"  # nosemgrep: python-duplicate-string-literal - existing status vocabulary; rule span crossed changed file
+        return _DUP_PENDING
     statuses = set(run_statuses)
     if statuses <= _COMPLETE:
         return "complete"
@@ -122,8 +143,8 @@ def _compute_batch_status(run_statuses: list[str]) -> str:
         return "failed"
     if statuses & _COMPLETE:
         return "partial"
-    if statuses <= {"pending"}:
-        return "pending"
+    if statuses <= {_DUP_PENDING}:
+        return _DUP_PENDING
     return "running"
 
 
@@ -202,7 +223,7 @@ def _run_to_variant_run(
     raw = run.variant_config_snapshot
     if isinstance(raw, dict):
         frozen = raw
-    snapshot_label = frozen.get("snapshot_id") or frozen.get("variant_name")  # nosemgrep: python-duplicate-string-literal - existing variant-config keys; rule span crossed changed code
+    snapshot_label = frozen.get("snapshot_id") or frozen.get(_DUP_VARIANT_NAME)
     overrides = frozen.get("run_context_overrides") or {}
     input_label = str(overrides) if overrides else None
 
@@ -211,11 +232,11 @@ def _run_to_variant_run(
 
     return {
         "run_id": str(run.id),
-        "variant_name": frozen.get("variant_name") or "unknown",
+        _DUP_VARIANT_NAME: frozen.get(_DUP_VARIANT_NAME) or "unknown",
         "snapshot_label": str(snapshot_label) if snapshot_label else None,
         "input_label": input_label,
         "run_status": run.status,
-        "capture_degraded": resolved_capture.capture_degraded,
+        _DUP_CAPTURE_DEGRADED: resolved_capture.capture_degraded,
         "degraded_capture_count": resolved_capture.degraded_capture_count,
         "degraded_capture_classes": list(resolved_capture.degraded_capture_classes),
         "pass_rate": round(passed / total, 4) if total else None,
@@ -276,7 +297,7 @@ def _resolve_batch_meta(
         batch_name = state.name
     elif runs:
         frozen = runs[0].variant_config_snapshot or {}
-        batch_name = f"{frozen.get('variant_name', 'unknown')} comparison"
+        batch_name = f"{frozen.get(_DUP_VARIANT_NAME, 'unknown')} comparison"
 
     pipeline_id = state.pipeline_id if state else None
     if pipeline_id is None and runs:
@@ -340,12 +361,12 @@ async def _load_batch_detail(
         )
 
     return {
-        "batch_id": str(batch_id),  # nosemgrep: python-duplicate-string-literal - existing batch payload keys; extra capture lookup sits above
+        _DUP_BATCH_ID: str(batch_id),
         "name": batch_name,
         "pipeline_id": str(pipeline_id) if pipeline_id else "",
-        "pipeline_name": None,
-        "status": _compute_batch_status(run_statuses),
-        "created_at": created_at.isoformat() if created_at else "",
+        _DUP_PIPELINE_NAME: None,
+        _DUP_STATUS: _compute_batch_status(run_statuses),
+        _DUP_CREATED_AT: created_at.isoformat() if created_at else "",
         "updated_at": updated_at.isoformat() if updated_at else "",
         "runs": variant_runs,
     }
@@ -395,12 +416,13 @@ def _build_state_summaries(
         batch_status, run_count = _summarise_batch_runs(run_statuses, runs=batch_runs)
         summaries.append(
             {
-                "batch_id": str(st.batch_id),
+                _DUP_BATCH_ID: str(st.batch_id),
                 "name": batch_name,
-                "pipeline_name": None,
-                "status": batch_status,
+                _DUP_PIPELINE_NAME: None,
+                _DUP_STATUS: batch_status,
                 "run_count": run_count,
-                "created_at": st.created_at.isoformat() if st.created_at else "",
+                _DUP_CAPTURE_DEGRADED: False,
+                _DUP_CREATED_AT: st.created_at.isoformat() if st.created_at else "",
             }
         )
     return summaries
@@ -413,10 +435,12 @@ async def _build_legacy_summaries(
     all_state_ids: Collection[uuid.UUID],
     existing_count: int,
     page_size: int,
-) -> tuple[int, list[dict[str, Any]]]:
+) -> tuple[int, list[dict[str, Any]], dict[uuid.UUID, list[Run]]]:
     """Synthesised summaries for legacy (pre-FAR-775) batches, plus their total.
 
-    Only fills the remainder of the page after the state-table summaries.
+    Only fills the remainder of the page after the state-table summaries. Also
+    returns the loaded runs per batch so the caller can mark capture-degraded
+    summaries from one batched lookup.
     """
     legacy_count_result = await session.execute(
         select(func.count(func.distinct(RunModel.batch_id))).where(
@@ -429,7 +453,7 @@ async def _build_legacy_summaries(
 
     limit = page_size - existing_count
     if limit <= 0:
-        return legacy_total_count, []
+        return legacy_total_count, [], {}
 
     legacy_result = await session.execute(
         select(RunModel.batch_id, func.count(RunModel.id))
@@ -457,20 +481,21 @@ async def _build_legacy_summaries(
             raw = legacy_runs[0].variant_config_snapshot
             if isinstance(raw, dict):
                 frozen_first = raw
-        batch_name = f"{frozen_first.get('variant_name', 'unknown')} comparison"
+        batch_name = f"{frozen_first.get(_DUP_VARIANT_NAME, 'unknown')} comparison"
         created_at = legacy_runs[0].created_at if legacy_runs else None
         batch_status, run_count = _summarise_batch_runs(run_statuses, runs=legacy_runs)
         summaries.append(
             {
-                "batch_id": str(bid),
+                _DUP_BATCH_ID: str(bid),
                 "name": batch_name,
-                "pipeline_name": None,
-                "status": batch_status,
+                _DUP_PIPELINE_NAME: None,
+                _DUP_STATUS: batch_status,
                 "run_count": run_count,
-                "created_at": created_at.isoformat() if created_at else "",
+                _DUP_CAPTURE_DEGRADED: False,
+                _DUP_CREATED_AT: created_at.isoformat() if created_at else "",
             }
         )
-    return legacy_total_count, summaries
+    return legacy_total_count, summaries, legacy_runs_by_batch
 
 
 @router.get("", response_model=None)
@@ -508,7 +533,7 @@ async def list_batches(
         summaries = _build_state_summaries(states_items, all_runs_by_batch)
 
         # Phase 2: legacy batches not in the state table (fills the page).
-        legacy_total_count, legacy_summaries = await _build_legacy_summaries(
+        legacy_total_count, legacy_summaries, legacy_runs_by_batch = await _build_legacy_summaries(
             _session,
             org_id=org_id,
             all_state_ids=all_state_ids,
@@ -516,6 +541,16 @@ async def list_batches(
             page_size=page_size,
         )
         summaries.extend(legacy_summaries)
+
+        # OBS-07: a capture-degraded batch must not read as plain Complete in
+        # "My comparisons". One batched lookup over every run on the page; a
+        # batch is degraded when any of its runs has a degraded capture row.
+        runs_by_batch = {**all_runs_by_batch, **legacy_runs_by_batch}
+        page_run_ids = [run.id for runs in runs_by_batch.values() for run in runs]
+        capture_by_run = await summarize_capture_degradation_for_runs(_session, run_ids=page_run_ids) if page_run_ids else {}
+        for summary in summaries:
+            batch_runs = runs_by_batch.get(uuid.UUID(summary[_DUP_BATCH_ID]), [])
+            summary[_DUP_CAPTURE_DEGRADED] = any(capture_by_run.get(run.id, CaptureDegradedSummary()).capture_degraded for run in batch_runs)
 
         return {
             "items": summaries,
@@ -656,7 +691,7 @@ async def re_fire_batch(
         raw_first = results[0].get("frozen_snapshot") or results[0].get("variant")
         if isinstance(raw_first, dict):
             first_run_snap = raw_first
-        new_batch_id_raw = first_run_snap.get("batch_id")
+        new_batch_id_raw = first_run_snap.get(_DUP_BATCH_ID)
         if not new_batch_id_raw:
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,

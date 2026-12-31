@@ -576,6 +576,6 @@ def test_capture_degraded_record_carries_the_marker_and_never_claims_complete() 
     assert record["capture_degraded"] is True
     assert record["degraded_capture_count"] == 2
     assert record["degraded_capture_classes"] == ["approval", "policy_decision"]
-    assert "record_complete" not in record
-    assert record.get("record_complete") is not True
+    assert record["status"] == "complete"
+    # Negative control: a clean record carries no capture-degraded marker.
     assert "capture_degraded" not in build_run_record(_fake_run())

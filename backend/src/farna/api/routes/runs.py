@@ -153,6 +153,105 @@ from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
 from farna.otel_bridge import trace_id_for_thread
 from farna.settings import Settings, get_settings
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CHECKPOINT_DECRYPT_SKIP = "checkpoint.decrypt_skip"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_SNAPSHOT = "snapshot"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_GUARDRAIL_SUMMARY_INVALID = "runs.guardrail_summary_invalid"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_LIST_UNEXPECTED_ERROR = "runs_list.unexpected_error"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STDERR_LENGTH = "stderr_length"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STDOUT_LENGTH = "stdout_length"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_NO_OUTPUT_REASON = "no_output_reason"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_LIST_RUNS_ENDPOINT = "runs.list_runs_endpoint"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VIEWER = "viewer"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ENQUEUE_FAILED_AT = "enqueue_failed_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CLAIM_COUNT = "claim_count"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DISPATCH_PHASE = "dispatch_phase"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DISPATCHED_AT = "dispatched_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DISPATCHER = "dispatcher"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_INPUT_PAYLOAD = "input_payload"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ERROR_CODE = "error_code"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_SNAPSHOT_ID = "snapshot_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STATUS = "status"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_NODE_ID = "node_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ATTEMPT_KEY = "attempt_key"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_ID = "run_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ORG_ID = "org_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_OTEL_ENDPOINT_UNAVAILABLE = "runs.otel_endpoint_unavailable"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CONTENT = "content"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_GUARDRAIL_OVERRIDE = "runs.guardrail_override"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_OPERATOR = "operator"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DETAIL = "detail"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_GET_RUN_HEATMAP_ENDPOINT = "runs.get_run_heatmap_endpoint"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUNS_GET_RUN_STATS_ENDPOINT = "runs.get_run_stats_endpoint"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_INTERNAL_SERVER_ERROR = "Internal Server Error"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DESCRIPTION = "description"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_FAILED = "failed"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_OUTPUT = "output"
+
 _CODE_ROUTE_DB_ERROR = "route.db_error"
 _CODE_PIPELINE_EXECUTION_UNEXPECTED_ERROR = "pipeline_execution.unexpected_error"
 _CODE_RUN_OUTPUT = "run.output"
@@ -235,15 +334,15 @@ def _extract_legacy_agent_verdict(outputs_json: dict[str, Any] | None) -> str | 
         if not isinstance(node_output, dict):
             continue
         candidates = [node_output]
-        inner = node_output.get("output")  # nosemgrep: python-duplicate-string-literal - existing output key; rule span crossed changed lines
+        inner = node_output.get(_DUP_OUTPUT)
         if isinstance(inner, dict):
             candidates.append(inner)
         for candidate in candidates:
             # Only explicitly self-reported fields are verdict evidence. The
             # generic ``status`` field belongs to the engine/node envelope and
             # can be ``failed`` without the agent reporting a verdict.
-            if any(candidate.get(key) == "failed" for key in ("agent_status", "agent_outcome")):
-                return "failed"
+            if any(candidate.get(key) == _DUP_FAILED for key in ("agent_status", "agent_outcome")):
+                return _DUP_FAILED
     return None
 
 
@@ -414,8 +513,7 @@ async def _do_get_otel_endpoint(
     except asyncio.CancelledError:
         raise
     except Exception:
-        # nosemgrep: python-duplicate-string-literal - existing log keys; the regex span crossed changed code
-        _log.warning("runs.otel_endpoint_unavailable", extra={"org_id": str(org_id)}, exc_info=True)
+        _log.warning(_DUP_RUNS_OTEL_ENDPOINT_UNAVAILABLE, extra={_DUP_ORG_ID: str(org_id)}, exc_info=True)
         return ""
 
 
@@ -459,7 +557,7 @@ async def _do_get_workspace_inputs(
     except Exception:
         _log.warning(
             "runs.workspace_inputs_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_DUP_RUN_ID: str(run_id)},
             exc_info=True,
         )
         return None
@@ -504,7 +602,7 @@ async def _do_get_capability_deltas(
     except Exception:
         _log.warning(
             "runs.capability_deltas_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_DUP_RUN_ID: str(run_id)},
             exc_info=True,
         )
         return None
@@ -564,7 +662,7 @@ async def _do_get_run_outputs(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.outputs_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_DUP_RUN_ID: str(run_id)},
             exc_info=True,
         )
         return None
@@ -588,7 +686,7 @@ async def _do_get_run_telemetry(
     except (OperationalError, SA_TimeoutError):
         _log.warning(
             "runs.telemetry_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_DUP_RUN_ID: str(run_id)},
             exc_info=True,
         )
         return None
@@ -669,20 +767,20 @@ def _deadline_triage_from_markers(
         # releases (or any writer that bypassed the capture seam), so the
         # REST/MCP triage surfaces agree with ``GET /runs/{id}/logs``.
         log_tail = mask_secret_values_in_text(str(marker.get("sandbox_log_tail") or ""))
-        payload_attempt_key = marker.get("attempt_key")
+        payload_attempt_key = marker.get(_DUP_ATTEMPT_KEY)
         entries.append(
             {
-                "node_id": marker.get("node_id"),
+                _DUP_NODE_ID: marker.get(_DUP_NODE_ID),
                 # The payload's value wins (see the docstring): the row key is
                 # storage identity, and for a cancellation-triage marker it is
                 # deliberately not the attempt key.
-                "attempt_key": payload_attempt_key if isinstance(payload_attempt_key, str) else attempt_key,
-                "no_output_reason": marker.get("no_output_reason"),
+                _DUP_ATTEMPT_KEY: payload_attempt_key if isinstance(payload_attempt_key, str) else attempt_key,
+                _DUP_NO_OUTPUT_REASON: marker.get(_DUP_NO_OUTPUT_REASON),
                 "sandbox_log_tail": log_tail[-_TRIAGE_LOG_TAIL_CHARS:] if log_tail else "",
                 "raw_output_head": raw_output[:_TRIAGE_RAW_OUTPUT_HEAD_CHARS] if raw_output else "",
                 "raw_output_tail": raw_output[-_TRIAGE_RAW_OUTPUT_TAIL_CHARS:] if raw_output else "",
-                "stdout_length": marker.get("stdout_length"),
-                "stderr_length": marker.get("stderr_length"),
+                _DUP_STDOUT_LENGTH: marker.get(_DUP_STDOUT_LENGTH),
+                _DUP_STDERR_LENGTH: marker.get(_DUP_STDERR_LENGTH),
                 "delivery_done": marker.get("delivery_done") is True,
                 # Heuristic, non-gating: the first PR URL observed in the
                 # retained tail — NOT proof this attempt ran `gh pr create`
@@ -728,7 +826,7 @@ async def _do_get_deadline_triage(
     except Exception:
         _log.warning(
             "runs.deadline_triage_unavailable",
-            extra={"run_id": str(run_id)},
+            extra={_DUP_RUN_ID: str(run_id)},
             exc_info=True,
         )
         return None
@@ -821,9 +919,9 @@ async def _resolve_child_runs(session: AsyncSession, run: Run) -> list[dict[str,
         capture_degradation = capture_by_child.get(child_run.id, CaptureDegradedSummary())
         children.append(
             {
-                "run_id": str(child_run.id),
+                _DUP_RUN_ID: str(child_run.id),
                 "run_number": child_run.run_number,
-                "status": child_run.status,
+                _DUP_STATUS: child_run.status,
                 "pipeline_name": pipeline_name,
                 "capture_degraded": capture_degradation.capture_degraded,
                 "degraded_capture_count": capture_degradation.degraded_capture_count,
@@ -966,7 +1064,7 @@ async def _load_snapshot_versions(session: AsyncSession, runs: list[Run]) -> dic
     """
     snapshot_ids: set[uuid.UUID] = set()
     for run in runs:
-        raw_id = getattr(run, "snapshot_id", None)
+        raw_id = getattr(run, _DUP_SNAPSHOT_ID, None)
         if isinstance(raw_id, uuid.UUID):
             snapshot_ids.add(raw_id)
         elif isinstance(raw_id, str):
@@ -1028,7 +1126,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     child_cost, child_count = ctx.child_rollup.get(run.id, (_COST_ROLLUP_ZERO, 0))
     child_cost = _quantize_cost_rollup(child_cost)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
-    error_code, error_detail = present_error(canonicalize_run_error_code(getattr(run, "error_code", None)), run.error_detail, limit=200)
+    error_code, error_detail = present_error(canonicalize_run_error_code(getattr(run, _DUP_ERROR_CODE, None)), run.error_detail, limit=200)
     trigger_actor = _select_trigger_actor(run, ctx.account_labels, ctx.trigger_labels)
     capacity = {
         "active_runs": ctx.active_count,
@@ -1041,7 +1139,7 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     # FAR-490: snapshot_id must be a UUID/str or None; a MagicMock (e.g. in
     # test fakes) or any other non-UUID value must surface as None, never a 500.
     # Mirror the FAR-228/FAR-213 defensive coercion above.
-    _raw_list_snapshot_id = getattr(run, "snapshot_id", None)
+    _raw_list_snapshot_id = getattr(run, _DUP_SNAPSHOT_ID, None)
     _list_snapshot_id = str(_raw_list_snapshot_id) if isinstance(_raw_list_snapshot_id, (uuid.UUID, str)) else None
     # FAR-1838: the version of the snapshot this run executed (``v{n}``),
     # pre-fetched for the whole page in ONE query (see
@@ -1051,10 +1149,10 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
     if _list_snapshot_id is not None:
         _snapshot_version = _coerce_snapshot_version(ctx.snapshot_versions.get(_list_snapshot_id))
     return {
-        "run_id": str(run.id),
+        _DUP_RUN_ID: str(run.id),
         "pipeline_id": str(run.pipeline_id),
         "pipeline_name": pipeline_name,
-        "status": run.status,
+        _DUP_STATUS: run.status,
         "trigger_type": run.trigger_type,
         # FAR-1141 / ADR-042: run-level execution origin — 'dispatched' when
         # the run's graph contains at least one dispatch node, NULL for
@@ -1064,19 +1162,19 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         "run_number": run.run_number,
         # FAR-490: snapshot the run executes (None only for legacy/pre-FK rows)
         # so run→snapshot verification is one GET, not pagination archaeology.
-        "snapshot_id": _list_snapshot_id,
+        _DUP_SNAPSHOT_ID: _list_snapshot_id,
         "snapshot_version": _snapshot_version,
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "started_at": run.started_at.isoformat() if run.started_at else None,
         "completed_at": run.completed_at.isoformat() if run.completed_at else None,
-        "error_code": error_code,
+        _DUP_ERROR_CODE: error_code,
         "error_detail": error_detail,
         "total_cost_usd": run.total_cost_usd,
         "child_runs_cost_usd": child_cost,
         "child_runs_count": child_count,
         "aggregate_cost_usd": _quantize_cost_rollup(own_cost + child_cost),
         "account_id": str(run.account_id) if run.account_id else None,
-        "input_payload": _mask_output_value(run.input_payload) if run.input_payload else None,
+        _DUP_INPUT_PAYLOAD: _mask_output_value(run.input_payload) if run.input_payload else None,
         "trigger_actor": trigger_actor,
         "heartbeat_at": run.heartbeat_at.isoformat() if run.heartbeat_at else None,
         # FAR-1862: the dispatch-state columns the reconciler's recovery
@@ -1086,11 +1184,11 @@ def _build_list_item(run: Run, ctx: _ListPageContext) -> dict[str, Any]:
         # two runs sitting ``pending`` for 22h with no read surface exposing
         # WHY. Read defensively (a test double may omit them); a non-datetime
         # timestamp value degrades to None rather than leaking a MagicMock.
-        "dispatcher": _str_or_none(getattr(run, "dispatcher", None)),
-        "dispatched_at": _iso_or_none(getattr(run, "dispatched_at", None)),
-        "dispatch_phase": _str_or_none(getattr(run, "dispatch_phase", None)),
-        "claim_count": _int_or_none(getattr(run, "claim_count", None)),
-        "enqueue_failed_at": _iso_or_none(getattr(run, "enqueue_failed_at", None)),
+        _DUP_DISPATCHER: _str_or_none(getattr(run, _DUP_DISPATCHER, None)),
+        _DUP_DISPATCHED_AT: _iso_or_none(getattr(run, _DUP_DISPATCHED_AT, None)),
+        _DUP_DISPATCH_PHASE: _str_or_none(getattr(run, _DUP_DISPATCH_PHASE, None)),
+        _DUP_CLAIM_COUNT: _int_or_none(getattr(run, _DUP_CLAIM_COUNT, None)),
+        _DUP_ENQUEUE_FAILED_AT: _iso_or_none(getattr(run, _DUP_ENQUEUE_FAILED_AT, None)),
         "capacity": capacity,
         "warnings_count": warnings_count,
         # OBS-07: the same capture-degraded marker as run detail; derived from
@@ -1123,7 +1221,7 @@ async def _do_list_runs(
             cursor=query.cursor,
             variant_group_id=query.variant_group_id,
             batch_id=query.batch_id,
-            account_id=user.account_id if user.org_role == "viewer" else None,
+            account_id=user.account_id if user.org_role == _DUP_VIEWER else None,
             # FAR-2726: the list now accepts mk_ keys, so a TEAM-SCOPED key's
             # hard team boundary must be applied here exactly as every other
             # run surface applies it (`_run_owned_by_another_team` on detail,
@@ -1194,10 +1292,10 @@ async def _do_list_runs(
 
 
 @router.get("")
-@handle_db_errors("runs.list_runs_endpoint")
+@handle_db_errors(_DUP_RUNS_LIST_RUNS_ENDPOINT)
 async def list_runs_endpoint(
     pipeline_id: uuid.UUID | None = Query(None),
-    run_status: str | None = Query(None, alias="status"),
+    run_status: str | None = Query(None, alias=_DUP_STATUS),
     trigger_type: str | None = Query(None),
     search: str | None = Query(None, max_length=200),
     page: int = Query(1, ge=1),
@@ -1240,7 +1338,7 @@ async def list_runs_endpoint(
         _log.warning("runs.list_runs_endpoint: invalid cursor")
         raise mapped_cursor_error from None
     except IntegrityError:
-        _log.exception("runs.list_runs_endpoint")
+        _log.exception(_DUP_RUNS_LIST_RUNS_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=MSG_RESOURCE_ALREADY_EXISTS,
@@ -1252,7 +1350,7 @@ async def list_runs_endpoint(
             detail=MSG_FEATURE_NOT_AVAILABLE_CONTACT_SUPPORT,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.list_runs_endpoint")
+        raise_session_contract_error(exc, _DUP_RUNS_LIST_RUNS_ENDPOINT)
         _log.exception(_CODE_ROUTE_DB_ERROR)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -1261,7 +1359,7 @@ async def list_runs_endpoint(
     except HTTPException:
         raise
     except Exception as exc:
-        _log.exception("runs_list.unexpected_error", extra={"type": type(exc).__name__})
+        _log.exception(_DUP_RUNS_LIST_UNEXPECTED_ERROR, extra={"type": type(exc).__name__})
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
@@ -1600,7 +1698,7 @@ async def _run_gate_fired(session: AsyncSession, run: Any) -> bool:
     # The DB stores the RAW spelling for legacy rows (``idempotency_gate``) and
     # the dotted registry code (``harness.idempotency_gate``) for new writes, so
     # the read is routed through ``map_legacy_code`` to match both.
-    if map_legacy_code(getattr(run, "error_code", None)) == "harness.idempotency_gate":
+    if map_legacy_code(getattr(run, _DUP_ERROR_CODE, None)) == "harness.idempotency_gate":
         return True
     classification = getattr(run, "run_classification", None)
     if isinstance(classification, dict) and classification.get("reason") == REASON_DELIVERED_EMAIL:
@@ -1622,7 +1720,7 @@ def _guardrail_summary_from_run(run: Any) -> dict[str, int] | None:
     try:
         return GuardrailSummary.from_mapping(raw).to_dict()
     except (TypeError, ValueError):
-        _log.warning("runs.guardrail_summary_invalid", extra={"run_id": str(getattr(run, "id", ""))})  # nosemgrep: python-duplicate-string-literal - existing log keys; rule span crossed changed lines
+        _log.warning(_DUP_RUNS_GUARDRAIL_SUMMARY_INVALID, extra={_DUP_RUN_ID: str(getattr(run, "id", ""))})
         return None
 
 
@@ -1636,7 +1734,7 @@ def _seam_coverage_from_run(run: Any) -> list[SeamCoverageStatement] | None:
     """
     raw = getattr(run, "seam_coverage_json", None)
     if raw is not None and not isinstance(raw, list):
-        _log.warning("runs.seam_coverage_invalid", extra={"run_id": str(getattr(run, "id", ""))})
+        _log.warning("runs.seam_coverage_invalid", extra={_DUP_RUN_ID: str(getattr(run, "id", ""))})
     return parse_seam_coverage(raw)
 
 
@@ -1697,9 +1795,9 @@ def _attached_snapshot_version(run: Any) -> Any:
     state = sa_inspect(run, raiseerr=False)
     if not isinstance(state, InstanceState):
         return None
-    if "snapshot" not in state.attrs:
+    if _DUP_SNAPSHOT not in state.attrs:
         return None
-    loaded = state.attrs["snapshot"].loaded_value
+    loaded = state.attrs[_DUP_SNAPSHOT].loaded_value
     if loaded is None or loaded is LoaderCallableStatus.NO_VALUE:
         return None
     return getattr(loaded, "snapshot_version", None)
@@ -1709,9 +1807,9 @@ def _attached_snapshot(run: Any) -> Any | None:
     state = sa_inspect(run, raiseerr=False)
     if not isinstance(state, InstanceState):
         return None
-    if "snapshot" not in state.attrs:
+    if _DUP_SNAPSHOT not in state.attrs:
         return None
-    loaded = state.attrs["snapshot"].loaded_value
+    loaded = state.attrs[_DUP_SNAPSHOT].loaded_value
     if loaded is None or loaded is LoaderCallableStatus.NO_VALUE:
         return None
     return loaded
@@ -1735,7 +1833,7 @@ def _resolve_known_fixes(error_detail: Any, run: Any) -> list[dict[str, Any]]:
     try:
         return [{"fix_id": fix.fix_id, "title": fix.title, "body": fix.body, "link": fix.link} for fix in match_known_fixes(error_detail)]
     except Exception:
-        _log.warning("runs.known_fixes_serialise_failed", extra={"run_id": str(getattr(run, "id", ""))}, exc_info=True)
+        _log.warning("runs.known_fixes_serialise_failed", extra={_DUP_RUN_ID: str(getattr(run, "id", ""))}, exc_info=True)
         return []
 
 
@@ -1752,7 +1850,7 @@ def _resolve_snapshot_display(run: Any) -> tuple[Any, Any]:
     never a second fetch, never a lazy load. NULL exactly when snapshot_id is
     NULL; a non-int/MagicMock never leaks.
     """
-    raw_snapshot_id = getattr(run, "snapshot_id", None)
+    raw_snapshot_id = getattr(run, _DUP_SNAPSHOT_ID, None)
     snapshot_id = raw_snapshot_id if isinstance(raw_snapshot_id, (uuid.UUID, str)) else None
     snapshot_version = _coerce_snapshot_version(_attached_snapshot_version(run)) if snapshot_id is not None else None
     return snapshot_id, snapshot_version
@@ -1765,7 +1863,7 @@ def _resolve_masked_input_payload(run: Any) -> dict[str, Any] | None:
     ``run_classification``/``snapshot_id``: a non-dict column value (or a
     MagicMock in test fakes) degrades to None, never a 500.
     """
-    raw_input_payload = getattr(run, "input_payload", None)
+    raw_input_payload = getattr(run, _DUP_INPUT_PAYLOAD, None)
     return _mask_output_value(raw_input_payload) if isinstance(raw_input_payload, dict) and raw_input_payload else None
 
 
@@ -1806,7 +1904,7 @@ def _build_run_response(
     child_runs_cost_usd = _quantize_cost_rollup(ctx.child_cost if ctx.child_cost is not None else _COST_ROLLUP_ZERO)
     own_cost = run.total_cost_usd if run.total_cost_usd is not None else _COST_ROLLUP_ZERO
 
-    canonical_error_code = canonicalize_run_error_code(getattr(run, "error_code", None))
+    canonical_error_code = canonicalize_run_error_code(getattr(run, _DUP_ERROR_CODE, None))
     error_code, error_detail = present_error(canonical_error_code, run.error_detail, limit=5000)
     known_fixes = _resolve_known_fixes(error_detail, run)
 
@@ -1874,11 +1972,11 @@ def _build_run_response(
         heartbeat_at=ctx.heartbeat_at if ctx.heartbeat_at is not None else getattr(run, "heartbeat_at", None),
         # FAR-1862: the reconciler's dispatch-state inputs, additive/nullable.
         # Coerced defensively so a test double cannot fail response validation.
-        dispatcher=_str_or_none(getattr(run, "dispatcher", None)),
-        dispatched_at=_dt_or_none(getattr(run, "dispatched_at", None)),
-        dispatch_phase=_str_or_none(getattr(run, "dispatch_phase", None)),
-        claim_count=_int_or_none(getattr(run, "claim_count", None)),
-        enqueue_failed_at=_dt_or_none(getattr(run, "enqueue_failed_at", None)),
+        dispatcher=_str_or_none(getattr(run, _DUP_DISPATCHER, None)),
+        dispatched_at=_dt_or_none(getattr(run, _DUP_DISPATCHED_AT, None)),
+        dispatch_phase=_str_or_none(getattr(run, _DUP_DISPATCH_PHASE, None)),
+        claim_count=_int_or_none(getattr(run, _DUP_CLAIM_COUNT, None)),
+        enqueue_failed_at=_dt_or_none(getattr(run, _DUP_ENQUEUE_FAILED_AT, None)),
         work_item_refs=ctx.work_item_refs,
         child_runs=ctx.child_runs,
         capacity=ctx.capacity,
@@ -1976,12 +2074,12 @@ def _raise_snapshot_lock_unavailable(exc: SnapshotLockNotAvailableError) -> NoRe
     "",
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        404: {"description": "Not Found"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
-        409: {"description": "Conflict"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
-        429: {"description": "Too Many Requests"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
-        500: {"description": "Internal Server Error"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
-        501: {"description": "Not Implemented"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
-        503: {"description": "Service Unavailable"},  # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; rule span crossed changed lines
+        404: {_DUP_DESCRIPTION: "Not Found"},
+        409: {_DUP_DESCRIPTION: "Conflict"},
+        429: {_DUP_DESCRIPTION: "Too Many Requests"},
+        500: {_DUP_DESCRIPTION: _DUP_INTERNAL_SERVER_ERROR},
+        501: {_DUP_DESCRIPTION: "Not Implemented"},
+        503: {_DUP_DESCRIPTION: "Service Unavailable"},
     },
     dependencies=[Depends(audited("run_triggered", "run", principal_dep=get_current_tenant_user_or_api_key))],
 )
@@ -2122,16 +2220,11 @@ async def trigger_run(
     "/{run_id}/rerun",
     status_code=status.HTTP_202_ACCEPTED,
     responses={
-        # nosemgrep: python-duplicate-string-literal - existing OpenAPI descriptions; the regex span crossed changed code
-        404: {"description": "Not Found"},
-        # nosemgrep: python-duplicate-string-literal
-        409: {"description": "Conflict"},
-        # nosemgrep: python-duplicate-string-literal
-        500: {"description": "Internal Server Error"},
-        # nosemgrep: python-duplicate-string-literal
-        501: {"description": "Not Implemented"},
-        # nosemgrep: python-duplicate-string-literal
-        503: {"description": "Service Unavailable"},
+        404: {_DUP_DESCRIPTION: "Not Found"},
+        409: {_DUP_DESCRIPTION: "Conflict"},
+        500: {_DUP_DESCRIPTION: _DUP_INTERNAL_SERVER_ERROR},
+        501: {_DUP_DESCRIPTION: "Not Implemented"},
+        503: {_DUP_DESCRIPTION: "Service Unavailable"},
     },
     dependencies=[Depends(audited("run_rerun_triggered", "run", principal_dep=get_current_tenant_user_or_api_key))],
 )
@@ -2249,7 +2342,7 @@ async def trigger_rerun(
 
 
 @router.get("/stats")
-@handle_db_errors("runs.get_run_stats_endpoint")
+@handle_db_errors(_DUP_RUNS_GET_RUN_STATS_ENDPOINT)
 async def get_run_stats_endpoint(
     period: str = Query(default="30d", pattern=r"^(7d|30d|90d)$"),
     session: AsyncSession = Depends(get_db_session),
@@ -2260,17 +2353,17 @@ async def get_run_stats_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            account_id = principal.account_id if principal.org_role == "viewer" else None
+            account_id = principal.account_id if principal.org_role == _DUP_VIEWER else None
             return await get_run_stats(session, period, account_id=account_id)
     except ProgrammingError:
-        _log.exception("runs.get_run_stats_endpoint")
+        _log.exception(_DUP_RUNS_GET_RUN_STATS_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE_CONTACT_SUPPORT,
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.get_run_stats_endpoint")
+        raise_session_contract_error(exc, _DUP_RUNS_GET_RUN_STATS_ENDPOINT)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2288,7 +2381,7 @@ async def get_run_stats_endpoint(
 
 
 @router.get("/stats/heatmap")
-@handle_db_errors("runs.get_run_heatmap_endpoint")
+@handle_db_errors(_DUP_RUNS_GET_RUN_HEATMAP_ENDPOINT)
 async def get_run_heatmap_endpoint(
     year: int = Query(default=2026, ge=2020, le=2100),
     session: AsyncSession = Depends(get_db_session),
@@ -2299,17 +2392,17 @@ async def get_run_heatmap_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            account_id = principal.account_id if principal.org_role == "viewer" else None
+            account_id = principal.account_id if principal.org_role == _DUP_VIEWER else None
             return await get_run_heatmap(session, year, account_id=account_id)
     except ProgrammingError:
-        _log.exception("runs.get_run_heatmap_endpoint")
+        _log.exception(_DUP_RUNS_GET_RUN_HEATMAP_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE_CONTACT_SUPPORT,
         ) from None
 
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.get_run_heatmap_endpoint")
+        raise_session_contract_error(exc, _DUP_RUNS_GET_RUN_HEATMAP_ENDPOINT)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -2542,7 +2635,7 @@ async def cancel_run(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
-    return {"status": "accepted"}
+    return {_DUP_STATUS: "accepted"}
 
 
 # ---------------------------------------------------------------------------
@@ -2576,7 +2669,7 @@ class RunIOResponse(BaseModel):
 
 def _is_per_node_output_shape(resolved_out: Any) -> bool:
     """True when outputs are structured per-node (each value has ``input``/``output``)."""
-    return isinstance(resolved_out, dict) and any(isinstance(v, dict) and "input" in v and "output" in v for v in resolved_out.values())
+    return isinstance(resolved_out, dict) and any(isinstance(v, dict) and "input" in v and _DUP_OUTPUT in v for v in resolved_out.values())
 
 
 def _build_per_node_fixture(resolved_out: dict[str, Any], inp: dict[str, Any]) -> dict[str, str]:
@@ -2585,7 +2678,7 @@ def _build_per_node_fixture(resolved_out: dict[str, Any], inp: dict[str, Any]) -
     for node_io in resolved_out.values():
         if isinstance(node_io, dict):
             node_input = node_io.get("input", json.dumps(inp, sort_keys=True))
-            node_output = node_io.get("output", "")
+            node_output = node_io.get(_DUP_OUTPUT, "")
             key = " ".join(str(node_input).split())
             fixture[key] = str(node_output)
     return fixture
@@ -2674,8 +2767,8 @@ def _telemetry_log_lengths(tele: dict[str, Any]) -> tuple[int, int]:
     pre-truncation count) and falls back to ``len(str(...))`` of the inline
     content when the length key is absent but the inline key is present.
     """
-    stdout_len = tele.get("stdout_length")
-    stderr_len = tele.get("stderr_length")
+    stdout_len = tele.get(_DUP_STDOUT_LENGTH)
+    stderr_len = tele.get(_DUP_STDERR_LENGTH)
     stdout_total = 0
     stderr_total = 0
     if stdout_len is not None:
@@ -2857,7 +2950,7 @@ async def get_run_work_item_enrichment(
             if await _run_owned_by_another_team(session, principal, run):
                 raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=MSG_RUN_NOT_FOUND)
             refs = run.work_item_refs
-            raw_payload = getattr(run, "input_payload", None)
+            raw_payload = getattr(run, _DUP_INPUT_PAYLOAD, None)
             payload = raw_payload if isinstance(raw_payload, dict) else None
     except HTTPException:
         raise
@@ -2999,7 +3092,7 @@ async def get_run_workspace_lease(
     """
     _log.info(
         "runs.get_run_workspace_lease_gone",
-        extra={"run_id": str(run_id), "organisation_id": str(principal.organisation_id)},
+        extra={_DUP_RUN_ID: str(run_id), "organisation_id": str(principal.organisation_id)},
     )
     raise HTTPException(
         status_code=status.HTTP_410_GONE,
@@ -3070,7 +3163,7 @@ async def get_run_workspace_events(
     return [
         {
             "event": evt.event_type.replace("workspace_", ""),
-            "detail": sanitize_error_text((evt.payload_json or {}).get("detail", "")),  # nosemgrep: python-duplicate-string-literal - existing event payload key; rule span crossed changed lines
+            _DUP_DETAIL: sanitize_error_text((evt.payload_json or {}).get(_DUP_DETAIL, "")),
             "timestamp": evt.created_at.isoformat(),
         }
         for evt in events
@@ -3141,7 +3234,7 @@ async def _do_get_run_logs(
     events = [
         {
             "event_type": row.event_type,
-            "detail": sanitize_error_text((row.payload_json or {}).get("detail")),
+            _DUP_DETAIL: sanitize_error_text((row.payload_json or {}).get(_DUP_DETAIL)),
             "recorded_at": row.created_at,
         }
         for row in event_rows
@@ -3312,7 +3405,7 @@ async def get_run_node_output(
     if node_output is None:
         node_meta = node_telemetry(telemetry, outputs, node_id)
         if isinstance(node_meta, dict):
-            derived = {key: node_meta[key] for key in ("status", "summary") if key in node_meta}
+            derived = {key: node_meta[key] for key in (_DUP_STATUS, "summary") if key in node_meta}
             masked = _mask_output_value(derived)
             return NodeOutputResponse(
                 run_id=run_id,
@@ -3484,7 +3577,7 @@ _RUN_EVENT_STREAM_TYPES: tuple[str, ...] = (
     "/{run_id}/events",
     responses={
         status.HTTP_410_GONE: {
-            "description": ("`since_seq` is older than the retained run-event window. RFC 9457 problem body with `code: cursor_expired`; the client must refetch the run state."),  # nosemgrep: python-duplicate-string-literal - existing OpenAPI description; rule span crossed changed lines
+            _DUP_DESCRIPTION: ("`since_seq` is older than the retained run-event window. RFC 9457 problem body with `code: cursor_expired`; the client must refetch the run state."),
         }
     },
 )
@@ -3536,7 +3629,7 @@ async def get_run_events(
             status_code=status.HTTP_410_GONE,
             detail={
                 "error": "cursor_expired",
-                "detail": (f"Cursor {since_seq} is older than the retained run-event window (oldest retained seq {page.oldest_seq}). Refetch the run state."),
+                _DUP_DETAIL: (f"Cursor {since_seq} is older than the retained run-event window (oldest retained seq {page.oldest_seq}). Refetch the run state."),
             },
         )
     return RunEventsResponse(
@@ -3581,7 +3674,7 @@ async def observe_run_node(
     Requires operator or admin role.  Idempotent — observing the same
     node multiple times returns the original observation timestamp.
     """
-    if principal.org_role not in ("admin", "operator"):
+    if principal.org_role not in ("admin", _DUP_OPERATOR):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only operators and admins can observe nodes",
@@ -3797,7 +3890,7 @@ async def _resume_recovered_node(
     id), and the gate consumer (stamp == its own gate id) all verify it; a run
     parked at a real HITL gate was already 422'd by the caller.
     """
-    resume_data: dict[str, Any] = {"action": action, "output": input_data}
+    resume_data: dict[str, Any] = {"action": action, _DUP_OUTPUT: input_data}
     if stamp_review_id is not None:
         resume_data["review_id"] = stamp_review_id
 
@@ -3858,7 +3951,7 @@ async def recover_run_node(
 
     Requires operator or admin role.
     """
-    if principal.org_role not in ("admin", "operator"):
+    if principal.org_role not in ("admin", _DUP_OPERATOR):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only operators and admins can recover nodes",
@@ -4056,7 +4149,7 @@ async def _redispatch_guardrail_override(*, run_id: uuid.UUID, org_id: uuid.UUID
         )
     ],
 )
-@handle_db_errors("runs.guardrail_override")
+@handle_db_errors(_DUP_RUNS_GUARDRAIL_OVERRIDE)
 async def guardrail_override_run(
     run_id: uuid.UUID,
     req: GuardrailOverrideRequest,
@@ -4093,14 +4186,14 @@ async def guardrail_override_run(
     if not await _guardrail_override_rate_limiter.consume(rate_key):
         _log.warning(
             "runs.guardrail_override.rate_limited",
-            extra={"org_id": str(principal.organisation_id), "account_id": str(principal.account_id)},
+            extra={_DUP_ORG_ID: str(principal.organisation_id), "account_id": str(principal.account_id)},
         )
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail="Too many guardrail overrides. Try again later.",
         )
 
-    if principal.org_role not in ("admin", "operator"):
+    if principal.org_role not in ("admin", _DUP_OPERATOR):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Only operators and admins can override guardrail blocks",
@@ -4110,13 +4203,13 @@ async def guardrail_override_run(
         async with session.begin():
             run = await _do_guardrail_override(session, principal, run_id, req.input_data)
     except IntegrityError:
-        _log.exception("runs.guardrail_override")
+        _log.exception(_DUP_RUNS_GUARDRAIL_OVERRIDE)
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=MSG_RESOURCE_ALREADY_EXISTS,
         ) from None
     except ProgrammingError:
-        _log.exception("runs.guardrail_override")
+        _log.exception(_DUP_RUNS_GUARDRAIL_OVERRIDE)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE_CONTACT_SUPPORT,
@@ -4156,16 +4249,17 @@ class PromptRevealResponse(BaseModel):
     prompt_always_visible: bool = False
 
 
+_MASKED_VALUE_CHARS = r'[^"\'}\s,]+'
 _SENSITIVE_MASK_PATTERNS: list[tuple[str, str]] = [
-    (r'(api_key["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
-    (r'(secret["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
-    (r'(token["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
-    (r'(password["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
-    (r'(credential["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
-    (r'(passwd["\']?\s*[:=]\s*["\']?)[^"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
+    (r'(api_key["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
+    (r'(secret["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
+    (r'(token["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
+    (r'(password["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
+    (r'(credential["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
+    (r'(passwd["\']?\s*[:=]\s*["\']?)' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
     # Redact Authorization headers (Bearer tokens, Basic auth, etc.)
     # Captures the full "Authorization: <value>" or "authorization: <value>"
-    (r'(Authorization["\']?\s*[:=]\s*["\']?)\s*(?:Bearer\s+)?[^\s"\'}\s,]+', r"\1" + _MASKED_PLACEHOLDER),
+    (r'(Authorization["\']?\s*[:=]\s*["\']?)\s*(?:Bearer\s+)?' + _MASKED_VALUE_CHARS, r"\1" + _MASKED_PLACEHOLDER),
     # Redact standalone Bearer tokens (value may contain spaces)
     (r'(Bearer\s+)[^\n"\'}]+', r"\1" + _MASKED_PLACEHOLDER),
     # Redact JWT-like tokens (three base64 segments separated by dots)
@@ -4189,7 +4283,7 @@ def _mask_prompt_text(text: str) -> str:
 
 def _mask_message_list(messages: list[dict[str, str]]) -> list[dict[str, str]]:
     """Apply sensitive masking to all message content."""
-    return [{"role": m["role"], "content": _mask_prompt_text(m["content"])} for m in messages]
+    return [{"role": m["role"], _DUP_CONTENT: _mask_prompt_text(m[_DUP_CONTENT])} for m in messages]
 
 
 def _estimate_tokens(text: str) -> int:
@@ -4215,7 +4309,7 @@ def _decrypt_checkpoint(raw_checkpoint: Any, fernet_key: str | None) -> Any:
                     return json.loads(decrypted.decode())
                 return parsed
         except Exception as exc:
-            _log.warning("checkpoint.decrypt_skip", extra={"error": str(exc)[:200]})
+            _log.warning(_DUP_CHECKPOINT_DECRYPT_SKIP, extra={"error": str(exc)[:200]})
     elif isinstance(raw_checkpoint, dict) and raw_checkpoint.get("__encrypted__") and fernet_key:
         try:
             f = Fernet(fernet_key.encode())
@@ -4223,7 +4317,7 @@ def _decrypt_checkpoint(raw_checkpoint: Any, fernet_key: str | None) -> Any:
             return json.loads(decrypted.decode())
         except Exception as exc:
             _log.exception("runs._get_checkpoint_state")
-            _log.warning("checkpoint.decrypt_skip", extra={"error": str(exc)[:200]})
+            _log.warning(_DUP_CHECKPOINT_DECRYPT_SKIP, extra={"error": str(exc)[:200]})
     return raw_checkpoint
 
 
@@ -4244,7 +4338,7 @@ async def _get_checkpoint_state(
             ORDER BY checkpoint_id DESC
             LIMIT 1
         """),
-        {"org_id": organisation_id, "thread_id": thread_id},
+        {_DUP_ORG_ID: organisation_id, "thread_id": thread_id},
     )
     row = result.fetchone()
     if row is None:
@@ -4269,9 +4363,9 @@ def _messages_from_prior_outputs(
             continue
         output = node_return(outputs_json, None, prev_node_id)
         if isinstance(output, str):
-            messages.append({"role": "assistant", "content": output})
+            messages.append({"role": "assistant", _DUP_CONTENT: output})
         elif isinstance(output, dict):
-            messages.append({"role": "assistant", "content": json.dumps(output, default=str)})
+            messages.append({"role": "assistant", _DUP_CONTENT: json.dumps(output, default=str)})
     return messages
 
 
@@ -4316,16 +4410,16 @@ def _build_messages(prompt_template: str | None, ctx: _MessageContext) -> list[d
     messages: list[dict[str, str]] = []
 
     if prompt_template:
-        messages.append({"role": "system", "content": prompt_template})
+        messages.append({"role": "system", _DUP_CONTENT: prompt_template})
 
     messages.extend(_messages_from_prior_outputs(ctx.outputs_json, ctx.node_id))
 
     user_input = _resolve_node_user_input(ctx.checkpoint_state, ctx.input_payload)
     if user_input is not None:
         if isinstance(user_input, str):
-            messages.append({"role": "user", "content": user_input})
+            messages.append({"role": "user", _DUP_CONTENT: user_input})
         else:
-            messages.append({"role": "user", "content": json.dumps(user_input, default=str)})
+            messages.append({"role": "user", _DUP_CONTENT: json.dumps(user_input, default=str)})
 
     return messages
 
@@ -4517,7 +4611,7 @@ def _render_prompt_response(
 ) -> PromptRevealResponse:
     """Mask messages, render the full prompt text, and build the response."""
     masked_messages = _mask_message_list(messages)
-    full_prompt = "\n\n".join(f"<{m['role'].upper()}>\n{m['content']}\n</{m['role'].upper()}>" for m in masked_messages)
+    full_prompt = "\n\n".join(f"<{m['role'].upper()}>\n{m[_DUP_CONTENT]}\n</{m['role'].upper()}>" for m in masked_messages)
     return PromptRevealResponse(
         prompt=full_prompt,
         messages=masked_messages,
@@ -4785,7 +4879,7 @@ class ArtifactListResponse(BaseModel):
 
 
 @router.get("/{run_id}/nodes/{node_id}/artifacts")
-@handle_db_errors("runs.list_run_artifacts")
+@handle_db_errors(_CODE_RUN_ARTIFACT_LIST)
 async def list_run_artifacts(
     run_id: uuid.UUID,
     node_id: str,
@@ -4823,7 +4917,7 @@ async def list_run_artifacts(
             detail=MSG_DATABASE_TEMPORARILY_UNAVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.list_run_artifacts")
+        raise_session_contract_error(exc, _CODE_RUN_ARTIFACT_LIST)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -4981,7 +5075,7 @@ async def _load_attempt_row(
                 )
             ).scalar_one_or_none()
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "runs.get_run_artifact")
+        raise_session_contract_error(exc, _CODE_RUN_ARTIFACT)
         _log.warning(_CODE_ROUTE_DB_ERROR, exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -5020,7 +5114,7 @@ async def _telemetry_artifact_pointer(
 
 
 @router.get("/{run_id}/nodes/{node_id}/attempts/{attempt_key}/artifacts/{stream}")
-@handle_db_errors("runs.get_run_artifact")
+@handle_db_errors(_CODE_RUN_ARTIFACT)
 async def get_run_artifact(
     run_id: uuid.UUID,
     node_id: str,
@@ -5149,8 +5243,8 @@ def _build_diff_lines(text_a: str, text_b: str) -> tuple[list[NodeOutputDiffLine
     "/{run_id}/schema-enforcement",
     status_code=status.HTTP_200_OK,
     responses={
-        404: {"description": "Run not found"},
-        500: {"description": "Internal Server Error"},
+        404: {_DUP_DESCRIPTION: "Run not found"},
+        500: {_DUP_DESCRIPTION: _DUP_INTERNAL_SERVER_ERROR},
     },
 )
 async def get_run_schema_enforcement(
@@ -5204,8 +5298,8 @@ async def get_run_schema_enforcement(
         if not isinstance(enforcement_json, dict):
             continue
         record = dict(enforcement_json)
-        record["node_id"] = node_id
-        record["attempt_key"] = attempt_key
+        record[_DUP_NODE_ID] = node_id
+        record[_DUP_ATTEMPT_KEY] = attempt_key
         node_records.setdefault(node_id, []).append(record)
         all_records.append(enforcement_json)
 
@@ -5229,7 +5323,7 @@ async def get_run_schema_enforcement(
         node_agg = aggregate_run_enforcement(records)
         nodes_list.append(
             {
-                "node_id": node_id,
+                _DUP_NODE_ID: node_id,
                 "records": records,
                 "aggregate": {
                     "native_count": node_agg.native_count,
@@ -5242,7 +5336,7 @@ async def get_run_schema_enforcement(
         )
 
     return {
-        "run_id": str(run_id),
+        _DUP_RUN_ID: str(run_id),
         "schema_validator_mode": run.schema_validator_mode or mode,
         "schema_validation_outcome": run.schema_validation_outcome or outcome,
         "nodes": nodes_list,
@@ -5261,7 +5355,7 @@ async def get_run_schema_enforcement(
     "/schema-enforcement/flip-guard",
     status_code=status.HTTP_200_OK,
     responses={
-        500: {"description": "Internal Server Error"},
+        500: {_DUP_DESCRIPTION: _DUP_INTERNAL_SERVER_ERROR},
     },
 )
 async def get_schema_enforcement_flip_guard(

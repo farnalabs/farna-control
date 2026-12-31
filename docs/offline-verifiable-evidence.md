@@ -87,8 +87,11 @@ delivery determination (`value`, `reason`, `delivered_pr_urls`,
 A run whose capture scrub failed (OBS-07) is also marked
 `capture_degraded: true` with `degraded_capture_count` and
 `degraded_capture_classes`; the signed manifest carries `capture_degraded` and
-a `capture_degraded_note` stating the record is not complete, and the run is
-never presented as complete.
+a `capture_degraded_note` stating the record is not complete. Every run-record
+surface qualifies a degraded complete run rather than showing plain Complete:
+the run detail, runs list, evidence run picker, dashboard recent runs,
+`/viewmodel/current` recent runs, run-linked notification cards, variant
+comparisons and MCP run resources carry or render the capture-degraded marker.
 It also carries `not_proven` — the first-class list of what the run did not
 cover or verify: every seam-coverage statement resolved from the persisted
 record whose state is not `enforced` (with its recorded reason, including
@@ -322,9 +325,15 @@ signed `run-record.json` carries `capture_degraded`, `degraded_capture_count`
 and `degraded_capture_classes`. A redacted pack's signed `exclusion_manifest`
 additionally carries `capture_degraded`, `degraded_capture_count`,
 `degraded_capture_classes` and `degraded_note`. The base `note` stays unchanged
-so the schema and offline verifiers remain compatible; the platform offline
-verifier returns the manifest's capture-degraded marker and note on its result
-and prints a `capture degraded:` line in its CLI output when they are present.
+so the schema and offline verifiers remain compatible. Both the platform offline
+verifier and the single-file standalone verifier return the manifest's
+capture-degraded marker (`capture_degraded`) and note (`capture_degraded_note`)
+on their result, including in `--json` output, and both print a
+`capture degraded: yes - <note>` line in human CLI output when the signed
+manifest or exclusion manifest marks the pack degraded. A clean pack omits
+those fields and prints no such line. The standalone parity suite includes a
+degraded pack fixture and asserts the standalone JSON and human output match the
+platform verifier.
 
 Both verifiers (the platform verifier and the single-file standalone verifier)
 validate the manifest signature and file digests, recompute the chain over the

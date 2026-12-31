@@ -397,3 +397,58 @@ class TestListBatchesTotalCount:
         assert result["total"] == 60
         # Items are the 20 state rows + up to 10 legacy = 30 items max.
         assert len(result["items"]) <= 30
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("degraded", "expected"),
+    [
+        (CaptureDegradedSummary(capture_degraded=True, degraded_capture_count=1, degraded_capture_classes=("approval",)), True),
+        (CaptureDegradedSummary(), False),
+    ],
+)
+async def test_list_batches_marks_a_capture_degraded_batch_summary(
+    degraded: CaptureDegradedSummary,
+    expected: bool,
+) -> None:
+    """OBS-07: "My comparisons" summaries carry the batch capture-degraded marker."""
+    from farna.api.routes.variant_batches import list_batches
+
+    org_id = uuid.uuid4()
+    principal = make_mock_principal(org_id=org_id)
+    session = make_session_mock()
+    state_bid = uuid.uuid4()
+    run = _make_run(status="complete")
+    state = MagicMock()
+    state.batch_id = state_bid
+    state.name = "batch"
+    state.pipeline_id = run.pipeline_id
+    state.created_at = datetime.now(UTC)
+    state.updated_at = datetime.now(UTC)
+
+    legacy_count = MagicMock()
+    legacy_count.scalar_one.return_value = 0
+    legacy_list = MagicMock()
+    legacy_list.all.return_value = []
+    session.execute = AsyncMock(side_effect=[legacy_count, legacy_list])
+
+    with (
+        patch("farna.api.routes.variant_batches.set_rls_org", new_callable=AsyncMock),
+        patch("farna.api.routes.variant_batches.set_rls_user_context", new_callable=AsyncMock),
+        patch("farna.api.routes.variant_batches.list_batch_states", new_callable=AsyncMock, return_value=([state], 1)),
+        patch("farna.api.routes.variant_batches.get_all_state_batch_ids", new_callable=AsyncMock, return_value=set()),
+        patch(
+            "farna.api.routes.variant_batches.list_batch_runs_for_batch_ids",
+            new_callable=AsyncMock,
+            return_value={state_bid: [run]},
+        ),
+        patch(
+            "farna.api.routes.variant_batches.summarize_capture_degradation_for_runs",
+            new_callable=AsyncMock,
+            return_value={run.id: degraded},
+        ),
+    ):
+        result = await list_batches(page=1, page_size=20, _session=session, _principal=principal)
+
+    assert len(result["items"]) == 1
+    assert result["items"][0]["capture_degraded"] is expected

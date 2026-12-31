@@ -157,12 +157,16 @@ _LIT_33 = "truncated"
 _LIT_34 = "utf-8"
 _LIT_35 = "valid"
 _LIT_36 = "value"
+_LIT_37 = "capture_degraded"
+_LIT_38 = "capture_degraded_note"
+_LIT_39 = "degraded_note"
 OUTCOME_VERIFIED = "verified"
 OUTCOME_TAMPERED = "tampered"
 OUTCOME_UNCHECKED = "unchecked"
 OUTCOME_UNSIGNED = "unsigned"
 OUTCOME_NOT_VERIFIED = "outcome_not_verified"
 EXCLUSION_MANIFEST_NOTE = "This pack is derived from redacted artefacts; completeness is limited to the signed exclusion manifest."
+_CAPTURE_DEGRADED_FALLBACK_NOTE = "the run record is capture-degraded and is not complete"
 _REDACTED_SENTINEL = "[REDACTED]"
 
 #: Mirror of ``farna.core.redaction_vocabulary`` (this file must not import farna).
@@ -607,6 +611,11 @@ class OfflineVerificationResult:
     outcome: str
     redaction: Mapping[str, Any] | None = None
     exclusion_manifest: Mapping[str, Any] | None = None
+    # OBS-07: the signed manifest's capture-degraded marker, surfaced after
+    # authorship verifies. ``None`` on a clean pack (or an old pack without
+    # the field) so the serialized result stays byte-identical for it.
+    capture_degraded: bool | None = None
+    capture_degraded_note: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload = {
@@ -622,6 +631,10 @@ class OfflineVerificationResult:
             payload[_LIT_29] = self.redaction
         if self.exclusion_manifest is not None:
             payload[_LIT_10] = self.exclusion_manifest
+        if self.capture_degraded is not None:
+            payload[_LIT_37] = self.capture_degraded
+        if self.capture_degraded_note is not None:
+            payload[_LIT_38] = self.capture_degraded_note
         return payload
 
 
@@ -729,7 +742,21 @@ def _verify_evidence_pack(pack: Mapping[str, Any], *, public_key_pem: str) -> Of
         outcome=outcome,
         redaction=dict(manifest[_LIT_29]) if authorship_ok and isinstance(manifest.get(_LIT_29), Mapping) else None,
         exclusion_manifest=dict(manifest[_LIT_10]) if authorship_ok and isinstance(manifest.get(_LIT_10), Mapping) else None,
+        capture_degraded=_capture_degraded_descriptor(manifest) if authorship_ok else None,
+        capture_degraded_note=_capture_degraded_note(manifest) if authorship_ok else None,
     )
+
+
+def _capture_degraded_descriptor(manifest: Mapping[str, Any]) -> bool | None:
+    """The signed capture-degraded marker, surfaced after authorship verifies."""
+    value = manifest.get(_LIT_37)
+    return value if isinstance(value, bool) else None
+
+
+def _capture_degraded_note(manifest: Mapping[str, Any]) -> str | None:
+    """The signed degraded note, surfaced after authorship verifies."""
+    value = manifest.get(_LIT_38)
+    return value if isinstance(value, str) and value else None
 
 
 def _classify_outcome(
@@ -1800,6 +1827,14 @@ def format_result(result: OfflineVerificationResult) -> str:
     if result.exclusion_manifest:
         note = result.exclusion_manifest.get(_LIT_20)
         lines.append(f"  exclusions:   signed manifest present; {note}")
+    exclusion_degraded = result.exclusion_manifest.get(_LIT_37) is True if result.exclusion_manifest else False
+    if result.capture_degraded is True or exclusion_degraded:
+        degraded_note = result.capture_degraded_note
+        if not degraded_note and result.exclusion_manifest:
+            degraded_note = result.exclusion_manifest.get(_LIT_39)
+        if not isinstance(degraded_note, str) or not degraded_note:
+            degraded_note = _CAPTURE_DEGRADED_FALLBACK_NOTE
+        lines.append(f"  capture degraded: yes - {degraded_note}")
     if result.redaction:
         rule_set = result.redaction.get("rule_set")
         rule_set_text = _LIT_2.join(map(str, rule_set)) if isinstance(rule_set, (list, tuple)) else _LIT_0

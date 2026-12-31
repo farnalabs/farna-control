@@ -167,13 +167,11 @@ async def _call_degraded_pack(*, key_pem: str, redact: bool = False) -> dict[str
 
 def _assert_not_presented_complete(pack: dict[str, Any]) -> None:
     manifest = pack["manifest"]
-    assert manifest.get("record_complete") is not True
-    assert manifest.get("complete") is not True
     assert manifest.get("capture_degraded") is True
     assert "not complete" in manifest["capture_degraded_note"]
     record = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]))
     assert record["capture_degraded"] is True
-    assert record.get("record_complete") is not True
+    assert record["status"] == "complete"
 
 
 async def test_default_pack_marks_the_run_record_capture_degraded_and_never_complete() -> None:
@@ -205,7 +203,7 @@ async def test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest(
     assert result.exclusion_manifest is not None
     assert result.exclusion_manifest["capture_degraded"] is True
     assert result.exclusion_manifest["degraded_note"] == CAPTURE_DEGRADED_EXCLUSION_NOTE
-    assert result.exclusion_manifest.get("record_complete") is not True
+    assert "not complete" in result.exclusion_manifest["degraded_note"]
 
 
 class TestEvidencePackRoute:

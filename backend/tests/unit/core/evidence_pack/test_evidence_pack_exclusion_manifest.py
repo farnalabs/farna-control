@@ -173,10 +173,10 @@ def test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complet
     assert "not complete" in result.exclusion_manifest["degraded_note"]
     assert result.exclusion_manifest["note"] == _EXPECTED_NOTE
     assert pack["manifest"]["capture_degraded"] is True
-    assert pack["manifest"].get("record_complete") is not True
+    assert "not complete" in pack["manifest"]["capture_degraded_note"]
     record = json.loads(base64.b64decode(pack["files"][RUN_RECORD_FILE]["content_b64"]))
     assert record["capture_degraded"] is True
-    assert record.get("record_complete") is not True
+    assert record["status"] == "complete"
 
     pack_path = tmp_path / "degraded-pack.json"
     key_path = tmp_path / "key.pem"
@@ -221,7 +221,7 @@ def test_capture_degraded_default_pack_is_surfaced_by_verification() -> None:
     assert result.capture_degraded_note == "This run record is capture-degraded and is not complete."
     assert result.to_dict()["capture_degraded"] is True
     assert result.to_dict()["capture_degraded_note"] == "This run record is capture-degraded and is not complete."
-    assert pack["manifest"].get("record_complete") is not True
+    assert pack["manifest"]["capture_degraded"] is True
 
 
 def test_manifest_capture_degraded_without_note_omits_the_note() -> None:

@@ -3,7 +3,7 @@
 import logging
 import uuid
 from datetime import UTC, datetime
-from typing import Any, Literal, cast
+from typing import Any, Final, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, status
 from pydantic import BaseModel, Field
@@ -65,12 +65,41 @@ from farna.core.lifecycle_map.validation import (
     LifecycleMapPipelineConflictError,
 )
 from farna.core.run_provenance import run_provenance_fields
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.models.lifecycle_map import LifecycleMap
 from farna.db.models.lifecycle_map_stage import LifecycleMapStage
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.db.sqlstates import sqlstate_of
 from farna.settings import Settings, get_settings
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_COMPLETE = "complete"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_LIFECYCLE_MAPS_GET_VERSION_ENDPOINT = "lifecycle_maps.get_version_endpoint"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_LIFECYCLE_MAPS_LIST_VERSIONS_ENDPOINT = "lifecycle_maps.list_versions_endpoint"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VERSION = "version"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_LIFECYCLE_MAP_ID = "/{lifecycle_map_id}"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_STAGES = "stages"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PIPELINE_ID = "pipeline_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_DESCRIPTION = "description"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_LIFECYCLE_MAP: Final = "lifecycle_map"
+_LIFECYCLE_MAP_PRIMITIVE_TYPE = Literal["lifecycle_map"]
 
 _CODE_LIFECYCLE_MAPS_AUDIT_FAILED = "lifecycle_maps.audit_failed"
 _CODE_LIFECYCLE_MAP_LIST = "lifecycle_map.list"
@@ -220,7 +249,7 @@ class LifecycleMapTransfer(BaseModel):
     ``versions`` still imports as a single-version map.
     """
 
-    primitive_type: Literal["lifecycle_map"] = "lifecycle_map"
+    primitive_type: _LIFECYCLE_MAP_PRIMITIVE_TYPE = _DUP_LIFECYCLE_MAP
     format_version: str = "2"
     name: str = Field(min_length=1, max_length=255)
     description: str | None = Field(None, max_length=2000)
@@ -399,6 +428,9 @@ class JourneyRunHistoryItem(BaseModel):
     # a dispatched run never reads like one Modulo executed itself. The column
     # shipped in migration 0288; pre-column rows read NULL.
     execution_origin: str | None = None
+    # OBS-07: a capture-degraded complete journey run must never read as plain
+    # Complete on the journey run history.
+    capture_degraded: bool = False
 
 
 class JourneyDetailResponse(JourneySummaryResponse):
@@ -485,7 +517,7 @@ async def _record_audit(
                 org_id=org_id,
                 event_type=event_type,
                 actor_user_id=account_id,
-                resource_type="lifecycle_map",
+                resource_type=_DUP_LIFECYCLE_MAP,
                 resource_id=resource_id,
                 payload_json=payload_json,
             )
@@ -509,16 +541,16 @@ def _build_version_entry(lm: Any) -> LifecycleMapVersionResponse:
         LifecycleMapStageEditorItem(
             id=s.get("id", ""),
             name=s.get("name", ""),
-            description=s.get("description"),
+            description=s.get(_DUP_DESCRIPTION),
             stage_type=s.get("type", "placeholder"),
-            pipeline_id=s.get("pipeline_id"),
+            pipeline_id=s.get(_DUP_PIPELINE_ID),
             external_url=s.get("external_url"),
             owner=s.get("owner"),
             graduated=bool(s.get("graduated", False)),
             x=s.get("x"),
             y=s.get("y"),
         )
-        for s in (content.get("stages") or [])
+        for s in (content.get(_DUP_STAGES) or [])
         if isinstance(s, dict)
     ]
     edges = [
@@ -527,7 +559,7 @@ def _build_version_entry(lm: Any) -> LifecycleMapVersionResponse:
             source_stage_id=e.get("source", ""),
             target_stage_id=e.get("target", ""),
             trigger_type=e.get("trigger_type"),
-            description=e.get("description"),
+            description=e.get(_DUP_DESCRIPTION),
             condition_expression=e.get("condition_expression"),
             estimated_frequency=e.get("estimated_frequency"),
             trigger_link=e.get("trigger_link"),
@@ -556,16 +588,16 @@ def _build_detail(lm: Any) -> LifecycleMapDetailResponse:
         LifecycleMapStageItem(
             id=s.get("id", ""),
             name=s.get("name", ""),
-            description=s.get("description"),
+            description=s.get(_DUP_DESCRIPTION),
             type=s.get("type", "placeholder"),
             owner_badge=s.get("owner"),
             graduated=bool(s.get("graduated", False)),
-            pipeline_id=s.get("pipeline_id"),
+            pipeline_id=s.get(_DUP_PIPELINE_ID),
             external_url=s.get("external_url"),
             x=s.get("x"),
             y=s.get("y"),
         )
-        for s in (content.get("stages") or [])
+        for s in (content.get(_DUP_STAGES) or [])
         if isinstance(s, dict)
     ]
     transitions = [
@@ -574,7 +606,7 @@ def _build_detail(lm: Any) -> LifecycleMapDetailResponse:
             source_stage_id=e.get("source", ""),
             target_stage_id=e.get("target", ""),
             trigger_type=e.get("trigger_type"),
-            description=e.get("description"),
+            description=e.get(_DUP_DESCRIPTION),
             condition_expression=e.get("condition_expression"),
             estimated_frequency=e.get("estimated_frequency"),
             trigger_link=e.get("trigger_link"),
@@ -663,7 +695,7 @@ async def list_lifecycle_maps_endpoint(
 @router.post(
     "",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_created", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_created", _DUP_LIFECYCLE_MAP, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_CREATE_LIFECYCLE)
 async def create_lifecycle_map_endpoint(
@@ -732,7 +764,7 @@ async def create_lifecycle_map_endpoint(
 @router.post(
     "/import",
     status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_imported", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_imported", _DUP_LIFECYCLE_MAP, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_IMPORT_LIFECYCLE)
 async def import_lifecycle_map_endpoint(
@@ -846,7 +878,7 @@ async def export_lifecycle_map_endpoint(
     return LifecycleMapTransfer(**envelope)
 
 
-@router.get("/{lifecycle_map_id}", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
+@router.get(_DUP_LIFECYCLE_MAP_ID, dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_GET_LIFECYCLE_MAP_ENDPOINT)
 async def get_lifecycle_map_endpoint(
     lifecycle_map_id: uuid.UUID,
@@ -886,8 +918,8 @@ async def get_lifecycle_map_endpoint(
 
 
 @router.put(
-    "/{lifecycle_map_id}",
-    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_updated", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    _DUP_LIFECYCLE_MAP_ID,
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_updated", _DUP_LIFECYCLE_MAP, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_UPDATE_LIFECYCLE)
 async def update_lifecycle_map_endpoint(
@@ -936,7 +968,7 @@ async def update_lifecycle_map_endpoint(
                 event_type="lifecycle_map.updated",
                 account_id=principal.account_id,
                 resource_id=lifecycle_map.id,
-                payload_json={"version": lifecycle_map.version, "content_changed": "content_json" in updates},
+                payload_json={_DUP_VERSION: lifecycle_map.version, "content_changed": "content_json" in updates},
             )
     except LifecycleMapPipelineConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
@@ -986,9 +1018,9 @@ async def update_lifecycle_map_endpoint(
 
 
 @router.delete(
-    "/{lifecycle_map_id}",
+    _DUP_LIFECYCLE_MAP_ID,
     status_code=status.HTTP_204_NO_CONTENT,
-    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_deleted", "lifecycle_map", principal_dep=get_current_tenant_user, fail_closed=True))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_deleted", _DUP_LIFECYCLE_MAP, principal_dep=get_current_tenant_user, fail_closed=True))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_DELETE_LIFECYCLE_MAP_ENDPOINT)
 async def delete_lifecycle_map_endpoint(
@@ -1094,7 +1126,7 @@ async def _resolve_lifecycle_map_team_scope_including_deleted(
 
 @router.post(
     "/{lifecycle_map_id}/restore",
-    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_restored", "lifecycle_map", principal_dep=get_current_tenant_user))],
+    dependencies=[Depends(_require_internal_lifecycle_map_access), Depends(audited("lifecycle_map_restored", _DUP_LIFECYCLE_MAP, principal_dep=get_current_tenant_user))],
 )
 @handle_db_errors(_CODE_LIFECYCLE_MAPS_RESTORE_LIFECYCLE)
 async def restore_lifecycle_map_endpoint(
@@ -1159,7 +1191,7 @@ async def restore_lifecycle_map_endpoint(
 
 
 @router.get("/{lifecycle_map_id}/versions", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
-@handle_db_errors("lifecycle_maps.list_versions_endpoint")
+@handle_db_errors(_DUP_LIFECYCLE_MAPS_LIST_VERSIONS_ENDPOINT)
 async def list_lifecycle_map_versions_endpoint(
     lifecycle_map_id: uuid.UUID,
     session: AsyncSession = Depends(get_db_session),
@@ -1172,14 +1204,14 @@ async def list_lifecycle_map_versions_endpoint(
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
     except ProgrammingError as exc:
-        _log.exception("lifecycle_maps.list_versions_endpoint")
+        _log.exception(_DUP_LIFECYCLE_MAPS_LIST_VERSIONS_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from exc
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, "lifecycle_maps.list_lifecycle_map_versions_endpoint")
-        _log.exception("lifecycle_maps.list_versions_endpoint")
+        _log.exception(_DUP_LIFECYCLE_MAPS_LIST_VERSIONS_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_TEMPORARILY_UNAVAILABLE,
@@ -1231,8 +1263,8 @@ async def save_lifecycle_map_version_endpoint(
                     account_id=principal.account_id,
                     resource_id=lifecycle_map.id,
                     payload_json={
-                        "version": lifecycle_map.version,
-                        "stages": len(req.stages),
+                        _DUP_VERSION: lifecycle_map.version,
+                        _DUP_STAGES: len(req.stages),
                         "edges": len(req.edges),
                     },
                 )
@@ -1314,8 +1346,8 @@ async def update_lifecycle_map_version_endpoint(
                     account_id=principal.account_id,
                     resource_id=lifecycle_map.id,
                     payload_json={
-                        "version": lifecycle_map.version,
-                        "stages": len(req.stages),
+                        _DUP_VERSION: lifecycle_map.version,
+                        _DUP_STAGES: len(req.stages),
                         "edges": len(req.edges),
                     },
                 )
@@ -1360,7 +1392,7 @@ async def update_lifecycle_map_version_endpoint(
 
 
 @router.get("/{lifecycle_map_id}/versions/{version}", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
-@handle_db_errors("lifecycle_maps.get_version_endpoint")
+@handle_db_errors(_DUP_LIFECYCLE_MAPS_GET_VERSION_ENDPOINT)
 async def get_lifecycle_map_version_endpoint(
     lifecycle_map_id: uuid.UUID,
     version: int = Path(ge=1),
@@ -1374,14 +1406,14 @@ async def get_lifecycle_map_version_endpoint(
             await set_rls_user_context(session, principal.account_id, principal.org_role)
             lifecycle_map = await get_lifecycle_map(session, lifecycle_map_id)
     except ProgrammingError as exc:
-        _log.exception("lifecycle_maps.get_version_endpoint")
+        _log.exception(_DUP_LIFECYCLE_MAPS_GET_VERSION_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from exc
     except SQLAlchemyError as exc:
         raise_session_contract_error(exc, "lifecycle_maps.get_lifecycle_map_version_endpoint")
-        _log.exception("lifecycle_maps.get_version_endpoint")
+        _log.exception(_DUP_LIFECYCLE_MAPS_GET_VERSION_ENDPOINT)
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail=MSG_DATABASE_TEMPORARILY_UNAVAILABLE,
@@ -1432,7 +1464,7 @@ async def graduate_lifecycle_map_stage_endpoint(
                     event_type="lifecycle_map.stage_graduated",
                     account_id=principal.account_id,
                     resource_id=lifecycle_map.id,
-                    payload_json={"stage_id": stage_id, "pipeline_id": req.pipeline_id},
+                    payload_json={"stage_id": stage_id, _DUP_PIPELINE_ID: req.pipeline_id},
                 )
     except LifecycleMapPipelineConflictError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from None
@@ -1521,7 +1553,7 @@ def _viewer_account_scope_id(principal: TenantPrincipal) -> uuid.UUID | None:
     return principal.account_id if principal.org_role == "viewer" else None
 
 
-_JOURNEY_STATUS_FILTER_VALUES = ("complete", "failed")
+_JOURNEY_STATUS_FILTER_VALUES = (_DUP_COMPLETE, "failed")
 
 
 @router.get("/{lifecycle_map_id}/journeys", dependencies=[Depends(_require_internal_lifecycle_map_read_access)])
@@ -1671,6 +1703,8 @@ async def get_journey_endpoint(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=MSG_UNEXPECTED_ERROR,
         ) from None
+    journey_run_ids = [r.id for r in runs]
+    capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=journey_run_ids) if journey_run_ids else {}
     return JourneyDetailResponse(
         **_build_journey_summary(journey, unattributed).model_dump(),
         runs=[
@@ -1678,6 +1712,7 @@ async def get_journey_endpoint(
                 run_id=r.id,
                 status=r.status,
                 completed_at=r.completed_at,
+                capture_degraded=capture_by_run.get(r.id, CaptureDegradedSummary()).capture_degraded,
                 # This surface's `provenance` PREDATES the run-provenance
                 # taxonomy and carries the run's TRIGGER type (pinned by the
                 # journeys BDD feature), so it must NOT be overwritten by the
@@ -1704,7 +1739,7 @@ async def get_journey_endpoint(
         Depends(
             audited(
                 "lifecycle_map_journeys_self_reported",
-                "lifecycle_map",
+                _DUP_LIFECYCLE_MAP,
                 principal_dep=get_current_tenant_user_or_api_key,
             )
         ),
@@ -1815,7 +1850,7 @@ async def self_report_journeys_endpoint(
                 run_id=None,
                 pipeline_id=req.pipeline_id,
                 refs=confirmed,
-                status="complete",
+                status=_DUP_COMPLETE,
                 completed_at=now,
                 run_created_at=now,
                 explicit_stage=explicit_stage,

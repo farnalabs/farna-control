@@ -237,8 +237,8 @@
           </template>
           <template #cell-status="{ row }">
             <div class="flex flex-wrap items-center gap-1">
-              <span :class="runStatusBadgeClass(String(row.status))" class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium capitalize">
-                {{ runStatusLabel(String(row.status)) }}
+              <span :class="captureDegradedStatusBadgeClass(String(row.status), row.capture_degraded === true)" class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium capitalize">
+                {{ captureDegradedStatusLabel(runStatusLabel(String(row.status)), String(row.status), row.capture_degraded === true, $t('common.capture_degraded_status_label')) }}
               </span>
               <span
                 v-if="isDispatchedRun(typeof row.execution_origin === 'string' ? row.execution_origin : null)"
@@ -275,7 +275,7 @@ import { DataTable, type Column } from '../components/ui/data-table'
 import { ChevronUp, ChevronDown, GitBranch, BarChart2, Activity, Clock, XCircle, PauseCircle } from '@lucide/vue'
 import { RUN_STATUS } from '../constants/filters'
 import { formatMoney } from '../lib/money'
-import { runStatusBadgeClass, runStatusLabel, formatRunDate, isDispatchedRun } from '../utils/runUtils'
+import { captureDegradedStatusBadgeClass, captureDegradedStatusLabel, runStatusLabel, formatRunDate, isDispatchedRun } from '../utils/runUtils'
 import { useOrgCurrency } from '../composables/useOrgCurrency'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { getNavGroups, nonTierRefusal } from '../config/navigation'

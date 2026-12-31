@@ -7402,7 +7402,8 @@ export default {
     "execution_origin": {
       "dispatched": "Dispatched",
       "dispatched_hint": "This run's graph contains a dispatch node: part of the work ran outside Farna Control rather than being executed by Farna Control directly."
-    }
+    },
+    "capture_degraded_status_label": "Capture degraded - not complete"
   },
   "nav": {
     "analytics": "Analytics",

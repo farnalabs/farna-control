@@ -357,8 +357,18 @@ async def test_signed_record_carries_the_capture_degraded_marker() -> None:
     assert record["degraded_capture_count"] == 2
     assert record["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
     assert returned == degraded
-    assert "record_complete" not in record
-    assert record.get("record_complete") is not True
+    assert record["status"] == "complete"
+    assert record["capture_degraded"] is True
+
+    # Negative control: a clean run record carries no capture-degraded marker.
+    with (
+        patch.object(audit_route, "_audit_session_factory", return_value=_FakeFactory(_run())),
+        patch.object(audit_route, "apply_background_grant", new=AsyncMock()),
+        patch.object(audit_route, "summarize_run_capture_degradation", new=AsyncMock(return_value=CaptureDegradedSummary())),
+    ):
+        clean_extra, _clean_returned = await audit_route._build_run_record_extra_files(MagicMock(), ORG, RUN_ID)
+    clean_record = json.loads(clean_extra[RUN_RECORD_FILE])
+    assert "capture_degraded" not in clean_record
 
 
 async def test_redacted_record_keeps_the_capture_degraded_marker() -> None:

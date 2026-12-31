@@ -64,6 +64,13 @@ def _reset_ctx() -> None:
     _live_role_cache.clear()
 
 
+def _nested_transaction() -> MagicMock:
+    cm = MagicMock()
+    cm.__aenter__ = AsyncMock(return_value=None)
+    cm.__aexit__ = AsyncMock(return_value=False)
+    return cm
+
+
 def _make_mock_session() -> AsyncMock:
     session = AsyncMock()
     configure_rls_preamble(session)
@@ -363,6 +370,8 @@ class TestHandlerPerEventAuth:
         mock_get_child_run_rollup.return_value = {run_id: (Decimal("0.125000"), 2)}
 
         mock_sess = AsyncMock()
+        mock_sess.begin_nested = MagicMock(return_value=_nested_transaction())
+        mock_sess.execute = AsyncMock(side_effect=RuntimeError("capture read unavailable"))
         mock_cm = AsyncMock()
         mock_cm.__aenter__ = AsyncMock(return_value=mock_sess)
         mock_cm.__aexit__ = AsyncMock(return_value=False)
@@ -404,6 +413,8 @@ class TestHandlerPerEventAuth:
         mock_get_child_run_rollup.return_value = {}
 
         mock_sess = AsyncMock()
+        mock_sess.begin_nested = MagicMock(return_value=_nested_transaction())
+        mock_sess.execute = AsyncMock(side_effect=RuntimeError("capture read unavailable"))
         mock_cm = AsyncMock()
         mock_cm.__aenter__ = AsyncMock(return_value=mock_sess)
         mock_cm.__aexit__ = AsyncMock(return_value=False)

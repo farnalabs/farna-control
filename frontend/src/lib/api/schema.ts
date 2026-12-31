@@ -19489,6 +19489,11 @@ export interface components {
             provenance?: string | null;
             /** Execution Origin */
             execution_origin?: string | null;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
         };
         /**
          * JourneySelfReportRequest
@@ -21083,6 +21088,8 @@ export interface components {
             run_terminal: boolean;
             /** Run Cancel Reason */
             run_cancel_reason?: string | null;
+            /** Run Capture Degraded */
+            run_capture_degraded?: boolean | null;
         };
         /** OAuthClientItem */
         OAuthClientItem: {
@@ -24807,6 +24814,18 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /**
+             * Capture Degraded
+             * @default false
+             */
+            capture_degraded: boolean;
+            /**
+             * Degraded Capture Count
+             * @default 0
+             */
+            degraded_capture_count: number;
+            /** Degraded Capture Classes */
+            degraded_capture_classes?: string[];
         };
         /** RunVariantBatchResponse */
         RunVariantBatchResponse: {

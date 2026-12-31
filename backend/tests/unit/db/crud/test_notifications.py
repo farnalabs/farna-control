@@ -634,10 +634,33 @@ class TestLinkedRunState:
         assert state.status == "cancelled"
         assert state.terminal is True
         assert state.cancel_reason == "user_requested"
+        assert state.capture_degraded is False
         # The batched read is scoped to the caller's org — never cross-tenant.
-        where_clause = str(mock_session.execute.call_args.args[0].whereclause)
+        where_clause = str(mock_session.execute.call_args_list[0].args[0].whereclause)
         assert "organisation_id" in where_clause
         assert "runs" in where_clause
+
+    async def test_resolves_capture_degraded_state_from_existing_capture_rows(self, mock_session: AsyncMock) -> None:
+        from farna.db.crud.notifications import get_linked_run_states
+
+        run_id = uuid.uuid4()
+        notification = _make_notification()
+        notification.action_url = f"/runs/{run_id}"
+
+        run_result = MagicMock()
+        run_result.all = MagicMock(return_value=[(run_id, "complete", None)])
+        degraded_row = MagicMock()
+        degraded_row.run_id = run_id
+        degraded_row.capture_class = "approval"
+        capture_result = MagicMock()
+        capture_result.all = MagicMock(return_value=[degraded_row])
+        mock_session.execute = AsyncMock(side_effect=[run_result, capture_result])
+
+        states = await get_linked_run_states(mock_session, org_id=_ORG_ID, notifications=[notification])
+
+        state = states[_NOTIF_ID]
+        assert state.status == "complete"
+        assert state.capture_degraded is True
 
     async def test_non_terminal_run_is_not_marked_terminal(self, mock_session: AsyncMock) -> None:
         from farna.db.crud.notifications import get_linked_run_states

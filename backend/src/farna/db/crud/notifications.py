@@ -17,6 +17,7 @@ from sqlalchemy import ColumnElement, Select, delete, func, or_, select
 from sqlalchemy.exc import IntegrityError, ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.models.notification import Dismissal, Notification, NotificationPreference
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.run import TERMINAL_STATUSES, Run
@@ -52,6 +53,9 @@ class LinkedRunState:
     run_id: uuid.UUID
     status: str
     cancel_reason: str | None = None
+    # OBS-07: the run's capture-degraded state at read time, so a degraded
+    # complete run is never presented as plain Complete on the notification.
+    capture_degraded: bool = False
 
     @property
     def terminal(self) -> bool:
@@ -115,7 +119,21 @@ async def get_linked_run_states(
             status=str(status_raw),
             cancel_reason=None if cancel_reason_raw is None else str(cancel_reason_raw),
         )
-    return {notification_id: states[run_id] for notification_id, run_id in run_link_by_notification.items() if run_id in states}
+    linked: dict[uuid.UUID, uuid.UUID] = {notification_id: run_id for notification_id, run_id in run_link_by_notification.items() if run_id in states}
+    if not linked:
+        return {}
+    capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=list(states))
+    resolved: dict[uuid.UUID, LinkedRunState] = {}
+    for notification_id, run_id in linked.items():
+        state = states[run_id]
+        summary = capture_by_run.get(run_id, CaptureDegradedSummary())
+        resolved[notification_id] = LinkedRunState(
+            run_id=state.run_id,
+            status=state.status,
+            cancel_reason=state.cancel_reason,
+            capture_degraded=summary.capture_degraded,
+        )
+    return resolved
 
 
 def _visible_to_user_clause(user_id: uuid.UUID) -> ColumnElement[bool]:

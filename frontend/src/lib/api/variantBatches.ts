@@ -88,6 +88,7 @@ export interface VariantBatchSummary {
   status: VariantBatchStatus
   run_count: number
   created_at: string
+  capture_degraded?: boolean
 }
 
 export interface VariantBatchListResponse {

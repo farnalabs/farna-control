@@ -327,6 +327,34 @@ describe('AgentOutputDiffView', () => {
     expect(selects[0].props('disabled')).toBe(false)
   })
 
+  it('qualifies a capture-degraded complete recent run option and keeps clean Complete', async () => {
+    vi.mocked(fetch as unknown as () => Promise<unknown>).mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve({
+        recent_runs: [
+          { id: 'run-d', pipeline_name: 'Build', status: 'complete', created_at: '2026-11-04T10:00:00Z', capture_degraded: true },
+          { id: 'run-c', pipeline_name: 'Clean', status: 'complete', created_at: '2026-11-04T10:00:00Z', capture_degraded: false },
+        ],
+      }),
+    })
+
+    router.push('/runs/diff')
+    await router.isReady()
+    const wrapper = mount(AgentOutputDiffView, {
+      global: { plugins: [router] },
+    })
+    await flushPromises()
+    await nextTick()
+    await new Promise(r => setTimeout(r, 0))
+    await nextTick()
+
+    const selects = wrapper.findAllComponents({ name: 'Select' })
+    const options = selects[0].props('options') as Array<{ value: string; label: string }>
+    expect(options.find(opt => opt.value === 'run-d')?.label).toContain('Capture degraded - not complete')
+    expect(options.find(opt => opt.value === 'run-c')?.label).toContain('Clean — complete (')
+  })
+
   it('shows the empty state when the summary fetch succeeds with zero runs', async () => {
     vi.mocked(fetch as unknown as () => Promise<unknown>).mockResolvedValueOnce({
       ok: true,

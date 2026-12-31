@@ -1154,6 +1154,10 @@ class TestRoutes:
             ),
             patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
             patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={}),
+            ),
             TestClient(app) as c,
         ):
             resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")
@@ -1173,6 +1177,7 @@ class TestRoutes:
                 "completed_at": "2026-01-05T00:00:00Z",
                 "provenance": "manual",
                 "execution_origin": None,
+                "capture_degraded": False,
             }
         ]
 
@@ -1199,6 +1204,10 @@ class TestRoutes:
             ),
             patch("farna.api.routes.lifecycle_maps.get_map_journey", new=AsyncMock(return_value=(journey, False))),
             patch("farna.api.routes.lifecycle_maps.list_journey_runs", new=AsyncMock(return_value=[run])),
+            patch(
+                "farna.api.routes.lifecycle_maps.summarize_capture_degradation_for_runs",
+                new=AsyncMock(return_value={}),
+            ),
             TestClient(app) as c,
         ):
             resp = c.get(f"/api/v1/lifecycle-maps/{_MAP}/journeys/github_issue/simple-ref")

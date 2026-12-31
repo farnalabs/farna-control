@@ -30,7 +30,7 @@
       <p class="text-sm">{{ $t('components.onboarding.FirstRunWizard.awaiting_human_body') }}</p>
       <p class="text-sm">
         <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
-        <span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+        <span data-testid="first-run-wizard-live-status">{{ firstRunStatusLabel }}</span>
       </p>
       <router-link
         v-if="runId"
@@ -54,7 +54,7 @@
       <p class="text-sm">{{ $t('views.OnboardingWizard.first_run_handoff_body') }}</p>
       <p class="text-sm">
         <span class="font-medium">{{ $t('views.OnboardingWizard.first_run_status_label') }}:</span>
-        <span data-testid="first-run-wizard-live-status">{{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}</span>
+        <span data-testid="first-run-wizard-live-status">{{ firstRunStatusLabel }}</span>
       </p>
       <router-link
         v-if="runId"
@@ -133,7 +133,7 @@
         <DataCard padding="sm">
           <dt class="text-xs uppercase tracking-wide text-muted-foreground">{{ $t('views.OnboardingWizard.first_run_status_label') }}</dt>
           <dd class="mt-1 text-sm font-medium" data-testid="first-run-wizard-status">
-            {{ run?.status ?? $t('views.OnboardingWizard.first_run_unknown') }}
+            {{ firstRunStatusLabel }}
           </dd>
         </DataCard>
         <DataCard padding="sm">
@@ -216,6 +216,7 @@ import Disclosure from '../ui/Disclosure.vue'
 import Notice from '../shared/Notice.vue'
 import OnboardingChangeFacts from './OnboardingChangeFacts.vue'
 import { useFirstRunOutcome } from '../../composables/useFirstRunOutcome'
+import { captureDegradedStatusLabel } from '../../utils/runUtils'
 import {
   resolveChangeFacts,
   resolveLastSuccessfulStep,
@@ -261,6 +262,17 @@ const emit = defineEmits<{
 }>()
 
 const { t } = useI18n()
+
+const firstRunStatusLabel = computed(() => {
+  const status = props.run?.status
+  const plain = status ?? t('views.OnboardingWizard.first_run_unknown')
+  return captureDegradedStatusLabel(
+    plain,
+    status,
+    props.run?.capture_degraded,
+    t('common.capture_degraded_status_label'),
+  )
+})
 
 const evidenceOpen = ref(true)
 const evidenceSectionRef = ref<HTMLElement | null>(null)

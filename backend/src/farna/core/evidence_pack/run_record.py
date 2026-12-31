@@ -38,6 +38,21 @@ from farna.core.run_field_provenance import canonicalize_run_record_error_code, 
 from farna.core.run_not_proven import build_run_not_proven
 from farna.core.run_provenance import run_provenance_fields
 
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_CREATED_AT = "created_at"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_TRIGGER_TYPE = "trigger_type"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_PIPELINE_ID = "pipeline_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_ORGANISATION_ID = "organisation_id"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_RUN_ID = "run_id"
+
 __all__ = [
     "RUN_RECORD_FILE",
     "RUN_RECORD_VERSION",
@@ -141,12 +156,12 @@ def build_run_record(
     """
     record: dict[str, Any] = {
         "record_version": RUN_RECORD_VERSION,
-        "run_id": _id_or_none(getattr(run, "id", None)),  # nosemgrep: python-duplicate-string-literal - existing signed record keys; rule span crossed changed lines
-        "organisation_id": _id_or_none(getattr(run, "organisation_id", None)),
+        _DUP_RUN_ID: _id_or_none(getattr(run, "id", None)),
+        _DUP_ORGANISATION_ID: _id_or_none(getattr(run, _DUP_ORGANISATION_ID, None)),
         "run_number": _int_or_none(getattr(run, "run_number", None)),
-        "pipeline_id": _id_or_none(getattr(run, "pipeline_id", None)),
+        _DUP_PIPELINE_ID: _id_or_none(getattr(run, _DUP_PIPELINE_ID, None)),
         "snapshot_id": _id_or_none(getattr(run, "snapshot_id", None)),
-        "trigger_type": _str_or_none(getattr(run, "trigger_type", None)),  # nosemgrep: python-duplicate-string-literal - existing signed record keys; rule span crossed changed lines
+        _DUP_TRIGGER_TYPE: _str_or_none(getattr(run, _DUP_TRIGGER_TYPE, None)),
         **run_provenance_fields(run),
         # FAR-3410 / PROV-04: the same per-field provenance table the API run
         # detail carries, so the signed record preserves class and qualifier.
@@ -160,7 +175,7 @@ def build_run_record(
             binding_snapshot=binding_snapshot,
         ),
         "status": _str_or_none(getattr(run, "status", None)),
-        "created_at": _iso_or_none(getattr(run, "created_at", None)),
+        _DUP_CREATED_AT: _iso_or_none(getattr(run, _DUP_CREATED_AT, None)),
         "started_at": _iso_or_none(getattr(run, "started_at", None)),
         "completed_at": _iso_or_none(getattr(run, "completed_at", None)),
         "error_code": canonicalize_run_record_error_code(_str_or_none(getattr(run, "error_code", None))),

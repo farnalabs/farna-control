@@ -288,7 +288,11 @@ class TestRunStatusDetailPayloadBounds:
 class TestGetRunStatusImplParity(_McpCtx):
     @staticmethod
     async def _call(run: Run, blobs: RunBlobs | None, *, detail: bool) -> dict[str, Any]:
-        session = AsyncMock()
+        from sqlalchemy.ext.asyncio import AsyncSession
+
+        session = AsyncMock(spec=AsyncSession)
+        session.begin_nested = MagicMock(return_value=_nested_transaction())
+        session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
         with (
             patch("farna.api.mcp_server.validate_current_auth", AsyncMock(return_value=True)),
             patch("farna.api.mcp_server._session", return_value=make_session_context(session)),
@@ -375,8 +379,7 @@ def test_base_carries_the_capture_degraded_marker_and_is_not_complete() -> None:
     assert result["capture_degraded"] is True
     assert result["degraded_capture_count"] == 1
     assert result["degraded_capture_classes"] == ["approval"]
-    assert "record_complete" not in result
-    assert result.get("record_complete") is not True
+    assert result["status"] == "complete"
 
 
 def test_base_without_a_summary_never_claims_not_degraded() -> None:
@@ -426,10 +429,15 @@ async def test_load_capture_degradation_returns_none_when_the_read_fails() -> No
     assert await _load_capture_degradation(session, _RUN_ID) is None
 
 
-async def test_load_capture_degradation_skips_a_non_session_double() -> None:
+async def test_load_capture_degradation_returns_unknown_when_the_session_cannot_nest() -> None:
+    """A session double whose nested transaction fails reads as unknown."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from farna.api.mcp_tools.runs import _load_capture_degradation
 
-    assert await _load_capture_degradation(AsyncMock(), _RUN_ID) is None
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(side_effect=RuntimeError("nest unavailable"))
+    assert await _load_capture_degradation(session, _RUN_ID) is None
 
 
 async def test_load_capture_degradation_failed_query_leaves_transaction_usable() -> None:
@@ -504,10 +512,15 @@ async def test_load_capture_degradations_returns_empty_on_read_failure() -> None
     session.begin_nested.assert_called_once()
 
 
-async def test_load_capture_degradations_skips_a_non_session_double() -> None:
+async def test_load_capture_degradations_returns_unknown_when_the_session_cannot_nest() -> None:
+    """A session double whose nested transaction fails reads as unknown."""
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from farna.api.mcp_tools import runs as mcp_runs
 
-    skipped, read_failed = await mcp_runs._load_capture_degradations(AsyncMock(), [_RUN_ID])
+    session = AsyncMock(spec=AsyncSession)
+    session.begin_nested = MagicMock(side_effect=RuntimeError("nest unavailable"))
+    skipped, read_failed = await mcp_runs._load_capture_degradations(session, [_RUN_ID])
     assert not skipped
     assert read_failed is True
 

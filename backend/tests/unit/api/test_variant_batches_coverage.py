@@ -360,6 +360,11 @@ class TestListBatchesLegacyScan:
                 new_callable=AsyncMock,
                 return_value={legacy_bid: [legacy_run]},
             ),
+            patch(
+                "farna.api.routes.variant_batches.summarize_capture_degradation_for_runs",
+                new_callable=AsyncMock,
+                return_value={},
+            ),
         ):
             result = await list_batches(page=1, page_size=20, _session=session, _principal=principal)
 
@@ -369,6 +374,7 @@ class TestListBatchesLegacyScan:
         assert len(result["items"]) == 2
         legacy_item = next(i for i in result["items"] if i["batch_id"] == str(legacy_bid))
         assert "legacy comparison" in legacy_item["name"]
+        assert legacy_item["capture_degraded"] is False
 
 
 class TestGetBatchHandler:

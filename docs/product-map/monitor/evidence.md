@@ -202,12 +202,15 @@ compatibility alias to the same view.
       complete), a redacted pack's signed `exclusion_manifest` additionally
       notes `capture_degraded`, the degraded capture count and affected classes
       with a `degraded_note` while keeping the base completeness-boundary
-      `note` unchanged; the platform offline verifier returns the manifest's
-      capture-degraded marker and note on its result and CLI with no surface
-      presenting a `record_complete: true` claim. The marker is
-      derived from the existing `observation_captures.capture_degraded` state,
-      never a parallel column
-      <!-- behaviour: evidence-14 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complete, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_capture_degraded_record_carries_the_marker_and_never_claims_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_default_pack_marks_the_run_record_capture_degraded_and_never_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest -->
+      `note` unchanged; both the platform offline verifier and the standalone
+      verifier return the manifest's capture-degraded marker and note on their
+      result (including JSON) and CLI output, pinned by a degraded parity
+      fixture, and a clean pack omits those fields. The marker is derived from
+      the existing `observation_captures.capture_degraded` state, never a
+      parallel column; the surface assertions check the degraded marker and
+      qualifier are present on degraded records and absent on clean controls
+      rather than asserting a non-existent field.
+      <!-- behaviour: evidence-14 | tests: backend/tests/unit/core/evidence_pack/test_evidence_pack_exclusion_manifest.py::test_capture_degraded_pack_notes_the_degraded_state_and_never_labels_complete, backend/tests/unit/core/evidence_pack/test_run_record_extra_file.py::test_capture_degraded_record_carries_the_marker_and_never_claims_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_default_pack_marks_the_run_record_capture_degraded_and_never_complete, backend/tests/unit/api/test_audit_evidence_pack_route.py::test_redacted_pack_notes_the_degraded_state_in_the_exclusion_manifest, backend/tests/unit/scripts/test_verify_evidence_pack_parity.py::test_standalone_text_and_json_surface_capture_degraded_like_platform -->
 - [x] OBS-06 Beta absence guard: no raw observation or capture store exists in
       Beta. The architecture gate detects declared raw-store names/tables from
       the shared forbidden-field and sensitive-output redaction vocabularies

@@ -82,6 +82,39 @@ export function runStatusLabel(status: string | null | undefined, errorCode?: st
 }
 
 /**
+ * OBS-07: a capture-degraded record is never presented as plain Complete.
+ *
+ * One shared degradation-aware wrapper around every run-status label so no
+ * surface can render a degraded complete run as `Complete` again. Callers pass
+ * their plain status label (or `runStatusLabel(...)`) plus the localised
+ * degraded qualifier; a degraded complete status is replaced by the qualifier,
+ * while any other status keeps its own label and gains the qualifier in
+ * parentheses unless the caller renders the qualifier as a separate badge
+ * (`qualifyNonComplete = false`).
+ */
+export function captureDegradedStatusLabel(
+  plainLabel: string,
+  status: string | null | undefined,
+  captureDegraded: boolean | null | undefined,
+  degradedLabel: string,
+  qualifyNonComplete = true,
+): string {
+  if (captureDegraded !== true) return plainLabel
+  if (status === 'complete') return degradedLabel
+  return qualifyNonComplete ? `${plainLabel} (${degradedLabel})` : plainLabel
+}
+
+/** Badge class for a status label: a degraded complete run is warning, not success. */
+export function captureDegradedStatusBadgeClass(
+  status: string,
+  captureDegraded: boolean | null | undefined,
+  degradedClass = 'bg-warning/10 text-warning-text',
+): string {
+  if (captureDegraded === true && status === 'complete') return degradedClass
+  return runStatusBadgeClass(status)
+}
+
+/**
  * Visible short label for a run status badge, shared by the runs list and the
  * run detail so the two surfaces can never disagree. Both supersession variants
  * carry their own locale copy instead of the generic status: FAR-1487's

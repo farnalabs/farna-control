@@ -261,8 +261,8 @@
                 :key="run.run_id"
                 class="flex flex-wrap items-center justify-between gap-2 py-2 text-sm"
               >
-                <span :class="statusBadgeClass(run.status ?? '')" class="badge capitalize">
-                  {{ statusLabel(run.status ?? '') }}
+                <span :class="statusBadgeClass(run.status ?? '', run.capture_degraded)" class="badge capitalize">
+                  {{ captureDegradedStatusLabel(statusLabel(run.status ?? ''), run.status, run.capture_degraded, t('common.capture_degraded_status_label')) }}
                 </span>
                 <ProvenanceBadge :provenance="run.provenance" />
                 <!-- FAR-1141: a journey's run history is a claim-ready run
@@ -359,7 +359,7 @@ import ErrorAlert from '../../components/shared/ErrorAlert.vue'
 import Checkbox from '../../components/ui/Checkbox.vue'
 import LoadingSpinner from '../../components/shared/LoadingSpinner.vue'
 import FormDialog from '../../components/shared/FormDialog.vue'
-import { formatRunDate, isDispatchedRun } from '../../utils/runUtils'
+import { captureDegradedStatusLabel, formatRunDate, isDispatchedRun } from '../../utils/runUtils'
 import { shortId } from '../../utils/format'
 import Button from 'primevue/button'
 import type { JourneyRunHistoryItem, JourneySummary } from '../../types/lifecycleMap'
@@ -618,7 +618,8 @@ async function retryJourneyDetail(): Promise<void> {
   )
 }
 
-function statusBadgeClass(status: string): string {
+function statusBadgeClass(status: string, captureDegraded?: boolean | null): string {
+  if (captureDegraded === true && status === 'complete') return 'badge-context-amber'
   switch (status) {
     case 'complete':
       return 'badge-context-green'

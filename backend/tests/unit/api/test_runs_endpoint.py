@@ -746,7 +746,8 @@ def test_get_run_surfaces_capture_degraded_marker_and_never_claims_complete(clie
     assert body["capture_degraded"] is True
     assert body["degraded_capture_count"] == 2
     assert body["degraded_capture_classes"] == ["approval", "configuration_snapshot"]
-    assert "record_complete" not in body
+    assert body["status"] == "complete"
+    assert "capture_degraded" in body
     model = runs_module.RunResponse.model_validate(body)
     assert model.capture_degraded is True
 
@@ -2089,7 +2090,7 @@ def test_list_runs_surfaces_capture_degraded_marker(client: TestClient) -> None:
     assert item["capture_degraded"] is True
     assert item["degraded_capture_count"] == 1
     assert item["degraded_capture_classes"] == ["approval"]
-    assert item.get("record_complete") is not True
+    assert item["status"] == "complete"
 
 
 def test_list_runs_includes_warnings_count(client: TestClient) -> None:

@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Select, select
 from sqlalchemy.exc import ProgrammingError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -37,6 +37,7 @@ from farna.core.feature_flags import (
 )
 from farna.db.crud.account import get_account_by_id
 from farna.db.crud.base import PageResult
+from farna.db.crud.observation_capture import CaptureDegradedSummary, summarize_capture_degradation_for_runs
 from farna.db.crud.organisation import get_organisation
 from farna.db.crud.pipeline import list_pipelines
 from farna.db.crud.run import list_runs
@@ -52,6 +53,18 @@ from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.db.soft_delete import include_soft_deleted
 from farna.lifecycle import HITL_ACTIONABLE_RUN_STATUSES
 from farna.settings import Settings, get_settings
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VIEWMODEL_PLAN_BOOTSTRAP = "viewmodel.plan_bootstrap"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VIEWMODEL_VIEWMODEL_CURRENT = "viewmodel.viewmodel_current"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_VIEWMODEL_ME = "viewmodel.me"
+
+# Extracted duplicate string literal (Sonar python:S1192).
+_DUP_COMMUNITY = "community"
 
 logger = logging.getLogger(__name__)
 
@@ -105,7 +118,7 @@ class PipelineSummary(BaseModel):
     visibility: str
     created_at: datetime
 
-    model_config = {"from_attributes": True}
+    model_config = ConfigDict(from_attributes=True)
 
 
 class RunSummary(BaseModel):
@@ -119,8 +132,13 @@ class RunSummary(BaseModel):
     # executed itself read NULL.
     execution_origin: str | None = None
     created_at: datetime
+    # OBS-07: a capture-degraded complete run must never read as plain Complete
+    # on the recent-runs surface; derived from observation_captures rows.
+    capture_degraded: bool = False
+    degraded_capture_count: int = 0
+    degraded_capture_classes: list[str] = Field(default_factory=list)
 
-    model_config = {"from_attributes": True}
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PendingHitlReview(BaseModel):
@@ -133,11 +151,11 @@ class PendingHitlReview(BaseModel):
     required_team_id: uuid.UUID | None = None
     required_team_name: str | None = None
 
-    model_config = {"from_attributes": True}
+    model_config = ConfigDict(from_attributes=True)
 
 
 class LicenseInfo(BaseModel):
-    tier: str = "community"
+    tier: str = _DUP_COMMUNITY
     features: list[str] = Field(default_factory=list)
     is_valid: bool = True
 
@@ -316,12 +334,12 @@ def _resolve_license_info(settings: Settings) -> LicenseInfo:
     """
     data = resolve_effective_license(settings, None)
     if data is None:
-        return LicenseInfo(tier="community", features=[], is_valid=False)
+        return LicenseInfo(tier=_DUP_COMMUNITY, features=[], is_valid=False)
     return LicenseInfo(tier=data.tier, features=list(data.features), is_valid=True)
 
 
 @router.get("/api/v1/me")
-@handle_db_errors("viewmodel.me")
+@handle_db_errors(_DUP_VIEWMODEL_ME)
 async def me(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     session: AsyncSession = Depends(get_db_session),
@@ -333,13 +351,13 @@ async def me(
             memberships = await list_team_memberships_for_account(session, current_user.account_id)
             account = await get_account_by_id(session, current_user.account_id)
     except ProgrammingError:
-        logger.exception("viewmodel.me")
+        logger.exception(_DUP_VIEWMODEL_ME)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "viewmodel.me")
+        raise_session_contract_error(exc, _DUP_VIEWMODEL_ME)
         logger.exception("me.failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -413,15 +431,26 @@ def _pipeline_summaries(pipelines_page: Any) -> tuple[list[PipelineSummary], int
     return [PipelineSummary.model_validate(p) for p in pipelines_page.items], pipelines_page.total
 
 
-def _run_summaries(runs_page: Any) -> tuple[list[RunSummary], int]:
+def _run_summaries(
+    runs_page: Any,
+    capture_by_run: dict[uuid.UUID, CaptureDegradedSummary] | None = None,
+) -> tuple[list[RunSummary], int]:
     """Validated recent-run summaries plus the page total (empty when absent)."""
     if runs_page is None:
         return [], 0
-    return [RunSummary.model_validate(r) for r in runs_page.items], runs_page.total
+    summaries: list[RunSummary] = []
+    for run in runs_page.items:
+        data = RunSummary.model_validate(run).model_dump()
+        capture = (capture_by_run or {}).get(run.id, CaptureDegradedSummary())
+        data["capture_degraded"] = capture.capture_degraded
+        data["degraded_capture_count"] = capture.degraded_capture_count
+        data["degraded_capture_classes"] = list(capture.degraded_capture_classes)
+        summaries.append(RunSummary.model_validate(data))
+    return summaries, runs_page.total
 
 
 @router.get("/api/v1/viewmodel/current")
-@handle_db_errors("viewmodel.viewmodel_current")
+@handle_db_errors(_DUP_VIEWMODEL_VIEWMODEL_CURRENT)
 async def viewmodel_current(
     session: AsyncSession = Depends(get_db_session),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -434,13 +463,13 @@ async def viewmodel_current(
     try:
         fetched = await _fetch_viewmodel(session, current_user, settings, view_as_team)
     except ProgrammingError:
-        logger.exception("viewmodel.viewmodel_current")
+        logger.exception(_DUP_VIEWMODEL_VIEWMODEL_CURRENT)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "viewmodel.viewmodel_current")
+        raise_session_contract_error(exc, _DUP_VIEWMODEL_VIEWMODEL_CURRENT)
         logger.exception("viewmodel.current_failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -457,7 +486,7 @@ async def viewmodel_current(
 
     org = fetched.org
     pipelines, pipelines_total = _pipeline_summaries(fetched.pipelines_page)
-    recent_runs, runs_total = _run_summaries(fetched.runs_page)
+    recent_runs, runs_total = _run_summaries(fetched.runs_page, fetched.capture_by_run)
     return ViewModelCurrent(
         user=UserInfo(username=current_user.username),
         org=_org_info(org, current_user),
@@ -477,7 +506,7 @@ async def viewmodel_current(
 
 
 @router.get("/api/v1/plan")
-@handle_db_errors("viewmodel.plan_bootstrap")
+@handle_db_errors(_DUP_VIEWMODEL_PLAN_BOOTSTRAP)
 async def plan_bootstrap(
     session: AsyncSession = Depends(get_db_session),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
@@ -505,13 +534,13 @@ async def plan_bootstrap(
             org = await _resolve_viewmodel_org(session, current_user)
             plan_ctx = await resolve_plan_context(settings, session, org=org)
     except ProgrammingError:
-        logger.exception("viewmodel.plan_bootstrap")
+        logger.exception(_DUP_VIEWMODEL_PLAN_BOOTSTRAP)
         raise HTTPException(
             status_code=status.HTTP_501_NOT_IMPLEMENTED,
             detail=MSG_FEATURE_NOT_AVAILABLE,
         ) from None
     except SQLAlchemyError as exc:
-        raise_session_contract_error(exc, "viewmodel.plan_bootstrap")
+        raise_session_contract_error(exc, _DUP_VIEWMODEL_PLAN_BOOTSTRAP)
         logger.exception("viewmodel.plan_failed")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -623,7 +652,7 @@ def _resolve_tier(settings: Settings, org: Any | None = None) -> str:
     the same deployment state. Falls back to ``community``.
     """
     data = resolve_effective_license(settings, org)
-    return data.tier if data is not None else "community"
+    return data.tier if data is not None else _DUP_COMMUNITY
 
 
 # ---------------------------------------------------------------------------
@@ -642,6 +671,7 @@ class _ViewModelFetch:
     runs_page: PageResult[Run] | None
     pending_hitl: list[PendingHitlReview]
     plan_ctx: PlanContext
+    capture_by_run: dict[uuid.UUID, CaptureDegradedSummary]
 
 
 async def _fetch_viewmodel(
@@ -672,16 +702,20 @@ async def _fetch_viewmodel(
         pipelines_page: PageResult[Pipeline] | None
         runs_page: PageResult[Run] | None
         pending_hitl: list[PendingHitlReview]
+        capture_by_run: dict[uuid.UUID, CaptureDegradedSummary]
         if current_user.organisation_id is not None:
             pipelines_page, runs_page, pending_hitl = await _load_org_dashboard(
                 session,
                 current_user.organisation_id,
                 memberships,
             )
+            recent_run_ids = [run.id for run in runs_page.items] if runs_page is not None else []
+            capture_by_run = await summarize_capture_degradation_for_runs(session, run_ids=recent_run_ids) if recent_run_ids else {}
         else:
             pipelines_page = None
             runs_page = None
             pending_hitl = []
+            capture_by_run = {}
 
         plan_ctx = await resolve_plan_context(settings, session, org=org)
 
@@ -693,6 +727,7 @@ async def _fetch_viewmodel(
         runs_page=runs_page,
         pending_hitl=pending_hitl,
         plan_ctx=plan_ctx,
+        capture_by_run=capture_by_run,
     )
 
 

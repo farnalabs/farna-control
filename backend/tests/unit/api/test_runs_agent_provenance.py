@@ -415,6 +415,11 @@ async def test_mcp_run_resource_canonicalises_legacy_bootstrap_error_code() -> N
         cost_breakdown=None,
     )
     session = AsyncMock()
+    nested = MagicMock()
+    nested.__aenter__ = AsyncMock(return_value=None)
+    nested.__aexit__ = AsyncMock(return_value=False)
+    session.begin_nested = MagicMock(return_value=nested)
+    session.execute = AsyncMock(return_value=MagicMock(all=MagicMock(return_value=[])))
 
     @asynccontextmanager
     async def _fake_session(_org: Any) -> Any:

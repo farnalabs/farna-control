@@ -183,6 +183,7 @@
 import { ref, computed, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { useI18n } from 'vue-i18n'
+import { captureDegradedStatusLabel } from '../utils/runUtils'
 import { api } from '../lib/api/client'
 import { formatApiError } from '../lib/api/formatError'
 import { useApi } from '../composables/useApi'
@@ -232,6 +233,7 @@ interface RecentRun {
   pipeline_name: string
   status: string
   created_at: string
+  capture_degraded?: boolean
 }
 
 const { get: getUntyped } = useApi()
@@ -253,7 +255,12 @@ const recentRunOptions = computed(() =>
     value: run.id,
     label: t('views.AgentOutputDiffView.recent_run_option', {
       pipeline: run.pipeline_name,
-      status: run.status,
+      status: captureDegradedStatusLabel(
+        run.status,
+        run.status,
+        run.capture_degraded,
+        t('common.capture_degraded_status_label'),
+      ),
       createdAt: run.created_at,
     }),
   })),

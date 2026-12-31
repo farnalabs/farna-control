@@ -37,6 +37,7 @@ from farna.auth.jwt import AuthenticatedPrincipal, TenantPrincipal
 from farna.db.models.account import Account
 from farna.db.models.base import Base
 from farna.db.models.notification import Dismissal, Notification, NotificationPreference
+from farna.db.models.observation_capture import ObservationCapture
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.run import Run
 from farna.settings import Settings, get_settings
@@ -54,6 +55,7 @@ _TABLES = [
     NotificationPreference.__table__,
     Dismissal.__table__,
     Run.__table__,
+    ObservationCapture.__table__,
     # The admin-scope visibility clause reads org_memberships (EXISTS) on every
     # notification read — the table must exist for the routes to query at all.
     OrgMembership.__table__,
@@ -113,6 +115,15 @@ def client(tmp_path: Path) -> Generator[TestClient, None, None]:
                             cancelled_by=str(_USER_ID),
                             started_at=datetime.now(UTC) - timedelta(hours=2),
                             completed_at=datetime.now(UTC) - timedelta(hours=1),
+                        )
+                    )
+                    session.add(
+                        ObservationCapture(
+                            id=uuid.UUID("00000000-0000-0000-0000-0000000000c1"),
+                            run_id=_RUN_ID,
+                            capture_class="approval",
+                            payload={"tombstone": True},
+                            capture_degraded=True,
                         )
                     )
                     session.add(
@@ -191,6 +202,7 @@ def test_dashboard_reports_current_run_state(client: TestClient) -> None:
     assert item["run_status"] == "cancelled"
     assert item["run_terminal"] is True
     assert item["run_cancel_reason"] == "user_requested"
+    assert item["run_capture_degraded"] is True
 
 
 def test_notification_list_reports_current_run_state(client: TestClient) -> None:
@@ -225,7 +237,7 @@ def test_run_metadata_fields_have_safe_defaults(client: TestClient) -> None:
     OpenAPI types on the client).
     """
     item = _single_item(client.get(_DASHBOARD_PATH))
-    for field in ("run_id", "run_status", "run_terminal", "run_cancel_reason"):
+    for field in ("run_id", "run_status", "run_terminal", "run_cancel_reason", "run_capture_degraded"):
         assert field in item, f"{field} missing from NotificationResponse"
 
 

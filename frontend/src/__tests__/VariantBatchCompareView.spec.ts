@@ -662,6 +662,34 @@ describe('VariantBatchCompareView', () => {
     expect(wrapper.find('[data-testid="variant-batch-link-b1"]').exists()).toBe(false)
   })
 
+  it('marks a capture-degraded batch summary in My comparisons and never shows Complete', async () => {
+    batchMocks.fetchVariantBatches.mockResolvedValue({
+      data: {
+        items: [
+          { batch_id: 'b-degraded', name: 'Degraded batch', pipeline_name: 'Summarizer', status: 'complete', run_count: 2, created_at: '2026-01-01T00:00:00Z', capture_degraded: true },
+          { batch_id: 'b-clean', name: 'Clean batch', pipeline_name: 'Summarizer', status: 'complete', run_count: 2, created_at: '2026-01-02T00:00:00Z', capture_degraded: false },
+        ],
+        total: 2,
+      },
+      error: undefined,
+    })
+
+    const wrapper = mount(VariantBatchCompareView, {
+      global: { stubs: { FeatureGate: { template: '<div><slot /></div>' } } },
+    })
+    await flushPromises()
+    await nextTick()
+
+    const degraded = wrapper.find('[data-testid="variant-batch-summary-status-b-degraded"]')
+    expect(degraded.text()).toContain('Capture degraded - not complete')
+    expect(degraded.text()).not.toBe('Complete')
+    expect(degraded.classes()).toContain('badge-status-warning')
+    expect(degraded.classes()).not.toContain('badge-status-success')
+    const clean = wrapper.find('[data-testid="variant-batch-summary-status-b-clean"]')
+    expect(clean.text()).toBe('Complete')
+    expect(clean.classes()).toContain('badge-status-success')
+  })
+
   it('renders a partial batch status with its translated label, not raw lowercase', async () => {
     batchMocks.fetchVariantBatches.mockResolvedValue({
       data: {
