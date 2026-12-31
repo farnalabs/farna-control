@@ -578,8 +578,27 @@ describe('useAssistantStore API methods', () => {
 
   it('setPageContext stores its payload', () => {
     const store = useAssistantStore()
-    store.setPageContext({ route: '/pipelines', params: { id: 'p-1' }, entities: ['pipeline'] })
-    expect(store.pageContext).toEqual({ route: '/pipelines', params: { id: 'p-1' }, entities: ['pipeline'] })
+    const payload = {
+      schema_version: 1,
+      route: '/pipelines',
+      params: { id: 'p-1' },
+      entities: ['pipeline'],
+      visible: [],
+      typed: [],
+      dirty: [],
+      truncated: false,
+    }
+    store.setPageContext(payload)
+    expect(store.pageContext).toEqual(payload)
+  })
+
+  it('setUiReadEnabled defaults to false and tracks the UI-read capability', () => {
+    const store = useAssistantStore()
+    expect(store.uiReadEnabled).toBe(false)
+    store.setUiReadEnabled(true)
+    expect(store.uiReadEnabled).toBe(true)
+    store.setUiReadEnabled(false)
+    expect(store.uiReadEnabled).toBe(false)
   })
 
   it('triggerRename and signalSkillsChanged bump their counters', () => {

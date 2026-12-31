@@ -81,6 +81,7 @@ def _make_mock_run(
     run = MagicMock()
     run.id = uuid.uuid4()
     run.pipeline_id = uuid.uuid4()
+    run.queue_priority = 5
     run.status = "complete"
     run.trigger_type = "manual"
     run.created_at = datetime(2026, 1, 1, 12, 0, tzinfo=UTC)

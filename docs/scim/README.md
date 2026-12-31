@@ -12,6 +12,7 @@ and the external claim flip is approved. Partial live recordings exist (see
 | Document | What it is |
 |---|---|
 | [provisioning.md](provisioning.md) | **DRAFT** operator guide: scope, enabling, endpoints, front-door routing, rate limits, supported capabilities, lifecycle, non-goals and known gaps. |
+| [directory-checks.md](directory-checks.md) | **DRAFT** operator guide for the report-only directory membership check (slice 1): connection, team-to-group links, runs, findings and known limits. Not verified against real Okta or Entra tenants. |
 | [okta-setup.md](okta-setup.md) | **DRAFT** Okta SCIM 2.0 setup guide, partly checked against a recording. |
 | [entra-setup.md](entra-setup.md) | **DRAFT** Microsoft Entra setup guide, partly checked against a recording. |
 | [evidence/](evidence/) | Anonymised recordings of real Okta and Entra traffic, with a manifest per run. |

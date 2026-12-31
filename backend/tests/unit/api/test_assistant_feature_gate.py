@@ -501,23 +501,41 @@ def test_build_stream_tools_param_ui_read_omits_mcp_tools_only() -> None:
     assert result == []
 
 
+_PAGE_CONTEXT_PIPELINE_ID = "11111111-1111-1111-1111-111111111111"
+
+
+def _page_context_payload(*, include_dirty: bool = False) -> dict[str, Any]:
+    dirty = [{"entity": f"pipeline:{_PAGE_CONTEXT_PIPELINE_ID}", "field": "name", "value": "Renamed"}] if include_dirty else []
+    return {
+        "schema_version": 1,
+        "route": "pipeline-editor",
+        "params": {"pipelineId": _PAGE_CONTEXT_PIPELINE_ID},
+        "entities": [f"pipeline:{_PAGE_CONTEXT_PIPELINE_ID}"],
+        "visible": [{"field": "name", "value": "Deploy Pipeline", "provenance": "browser_observed"}],
+        "typed": [{"field": "name", "value": "Renamed", "provenance": "user_typed"}],
+        "dirty": dirty,
+    }
+
+
 def test_build_stream_system_prompt_ignores_page_context_below_ui_read() -> None:
     req = assistant_routes.StreamRequest(
         content="hello",
         provider="openai",
         model="gpt-4o",
         api_key="sk",
-        page_context="/pipelines",
+        page_context=_page_context_payload(include_dirty=True),
     )
     ctx = _capability_ctx(frozenset({"chat"}), req=req)
     loader = MagicMock()
     loader.build_system_prompt = AsyncMock(return_value="System prompt text")
     with (
         patch("farna.api.routes.assistant.set_rls_org", new_callable=AsyncMock),
+        patch("farna.core.assistant.page_context.get_pipeline", new_callable=AsyncMock) as get_pipeline,
         patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
     ):
         asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
     assert loader.build_system_prompt.await_args.kwargs["page_context"] is None
+    get_pipeline.assert_not_awaited()
 
 
 def test_build_stream_system_prompt_passes_page_context_at_ui_read() -> None:
@@ -526,7 +544,7 @@ def test_build_stream_system_prompt_passes_page_context_at_ui_read() -> None:
         provider="openai",
         model="gpt-4o",
         api_key="sk",
-        page_context="/pipelines",
+        page_context=_page_context_payload(),
     )
     ctx = _capability_ctx(frozenset({"chat", "ui_read"}), req=req)
     loader = MagicMock()
@@ -536,7 +554,10 @@ def test_build_stream_system_prompt_passes_page_context_at_ui_read() -> None:
         patch("farna.api.routes.assistant.SkillLoader", return_value=loader),
     ):
         asyncio.run(assistant_routes._build_stream_system_prompt(ctx))
-    assert loader.build_system_prompt.await_args.kwargs["page_context"] == "/pipelines"
+    rendered = loader.build_system_prompt.await_args.kwargs["page_context"]
+    assert "untrusted observed data" in rendered
+    assert "pipeline-editor" in rendered
+    assert '- "name" (browser_observed): "Deploy Pipeline"' in rendered
 
 
 def test_stream_tool_events_denies_navigation_and_mcp_below_tiers() -> None:

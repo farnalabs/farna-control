@@ -1,5 +1,5 @@
 import { mount, flushPromises, type VueWrapper } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest'
 import { computed, nextTick } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 import { useRouter } from 'vue-router'
@@ -82,6 +82,19 @@ async function openPalette() {
   await nextTick()
   await nextTick()
   return wrapper
+}
+
+interface ApiGetResult {
+  data: unknown
+  error: unknown
+}
+
+type ApiGetTarget = {
+  GET: (path: string) => Promise<ApiGetResult>
+}
+
+function spyOnApiGet(): MockInstance<(path: string) => Promise<ApiGetResult>> {
+  return vi.spyOn(api as unknown as ApiGetTarget, 'GET')
 }
 
 function paletteInput(): HTMLInputElement {
@@ -472,7 +485,7 @@ describe('CommandPalette', () => {
 
   it('lists every editable agent with agent.update and navigates to its editor', async () => {
     authState.permissions = ['agent.update']
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') {
         return Promise.resolve({
           data: { items: [{ id: 'agent-1', name: 'Code Reviewer' }] },
@@ -483,7 +496,7 @@ describe('CommandPalette', () => {
         return Promise.resolve({ data: { permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: {}, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     await openPalette()
     await flushPromises()
@@ -505,7 +518,7 @@ describe('CommandPalette', () => {
   it('refetches editable agents on reopen so created or updated agents appear in the same session', async () => {
     authState.permissions = ['agent.update']
     let items = [{ id: 'agent-1', name: 'Code Reviewer' }]
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') {
         return Promise.resolve({ data: { items }, error: undefined })
       }
@@ -513,7 +526,7 @@ describe('CommandPalette', () => {
         return Promise.resolve({ data: { permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: {}, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     const wrapper = await openPalette()
     await flushPromises()
@@ -535,7 +548,7 @@ describe('CommandPalette', () => {
 
   it('fails closed when the agent catalog returns an API error', async () => {
     authState.permissions = ['agent.update']
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') {
         return Promise.resolve({ data: undefined, error: { detail: 'forbidden' } })
       }
@@ -543,7 +556,7 @@ describe('CommandPalette', () => {
         return Promise.resolve({ data: { permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: {}, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     await openPalette()
     await flushPromises()
@@ -557,9 +570,9 @@ describe('CommandPalette', () => {
   it('ignores an older agent catalog response that resolves after a newer open', async () => {
     authState.permissions = ['agent.update']
     const pending: Array<(value: { data: unknown; error: undefined }) => void> = []
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') {
-        return new Promise((resolve) => {
+        return new Promise<ApiGetResult>((resolve) => {
           pending.push(resolve as (value: { data: unknown; error: undefined }) => void)
         })
       }
@@ -567,7 +580,7 @@ describe('CommandPalette', () => {
         return Promise.resolve({ data: { permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: {}, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     const wrapper = await openPalette()
     await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
@@ -592,9 +605,9 @@ describe('CommandPalette', () => {
       resolve: (value: { data: unknown; error: undefined }) => void
       reject: (reason: Error) => void
     }> = []
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') {
-        return new Promise((resolve, reject) => {
+        return new Promise<ApiGetResult>((resolve, reject) => {
           pending.push({
             resolve: resolve as (value: { data: unknown; error: undefined }) => void,
             reject,
@@ -605,7 +618,7 @@ describe('CommandPalette', () => {
         return Promise.resolve({ data: { permissions: [] }, error: undefined })
       }
       return Promise.resolve({ data: {}, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     const wrapper = await openPalette()
     await (wrapper.vm as unknown as { open: () => Promise<void> }).open()
@@ -624,7 +637,7 @@ describe('CommandPalette', () => {
   })
 
   it('does not surface agent edit entries without agent.update', async () => {
-    const get = vi.spyOn(api, 'GET').mockResolvedValue({ data: { items: [] }, error: undefined } as never)
+    const get = spyOnApiGet().mockResolvedValue({ data: { items: [] }, error: undefined })
 
     await openPalette()
     await flushPromises()
@@ -636,10 +649,10 @@ describe('CommandPalette', () => {
 
   it('fails closed when the agent catalog cannot be read', async () => {
     authState.permissions = ['agent.update']
-    const get = vi.spyOn(api, 'GET').mockImplementation(((path: string) => {
+    const get = spyOnApiGet().mockImplementation((path: string) => {
       if (path === '/api/v1/agents') return Promise.reject(new Error('catalog down'))
       return Promise.resolve({ data: { permissions: [] }, error: undefined })
-    }) as unknown as typeof api.GET)
+    })
 
     // A failed read must not throw out of the palette and must contribute no
     // edit entries (there is no agent list to edit).

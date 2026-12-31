@@ -421,4 +421,34 @@ describe('AssistantPanel', () => {
     expect(store.panelSize.width).toBeGreaterThanOrEqual(100)
     expect(store.panelSize.height).toBeGreaterThanOrEqual(100)
   })
+
+  it('mirrors the UI-read capability into the assistant store', async () => {
+    const store = useAssistantStore()
+    apiGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/me/assistant/capabilities') {
+        return Promise.resolve({
+          data: { tier: 'ui_read', enabled: true, capabilities: ['chat', 'ui_read'], ui_read: true, edits: false },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    await mountPanel()
+    expect(store.uiReadEnabled).toBe(true)
+  })
+
+  it('fails closed to no UI reading when capabilities report chat only', async () => {
+    const store = useAssistantStore()
+    apiGet.mockImplementation((path: string) => {
+      if (path === '/api/v1/me/assistant/capabilities') {
+        return Promise.resolve({
+          data: { tier: 'chat_only', enabled: true, capabilities: ['chat'], ui_read: false, edits: false },
+          error: undefined,
+        })
+      }
+      return Promise.resolve({ data: { items: [] }, error: undefined })
+    })
+    await mountPanel()
+    expect(store.uiReadEnabled).toBe(false)
+  })
 })

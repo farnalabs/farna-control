@@ -278,7 +278,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     expect(pushSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ name: 'run-detail' }),
     )
-    expect(vm.runError).toContain('the server did not return a run')
+    expect(vm.runError).toBe('Failed to start run: the server did not return a run.')
     expect(vm.showRunDialog).toBe(true)
     pushSpy.mockRestore()
     wrapper.unmount()

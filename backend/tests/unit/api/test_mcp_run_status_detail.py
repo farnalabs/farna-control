@@ -85,6 +85,7 @@ def _run_row(**overrides: Any) -> Run:
         status="failed",
         trigger_type="manual",
         run_number=7,
+        queue_priority=5,
         created_at=_NOW,
         input_payload={
             "prompt": f"rebuild the docs — token {_RAW_SECRET_IN_PROMPT}",

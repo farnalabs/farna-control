@@ -269,13 +269,6 @@ ignore_imports =
     # READS the same neutral core.demo gate constants/config helper (same narrow
     # category as the FAR-535 seed_demo exemption above).
     farna.db.crud.account -> farna.core.demo
-    # Budget reservation admission: db.crud.daily_run_count takes the
-    # per-org cost-state advisory lock before reading limits so it serializes
-    # with terminal spend recording (which holds the same lock). The lock helper
-    # and its ordering/lock-timeout contract live in core.runner_capacity; the
-    # DB layer only invokes it, no core budget semantics flow into db (same
-    # narrow cross-boundary category as the audit_logger exemptions above).
-    farna.db.crud.daily_run_count -> farna.core.runner_capacity
     # FAR-1593 — pipeline-creation guardrail freshness: create_pipeline (the
     # single ORM chokepoint every creation path funnels through — REST, MCP,
     # templates, onboarding, library install, workflow import, clone)
@@ -288,14 +281,6 @@ ignore_imports =
     # db.crud.pipeline only invokes the seed entry point; all config parsing
     # and row building stays in core.guardrails.materialise.
     farna.db.crud.pipeline -> farna.core.guardrails.materialise
-    # FAR-3613 run-budget admission: reserve_run_budget takes the per-org
-    # cost-state advisory lock (lock_org_cost_state) owned by core.runner_capacity
-    # before reading/committing the daily ledger, so it serializes with terminal
-    # spend recording (the same lock check_and_record_spend takes) and a
-    # concurrent terminalisation cannot record spend between the read and the
-    # commit. The DB layer only invokes this lock helper; capacity/cost-state
-    # semantics stay in core.
-    farna.db.crud.daily_run_count -> farna.core.runner_capacity
 
 [importlinter:contract:connectors-do-not-import-core]
 name = Connectors don't reach into core

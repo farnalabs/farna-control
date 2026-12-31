@@ -752,6 +752,7 @@ def _admission_run() -> SimpleNamespace:
     """A run double with the attributes the real admission helpers read."""
     return SimpleNamespace(
         id=uuid.uuid4(),
+        queue_priority=5,
         status="running",
         cancellation_requested=False,
         trigger_type="manual",

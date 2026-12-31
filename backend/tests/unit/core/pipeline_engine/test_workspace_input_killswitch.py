@@ -99,6 +99,7 @@ class TestRunDetailWorkspaceInputsSurfacing:
             run_id=uuid.uuid4(),
             status="complete",
             pipeline_id=uuid.uuid4(),
+            queue_priority=5,
             langgraph_thread_id="test-thread",
             workspace_inputs=[
                 {
@@ -122,7 +123,8 @@ class TestRunDetailWorkspaceInputsSurfacing:
             run_id=uuid.uuid4(),
             status="complete",
             pipeline_id=uuid.uuid4(),
-            langgraph_thread_id="test-thread",
+            queue_priority=5,
+            langgraph_thread_id="test-thread-2",
         )
         assert resp.workspace_inputs is None
 

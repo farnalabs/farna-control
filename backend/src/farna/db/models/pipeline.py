@@ -41,6 +41,10 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
         ),
         CheckConstraint("max_concurrent_runs > 0", name="ck_pipelines_max_concurrent_runs"),
         CheckConstraint(
+            "queue_priority BETWEEN 0 AND 9",
+            name="ck_pipelines_queue_priority",
+        ),
+        CheckConstraint(
             "lock_wait_timeout_seconds BETWEEN 30 AND 3600",
             name="ck_pipelines_lock_wait_timeout",
         ),
@@ -155,6 +159,7 @@ class Pipeline(SoftDeleteMixin, OrgScoped):
     environment_profile_id: Mapped[uuid.UUID | None] = mapped_column(Uuid(), ForeignKey("environment_profiles.id", ondelete=_ONDELETE_SET_NULL), index=True)
     visibility: Mapped[str] = mapped_column(String(10), nullable=False, server_default="org")
     max_concurrent_runs: Mapped[int] = mapped_column(Integer, nullable=False, server_default="5")
+    queue_priority: Mapped[int] = mapped_column(Integer, nullable=False, default=5, server_default="5")
     lock_wait_timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="300")
     node_timeout_seconds: Mapped[int] = mapped_column(Integer, nullable=False, server_default="300")
     # FAR-1257: per-pipeline HITL review window override (seconds), mirroring

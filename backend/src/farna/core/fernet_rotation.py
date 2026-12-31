@@ -99,6 +99,20 @@ async def _rotate_model_backends(session: AsyncSession, new_fernet: Fernet, old_
     return count
 
 
+async def _rotate_directory_connections(session: AsyncSession, new_fernet: Fernet, old_fernet: Fernet | None) -> int:
+    """Re-encrypt credential_ciphertext in directory_connections."""
+    rows = (await session.execute(text("SELECT id, credential_ciphertext FROM directory_connections"))).all()
+    count = 0
+    for row in rows:
+        new_ct = re_encrypt_bytes(row.credential_ciphertext, new_fernet, old_fernet)
+        await session.execute(
+            text("UPDATE directory_connections SET credential_ciphertext = :ct WHERE id = :id"),
+            {"ct": new_ct, "id": row.id},
+        )
+        count += 1
+    return count
+
+
 async def _rotate_notification_endpoints(session: AsyncSession, new_fernet: Fernet, old_fernet: Fernet | None) -> int:
     """Re-encrypt secret_ciphertext in notification_endpoints (nullable)."""
     rows = (await session.execute(text("SELECT id, secret_ciphertext FROM notification_endpoints WHERE secret_ciphertext IS NOT NULL"))).all()
@@ -426,7 +440,7 @@ async def rotate_all_encrypted_data(
             session on the ``farna_control_system`` (BYPASSRLS) role. On the app role
             (``farna_control_app``, NOBYPASSRLS) the org-scoped ``rls_org_isolation``
             policies on ``secrets``/``connector_instances``/``model_backends``/
-            ``notification_endpoints`` have no ``app.organisation_id`` context,
+            ``notification_endpoints``/``directory_connections`` have no ``app.organisation_id`` context,
             so those tables fail-closed to zero rows and the rotation silently
             no-ops. See ``admin_rotation._run_rotation_background``.
         new_key: The new Fernet key (32+ bytes).
@@ -451,6 +465,7 @@ async def rotate_all_encrypted_data(
         ("connector_instances", _rotate_connector_instances),
         ("model_backends", _rotate_model_backends),
         ("notification_endpoints", _rotate_notification_endpoints),
+        ("directory_connections", _rotate_directory_connections),
         ("triggers", partial(_rotate_triggers, new_key=new_key, old_key=old_key)),
         ("observability_config", _rotate_otel_config),
         ("system_config", _rotate_system_config),
