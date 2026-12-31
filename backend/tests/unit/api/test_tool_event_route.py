@@ -8,6 +8,7 @@ from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException
+from starlette.requests import Request
 
 from farna.api.models.tool_event import ToolEventRequest
 from farna.api.routes import tool_events
@@ -228,3 +229,67 @@ async def test_route_rejected_without_transition_does_not_dispatch(monkeypatch: 
         )
     assert exc_info.value.status_code == 409
     assert not captured["dispatch"]
+
+
+class _AuditSession:
+    def __init__(self) -> None:
+        self.begins = 0
+
+    def begin(self) -> _BeginContext:
+        self.begins += 1
+        return _BeginContext()
+
+
+def _audit_request() -> Request:
+    return Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/api/v1/runs/run-1/tool-events",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("testclient", 50000),
+            "root_path": "",
+        }
+    )
+
+
+async def test_route_audited_system_dependency_records_success_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The route emits its own success audit event (not success_event_inline)."""
+    from farna.core import audit_coverage
+
+    appended: list[dict[str, Any]] = []
+
+    async def _append(session: Any, **kwargs: Any) -> None:
+        appended.append(kwargs)
+
+    async def _set_rls(session: Any, org_id: Any) -> None:
+        return None
+
+    monkeypatch.setattr(audit_coverage, "append_audit_event", _append)
+    monkeypatch.setattr(audit_coverage, "set_rls_org", _set_rls)
+
+    route = next(r for r in tool_events.router.routes if getattr(r, "path", "").endswith("/{run_id}/tool-events"))
+    dependency = route.dependencies[0].dependency
+    org_id = uuid.uuid4()
+    request = _audit_request()
+    tool_events.bind_audit_org(request, org_id)
+    tool_events.bind_audit_actor_source(request, "authenticated")
+
+    gen = dependency(request, session=_AuditSession())
+    await gen.__anext__()
+    with pytest.raises(StopAsyncIteration):
+        await gen.__anext__()
+
+    assert len(appended) == 1
+    event = appended[0]
+    assert event["org_id"] == org_id
+    assert event["event_type"] == "api_access_post"
+    assert event["resource_type"] == "run"
+    assert event["actor_user_id"] is None
+    assert event["payload_json"]["outcome"] == "success"
+    assert event["payload_json"]["actor_source"] == "authenticated"

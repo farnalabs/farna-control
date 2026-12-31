@@ -1,7 +1,7 @@
 """Authenticated runtime tool-event ingest route.
 
 ``POST /api/v1/runs/{run_id}/tool-events`` accepts reported tool events from a
-sandbox runtime plugin over the existing Modulo API, authenticated by the
+sandbox runtime plugin over the existing Farna Control API, authenticated by the
 per-run runner credential (``FARNA_CONTROL_API_KEY``). There is no listener on
 the app host, no ephemeral port and no per-run shared secret.
 """
@@ -32,7 +32,7 @@ router = APIRouter(prefix="/api/v1/runs", tags=["tool-events"])
     response_model=ToolEventIngestResponse,
     status_code=status.HTTP_200_OK,
     dependencies=[
-        Depends(audited_system("api_access_post", "run", actor_source="unauthenticated", success_event_inline=True)),
+        Depends(audited_system("api_access_post", "run", actor_source="unauthenticated")),
     ],
 )
 async def ingest_run_tool_event(
