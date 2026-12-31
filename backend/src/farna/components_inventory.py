@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Final, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from farna.capability_delta import CapabilityDelta
 from farna.port_contracts import Port
@@ -51,6 +51,18 @@ SCHEMA_VERSION: Final[int] = 3
 INVENTORY_FILENAME: Final[str] = "components_inventory.json"
 CURATORIAL_HEALTH_SIGNAL: Final[str] = "curation_only"
 CURATORIAL_HEALTH_NOTE: Final[str] = "Curatorial health is a curation signal about the component record, not a readiness assessment."
+FieldProvenanceClass = Literal["declared", "derived"]
+COMPONENT_COMPATIBILITY_RECORD_FIELD_PROVENANCE: Final[dict[str, FieldProvenanceClass]] = {
+    "stack_tuple": "declared",
+    "stack_name": "declared",
+    "stack_status": "declared",
+    "stack_versions": "declared",
+    "status": "declared",
+    "compatible": "derived",
+    "versions": "declared",
+    "reason": "declared",
+    "reference": "derived",
+}
 
 
 class ComponentsInventoryError(ValueError):
@@ -90,6 +102,13 @@ class ComponentCompatibilityRecord(BaseModel):
     reason: str | None = None
     reference: str
     provenance: Literal["declared"] = "declared"
+    field_provenance: dict[str, FieldProvenanceClass]
+
+    @model_validator(mode="after")
+    def _validate_field_provenance(self) -> ComponentCompatibilityRecord:
+        if self.field_provenance != COMPONENT_COMPATIBILITY_RECORD_FIELD_PROVENANCE:
+            raise ValueError("component compatibility field_provenance must cover every declared field with its provenance class")
+        return self
 
 
 class ComponentRecord(BaseModel):
@@ -259,6 +278,7 @@ def _component_compatibility_records(
                 versions=declaration.versions,
                 reason=reason,
                 reference=f"{reference_prefix}.compatibility:{declaration.stack_tuple}",
+                field_provenance=dict(COMPONENT_COMPATIBILITY_RECORD_FIELD_PROVENANCE),
             )
         )
     missing = sorted(set(stacks_by_id) - seen)
@@ -484,6 +504,7 @@ def inventory_problems(committed_text: str, manifest: VersionManifest | None = N
 
 
 __all__ = [
+    "COMPONENT_COMPATIBILITY_RECORD_FIELD_PROVENANCE",
     "CURATORIAL_HEALTH_NOTE",
     "CURATORIAL_HEALTH_SIGNAL",
     "INVENTORY_FILENAME",
@@ -494,6 +515,7 @@ __all__ = [
     "ComponentsInventory",
     "ComponentsInventoryError",
     "CuratorialHealth",
+    "FieldProvenanceClass",
     "LicenceLinkRecord",
     "ReferenceStackRecord",
     "StackTupleRecord",

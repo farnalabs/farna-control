@@ -292,6 +292,10 @@ def test_components_inventory_records_compatibility_for_every_component_and_decl
             assert entry.stack_versions
             assert entry.reference == f"version_manifest.{'farna_router' if component.id == 'farna_router' else f'components.{component.id}'}.compatibility:{entry.stack_tuple}"
             assert entry.provenance == "declared"
+            assert entry.field_provenance["stack_tuple"] == "declared"
+            assert entry.field_provenance["versions"] == "declared"
+            assert entry.field_provenance["compatible"] == "derived"
+            assert entry.field_provenance["reference"] == "derived"
             if entry.compatible:
                 assert entry.status == "compatible"
                 assert entry.stack_status == "supported"

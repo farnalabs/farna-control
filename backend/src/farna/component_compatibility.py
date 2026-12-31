@@ -13,12 +13,13 @@ from __future__ import annotations
 
 from typing import Final, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from farna.components_inventory import (
     ComponentCompatibilityRecord,
     ComponentRecord,
     ComponentsInventory,
+    FieldProvenanceClass,
     StackTupleRecord,
 )
 
@@ -29,6 +30,26 @@ VERSION_NOT_SUPPORTED_CODE: Final[str] = "component_compatibility.version_not_su
 UNKNOWN_COMPONENT_CODE: Final[str] = "component_compatibility.unknown_component"
 
 StackStatus = Literal["supported", "not_yet_supported", "planned"]
+COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE: Final[dict[str, FieldProvenanceClass]] = {
+    "component_id": "declared",
+    "component_name": "declared",
+    "compatible": "derived",
+    "reason": "derived",
+    "code": "derived",
+    "declared_versions": "declared",
+    "reference": "derived",
+}
+COMPONENT_COMPATIBILITY_SELECTION_FIELD_PROVENANCE: Final[dict[str, FieldProvenanceClass]] = {
+    "component_id": "declared",
+    "component_name": "declared",
+    "stack_tuple": "declared",
+    "stack_name": "declared",
+    "version": "declared",
+    "compatible": "derived",
+    "reason": "derived",
+    "declared_versions": "declared",
+    "reference": "derived",
+}
 
 
 class ComponentCompatibilitySelection(BaseModel):
@@ -46,6 +67,13 @@ class ComponentCompatibilitySelection(BaseModel):
     declared_versions: tuple[str, ...]
     reference: str
     provenance: Literal["declared"] = "declared"
+    field_provenance: dict[str, FieldProvenanceClass]
+
+    @model_validator(mode="after")
+    def _validate_field_provenance(self) -> ComponentCompatibilitySelection:
+        if self.field_provenance != COMPONENT_COMPATIBILITY_SELECTION_FIELD_PROVENANCE:
+            raise ValueError("component compatibility selection field_provenance must cover every declared field with its provenance class")
+        return self
 
 
 class ComponentCompatibilityDecision(BaseModel):
@@ -61,6 +89,13 @@ class ComponentCompatibilityDecision(BaseModel):
     declared_versions: tuple[str, ...] = ()
     reference: str = ""
     provenance: Literal["declared"] = "declared"
+    field_provenance: dict[str, FieldProvenanceClass]
+
+    @model_validator(mode="after")
+    def _validate_field_provenance(self) -> ComponentCompatibilityDecision:
+        if self.field_provenance != COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE:
+            raise ValueError("component compatibility decision field_provenance must cover every declared field with its provenance class")
+        return self
 
 
 class ComponentCompatibilityReport(BaseModel):
@@ -137,6 +172,7 @@ def _unsupported_because_stack_undeclared(component: ComponentRecord, stack_tupl
         reason=f"The stack tuple '{stack_tuple}' is not declared in the pinned version manifest.",
         code=STACK_NOT_DECLARED_CODE,
         provenance="declared",
+        field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
     )
 
 
@@ -149,6 +185,7 @@ def _unsupported_because_stack_not_supported(component: ComponentRecord, stack: 
         reason=f"{stack.name} ({stack.id}) is not supported yet and cannot be used: {pending}",
         code=STACK_NOT_SUPPORTED_CODE,
         provenance="declared",
+        field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
     )
 
 
@@ -161,6 +198,7 @@ def _decision_for_declaration(component: ComponentRecord, stack: StackTupleRecor
             reason=f"{component.name} does not declare compatibility with the {stack.name} ({stack.id}) stack.",
             code=DECLARATION_INCOMPATIBLE_CODE,
             provenance="declared",
+            field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
         )
     if declaration.status != "compatible":
         declared_reason = (declaration.reason or "").strip() or "no compatibility reason is recorded."
@@ -173,6 +211,7 @@ def _decision_for_declaration(component: ComponentRecord, stack: StackTupleRecor
             declared_versions=declaration.versions,
             reference=declaration.reference,
             provenance=declaration.provenance,
+            field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
         )
     if version not in declaration.versions:
         declared = ", ".join(declaration.versions) or "none"
@@ -185,6 +224,7 @@ def _decision_for_declaration(component: ComponentRecord, stack: StackTupleRecor
             declared_versions=declaration.versions,
             reference=declaration.reference,
             provenance=declaration.provenance,
+            field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
         )
     return ComponentCompatibilityDecision(
         component_id=component.id,
@@ -193,6 +233,7 @@ def _decision_for_declaration(component: ComponentRecord, stack: StackTupleRecor
         declared_versions=declaration.versions,
         reference=declaration.reference,
         provenance=declaration.provenance,
+        field_provenance=dict(COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE),
     )
 
 
@@ -273,10 +314,13 @@ def select_component_compatibility(
         declared_versions=decision.declared_versions,
         reference=decision.reference,
         provenance=decision.provenance,
+        field_provenance=dict(COMPONENT_COMPATIBILITY_SELECTION_FIELD_PROVENANCE),
     )
 
 
 __all__ = [
+    "COMPONENT_COMPATIBILITY_DECISION_FIELD_PROVENANCE",
+    "COMPONENT_COMPATIBILITY_SELECTION_FIELD_PROVENANCE",
     "DECLARATION_INCOMPATIBLE_CODE",
     "STACK_NOT_DECLARED_CODE",
     "STACK_NOT_SUPPORTED_CODE",

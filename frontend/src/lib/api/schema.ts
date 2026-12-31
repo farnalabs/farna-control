@@ -16635,6 +16635,10 @@ export interface components {
              * @constant
              */
             provenance: "declared";
+            /** Field Provenance */
+            field_provenance: {
+                [key: string]: "declared" | "derived";
+            };
         };
         /**
          * ComponentCompatibilityRecord
@@ -16676,6 +16680,10 @@ export interface components {
              * @constant
              */
             provenance: "declared";
+            /** Field Provenance */
+            field_provenance: {
+                [key: string]: "declared" | "derived";
+            };
         };
         /**
          * ComponentCompatibilityReport
@@ -16728,6 +16736,10 @@ export interface components {
              * @constant
              */
             provenance: "declared";
+            /** Field Provenance */
+            field_provenance: {
+                [key: string]: "declared" | "derived";
+            };
         };
         /**
          * ComponentCompatibilitySelectionRequest

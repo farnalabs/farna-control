@@ -17,11 +17,56 @@ type ComponentCompatibilityReport = components['schemas']['ComponentCompatibilit
 const COMPONENTS_INVENTORY_SCHEMA_VERSION = 3
 const SAFE_LICENCE_URL = /^https:\/\/[^\s]+$/i
 
+const COMPATIBILITY_RECORD_FIELD_PROVENANCE: Record<string, string> = {
+  stack_tuple: 'declared',
+  stack_name: 'declared',
+  stack_status: 'declared',
+  stack_versions: 'declared',
+  status: 'declared',
+  compatible: 'derived',
+  versions: 'declared',
+  reason: 'declared',
+  reference: 'derived',
+}
+
+const COMPATIBILITY_DECISION_FIELD_PROVENANCE: Record<string, string> = {
+  component_id: 'declared',
+  component_name: 'declared',
+  compatible: 'derived',
+  reason: 'derived',
+  code: 'derived',
+  declared_versions: 'declared',
+  reference: 'derived',
+}
+
+function hasFieldProvenance(value: unknown, expected: Record<string, string>): boolean {
+  if (!isRecord(value)) return false
+  const keys = Object.keys(expected)
+  if (Object.keys(value).length !== keys.length) return false
+  return keys.every((key) => value[key] === expected[key])
+}
+
 export function isSafeLicenceUrl(url: string | null | undefined): boolean {
-  const trimmed = (url ?? '').trim()
-  if (trimmed.length === 0) return false
-  if (trimmed.startsWith('/')) return !trimmed.startsWith('//')
-  return SAFE_LICENCE_URL.test(trimmed)
+  if (typeof url !== 'string') return false
+  if (url.length === 0) return false
+  if (/\s/.test(url)) return false
+  if (url.includes('\\')) return false
+  if (url.startsWith('/')) {
+    if (url.startsWith('//')) return false
+    try {
+      const resolved = new URL(url, 'https://farna.invalid')
+      return resolved.origin === 'https://farna.invalid'
+    } catch {
+      return false
+    }
+  }
+  if (!SAFE_LICENCE_URL.test(url)) return false
+  try {
+    const parsed = new URL(url)
+    return parsed.protocol === 'https:' && parsed.hostname.length > 0
+  } catch {
+    return false
+  }
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -37,6 +82,7 @@ function isStackTuple(value: unknown): boolean {
   if (typeof value.id !== 'string') return false
   if (typeof value.name !== 'string') return false
   if (typeof value.milestone !== 'string') return false
+  if (!['Beta', 'v1', 'Later'].includes(value.milestone)) return false
   if (!['supported', 'not_yet_supported', 'planned'].includes(String(value.status))) return false
   if (value.versions !== undefined) {
     if (!isRecord(value.versions)) return false
@@ -55,6 +101,7 @@ function isLicenceLink(value: unknown): boolean {
 function isCuratorialHealth(value: unknown): boolean {
   if (!isRecord(value)) return false
   if (typeof value.state !== 'string') return false
+  if (!['complete', 'needs_attention', 'pending'].includes(value.state)) return false
   if (!Array.isArray(value.reasons)) return false
   return value.reasons.every((reason) => typeof reason === 'string')
 }
@@ -73,7 +120,8 @@ function isCapabilityDelta(value: unknown): boolean {
     'reference',
     'source_identity',
   ]
-  return fields.every((field) => typeof value[field] === 'string')
+  if (!fields.every((field) => typeof value[field] === 'string')) return false
+  return ['required', 'optional'].includes(String(value.requirement))
 }
 
 function isCompatibilityDeclaration(value: unknown): boolean {
@@ -88,6 +136,7 @@ function isCompatibilityDeclaration(value: unknown): boolean {
   if (!value.versions.every((version) => typeof version === 'string')) return false
   if (typeof value.reference !== 'string') return false
   if (value.provenance !== 'declared') return false
+  if (!hasFieldProvenance(value.field_provenance, COMPATIBILITY_RECORD_FIELD_PROVENANCE)) return false
   if (value.stack_versions !== undefined) {
     if (!isRecord(value.stack_versions)) return false
     if (!Object.values(value.stack_versions).every(isStringOrNull)) return false
@@ -143,7 +192,8 @@ function isCompatibilityDecision(value: unknown): boolean {
   if (!Array.isArray(value.declared_versions)) return false
   if (!value.declared_versions.every((version) => typeof version === 'string')) return false
   if (typeof value.reference !== 'string') return false
-  return value.provenance === 'declared'
+  if (value.provenance !== 'declared') return false
+  return hasFieldProvenance(value.field_provenance, COMPATIBILITY_DECISION_FIELD_PROVENANCE)
 }
 
 export function isCompatibilityReport(data: unknown): data is ComponentCompatibilityReport {

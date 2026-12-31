@@ -88,7 +88,18 @@
           "versions": [],
           "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.control_plane.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -108,7 +119,18 @@
           ],
           "reason": null,
           "reference": "version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -153,7 +175,18 @@
           "versions": [],
           "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.worker.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -173,7 +206,18 @@
           ],
           "reason": null,
           "reference": "version_manifest.components.worker.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -218,7 +262,18 @@
           "versions": [],
           "reason": "The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.",
           "reference": "version_manifest.components.postgres.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -238,7 +293,18 @@
           ],
           "reason": null,
           "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -284,7 +350,18 @@
           "versions": [],
           "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
           "reference": "version_manifest.components.queue.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -302,7 +379,18 @@
           "versions": [],
           "reason": "The reference stack licence policy blocks the Redis 8 queue, so it cannot be used until the queue is replaced with Valkey or removed.",
           "reference": "version_manifest.components.queue.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -347,7 +435,18 @@
           "versions": [],
           "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
           "reference": "version_manifest.components.runner_service.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -365,7 +464,18 @@
           "versions": [],
           "reason": "The Beta reference runner image is not built yet, so the Runner service cannot be used.",
           "reference": "version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -410,7 +520,18 @@
           "versions": [],
           "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
           "reference": "version_manifest.components.per_run_job_container.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -428,7 +549,18 @@
           "versions": [],
           "reason": "The digest-pinned per-run job container image is not built yet, so the per-run job container cannot be used.",
           "reference": "version_manifest.components.per_run_job_container.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -473,7 +605,18 @@
           "versions": [],
           "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
           "reference": "version_manifest.components.enforcement_sidecar.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -491,7 +634,18 @@
           "versions": [],
           "reason": "The enforcement sidecar is not delivered yet, so it cannot be used.",
           "reference": "version_manifest.components.enforcement_sidecar.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     },
@@ -540,7 +694,18 @@
           "versions": [],
           "reason": "The router gateway is not bundled yet, so it cannot be used.",
           "reference": "version_manifest.farna_router.compatibility:python-uv-pytest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         },
         {
           "stack_tuple": "typescript-pnpm-vitest",
@@ -558,7 +723,18 @@
           "versions": [],
           "reason": "The router gateway is not bundled yet, so it cannot be used.",
           "reference": "version_manifest.farna_router.compatibility:typescript-pnpm-vitest",
-          "provenance": "declared"
+          "provenance": "declared",
+          "field_provenance": {
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "stack_status": "declared",
+            "stack_versions": "declared",
+            "status": "declared",
+            "compatible": "derived",
+            "versions": "declared",
+            "reason": "declared",
+            "reference": "derived"
+          }
         }
       ]
     }

@@ -130,6 +130,10 @@ def test_committed_inventory_covers_every_manifest_component_and_delta_with_ever
             assert entry.stack_name.strip()
             assert entry.stack_versions
             assert entry.reference.strip()
+            assert entry.provenance == "declared"
+            assert entry.field_provenance["versions"] == "declared"
+            assert entry.field_provenance["compatible"] == "derived"
+            assert entry.field_provenance["reference"] == "derived"
             if entry.compatible:
                 assert entry.status == "compatible"
                 assert entry.stack_status == "supported"

@@ -28,6 +28,7 @@ const invalidInventories: Array<[string, unknown]> = [
   ['supported-stack-id', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, id: 1 }] }],
   ['supported-stack-name', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, name: 1 }] }],
   ['supported-stack-milestone', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, milestone: 1 }] }],
+  ['supported-stack-milestone-value', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, milestone: 'Bogus' }] }],
   ['supported-stack-status', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, status: 'unknown' }] }],
   ['supported-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: 'bad' }] }],
   ['supported-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, supported_stack_tuples: [{ ...supportedStack, versions: { language: 5 } }] }],
@@ -37,6 +38,7 @@ const invalidInventories: Array<[string, unknown]> = [
   ['capability-deltas-not-array', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: null }],
   ['capability-delta-not-record', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [null] }],
   ['capability-delta-field-type', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [{ ...delta, effect: 1 }] }],
+  ['capability-delta-requirement-value', { ...MOCK_COMPONENTS_INVENTORY, capability_deltas: [{ ...delta, requirement: 'mandatory' }] }],
   ['curatorial-health-signal', { ...MOCK_COMPONENTS_INVENTORY, curatorial_health_signal: 'other' }],
   ['health-note', { ...MOCK_COMPONENTS_INVENTORY, curatorial_health_note: 1 }],
   ['component-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [null] }],
@@ -54,8 +56,15 @@ const invalidInventories: Array<[string, unknown]> = [
   ['component-licence-link-url-blank', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '   ' }] }] }],
   ['component-licence-link-url-scheme', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'javascript:alert(1)' }] }] }],
   ['component-licence-link-url-double-slash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '//evil.example' }] }] }],
+  ['component-licence-link-url-backslash', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '/\\evil.example' }] }] }],
+  ['component-licence-link-url-tab', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: '/\t/evil.example' }] }] }],
+  ['component-licence-link-url-empty-host', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https:///' }] }] }],
+  ['component-licence-link-url-bad-percent', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https://%' }] }] }],
+  ['component-licence-link-url-missing-host', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: 'https://?x' }] }] }],
+  ['component-licence-link-url-wrapped', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, licence_links: [{ licence: 'MIT', url: ' https://example.com' }] }] }],
   ['component-health', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: null }] }],
   ['component-health-state', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 1, reasons: [] } }] }],
+  ['component-health-state-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'bogus', reasons: [] } }] }],
   ['component-health-reasons', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'complete', reasons: null } }] }],
   ['component-health-reason-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, curatorial_health: { state: 'complete', reasons: [1] } }] }],
   ['component-compatibility-missing', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: undefined }] }],
@@ -70,6 +79,9 @@ const invalidInventories: Array<[string, unknown]> = [
   ['declaration-version-type', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, versions: [1] }] }] }],
   ['declaration-reference', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reference: 1 }] }] }],
   ['declaration-provenance', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, provenance: 'inferred' }] }] }],
+  ['declaration-field-provenance-not-record', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, field_provenance: null }] }] }],
+  ['declaration-field-provenance-collapsed', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, field_provenance: { ...declaration.field_provenance, compatible: 'declared' } }] }] }],
+  ['declaration-field-provenance-extra', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, field_provenance: { ...declaration.field_provenance, extra: 'declared' } }] }] }],
   ['declaration-stack-versions', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: 'bad' }] }] }],
   ['declaration-stack-version-value', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, stack_versions: { language: 5 } }] }] }],
   ['declaration-reason', { ...MOCK_COMPONENTS_INVENTORY, components: [{ ...component, compatibility: [{ ...declaration, reason: 1 }] }] }],
@@ -119,6 +131,9 @@ const invalidReports: Array<[string, unknown]> = [
   ['decision-declared-version-type', { ...validReport, components: [{ ...decision, declared_versions: [1] }] }],
   ['decision-reference', { ...validReport, components: [{ ...decision, reference: 1 }] }],
   ['decision-provenance', { ...validReport, components: [{ ...decision, provenance: 'inferred' }] }],
+  ['decision-field-provenance-not-record', { ...validReport, components: [{ ...decision, field_provenance: null }] }],
+  ['decision-field-provenance-collapsed', { ...validReport, components: [{ ...decision, field_provenance: { ...(decision.field_provenance as Record<string, unknown>), compatible: 'declared' } }] }],
+  ['decision-field-provenance-extra', { ...validReport, components: [{ ...decision, field_provenance: { ...(decision.field_provenance as Record<string, unknown>), extra: 'declared' } }] }],
   ['decision-compatible-on-unsupported-stack', { ...validReport, stack_status: 'not_yet_supported' }],
   ['decision-compatible-on-null-status', { ...validReport, stack_status: null }],
 ]
@@ -161,6 +176,13 @@ describe('Components E2E mock fixture and route matcher', () => {
     expect(isSafeLicenceUrl('   ')).toBe(false)
     expect(isSafeLicenceUrl('//evil.example')).toBe(false)
     expect(isSafeLicenceUrl('javascript:alert(1)')).toBe(false)
+    expect(isSafeLicenceUrl('/\\evil.example')).toBe(false)
+    expect(isSafeLicenceUrl('/\t/evil.example')).toBe(false)
+    expect(isSafeLicenceUrl('https:///')).toBe(false)
+    expect(isSafeLicenceUrl('https://%')).toBe(false)
+    expect(isSafeLicenceUrl('https://?x')).toBe(false)
+    expect(isSafeLicenceUrl('https://example.com\\evil')).toBe(false)
+    expect(isSafeLicenceUrl(' https://example.com')).toBe(false)
   })
 
   for (const [label, candidate] of invalidInventories) {

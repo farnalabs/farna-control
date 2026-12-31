@@ -448,17 +448,24 @@ function safeLicenceLinks(component: ComponentItem): ComponentItem['licence_link
   return component.licence_links.filter((link) => isSafeLicenceUrl(link.url))
 }
 
-function curatorialHealthLabel(state: string): string {
-  if (state === 'complete') return t('views.ComponentsView.health_complete')
-  if (state === 'needs_attention') return t('views.ComponentsView.health_needs_attention')
-  if (state === 'pending') return t('views.ComponentsView.health_pending')
-  return t('views.ComponentsView.health_unknown')
+const CURATORIAL_HEALTH_LABEL_KEYS: Record<ComponentItem['curatorial_health']['state'], string> = {
+  complete: 'views.ComponentsView.health_complete',
+  needs_attention: 'views.ComponentsView.health_needs_attention',
+  pending: 'views.ComponentsView.health_pending',
 }
 
-function curatorialHealthVariant(state: string): 'success' | 'warning' | 'neutral' {
-  if (state === 'complete') return 'success'
-  if (state === 'needs_attention' || state === 'pending') return 'warning'
-  return 'neutral'
+const CURATORIAL_HEALTH_VARIANTS: Record<ComponentItem['curatorial_health']['state'], 'success' | 'warning'> = {
+  complete: 'success',
+  needs_attention: 'warning',
+  pending: 'warning',
+}
+
+function curatorialHealthLabel(state: ComponentItem['curatorial_health']['state']): string {
+  return t(CURATORIAL_HEALTH_LABEL_KEYS[state])
+}
+
+function curatorialHealthVariant(state: ComponentItem['curatorial_health']['state']): 'success' | 'warning' {
+  return CURATORIAL_HEALTH_VARIANTS[state]
 }
 
 function plainOr(value: string | null | undefined, fallback: string): string {
@@ -481,23 +488,14 @@ function capabilityDeltaSentence(delta: ComponentCapabilityDelta): string {
   const effect = normalizedEffect.length > 0
     ? lowercaseFirst(normalizedEffect)
     : t('views.ComponentsView.delta_effect_unknown')
-  if (delta.requirement === 'required') {
-    return t('views.ComponentsView.delta_sentence', {
-      source,
-      requirement: t('views.ComponentsView.delta_requirement_required'),
-      capability,
-      effect,
-    })
-  }
-  if (delta.requirement === 'optional') {
-    return t('views.ComponentsView.delta_sentence', {
-      source,
-      requirement: t('views.ComponentsView.delta_requirement_optional'),
-      capability,
-      effect,
-    })
-  }
-  return t('views.ComponentsView.delta_sentence_unknown_requirement', { source, capability, effect })
+  return t('views.ComponentsView.delta_sentence', {
+    source,
+    requirement: delta.requirement === 'required'
+      ? t('views.ComponentsView.delta_requirement_required')
+      : t('views.ComponentsView.delta_requirement_optional'),
+    capability,
+    effect,
+  })
 }
 
 const allStackTuples = computed<StackTupleItem[]>(() => {

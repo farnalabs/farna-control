@@ -17,6 +17,28 @@ vi.mock('../lib/api/client', () => ({
 import ComponentsView from '../views/ComponentsView.vue'
 import AppSelect from '../components/shared/AppSelect.vue'
 
+const RECORD_FIELD_PROVENANCE = {
+  stack_tuple: 'declared',
+  stack_name: 'declared',
+  stack_status: 'declared',
+  stack_versions: 'declared',
+  status: 'declared',
+  compatible: 'derived',
+  versions: 'declared',
+  reason: 'declared',
+  reference: 'derived',
+}
+
+const DECISION_FIELD_PROVENANCE = {
+  component_id: 'declared',
+  component_name: 'declared',
+  compatible: 'derived',
+  reason: 'derived',
+  code: 'derived',
+  declared_versions: 'declared',
+  reference: 'derived',
+}
+
 function ok<T>(data: T) {
   return { data, error: undefined, response: { status: 200 } }
 }
@@ -53,6 +75,7 @@ function component(overrides: Record<string, unknown> = {}) {
         reason: null,
         reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
         provenance: 'declared',
+        field_provenance: RECORD_FIELD_PROVENANCE,
       },
       {
         stack_tuple: 'python-uv-pytest',
@@ -65,6 +88,7 @@ function component(overrides: Record<string, unknown> = {}) {
         reason: 'The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.',
         reference: 'version_manifest.components.control_plane.compatibility:python-uv-pytest',
         provenance: 'declared',
+        field_provenance: RECORD_FIELD_PROVENANCE,
       },
     ],
     ...overrides,
@@ -170,6 +194,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             reason: 'The reference stack licence policy blocks the Redis 8 queue.',
             reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
             provenance: 'declared',
+            field_provenance: RECORD_FIELD_PROVENANCE,
           },
           {
             stack_tuple: 'python-uv-pytest',
@@ -182,6 +207,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             reason: 'The reference stack licence policy blocks the Redis 8 queue.',
             reference: 'version_manifest.components.queue.compatibility:python-uv-pytest',
             provenance: 'declared',
+            field_provenance: RECORD_FIELD_PROVENANCE,
           },
         ],
       }),
@@ -208,6 +234,7 @@ function inventory(overrides: Record<string, unknown> = {}) {
             reason: 'The reference runner image is not built yet.',
             reference: 'version_manifest.components.runner_service.compatibility:typescript-pnpm-vitest',
             provenance: 'declared',
+            field_provenance: RECORD_FIELD_PROVENANCE,
           },
         ],
       }),
@@ -229,6 +256,7 @@ function decision(overrides: Record<string, unknown> = {}) {
     declared_versions: ['6.0.2'],
     reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
     provenance: 'declared',
+    field_provenance: DECISION_FIELD_PROVENANCE,
     ...overrides,
   }
 }
@@ -381,7 +409,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               adapter_identifier: '',
               adapter_version: '',
               capability: '',
-              requirement: '',
+              requirement: 'optional',
               reason: '',
               effect: '',
               reference: '',
@@ -398,7 +426,6 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(row.text()).toContain('An unreported source')
     expect(row.text()).toContain('an unreported capability')
     expect(row.text()).toContain('its effect is not reported')
-    expect(row.text()).toContain('has an unreported requirement')
     expect(wrapper.find('[data-testid="components-capability-deltas-empty"]').exists()).toBe(false)
   })
 
@@ -459,7 +486,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.get('[data-testid="components-error"]').text()).toContain('network down')
   })
 
-  it('renders version source fallbacks and an unknown curatorial health state', async () => {
+  it('renders version source fallbacks and a pending curatorial health state', async () => {
     mockGet.mockResolvedValue(
       ok(
         inventory({
@@ -499,7 +526,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
               version_source: 'backend/pyproject.toml [project].version',
               digest: null,
               digest_pinned: false,
-              curatorial_health: { state: 'unexpected', reasons: [] },
+              curatorial_health: { state: 'pending', reasons: ['pending reason'] },
             }),
           ],
           capability_deltas: [],
@@ -514,7 +541,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
     expect(wrapper.get('[data-testid="components-declared-stack-tuples"]').text()).toContain('Planned')
     const worker = wrapper.get('[data-testid="components-item-worker"]')
     expect(worker.get('[data-testid="components-item-version"]').text()).toBe('From backend/pyproject.toml [project].version')
-    expect(worker.get('[data-testid="components-item-curatorial-health"]').text()).toContain('Not reported')
+    expect(worker.get('[data-testid="components-item-curatorial-health"]').text()).toContain('Pending')
     expect(wrapper.get('[data-testid="components-capability-deltas-empty"]').text()).toBe('No absent or degraded optional capabilities are recorded.')
   })
 
@@ -572,6 +599,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 reason: null,
                 reference: 'version_manifest.components.stale_component.compatibility:python-uv-pytest',
                 provenance: 'declared',
+                field_provenance: RECORD_FIELD_PROVENANCE,
               },
             ],
           }),
@@ -810,6 +838,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 reason: null,
                 reference: 'version_manifest.components.queue.compatibility:typescript-pnpm-vitest',
                 provenance: 'declared',
+                field_provenance: RECORD_FIELD_PROVENANCE,
               },
             ],
           }),
@@ -828,6 +857,7 @@ describe('ComponentsView (COMP-01, COMP-02, COMP-04, COMP-05)', () => {
                 reason: null,
                 reference: 'version_manifest.components.postgres.compatibility:typescript-pnpm-vitest',
                 provenance: 'declared',
+                field_provenance: RECORD_FIELD_PROVENANCE,
               },
             ],
           }),

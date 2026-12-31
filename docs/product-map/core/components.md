@@ -61,11 +61,12 @@ carry a compatible declaration: manifest validation and the inventory generator
 reject a compatible declaration on a not-yet-supported or planned stack, so every
 component on the unsupported Beta stack records an incompatible declaration with
 the named reason. The generated inventory carries each declaration per component
-with declared provenance (stack name, stack status, stack versions, compatible
-status, declared versions and the named reason an incompatible declaration cannot
-be used), and the Components page displays them on each component as declared
-compatibility records with the stack status shown honestly, not a runtime
-compatibility check and never a success badge for an unsupported stack. The page
+with declared provenance and a per-field provenance map (stack name, stack
+status, stack versions, compatible status, declared versions and the named reason
+an incompatible declaration cannot be used), and the Components page displays them
+on each component as declared compatibility records with the stack status shown
+honestly, not a runtime compatibility check and never a success badge for an
+unsupported stack. The page
 offers a stack tuple and version selector backed by
 `GET /api/v1/components/compatibility`, which explains every component's
 compatibility for the selected stack and version and names the reason an
@@ -73,7 +74,9 @@ unsupported stack, version or component declaration cannot be used; a failed
 compatibility load is announced assertively through the shared error alert and
 offers a retry. Selecting a component for a stack and version is enforced
 server-side by `POST /api/v1/components/compatibility/selection`: a compatible
-selection returns the declaration it relied on with declared provenance, while an
+selection returns the declaration it relied on with declared provenance and a
+per-field provenance map (declared version/declaration fields, derived compatible
+verdict/reason/locator), while an
 undeclared stack, declared-but-unsupported stack, incompatible component
 declaration or unsupported version fails closed with a named 409 reason (an
 unknown component is 404).

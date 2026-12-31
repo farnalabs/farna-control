@@ -144,6 +144,8 @@ def test_get_components_interface_against_a_seeded_installation_shows_every_list
     assert "stack tuple is not supported yet" in compatibility[0]["reason"]
     assert compatibility[0]["reference"] == "version_manifest.components.control_plane.compatibility:python-uv-pytest"
     assert compatibility[0]["provenance"] == "declared"
+    assert compatibility[0]["field_provenance"]["stack_tuple"] == "declared"
+    assert compatibility[0]["field_provenance"]["compatible"] == "derived"
     assert compatibility[1]["stack_status"] == "supported"
     assert compatibility[1]["status"] == "compatible"
     assert compatibility[1]["compatible"] is True
@@ -253,6 +255,9 @@ def test_compatibility_report_shows_every_component_and_names_why_an_incompatibl
     assert postgres["declared_versions"] == ["6.0.2"]
     assert postgres["reference"] == "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest"
     assert postgres["provenance"] == "declared"
+    assert postgres["field_provenance"]["declared_versions"] == "declared"
+    assert postgres["field_provenance"]["compatible"] == "derived"
+    assert postgres["field_provenance"]["reference"] == "derived"
     queue = decisions["queue"]
     assert queue["compatible"] is False
     assert queue["code"] == "component_compatibility.declaration_incompatible"
@@ -347,6 +352,17 @@ def test_selection_of_a_compatible_component_returns_the_declaration_it_relied_o
         "declared_versions": ["6.0.2"],
         "reference": "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest",
         "provenance": "declared",
+        "field_provenance": {
+            "component_id": "declared",
+            "component_name": "declared",
+            "stack_tuple": "declared",
+            "stack_name": "declared",
+            "version": "declared",
+            "compatible": "derived",
+            "reason": "derived",
+            "declared_versions": "declared",
+            "reference": "derived",
+        },
     }
 
 

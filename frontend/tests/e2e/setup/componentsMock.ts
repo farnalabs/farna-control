@@ -50,6 +50,28 @@ const DECLARED_STACK = {
 
 const PYTHON_COMPATIBILITY_REASON = 'The Python with uv and pytest stack tuple is not supported yet, so it cannot be used until its base end-to-end proof cell is recorded.'
 
+const RECORD_FIELD_PROVENANCE = {
+  stack_tuple: 'declared',
+  stack_name: 'declared',
+  stack_status: 'declared',
+  stack_versions: 'declared',
+  status: 'declared',
+  compatible: 'derived',
+  versions: 'declared',
+  reason: 'declared',
+  reference: 'derived',
+}
+
+const DECISION_FIELD_PROVENANCE = {
+  component_id: 'declared',
+  component_name: 'declared',
+  compatible: 'derived',
+  reason: 'derived',
+  code: 'derived',
+  declared_versions: 'declared',
+  reference: 'derived',
+}
+
 export const MOCK_COMPONENTS_INVENTORY = {
   schema_version: 3,
   reference_stack: {
@@ -92,6 +114,7 @@ export const MOCK_COMPONENTS_INVENTORY = {
           reason: PYTHON_COMPATIBILITY_REASON,
           reference: 'version_manifest.components.control_plane.compatibility:python-uv-pytest',
           provenance: 'declared',
+          field_provenance: RECORD_FIELD_PROVENANCE,
         },
         {
           stack_tuple: 'typescript-pnpm-vitest',
@@ -104,6 +127,7 @@ export const MOCK_COMPONENTS_INVENTORY = {
           reason: null,
           reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
           provenance: 'declared',
+          field_provenance: RECORD_FIELD_PROVENANCE,
         },
       ],
     },
@@ -145,6 +169,7 @@ export function mockCompatibilityReport(stackTuple: string, version: string): Re
           declared_versions: [],
           reference: '',
           provenance: 'declared',
+          field_provenance: DECISION_FIELD_PROVENANCE,
         },
       ],
     }
@@ -165,6 +190,7 @@ export function mockCompatibilityReport(stackTuple: string, version: string): Re
         declared_versions: ['6.0.2'],
         reference: 'version_manifest.components.control_plane.compatibility:typescript-pnpm-vitest',
         provenance: 'declared',
+        field_provenance: DECISION_FIELD_PROVENANCE,
       },
     ],
   }

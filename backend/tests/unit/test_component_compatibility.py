@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from farna.component_compatibility import (
     DECLARATION_INCOMPATIBLE_CODE,
@@ -15,12 +16,14 @@ from farna.component_compatibility import (
     STACK_NOT_SUPPORTED_CODE,
     UNKNOWN_COMPONENT_CODE,
     VERSION_NOT_SUPPORTED_CODE,
+    ComponentCompatibilityDecision,
     ComponentCompatibilityRefusalError,
+    ComponentCompatibilitySelection,
     ComponentCompatibilityUnknownComponentError,
     build_compatibility_report,
     select_component_compatibility,
 )
-from farna.components_inventory import build_components_inventory
+from farna.components_inventory import ComponentCompatibilityRecord, build_components_inventory
 from farna.version_manifest import VersionManifestError, load_manifest, validate_manifest_data
 
 REPO_ROOT = next(parent for parent in Path(__file__).resolve().parents if (parent / "scripts" / "generate_version_manifest_tables.py").exists())
@@ -53,6 +56,87 @@ def test_compatible_selection_returns_the_declaration_it_relied_on() -> None:
     assert selection.declared_versions == ("6.0.2",)
     assert selection.reference == "version_manifest.components.postgres.compatibility:typescript-pnpm-vitest"
     assert selection.provenance == "declared"
+    assert selection.field_provenance["component_id"] == "declared"
+    assert selection.field_provenance["stack_tuple"] == "declared"
+    assert selection.field_provenance["version"] == "declared"
+    assert selection.field_provenance["compatible"] == "derived"
+    assert selection.field_provenance["declared_versions"] == "declared"
+    assert selection.field_provenance["reference"] == "derived"
+
+
+def test_every_compatibility_fact_carries_per_field_provenance() -> None:
+    inventory = build_components_inventory()
+    for component in inventory.components:
+        for record in component.compatibility:
+            assert set(record.field_provenance) == {
+                "stack_tuple",
+                "stack_name",
+                "stack_status",
+                "stack_versions",
+                "status",
+                "compatible",
+                "versions",
+                "reason",
+                "reference",
+            }
+            assert record.provenance == "declared"
+            assert record.field_provenance["stack_tuple"] == "declared"
+            assert record.field_provenance["versions"] == "declared"
+            assert record.field_provenance["compatible"] == "derived"
+            assert record.field_provenance["reference"] == "derived"
+
+    report = build_compatibility_report(inventory, stack_tuple="typescript-pnpm-vitest", version="6.0.2")
+    for decision in report.components:
+        assert set(decision.field_provenance) == {
+            "component_id",
+            "component_name",
+            "compatible",
+            "reason",
+            "code",
+            "declared_versions",
+            "reference",
+        }
+        assert decision.provenance == "declared"
+        assert decision.field_provenance["declared_versions"] == "declared"
+        assert decision.field_provenance["compatible"] == "derived"
+        assert decision.field_provenance["reference"] == "derived"
+
+    selection = select_component_compatibility(inventory, component_id="postgres", stack_tuple="typescript-pnpm-vitest", version="6.0.2")
+    assert set(selection.field_provenance) == {
+        "component_id",
+        "component_name",
+        "stack_tuple",
+        "stack_name",
+        "version",
+        "compatible",
+        "reason",
+        "declared_versions",
+        "reference",
+    }
+    assert selection.field_provenance["compatible"] == "derived"
+    assert selection.field_provenance["declared_versions"] == "declared"
+    assert selection.field_provenance["reference"] == "derived"
+
+
+def test_compatibility_models_reject_collapsed_or_incomplete_field_provenance() -> None:
+    inventory = build_components_inventory()
+    record = next(component for component in inventory.components if component.id == "postgres").compatibility[1]
+    record_data = record.model_dump(mode="json")
+    record_data["field_provenance"]["compatible"] = "declared"
+    with pytest.raises(ValidationError, match="field_provenance"):
+        ComponentCompatibilityRecord.model_validate(record_data)
+
+    decision = build_compatibility_report(inventory, stack_tuple="typescript-pnpm-vitest", version="6.0.2").components[0]
+    decision_data = decision.model_dump(mode="json")
+    decision_data["field_provenance"].pop("component_id")
+    with pytest.raises(ValidationError, match="field_provenance"):
+        ComponentCompatibilityDecision.model_validate(decision_data)
+
+    selection = select_component_compatibility(inventory, component_id="postgres", stack_tuple="typescript-pnpm-vitest", version="6.0.2")
+    selection_data = selection.model_dump(mode="json")
+    selection_data["field_provenance"]["reference"] = "declared"
+    with pytest.raises(ValidationError, match="field_provenance"):
+        ComponentCompatibilitySelection.model_validate(selection_data)
 
 
 def test_selection_refuses_an_undeclared_stack_with_a_named_reason() -> None:
