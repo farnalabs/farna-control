@@ -12,14 +12,17 @@ every 15 minutes, so the pile grows fast).
 * **reuse** — an UNDECIDED gate (unclaimed OR claimed, see the CLAIMED gates
   section below) already exists on ANOTHER LIVE run
   (``awaiting_human``/``hitl_parked``) of the same pipeline for the
-  same work item (same ``_coalesce_key`` stamp, same gate id) and the entity
-  SHA (``runs.input_hash``) is UNCHANGED:
+  same work item (same ``_coalesce_key`` stamp, same gate id) and the gate
+  revision (composite digest of ``runs.input_hash`` and a governance-content
+  fingerprint of the run's frozen snapshot, so two snapshot rows with identical
+  governance content compare equal; FAR-3694) is UNCHANGED:
   the existing gate decides for the work item. The duplicate run does NOT
   raise a gate; the executor terminalises it ``failed``/``executor_superseded``
   (the house supersession code, ``run.superseded`` spec — silent severity, no
   alert).
-* **supersede** — an undecided gate exists but the SHA CHANGED (the work item
-  moved on; the old gate reviews obsolete state): the old gate is auto-closed
+* **supersede** — an undecided gate exists but the revision CHANGED (the work
+  item or its governance snapshot moved on; the old gate reviews obsolete
+  state): the old gate is auto-closed
   with a SYSTEM-committed ``rejected`` decision (loudly audited as
   ``hitl.gate_superseded``; a CLAIMED gate is released from its claimant in the
   same write) and the old run — if it was parked — is un-parked
@@ -74,8 +77,9 @@ from __future__ import annotations
 
 import logging
 import uuid
+from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -91,6 +95,7 @@ from farna.core.hitl_manager.evidence import (
     gate_node_id,
     revision_from_gate,
 )
+from farna.core.hitl_manager.revision import revision_for_snapshot
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
 from farna.db.crud.run import (
     COALESCE_CANDIDATE_LIMIT,
@@ -100,6 +105,7 @@ from farna.db.crud.run import (
     unpark_parked_run,
 )
 from farna.db.models.hitl_claim import HitlClaim
+from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import AWAITING_HUMAN_STATUS, HITL_PARKED_STATUS, Run
 
 _log = logging.getLogger(__name__)
@@ -147,6 +153,19 @@ async def _serialise_coalesce_scan(session: AsyncSession, lock_key: str) -> None
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtext(:key))"), {"key": lock_key})
 
 
+def _first_matching_claim(
+    candidate_rows: Sequence[Any],
+    *,
+    dialect_postgres: bool,
+    entity_key: str,
+) -> HitlClaim | None:
+    for row in candidate_rows:
+        if not dialect_postgres and read_coalesce_key(row[1]) != entity_key:
+            continue
+        return cast(HitlClaim, row[0])
+    return None
+
+
 async def evaluate_gate_coalescing(
     session: AsyncSession,
     *,
@@ -186,21 +205,49 @@ async def evaluate_gate_coalescing(
     # rather than an unbounded wait. The shared ``unpark_parked_run`` stays
     # unbounded — FAR-1601.
     await set_mutation_row_lock_timeout(session)
-    run_row = (await session.execute(select(Run.input_payload, Run.input_hash).where(Run.id == run_id, Run.organisation_id == org_id))).first()
-    if run_row is None:
+    payload_row = (
+        await session.execute(
+            select(Run.input_payload).where(
+                Run.id == run_id,
+                Run.organisation_id == org_id,
+            )
+        )
+    ).first()
+    if payload_row is None:
         return "raise"
-    run_payload, run_hash = run_row[0], run_row[1]
-    entity_key = read_coalesce_key(run_payload)
+    entity_key = read_coalesce_key(payload_row[0])
     if not entity_key:
         # Non-webhook (or replay) runs carry no coalesce key — never coalesced.
+        # Return BEFORE resolving the frozen snapshot/revision: a key-less run
+        # has no coalescing decision to make, so the snapshot read and revision
+        # fingerprint are pointless work on this hot path.
         return "raise"
+
+    # Only a coalesce-key-bearing run needs the governance revision. Join the
+    # run's frozen snapshot and bind both rows to the caller's organisation;
+    # a missing run or snapshot row leaves nothing to compare, so raise fresh.
+    run_row = (
+        await session.execute(
+            select(Run.input_hash, PipelineSnapshot)
+            .join(PipelineSnapshot, PipelineSnapshot.id == Run.snapshot_id)
+            .where(
+                Run.id == run_id,
+                Run.organisation_id == org_id,
+                PipelineSnapshot.organisation_id == org_id,
+            )
+        )
+    ).first()
+    if run_row is None:
+        return "raise"
+    run_hash, run_snapshot = run_row[0], run_row[1]
+    run_revision = revision_for_snapshot(run_hash, run_snapshot)
 
     # qa F2: concurrent duplicate deliveries for this work item serialise
     # before any of them scans (the lock lives to transaction end).
     await _serialise_coalesce_scan(session, _coalesce_lock_key(org_id, pipeline_id, review_id, entity_key))
 
     dialect_postgres = await get_dialect_name(session) == "postgresql"
-    columns: list[Any] = [HitlClaim, Run.input_hash]
+    columns: list[Any] = [HitlClaim]
     if not dialect_postgres:
         # Non-Postgres backends have no server-side JSON path filter: the
         # key match happens client-side over the bounded scan, so the
@@ -233,20 +280,17 @@ async def evaluate_gate_coalescing(
         # scan never loads candidates' full input_payload JSONB.
         stmt = stmt.where(func.jsonb_extract_path_text(Run.input_payload, COALESCE_KEY_FIELD) == entity_key)
     candidate_rows = (await session.execute(stmt)).all()
-    open_gate = next(
-        ((row[0], row[1]) for row in candidate_rows if dialect_postgres or read_coalesce_key(row[2]) == entity_key),
-        None,
-    )
-    if open_gate is None:
+    old_claim = _first_matching_claim(candidate_rows, dialect_postgres=dialect_postgres, entity_key=entity_key)
+    if old_claim is None:
         return "raise"
-    old_claim, old_hash = open_gate
 
-    if old_hash == run_hash:
-        # Unchanged SHA — the existing gate decides for the work item; the
-        # duplicate run is skipped (terminalised superseded by the caller). A
-        # CLAIMED gate on the SAME revision reuses too: one gate per work item,
-        # so a duplicate delivery of the revision a human already holds never
-        # raises a second gate (FAR-2837).
+    if run_revision is not None and old_claim.revision == run_revision:
+        # Unchanged composite revision — the existing gate decides for the
+        # work item; the duplicate run is skipped (terminalised superseded by
+        # the caller). A CLAIMED gate on the SAME revision reuses too: one gate
+        # per work item, so a duplicate delivery of the revision a human already
+        # holds never raises a second gate (FAR-2837). A NULL/missing revision
+        # on either side never compares equal (fail closed: supersede).
         _log.warning(
             "hitl_coalesce.reused run=%s gate=%s existing_claim=%s existing_run=%s key=%s",
             run_id,
@@ -270,7 +314,7 @@ async def evaluate_gate_coalescing(
         )
         return "reuse"
 
-    # Changed SHA — supersede: close the old gate with a SYSTEM-committed
+    # Changed revision — supersede: close the old gate with a SYSTEM-committed
     # rejection (guarded re-validation against a concurrent decide/claim) and
     # un-park the old run so the committed-decision resume machinery resumes
     # it: it routes through the gate's reject route when one is configured;

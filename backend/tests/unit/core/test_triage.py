@@ -511,6 +511,7 @@ async def test_query_fallback_rate_scopes_to_the_callers_teams(session: AsyncSes
                 name="other-team-pipeline",
                 account_id=uuid.uuid4(),
                 owner_team_id=team_b,
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.flush()
@@ -572,6 +573,7 @@ async def test_query_fallback_rate_cannot_reach_another_teams_pipeline(session: 
                 name="team-b-pipeline",
                 account_id=uuid.uuid4(),
                 owner_team_id=team_b,
+                workspace_id=uuid.uuid4(),
             )
         )
         await session.flush()

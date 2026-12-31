@@ -75,11 +75,10 @@ async def _seed_pipeline(
     async with engine.connect() as conn, conn.begin():
         await conn.execute(
             text(
-                "INSERT INTO pipelines (id, organisation_id, name, account_id, "
-                "max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, "
-                "run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) "
-                "VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, "
-                "'{}'::json, '[]'::json, 'manual_approval', 'org')"
+                "INSERT INTO pipelines (id, organisation_id, name, account_id, max_concurrent_runs, lock_wait_timeout_seconds, "
+                "node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id"
+                ") VALUES (:id, :oid, :name, :uid, :mcr, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', test_defaul"
+                "t_workspace(:oid))"
             ),
             {
                 "id": str(pipeline_id),

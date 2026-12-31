@@ -4,12 +4,20 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock, RLock
 
 from farna.util import sanitise_log_value as _sanitise_log_value
 
 _log = logging.getLogger(__name__)
+
+_store_reset_listeners: list[Callable[[], None]] = []
+
+
+def register_store_reset_listener(listener: Callable[[], None]) -> None:
+    """Register a callback run whenever the module-level store singleton resets."""
+    _store_reset_listeners.append(listener)
 
 
 # Boot-only reasons (shared, kept short — the API surfaces these verbatim
@@ -59,13 +67,23 @@ _KEY_CONFIG: dict[str, _KeyConfig] = {
     "FARNA_CONTROL_SAML_IDP_METADATA_XML": _KeyConfig(default="", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_ENTITY_ID": _KeyConfig(default="farna-control", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SAML_SP_PRIVATE_KEY": _KeyConfig(default="", boot_reason=_REASON_SECRET),
-    # FAR-3233: the SCIM shared bearer is boot-only secret material. It used to
-    # be classified hot-reloadable, but the override lived only in memory while
-    # the consumer fell back to the boot-time Settings value — so an operator
-    # who rotated a leaked token through the admin UI lost the rotation on the
-    # next restart and the leaked env value returned. Rotation is now an
-    # environment change plus a restart, which cannot silently revert.
-    "FARNA_CONTROL_SCIM_TOKEN": _KeyConfig(default="", boot_reason=_REASON_SECRET),
+    # The SCIM shared bearer is hot-reloadable AND durable: a rotation through
+    # the authenticated runtime-config surface is persisted encrypted in the
+    # deployment-wide ``system_config`` store by
+    # ``farna.core.runtime_config.durable``, so every process/replica adopts it
+    # within the bounded in-process refresh window (5 s, TTL-cached and
+    # single-flight) and it survives a restart. The consumers resolve the
+    # override per request; the boot-time Settings value stays the fallback,
+    # and the admin route holds an override to the same strength bar as the
+    # boot guard.
+    "FARNA_CONTROL_SCIM_TOKEN": _KeyConfig(
+        default="",
+        hot_reloadable=True,
+        consumers=(
+            "farna.auth.scim_auth:get_scim_principal",
+            "farna.api.middleware.rate_limiter:ScimRateLimitMiddleware._presented_token_is_valid",
+        ),
+    ),
     "FARNA_CONTROL_SAML_SP_X509_CERT": _KeyConfig(default="", boot_reason=_REASON_STARTUP),
     "FARNA_CONTROL_SSO_DEFAULT_ROLE": _KeyConfig(default="runner", boot_reason=_REASON_STARTUP),
     # ── Hot-reloadable: every entry names its store-reading consumer(s) ──────
@@ -163,6 +181,9 @@ class RuntimeConfigStore:
     """Process-global store tracking config values with provenance.
 
     Three tiers: defaults (hardcoded) < env (from os.environ) < overrides (runtime API).
+    Durable overrides are persisted encrypted in the deployment-wide
+    ``system_config`` table by :mod:`farna.core.runtime_config.durable`; this
+    store only holds the in-process view refreshed from that module.
     """
 
     def __init__(self) -> None:
@@ -180,6 +201,11 @@ class RuntimeConfigStore:
         global _store
 
         _store = None
+        # Registered listeners clear process-global caches keyed to the store's
+        # lifetime (the durable-override refresh cache) without store.py
+        # importing durable.py (which would make the store reach the DB layer).
+        for listener in tuple(_store_reset_listeners):
+            listener()
 
     def _resolve(self, key: str) -> tuple[str | None, str]:
         """Resolve effective value and provenance for a key.

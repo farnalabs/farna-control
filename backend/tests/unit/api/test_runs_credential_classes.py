@@ -32,6 +32,7 @@ def _run(snapshot: PipelineSnapshot | None = None) -> Run:
         "pipeline_id": _PIPELINE,
         "snapshot_id": snapshot.id if snapshot is not None else uuid.uuid4(),
         "status": "complete",
+        "queue_priority": 5,
         "langgraph_thread_id": "thread-1",
     }
     run = Run(**values)

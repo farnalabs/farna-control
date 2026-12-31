@@ -232,6 +232,15 @@ def test_list_agents_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -
     )
 
 
+def test_list_agents_rejects_invalid_kind_filter(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+
+    resp = http.get("/api/v1/agents", params={"kind": "unsupported"})
+
+    assert resp.status_code == 422, resp.text
+    assert resp.json()["detail"] == "Invalid agent kind filter"
+
+
 def test_create_agent_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -> None:
     http, _session = client
     _assert_error_matrix(
@@ -480,6 +489,44 @@ def test_optimize_get_agent_assert_error_matrix(client: tuple[TestClient, AsyncM
         ):
             resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
         assert resp.status_code == expected, resp.text
+
+
+def test_optimize_rejects_empty_check_result_ids(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+
+    resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": []})
+
+    assert resp.status_code == 422, resp.text
+
+
+def test_optimize_foreign_agent_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    foreign = _make_agent()
+    foreign.organisation_id = uuid.uuid4()
+    with (
+        patch(f"{_PREFIX}get_agent", new=AsyncMock(return_value=foreign)),
+        patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "Agent not found"
+
+
+def test_optimize_no_check_results_returns_404(client: tuple[TestClient, AsyncMock]) -> None:
+    http, _session = client
+    stubs = _optimize_stubs(check_results=[])
+    with (
+        patch(f"{_PREFIX}get_agent", stubs["get_agent"]),
+        patch(f"{_PREFIX}get_check_results_with_defs", stubs["get_check_results_with_defs"]),
+        patch(f"{_PREFIX}set_rls_org", new_callable=AsyncMock),
+        patch(f"{_PREFIX}set_rls_user_context", new_callable=AsyncMock),
+    ):
+        resp = http.post(_OPTIMIZE_URL, json={"check_result_ids": [str(uuid.uuid4())]})
+
+    assert resp.status_code == 404, resp.text
+    assert resp.json()["detail"] == "No check results found for the given IDs"
 
 
 def test_optimize_check_results_assert_error_matrix(client: tuple[TestClient, AsyncMock]) -> None:

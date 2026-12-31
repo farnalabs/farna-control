@@ -117,9 +117,10 @@ function backendsPayload(items: unknown[]) {
 }
 
 type ApiResult = { data?: unknown; error?: unknown }
+type GetOptions = { params?: { query?: Record<string, unknown> } }
 
-function setGetHandler(handler: (url: string) => ApiResult | Promise<ApiResult>) {
-  vi.mocked(api.GET).mockImplementation(((url: string) => Promise.resolve(handler(url))) as never)
+function setGetHandler(handler: (url: string, options?: GetOptions) => ApiResult | Promise<ApiResult>) {
+  vi.mocked(api.GET).mockImplementation(((url: string, options?: GetOptions) => Promise.resolve(handler(url, options))) as never)
 }
 
 function mockGets(primitive: unknown = PRIMITIVE, backends: unknown[] = []) {
@@ -412,29 +413,145 @@ describe('LibraryPipelineWizard', () => {
     expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
   })
 
-  it('keeps the automatic path when the model-backend list returns an error', async () => {
-    setGetHandler((url) => url === '/api/v1/model-backends'
-      ? { data: undefined, error: { detail: 'backends forbidden' } }
-      : { data: WORKFLOW_WITH_AGENT, error: undefined })
+  it('surfaces a model-backend list error with a working retry and blocks create until the list loads', async () => {
+    let backendCalls = 0
+    setGetHandler((url) => {
+      if (url === '/api/v1/model-backends') {
+        backendCalls += 1
+        if (backendCalls === 1) return { data: undefined, error: { detail: 'backends forbidden' } }
+        return {
+          data: backendsPayload([
+            makeBackend({ id: 'backend-1', display_name: 'Backend One' }),
+            makeBackend({ id: 'backend-2', display_name: 'Backend Two' }),
+          ]),
+          error: undefined,
+        }
+      }
+      return { data: WORKFLOW_WITH_AGENT, error: undefined }
+    })
     const wrapper = await mountWizard({ AppSelect: AppSelectStub })
 
+    expect(wrapper.text()).toContain('Failed to load model backends: backends forbidden')
     expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
-    const create = wrapper.find('[data-testid="library-wizard-create"]')
-    expect(create.attributes('disabled')).toBeUndefined()
-    await create.trigger('click')
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+
+    const retry = wrapper.find('[data-testid="library-wizard-model-backends-retry"]')
+    expect(retry.exists()).toBe(true)
+    await retry.trigger('click')
     await flushPromises()
-    expect('model_backend_id' in lastPostBody()).toBe(false)
+
+    expect(backendCalls).toBe(2)
+    expect(wrapper.text()).not.toContain('Failed to load model backends')
+    const select = wrapper.find('[data-testid="library-wizard-model-backend"]')
+    expect(select.exists()).toBe(true)
+    expect(select.findAll('option')).toHaveLength(3)
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+
+    await select.setValue('backend-2')
+    await nextTick()
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
   })
 
-  it('keeps the automatic path when the model-backend list request throws', async () => {
+  it('surfaces a thrown model-backend list failure as an inline error and blocks create', async () => {
     setGetHandler((url) => {
       if (url === '/api/v1/model-backends') return Promise.reject(new Error('list exploded'))
       return { data: WORKFLOW_WITH_AGENT, error: undefined }
     })
     const wrapper = await mountWizard({ AppSelect: AppSelectStub })
 
+    expect(wrapper.text()).toContain('Failed to load model backends: list exploded')
     expect(wrapper.find('[data-testid="library-wizard-model-backend"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+  })
+
+  it('does not block create when the model-backend list fails for a template with no agent steps', async () => {
+    setGetHandler((url) => url === '/api/v1/model-backends'
+      ? { data: undefined, error: { detail: 'backends forbidden' } }
+      : { data: NON_AGENT_WORKFLOW, error: undefined })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
     expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
+    expect(wrapper.text()).not.toContain('Failed to load model backends')
+  })
+
+  it('disables create while the model-backend list read is in flight and enables it once the list resolves', async () => {
+    let resolveBackends: (value: ApiResult) => void = () => {}
+    setGetHandler((url) => {
+      if (url === '/api/v1/model-backends') {
+        return new Promise<ApiResult>((resolve) => { resolveBackends = resolve })
+      }
+      return { data: WORKFLOW_WITH_AGENT, error: undefined }
+    })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+    expect(vi.mocked(api.POST)).not.toHaveBeenCalled()
+
+    resolveBackends({ data: backendsPayload([makeBackend()]), error: undefined })
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('loads every page of model backends so options from later pages are offered', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, i) => makeBackend({ id: `page-1-${i}`, display_name: `Page One ${i}` }))
+    const secondPage = [
+      makeBackend({ id: 'page-2-0', display_name: 'Page Two 0' }),
+      makeBackend({ id: 'page-2-1', display_name: 'Page Two 1' }),
+    ]
+    const requestedPages: number[] = []
+    setGetHandler((url, options) => {
+      if (url === '/api/v1/model-backends') {
+        const page = Number(options?.params?.query?.page ?? 1)
+        requestedPages.push(page)
+        const items = page === 1 ? firstPage : secondPage
+        return { data: { items, total: 102, page, page_size: 100 }, error: undefined }
+      }
+      return { data: WORKFLOW_WITH_AGENT, error: undefined }
+    })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(requestedPages).toEqual([1, 2])
+    const select = wrapper.find('[data-testid="library-wizard-model-backend"]')
+    expect(select.exists()).toBe(true)
+    const values = select.findAll('option').map(option => option.attributes('value'))
+    expect(values).toContain('page-1-0')
+    expect(values).toContain('page-2-1')
+    expect(values).toHaveLength(103)
+  })
+
+  it('stops paginating once every backend has been collected', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => makeBackend({ id: `only-page-${i}`, display_name: `Only Page ${i}` }))
+    const requestedPages: number[] = []
+    setGetHandler((url, options) => {
+      if (url === '/api/v1/model-backends') {
+        const page = Number(options?.params?.query?.page ?? 1)
+        requestedPages.push(page)
+        return { data: { items: fullPage, total: 100, page, page_size: 100 }, error: undefined }
+      }
+      return { data: PRIMITIVE, error: undefined }
+    })
+    const wrapper = await mountWizard()
+
+    expect(requestedPages).toEqual([1])
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeUndefined()
+  })
+
+  it('surfaces an error rather than truncating when the model-backend list exceeds the page guard', async () => {
+    const fullPage = Array.from({ length: 100 }, (_, i) => makeBackend({ id: `guard-${i}`, display_name: `Guard ${i}` }))
+    setGetHandler((url, options) => {
+      if (url === '/api/v1/model-backends') {
+        const page = Number(options?.params?.query?.page ?? 1)
+        return { data: { items: fullPage, total: 100000, page, page_size: 100 }, error: undefined }
+      }
+      return { data: WORKFLOW_WITH_AGENT, error: undefined }
+    })
+    const wrapper = await mountWizard({ AppSelect: AppSelectStub })
+
+    expect(wrapper.text()).toContain('Failed to load model backends: Could not list all model backends')
+    expect(wrapper.find('[data-testid="library-wizard-create"]').attributes('disabled')).toBeDefined()
+    const backendCalls = (api.GET as ReturnType<typeof vi.fn>).mock.calls.filter(call => call[0] === '/api/v1/model-backends')
+    expect(backendCalls).toHaveLength(50)
   })
 
   it('omits a blank template name and description from the create payload', async () => {

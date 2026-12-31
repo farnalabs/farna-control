@@ -802,6 +802,7 @@ def _run_ledger_block(cost: str, ctx: dict[str, Any]) -> None:
     run.error_code = None
     run.error_detail = None
     run.pipeline_id = uuid.uuid4()
+    run.queue_priority = 5
     run.owner_team_id = None
 
     org = MagicMock(spec=Organisation)

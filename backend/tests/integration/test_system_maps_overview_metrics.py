@@ -30,6 +30,7 @@ from farna.db.models.system_map import (
     SystemMapLoopReservation,
     SystemMapRevision,
 )
+from farna.db.models.workspace import Workspace
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_org, set_rls_user_context
 
@@ -60,6 +61,7 @@ async def _seed(session: AsyncSession) -> dict[str, uuid.UUID]:
             name="overview pipeline",
             account_id=account_id,
             max_concurrent_runs=4,
+            workspace=Workspace(organisation_id=org_id, name=f"Workspace {uuid.uuid4().hex[:8]}"),
         )
     )
     session.add(

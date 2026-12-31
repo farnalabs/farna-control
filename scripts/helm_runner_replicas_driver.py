@@ -365,6 +365,7 @@ async def seed_topology(
     org_id = uuid.uuid4()
     account_id = uuid.uuid4()
     profile_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     pipeline_id = uuid.uuid4()
     snapshot_id = uuid.uuid4()
     run_ids = tuple(uuid.uuid4() for _ in range(run_count))
@@ -389,6 +390,11 @@ async def seed_topology(
         json.dumps({"sandbox_concurrency_limit": cap}),
     )
     await conn.execute(
+        "INSERT INTO workspaces (id, organisation_id, name, description, visibility) VALUES ($1, $2, 'Default', 'Default workspace', 'org')",
+        workspace_id,
+        org_id,
+    )
+    await conn.execute(
         "INSERT INTO accounts (id, email, display_name, auth_provider, active, password_hash) VALUES ($1, $2, $3, 'local', true, 'hash')",
         account_id,
         f"{slug}@proof.test",
@@ -410,12 +416,13 @@ async def seed_topology(
         account_id,
     )
     await conn.execute(
-        "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility) VALUES ($1, $2, $3, $4, $5, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org')",
+        "INSERT INTO pipelines (id, organisation_id, name, account_id, environment_profile_id, max_concurrent_runs, lock_wait_timeout_seconds, node_timeout_seconds, run_context_defaults, graph_nodes_json, default_autonomy_level, visibility, workspace_id) VALUES ($1, $2, $3, $4, $5, 10, 30, 300, '{}'::json, '[]'::json, 'manual_approval', 'org', $6)",
         pipeline_id,
         org_id,
         "Helm Runner Replica Rehearsal",
         account_id,
         profile_id,
+        workspace_id,
     )
     await conn.execute(
         "INSERT INTO pipeline_snapshots (id, pipeline_id, organisation_id, environment_profile_id, snapshot_version, graph_json, connector_bindings_json, schema_pins_json, prompt_pins_json, model_backend_pins_json, run_context_defaults, config_json) VALUES ($1, $2, $3, $4, 1, $5::json, '[]'::json, '[]'::json, '[]'::json, '[]'::json, '{}'::json, '{}'::json)",

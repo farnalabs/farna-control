@@ -640,6 +640,7 @@ def test_cli_apply_node_environment_profile_preflight_and_validation() -> None:
     assert node.api_node_payload()["environment_profile_id"] == str(PROFILE_A)
     entity = PipelineEntity(
         name="pipe",
+        workspace="Default",
         graph={"nodes": [node.model_dump(mode="json")], "edges": []},
     )
     assert resolve_node_environment_profiles(entity, {"environment_profiles": {str(PROFILE_A): {"id": str(PROFILE_A)}}}) is None
@@ -649,7 +650,7 @@ def test_cli_apply_node_environment_profile_preflight_and_validation() -> None:
     assert resolve_node_environment_profiles(entity, {"environment_profiles_error": "boom"}) == "cannot resolve node environment_profile_id references: boom"
     with pytest.raises(ValueError, match="only allowed on sandbox_agent and composite nodes"):
         ApplyGraphNode(id=uuid.uuid4(), node_type="agent", position={"x": 0, "y": 0}, environment_profile_id=PROFILE_A)
-    no_binding = PipelineEntity(name="plain", graph={"nodes": [], "edges": []})
+    no_binding = PipelineEntity(name="plain", workspace="Default", graph={"nodes": [], "edges": []})
     assert resolve_node_environment_profiles(no_binding, {}) is None
 
 
@@ -874,6 +875,7 @@ api_version: farna.dev/v1
 entities:
   pipelines:
     - name: sample
+      workspace: Default
       graph:
         nodes:
           - id: 00000000-0000-0000-0000-0000000000b1
@@ -946,8 +948,14 @@ def test_cli_plan_view_reports_environment_profile_errors() -> None:
         agent_commands=["echo hi"],
         agent_prompt="do it",
     )
-    entity = PipelineEntity(name="pipe", graph={"nodes": [node.model_dump(mode="json")], "edges": []})
-    reason = _plan_pipeline_view(entity, {}, {"environment_profiles": {}}, None)
+    entity = PipelineEntity(name="pipe", workspace="Default", graph={"nodes": [node.model_dump(mode="json")], "edges": []})
+    workspace_id = "00000000-0000-0000-0000-0000000000a0"
+    current_entities = {
+        "environment_profiles": {},
+        "workspace_ids_by_name": {"default": workspace_id},
+        "workspace_ids_by_id": {workspace_id: workspace_id},
+    }
+    reason = _plan_pipeline_view(entity, {}, current_entities, None)
     assert isinstance(reason, str)
     assert "does not resolve" in reason
 
@@ -957,7 +965,12 @@ def test_cli_plan_view_reports_environment_profile_errors() -> None:
     assert wrong_reason is not None
     assert "only allowed" in wrong_reason
 
-    good_reason = _plan_pipeline_view(entity, {}, {"environment_profiles": {str(PROFILE_A): {"id": str(PROFILE_A)}}, "users": {}}, None)
+    good_entities = {
+        **current_entities,
+        "environment_profiles": {str(PROFILE_A): {"id": str(PROFILE_A)}},
+        "users": {},
+    }
+    good_reason = _plan_pipeline_view(entity, {}, good_entities, None)
     assert isinstance(good_reason, tuple)
 
 

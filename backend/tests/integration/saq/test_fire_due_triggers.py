@@ -42,7 +42,11 @@ async def _seed_due_cron_trigger(db_engine: Any, org_id: uuid.UUID, account_id: 
         async with eng.connect() as conn, conn.begin():
             profile_id = await insert_local_profile(conn, org_id=org_id, account_id=account_id)
             await conn.execute(
-                text("INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibility, max_concurrent_runs, environment_profile_id) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{}'::json, 'org', 5, :profile)"),
+                text(
+                    "INSERT INTO pipelines (id, organisation_id, account_id, name, graph_nodes_json, run_context_defaults, visibili"
+                    "ty, max_concurrent_runs, environment_profile_id, workspace_id) VALUES (:id, :oid, :uid, :pname, '[]'::json, '{"
+                    "}'::json, 'org', 5, :profile, test_default_workspace(:oid))"
+                ),
                 {"id": str(pipeline_id), "oid": str(org_id), "uid": str(account_id), "pname": pipeline_name, "profile": str(profile_id)},
             )
             await conn.execute(

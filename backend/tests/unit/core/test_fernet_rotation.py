@@ -28,10 +28,12 @@ from farna.core.fernet_rotation import (
     _rotate_checkpoint_writes,
     _rotate_checkpoints,
     _rotate_connector_instances,
+    _rotate_directory_connections,
     _rotate_model_backends,
     _rotate_notification_endpoints,
     _rotate_otel_config,
     _rotate_secrets_table,
+    _rotate_system_config,
     _rotate_triggers,
     decrypt_with_fallback,
     re_encrypt_bytes,
@@ -247,6 +249,33 @@ class TestRotateNotificationEndpoints:
         session = _make_session([])
         count = await _rotate_notification_endpoints(session, Fernet(_new_key()), None)
         assert count == 0
+
+
+class TestRotateDirectoryConnections:
+    @pytest.mark.asyncio
+    async def test_re_encrypts_credential_ciphertext(self) -> None:
+        new_fernet = Fernet(_new_key())
+        old_fernet = Fernet(_new_key())
+        old_ct = old_fernet.encrypt(b"directory-client-secret")
+        session = _make_session([SimpleNamespace(id="d-1", credential_ciphertext=old_ct)])
+
+        count = await _rotate_directory_connections(session, new_fernet, old_fernet)
+
+        assert count == 1
+        select_sql, _ = session.calls[0]
+        assert "FROM directory_connections" in select_sql
+        update_sql, params = session.calls[1]
+        assert "UPDATE directory_connections" in update_sql
+        assert "credential_ciphertext = :ct" in update_sql
+        assert params["id"] == "d-1"
+        assert new_fernet.decrypt(params["ct"]) == b"directory-client-secret"
+
+    @pytest.mark.asyncio
+    async def test_no_rows_returns_zero(self) -> None:
+        session = _make_session([])
+        count = await _rotate_directory_connections(session, Fernet(_new_key()), None)
+        assert count == 0
+        assert len(session.calls) == 1
 
 
 class TestRotateTriggers:
@@ -531,6 +560,63 @@ class TestRotateOtelConfig:
         assert len(session.calls) == 1
 
 
+class TestRotateSystemConfig:
+    """FAR-3661: the durable runtime-config override in ``system_config`` rotates.
+
+    The SCIM bearer rotation is persisted encrypted under
+    ``runtime_config_override:<key>`` as ``{"ciphertext": "<fernet token>"}``.
+    Without a rotator a Fernet key rotation skipped it while reporting
+    success, leaving every SCIM request failing closed on the undecryptable row.
+    """
+
+    @pytest.mark.asyncio
+    async def test_re_encrypts_durable_override_via_narrow_jsonb_set(self) -> None:
+        new_fernet = Fernet(_new_key())
+        old_fernet = Fernet(_new_key())
+        old_ct = old_fernet.encrypt(b"scim-rotated-token").decode()
+        config_key = "runtime_config_override:FARNA_CONTROL_SCIM_TOKEN"
+        session = _make_session([SimpleNamespace(key=config_key, ciphertext=old_ct)])
+
+        count = await _rotate_system_config(session, new_fernet, old_fernet)
+
+        assert count == 1
+        select_sql, select_params = session.calls[0]
+        assert "FROM system_config" in select_sql
+        assert "value->>'ciphertext'" in select_sql
+        assert "LIKE :prefix" in select_sql
+        assert select_params == {"prefix": "runtime_config_override:%"}
+        update_sql, params = session.calls[1]
+        assert "UPDATE system_config" in update_sql
+        assert "jsonb_set(value" in update_sql
+        assert "ARRAY['ciphertext']" in update_sql
+        # Narrow write: only the new ciphertext and the row key are bound — no
+        # whole-document rewrite is possible.
+        assert set(params) == {"ct", "key"}
+        assert params["key"] == config_key
+        assert new_fernet.decrypt(params["ct"].encode()) == b"scim-rotated-token"
+        with pytest.raises(InvalidToken):
+            old_fernet.decrypt(params["ct"].encode())
+
+    @pytest.mark.asyncio
+    async def test_no_durable_override_rows_returns_zero(self) -> None:
+        session = _make_session([])
+        count = await _rotate_system_config(session, Fernet(_new_key()), None)
+        assert count == 0
+        assert len(session.calls) == 1
+
+    @pytest.mark.asyncio
+    async def test_fails_loud_on_undecryptable_ciphertext(self) -> None:
+        alien_ct = Fernet(_new_key()).encrypt(b"alien").decode()
+        config_key = "runtime_config_override:FARNA_CONTROL_SCIM_TOKEN"
+        session = _make_session([SimpleNamespace(key=config_key, ciphertext=alien_ct)])
+
+        with pytest.raises(InvalidToken):
+            await _rotate_system_config(session, Fernet(_new_key()), None)
+
+        assert len(session.calls) == 1
+        assert "UPDATE" not in session.calls[0][0]
+
+
 class TestRotateCheckpoints:
     @pytest.mark.asyncio
     async def test_re_encrypts_encrypted_wrapper(self) -> None:
@@ -681,8 +767,10 @@ class TestRotateAllEncryptedData:
         "connector_instances",
         "model_backends",
         "notification_endpoints",
+        "directory_connections",
         "triggers",
         "observability_config",
+        "system_config",
         "checkpoints",
         "checkpoint_blobs",
         "checkpoint_writes",
@@ -692,8 +780,10 @@ class TestRotateAllEncryptedData:
         "connector_instances": "_rotate_connector_instances",
         "model_backends": "_rotate_model_backends",
         "notification_endpoints": "_rotate_notification_endpoints",
+        "directory_connections": "_rotate_directory_connections",
         "triggers": "_rotate_triggers",
         "observability_config": "_rotate_otel_config",
+        "system_config": "_rotate_system_config",
         "checkpoints": "_rotate_checkpoints",
         "checkpoint_blobs": "_rotate_checkpoint_blobs",
         "checkpoint_writes": "_rotate_checkpoint_writes",
@@ -708,7 +798,7 @@ class TestRotateAllEncryptedData:
         new_key = _new_key()
         old_key = _new_key()
         session = _make_session()
-        counts = dict(zip(self._TABLES, range(1, 10), strict=True))
+        counts = dict(zip(self._TABLES, range(1, len(self._TABLES) + 1), strict=True))
         mocks = {table: AsyncMock(return_value=count) for table, count in counts.items()}
 
         with ExitStack() as stack:
@@ -741,8 +831,8 @@ class TestRotateAllEncryptedData:
             result = await rotate_all_encrypted_data(session, new_key, old_key="")
 
         assert result.total_rows_reencrypted == 0
-        assert len(captured["new_fernet"]) == 9
-        assert len(captured["old_fernet"]) == 9
+        assert len(captured["new_fernet"]) == len(self._TABLES)
+        assert len(captured["old_fernet"]) == len(self._TABLES)
         assert all(fn is None for fn in captured["old_fernet"])
 
     @pytest.mark.asyncio
@@ -764,7 +854,7 @@ class TestRotateAllEncryptedData:
             self._enter_rotator_patches(stack, rotators)
             await rotate_all_encrypted_data(session, new_key, old_key=old_key)
 
-        assert len(captured["old_fernet"]) == 9
+        assert len(captured["old_fernet"]) == len(self._TABLES)
         assert all(isinstance(fn, Fernet) for fn in captured["old_fernet"])
         plaintext = b"roundtrip"
         ct = captured["old_fernet"][0].encrypt(plaintext)
@@ -831,3 +921,17 @@ class TestRotateAllEncryptedData:
         failures["secrets"].assert_awaited_once()
         assert "rotation.table_failed" in caplog.text
         assert secret_key not in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_system_config_failure_propagates_instead_of_reporting_success(self) -> None:
+        """FAR-3661: a durable override that cannot rotate aborts the whole pass."""
+        new_key = _new_key()
+        session = _make_session()
+        counts: dict[str, AsyncMock] = {table: AsyncMock(return_value=0) for table in self._TABLES}
+        counts["system_config"] = AsyncMock(side_effect=InvalidToken("undecryptable durable override"))
+        with ExitStack() as stack:
+            self._enter_rotator_patches(stack, counts)
+            with pytest.raises(InvalidToken, match="undecryptable durable override"):
+                await rotate_all_encrypted_data(session, new_key, old_key=_new_key())
+
+        counts["system_config"].assert_awaited_once()

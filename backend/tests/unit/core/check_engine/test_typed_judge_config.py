@@ -38,6 +38,8 @@ from farna.core.check_engine.typed_judge.config import (
 from farna.db.models import Base
 from farna.db.models.check import Check
 from farna.db.models.model_backend import ModelBackend
+from farna.db.models.organisation import Organisation
+from farna.db.models.typed_judge_backend import TypedJudgeBackend
 
 BACKEND_ID = str(uuid.uuid4())
 
@@ -91,11 +93,22 @@ def _score(**overrides: Any) -> dict[str, Any]:
     return question
 
 
+@pytest.fixture(autouse=True)
+def _enable_typed_judge_flag(monkeypatch: pytest.MonkeyPatch):
+    from farna.core import feature_flags as ff
+
+    monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {"typed_judge": True})
+    monkeypatch.setattr(ff, "get_registry", lambda: ff.FeatureFlagRegistry(current_tier="community"))
+
+
 @pytest.fixture
 async def session():
     engine = create_async_engine("sqlite+aiosqlite://")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all, tables=[Check.__table__, ModelBackend.__table__])
+        await conn.run_sync(
+            Base.metadata.create_all,
+            tables=[Check.__table__, ModelBackend.__table__, Organisation.__table__, TypedJudgeBackend.__table__],
+        )
     factory = async_sessionmaker(engine, expire_on_commit=False)
     async with factory() as s:
         yield s
@@ -185,7 +198,7 @@ class TestQuestionUnion:
         with pytest.raises(JudgeConfigWriteError):
             validate_typed_judge_config(_config(backing={**_config()["backing"], "vendor": "jev"}))
 
-        validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev"}))
+        validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True}))
 
     def test_verdict_kind_derivation_is_rejected_with_the_reason(self) -> None:
         with pytest.raises(JudgeConfigWriteError) as exc_info:
@@ -439,3 +452,209 @@ class TestBackendResolutionAtTheChokepoint:
             )
 
         assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ORG_OWNED
+
+
+async def _seed_judge_backend(
+    session,
+    *,
+    org_id: uuid.UUID,
+    name: str = "jev-judge",
+    kind: str = "decision_model",
+    vendor: str | None = "jev",
+    model_class: str | None = "system_one",
+    credential_secret_key: str | None = "secretref://jev-key",
+    status: str = "active",
+    organisation_id: uuid.UUID | None = None,
+) -> TypedJudgeBackend:
+    row = TypedJudgeBackend(
+        organisation_id=organisation_id or org_id,
+        name=name,
+        kind=kind,
+        vendor=vendor,
+        model_class=model_class,
+        model_backend_id=None if kind == "decision_model" else uuid.uuid4(),
+        credential_secret_key=credential_secret_key,
+        base_url=None,
+        cost_per_call_usd=None,
+        status=status,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+class TestDecisionModelHostedEgressOptIn:
+    def test_explicit_true_opt_in_is_accepted(self) -> None:
+        assert validate_typed_judge_config(_config(backing={"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": True})) is None
+
+    @pytest.mark.parametrize(
+        "backing",
+        [
+            {"kind": "decision_model", "vendor": "jev"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": False},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": "true"},
+            {"kind": "decision_model", "vendor": "jev", "allow_hosted_egress": 1},
+        ],
+        ids=["missing", "false", "string-true", "int-one"],
+    )
+    def test_missing_false_or_non_boolean_opt_in_is_rejected_with_the_disclosure(self, backing: dict[str, Any]) -> None:
+        with pytest.raises(JudgeConfigWriteError) as exc_info:
+            validate_typed_judge_config(_config(backing=backing))
+
+        assert exc_info.value.code == CODE_INVALID
+        message = exc_info.value.message
+        assert "hosted" in message
+        assert "off the deployment" in message
+        assert "allow_hosted_egress" in message
+
+
+class TestDecisionModelBackingResolutionAtTheChokepoint:
+    async def _write(self, session, org: uuid.UUID, config: dict[str, Any]) -> Any:
+        return await create_or_update_check(
+            session,
+            org_id=org,
+            account_id=org,
+            pipeline_id=uuid.uuid4(),
+            node_id=None,
+            name="judge",
+            check_type="model_judge",
+            config_json=config,
+            failure_behaviour="warn",
+            pass_threshold=None,
+            suite_id=None,
+        )
+
+    def _dm_config(self, **backing: Any) -> dict[str, Any]:
+        return _config(backing={"kind": "decision_model", "allow_hosted_egress": True, **backing})
+
+    async def test_an_active_registry_row_is_accepted_without_a_model_backend_id(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        row = await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert row.check_type == "model_judge"
+
+    async def test_the_default_model_class_resolves_an_active_row(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        row = await self._write(session, org, self._dm_config(vendor="JEV"))
+
+        assert row.check_type == "model_judge"
+
+    async def test_a_decision_model_backing_is_refused_when_typed_judge_is_off(self, session, monkeypatch) -> None:
+        from farna.core import feature_flags as ff
+
+        monkeypatch.setattr(ff.FeatureFlagRegistry, "_overrides", {})
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_INVALID
+        assert "typed_judge" in exc_info.value.detail["detail"]
+
+    async def test_a_missing_registry_row_is_a_typed_422_naming_the_registry(self, session) -> None:
+        org = uuid.uuid4()
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+        assert "registry" in exc_info.value.detail["detail"]
+
+    async def test_an_inactive_registry_row_is_a_typed_422(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org, status="inactive")
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_ACTIVE
+
+    async def test_two_active_registry_rows_are_rejected_as_ambiguous(self, session, monkeypatch: pytest.MonkeyPatch) -> None:
+        """The chokepoint guard refuses an ambiguous active-row query result.
+
+        The partial unique index now makes two persisted active rows
+        unreachable, so the guard is exercised with a query result that returns
+        two active rows.
+        """
+        org = uuid.uuid4()
+        first = TypedJudgeBackend(
+            organisation_id=org,
+            name="first",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+        second = TypedJudgeBackend(
+            organisation_id=org,
+            name="second",
+            kind="decision_model",
+            vendor="jev",
+            model_class="system_one",
+            credential_secret_key="secretref://jev-key",
+            status="active",
+        )
+
+        class _Result:
+            def scalars(self) -> list[TypedJudgeBackend]:
+                return [first, second]
+
+        real_execute = session.execute
+
+        async def _execute(statement, *args, **kwargs):
+            if "FROM typed_judge_backends" in str(statement):
+                return _Result()
+            return await real_execute(statement, *args, **kwargs)
+
+        monkeypatch.setattr(session, "execute", _execute)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.status_code == 422
+        assert exc_info.value.detail["error"] == CODE_INVALID
+        assert "ambiguous" in exc_info.value.detail["detail"]
+        assert "exactly one active row" in exc_info.value.detail["detail"]
+
+    async def test_another_orgs_active_row_does_not_satisfy_the_backing(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org, organisation_id=uuid.uuid4())
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(vendor="jev"))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+
+    @pytest.mark.parametrize(
+        "backing",
+        [
+            {"vendor": "acme"},
+            {"vendor": "jev", "model_class": "other_class"},
+        ],
+        ids=["unsupported-vendor", "unsupported-model-class"],
+    )
+    async def test_an_unsupported_decision_model_vendor_or_class_is_rejected(self, session, backing: dict[str, Any]) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, self._dm_config(**backing))
+
+        assert exc_info.value.detail["error"] == CODE_BACKEND_NOT_FOUND
+
+    async def test_a_confidence_kind_is_never_accepted_on_a_judge_config(self, session) -> None:
+        org = uuid.uuid4()
+        await _seed_judge_backend(session, org_id=org)
+
+        with pytest.raises(HTTPException) as exc_info:
+            await self._write(session, org, _config(confidence_kind="vendor_claimed_calibrated"))
+
+        assert exc_info.value.detail["error"] == CODE_INVALID

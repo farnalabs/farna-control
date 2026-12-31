@@ -46,4 +46,24 @@ describe('useTierBackendMapping', () => {
     expect(composable.modelBackends.value.map((backend) => backend.id)).toEqual(['backend-1'])
     expect(composable.tierMapping.value).toEqual({ light: 'backend-1', standard: 'backend-1', deep: 'backend-1' })
   })
+
+  it('loads a backend that only appears on a later page', async () => {
+    const firstPage = Array.from({ length: 100 }, (_, index) => ({
+      id: `backend-${index + 1}`,
+      name: `Backend ${index + 1}`,
+    }))
+    const secondPage = [{ id: 'backend-page-2', name: 'Page Two Backend' }]
+    getMock.mockImplementation(
+      async (_url: string, options?: { params?: { query?: { page?: number } } }) => ({
+        data: { items: options?.params?.query?.page === 2 ? secondPage : firstPage, total: 101 },
+        error: undefined,
+      }),
+    )
+
+    const composable = useTierBackendMapping({ currentStep: ref(5), declaresTierMapping: () => true })
+    await flushPromises()
+
+    expect(composable.modelBackends.value.map((backend) => backend.id)).toContain('backend-page-2')
+    expect(getMock).toHaveBeenCalledTimes(2)
+  })
 })

@@ -41,7 +41,7 @@
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { LoaderIcon, Stethoscope } from '@lucide/vue'
-import { api } from '@/lib/api/client'
+import { fetchAllModelBackends } from '@/lib/api/modelBackends'
 import { formatApiError } from '@/lib/api/formatError'
 import { usePlanStore } from '@/stores/planStore'
 import { useAssistantStore } from '@/composables/useAssistantStore'
@@ -100,14 +100,7 @@ const disabledReason = computed<string | null>(() => {
  */
 async function checkConfigured(): Promise<void> {
   try {
-    const { data, error } = await api.GET('/api/v1/model-backends', {
-      params: { query: { page_size: 100 } },
-    })
-    if (error) {
-      configured.value = false
-      return
-    }
-    configured.value = (data?.items ?? []).some(b => b.has_credentials === true)
+    configured.value = (await fetchAllModelBackends()).some(b => b.has_credentials === true)
   } catch {
     // Fail closed: an unknown configuration state must not launch a
     // conversation the backend cannot answer.

@@ -778,6 +778,7 @@
 import { ref, computed, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../lib/api/client'
+import { fetchAllModelBackends } from '../lib/api/modelBackends'
 import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
@@ -1196,7 +1197,6 @@ async function doValidate() {
   }
 }
 
-// Model backends and schemas for ref pickers
 const modelBackends = ref<ModelBackendItem[]>([])
 const allSchemas = ref<{ id: string; name?: string }[]>([])
 const modelBackendOptions = computed(() => [
@@ -1209,16 +1209,16 @@ const schemaOptions = computed(() => [
 ])
 
 async function loadPickers() {
-  try {
-    const [mbResp, schResp] = await Promise.all([
-      api.GET('/api/v1/model-backends', { params: { query: { page: 1, page_size: 100 } } }),
-      api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
-    ])
-    if (mbResp.data) modelBackends.value = (mbResp.data as { items?: ModelBackendItem[] }).items ?? []
-    if (schResp.data) allSchemas.value = (schResp.data as { items?: { id: string; name?: string }[] }).items ?? []
-  } catch (e: unknown) {
-    console.warn('Failed to load picker data', e)
-  }
+  const [backendsResult, schemasResult] = await Promise.allSettled([
+    fetchAllModelBackends(),
+    api.GET('/api/v1/schemas', { params: { query: { page: 1, page_size: 100 } } }),
+  ])
+  if (backendsResult.status === 'fulfilled') modelBackends.value = backendsResult.value as ModelBackendItem[]
+  else console.warn('Failed to load model backend picker options', formatApiError(backendsResult.reason))
+  if (schemasResult.status === 'fulfilled') {
+    if (schemasResult.value.error) console.warn('Failed to load schema picker options', formatApiError(schemasResult.value.error))
+    else if (schemasResult.value.data) allSchemas.value = (schemasResult.value.data as { items?: { id: string; name?: string }[] }).items ?? []
+  } else console.warn('Failed to load schemas for pickers', formatApiError(schemasResult.reason))
 }
 void loadPickers()
 </script>

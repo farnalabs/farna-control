@@ -257,8 +257,7 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     wrapper.unmount()
   })
 
-  // -- triggerRun: falsy run response skips navigation (FAR-1717) --
-  it('triggerRun with a null run response skips navigation and reports no error', async () => {
+  it('triggerRun with a null run response skips navigation and reports the missing run', async () => {
     router.push('/pipelines/test-pipeline-id/editor')
     await router.isReady()
     const wrapper = mountEditor()
@@ -279,7 +278,8 @@ describe('PipelineEditorView — branch coverage sweep', () => {
     expect(pushSpy).not.toHaveBeenCalledWith(
       expect.objectContaining({ name: 'run-detail' }),
     )
-    expect(vm.runError).toBeNull()
+    expect(vm.runError).toBe('Failed to start run: the server did not return a run.')
+    expect(vm.showRunDialog).toBe(true)
     pushSpy.mockRestore()
     wrapper.unmount()
   })
