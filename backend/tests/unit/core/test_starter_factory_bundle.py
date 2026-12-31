@@ -36,6 +36,7 @@ from farna.core.library_service.install import (
     _prepare_install_bundle,
     _resolve_agent_chain_primitives,
     _template_agent_refs_in_pin,
+    _template_node_entry,
     install_collection,
     install_library_item,
 )
@@ -741,6 +742,20 @@ class TestTemplateAgentReferenceHelpers:
         assert len(bundle["pipeline"]["graph_nodes_json"]) == 1
         assert bundle["pipeline"]["graph_nodes_json"][0]["agent_id"] == str(implementer.id)
 
+    def test_bundle_fallback_reuses_pinned_chain_and_dedupes_repeated_refs(self) -> None:
+        base = _primitive(("agent", "implementer-base"))
+        template_a = _template_with_refs("uses-a", [{"id": "n1", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        template_b = _template_with_refs("uses-b", [{"id": "n2", "node_type": "sandbox_agent", "agent_slug": "implementer", "agent_version": 1}])
+        bundle = _build_bundle_from_pins([base, template_a, template_b])
+        assert [agent["slug"] for agent in bundle["agents"]] == ["implementer-base", "implementer"]
+        implementer_entry = next(agent for agent in bundle["agents"] if agent["slug"] == "implementer")
+        assert all(node["agent_id"] == implementer_entry["id"] for node in bundle["pipeline"]["graph_nodes_json"])
+
+    def test_template_node_entry_raises_when_agent_reference_has_no_candidate(self) -> None:
+        node = {"id": "n", "node_type": "sandbox_agent", "agent_slug": "ghost-role", "agent_version": 1}
+        with pytest.raises(CollectionInstallError, match="not available to this install"):
+            _template_node_entry(node, {"n": "local"}, [], {}, agents=[], template_agent_resolutions=None)
+
     def test_bundle_directly_resolves_a_builtin_recipe_reference(self) -> None:
         bundle = _build_bundle_from_pins([_recipe(_STARTER_PR_REVIEW_SLUG)])
         assert [agent["slug"] for agent in bundle["agents"]] == ["reviewer-base", "reviewer"]
@@ -938,6 +953,11 @@ class TestPlannedParentHelpers:
         monkeypatch.setattr(preflight_mod, "_imported_agent_identity_state", AsyncMock(return_value=(set(), set())))
         issues = await preflight_mod._agent_definition_issues(AsyncMock(), ORG_ID, {"agents": [{"name": "Not A Published Harness"}]})
         assert not issues
+
+    def test_planned_parent_by_id_misses_return_none(self) -> None:
+        planned = _planned_parent(slug="other")
+        assert transfer._planned_parent_by_id({("other", 1): planned}, uuid.uuid4()) is None
+        assert transfer._planned_parent_by_id(None, planned.version_id) is None
 
     async def test_planned_parent_resolves_by_extends_and_parent_id(self) -> None:
         planned = _planned_parent(slug="bundle-parent")

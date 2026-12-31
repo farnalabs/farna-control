@@ -1750,8 +1750,17 @@ def _build_bundle_from_pins(
     schema_ids_by_slug = {p.slug: str(p.id) for p in resolved_pins if p.primitive_type == "schema"}
     referenced_agent_keys = _referenced_template_agent_keys(resolved_pins)
     fallback_agent_pins = _template_fallback_agent_pins(resolved_pins, template_agent_resolutions)
+    ordered_pins: list[LibraryPrimitive] = []
+    fallback_inserted = False
+    for pin in resolved_pins:
+        if pin.primitive_type == "pipeline_template" and fallback_agent_pins and not fallback_inserted:
+            ordered_pins.extend(fallback_agent_pins)
+            fallback_inserted = True
+        ordered_pins.append(pin)
+    if fallback_agent_pins and not fallback_inserted:
+        ordered_pins.extend(fallback_agent_pins)
 
-    for pin in [*fallback_agent_pins, *resolved_pins]:
+    for pin in ordered_pins:
         ptype = pin.primitive_type
         content = pin.content_json or {}
         triggers.extend(collect_trigger_declarations(content, owner=pin.name))
@@ -2291,8 +2300,6 @@ def _bind_template_agent_reference(
     pin: LibraryPrimitive | None,
 ) -> bool:
     """Bind a node's ``agent_slug`` reference; return True when one was present."""
-    if not isinstance(node, dict) or not isinstance(node.get("agent_slug"), str) or not node.get("agent_slug", "").strip():
-        return False
     ref = _template_node_agent_ref(node, pin_name=pin.name if pin is not None else "Pipeline template")
     if ref is None:
         return False
