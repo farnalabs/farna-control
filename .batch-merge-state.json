@@ -177,6 +177,37 @@
       "title": "feat(FAR-3777): build generic Starter Factory collection and recipes"
     }
   ],
+  "failed_at": "2026-12-31T22:27:49Z",
+  "failed_jobs": [
+    {
+      "conclusion": "failure",
+      "id": 164264370592,
+      "name": "Validation: new issues gate (SonarCloud)"
+    },
+    {
+      "conclusion": "failure",
+      "id": 164264497818,
+      "name": "Validation: summary"
+    }
+  ],
+  "failure": {
+    "attempt": 1,
+    "conclusion": "failure",
+    "failed_jobs": [
+      {
+        "conclusion": "failure",
+        "id": 164264370592,
+        "name": "Validation: new issues gate (SonarCloud)"
+      },
+      {
+        "conclusion": "failure",
+        "id": 164264497818,
+        "name": "Validation: summary"
+      }
+    ],
+    "reason": "validation_failed",
+    "run_id": 53045216385
+  },
   "included": [
     {
       "head_ref": "deliver/far-3780-evasion",
@@ -219,10 +250,11 @@
     "batch_size": 3,
     "max_batch_size": 8
   },
-  "phase": "awaiting_validation",
+  "phase": "failed_validation",
   "previous_run_ids": [],
   "run_id": 53045216385,
-  "updated_at": "2026-12-31T22:01:52Z",
+  "updated_at": "2026-12-31T22:27:49Z",
+  "validation_conclusion": "failure",
   "validation_pr_number": 5045,
   "version": 1
 }
