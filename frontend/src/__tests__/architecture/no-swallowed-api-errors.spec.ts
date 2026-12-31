@@ -127,15 +127,6 @@ function enclosingScope(node: ts.Node): ts.Node {
   return enclosingFunction(node) ?? node.getSourceFile()
 }
 
-function statementOf(node: ts.Node): ts.Statement | null {
-  let cur: ts.Node | undefined = node
-  while (cur) {
-    if (ts.isStatement(cur)) return cur
-    cur = cur.parent
-  }
-  return null
-}
-
 /** Local identifier bound to the `error` property of an object binding pattern, if any. */
 function objectErrorBindingName(pattern: ts.ObjectBindingPattern): string | null {
   for (const element of pattern.elements) {
@@ -322,12 +313,12 @@ function variableReadsError(
   const fromPos = declNode.getEnd()
   return identifierUsedIn(scope, declName, fromPos, (ref) => {
     const p = ref.parent
-    if (
-      ts.isPropertyAccessExpression(p) &&
-      p.expression === ref &&
-      (p.name.text === 'error' || p.name.text === 'response')
-    ) {
-      return true
+    // Direct access or a property chain rooted at the result
+    // (`outcome.res.error`, `schemasResult.value.error`).
+    let access: ts.Node = ref
+    while (ts.isPropertyAccessExpression(access.parent) && access.parent.expression === access) {
+      if (access.parent.name.text === 'error' || access.parent.name.text === 'response') return true
+      access = access.parent
     }
     if (
       ts.isCallExpression(p) &&
@@ -382,12 +373,74 @@ function variableReadsError(
     if (ts.isCallExpression(p) && p.arguments.includes(ref)) {
       if (callHelperReadsError(p, p.arguments.indexOf(ref), sourceFile)) return true
     }
-    // the variable is used in an expression that reads `.error` / `.response`
-    // (e.g. `responses.some((r) => r.response.status === 403)`)
-    const stmt = statementOf(ref)
-    if (stmt && /\.(error|response)\b/.test(stmt.getText())) return true
+    // the variable's value is iterated and the element's `.error` / `.response`
+    // is read (e.g. `responses.some((r) => r.response.status === 403)`), or a
+    // collection containing it is (e.g. `[a, b].find((r) => r.error)`). This
+    // must be derived from THIS result — an unrelated `.error` elsewhere in the
+    // same statement (`if (!res.data) return form.error`) does not count.
+    if (derivedValueReadsError(ref)) return true
     return false
   })
+}
+
+const ITERATION_METHODS = new Set([
+  'some',
+  'every',
+  'find',
+  'findIndex',
+  'filter',
+  'map',
+  'flatMap',
+  'forEach',
+  'reduce',
+  'reduceRight',
+])
+
+/** Methods whose result keeps the same element type, so a chained iteration still reads this result's elements. */
+const ELEMENT_PRESERVING_METHODS = new Set(['filter', 'slice', 'concat', 'sort', 'reverse'])
+
+function iterationCallbackReadsError(
+  method: string,
+  callback: ts.Expression | undefined,
+): boolean {
+  if (!callback || (!ts.isArrowFunction(callback) && !ts.isFunctionExpression(callback))) return false
+  const elementParamIndex = method === 'reduce' || method === 'reduceRight' ? 1 : 0
+  if (!callback.parameters[elementParamIndex]) return false
+  return functionReadsErrorOnParam(callback, elementParamIndex)
+}
+
+/** Does `expr` flow (through array/iteration operations) into a read of `.error` / `.response`? */
+function derivedValueReadsError(expr: ts.Expression, depth = 0): boolean {
+  if (depth > 8) return false
+  const parent = expr.parent
+  if (!parent) return false
+  if (
+    (ts.isParenthesizedExpression(parent) ||
+      ts.isAsExpression(parent) ||
+      ts.isSatisfiesExpression(parent) ||
+      ts.isNonNullExpression(parent) ||
+      ts.isAwaitExpression(parent)) &&
+    parent.expression === expr
+  ) {
+    return derivedValueReadsError(parent, depth + 1)
+  }
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === expr) {
+    if (parent.name.text === 'error' || parent.name.text === 'response') return true
+    const call = parent.parent
+    if (ts.isCallExpression(call) && call.expression === parent) {
+      if (ITERATION_METHODS.has(parent.name.text)) {
+        if (iterationCallbackReadsError(parent.name.text, call.arguments[0])) return true
+        if (ELEMENT_PRESERVING_METHODS.has(parent.name.text)) {
+          return derivedValueReadsError(call, depth + 1)
+        }
+      }
+    }
+    return false
+  }
+  if (ts.isArrayLiteralExpression(parent) && parent.elements.includes(expr)) {
+    return derivedValueReadsError(parent, depth + 1)
+  }
+  return false
 }
 
 function analyzePromiseAll(
@@ -774,6 +827,30 @@ describe('api results must not swallow openapi-fetch errors (FAR-3797)', () => {
     )
     expect(violations).toHaveLength(1)
     expect(violations[0].reason).toContain('var-without-error-read')
+  })
+
+  it('flags a result whose error is shadowed by an unrelated .error in the same statement', () => {
+    const { violations } = scanSource(
+      `export async function save(form: { error?: string }) {
+        const res = await api.POST('/api/v1/things', { body: {} })
+        if (!res.data) return form.error
+        return res.data
+      }`,
+      'synthetic.ts',
+    )
+    expect(violations).toHaveLength(1)
+    expect(violations[0].reason).toContain('var-without-error-read')
+  })
+
+  it('accepts an error read derived from the result through array iteration', () => {
+    const { violations } = scanSource(
+      `export async function check() {
+        const responses = await Promise.all([api.GET('/api/v1/a'), api.GET('/api/v1/b')])
+        return responses.some((r) => r.response?.status === 403)
+      }`,
+      'synthetic.ts',
+    )
+    expect(violations).toEqual([])
   })
 
   it('flags a discarded result and a .then that drops the error', () => {

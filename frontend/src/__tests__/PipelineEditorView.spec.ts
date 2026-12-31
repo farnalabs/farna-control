@@ -245,6 +245,7 @@ interface PipelineEditorVm {
   connectors: ConnectorFixture[]
   modelBackends: ModelBackendFixture[]
   modelBackendsLoaded: boolean
+  agentCatalogLoaded: boolean
   schemas: SchemaFixture[]
   snapshots: SnapshotFixture[]
   folders: FolderItem[]
@@ -888,6 +889,55 @@ describe('PipelineEditorView', () => {
       expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
       expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+    } finally {
+      warn.mockRestore()
+      apiGet.mockImplementation(defaultGet)
+    }
+    wrapper.unmount()
+  })
+
+  // FAR-3797: transport/timeout rejections on the best-effort catalogue legs
+  // also log and degrade to empty pickers rather than being swallowed by a
+  // bare `.catch(() => [])`.
+  it('loadCatalog logs each catalogue leg that rejects and keeps loading (FAR-3797)', async () => {
+    router.push('/pipelines/test-pipeline-id/editor')
+    await router.isReady()
+    const wrapper = mountEditor()
+    await flushPromises()
+    const vm = editorVm(wrapper)
+    const apiGet = api.GET as ReturnType<typeof vi.fn>
+    const defaultGet = apiGet.getMockImplementation() as (url: string) => Promise<unknown>
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiGet.mockImplementation((url: string) => {
+        const target = String(url)
+        if (target.includes('/api/v1/parameter-schemas')) return Promise.reject(new Error('parameter schemas timeout'))
+        if (target.includes('/api/v1/schemas')) return Promise.reject(new Error('schemas timeout'))
+        if (target.includes('/api/v1/connectors')) return Promise.reject(new Error('connectors timeout'))
+        if (target.includes('/api/v1/model-backends')) return Promise.reject(new Error('model backends timeout'))
+        if (target.includes('/snapshots')) return Promise.reject(new Error('snapshots timeout'))
+        if (target.includes('/api/v1/agents')) return Promise.reject(new Error('agents timeout'))
+        return defaultGet(target)
+      })
+      await vm.loadCatalog()
+      await nextTick()
+      expect(vm.connectors).toEqual([])
+      expect(vm.schemas).toEqual([])
+      expect(vm.snapshots).toEqual([])
+      expect(vm.paramSchemas).toEqual([])
+      expect(vm.modelBackends).toEqual([])
+      expect(vm.modelBackendsLoaded).toBe(false)
+      expect(vm.agents).toEqual([])
+      expect(vm.agentCatalogLoaded).toBe(false)
+      const messages = warn.mock.calls.map((call) => String(call[0]))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load agents'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load connector options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load model backends'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load schema options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load snapshot options'))
+      expect(messages).toContainEqual(expect.stringContaining('Failed to load parameter schema options'))
+      // The healthy leg still loads: one failed catalogue never blanks the rest.
+      expect(vm.pipeline).toBeDefined()
     } finally {
       warn.mockRestore()
       apiGet.mockImplementation(defaultGet)
