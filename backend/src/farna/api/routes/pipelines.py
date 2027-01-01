@@ -1758,6 +1758,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         le=604800,
         description="Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.",
     )
+    input_schema_json: dict[str, Any] | None = Field(
+        default=None,
+        description="Inline JSON Schema defining the node's input shape.",
+    )
     output_schema_json: dict[str, Any] | None = Field(
         default=None,
         description="Inline JSON Schema defining the node's output shape.",

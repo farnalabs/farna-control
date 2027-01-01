@@ -4250,9 +4250,10 @@ async def _bound_org(org_id: uuid.UUID) -> AsyncIterator[None]:  # NOSONAR S7503
     context (and the next org's tick) never inherits it.
 
     Failures OUTSIDE the per-org loop (org collection, the pause read, the
-    liveness heartbeat) have no organisation and keep the announced
-    ``no_org_context`` drop — persisting those would need the system/unknown
-    organisation schema decision reported under FAR-1417/FAR-1484.
+    liveness heartbeat) have no organisation and are retained as unattributed
+    ERROR records, never guessed to an organisation — recording them against a
+    tenant would need the system/unknown organisation schema decision reported
+    under FAR-1417/FAR-1484.
     """
     token = org_id_var.set(str(org_id))
     try:
@@ -9942,10 +9943,10 @@ async def _reconcile_boxes(
     for org_id in org_ids:
         # FAR-1501: the whole per-org tick runs with THIS org bound so every
         # ERROR emitted below — ``read failed (org ...)``, terminalizer
-        # failures, per-row re-enqueue/Redis failures — is attributed by
-        # ErrorTrackingLogHandler instead of dropped as no_org_context.
-        # ``_bound_org`` resets in finally, so neither the pre-loop phases
-        # nor the next org's tick inherit the binding.
+        # failures, per-row re-enqueue/Redis failures — is attributed to that
+        # org by ErrorTrackingLogHandler; unbound ERROR records are retained
+        # with absent attribution. ``_bound_org`` resets in finally, so neither
+        # the pre-loop phases nor the next org's tick inherit the binding.
         async with _bound_org(org_id):
             if stage is not None:
                 stage["op"] = f"reconcile_org:{org_id}"

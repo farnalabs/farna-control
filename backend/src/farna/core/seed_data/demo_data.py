@@ -274,8 +274,8 @@ async def _resolve_demo_org_id(factory: async_sessionmaker[AsyncSession], slug: 
     gone. Re-read it by slug: an idempotent re-run finds the row an earlier
     boot committed (the caller then binds and attributes), while a first-run
     failure has rolled back its own insert and returns ``None`` — the caller
-    keeps the announced ``no_org_context`` drop instead of binding an id the
-    ``error_events.organisation_id`` FK would reject. A failure to resolve
+    logs the failure unbound with absent attribution rather than binding an id
+    the ``error_events.organisation_id`` FK would reject. A failure to resolve
     degrades to ``None`` with a log: resolving must never mask the original
     seed failure.
     """
@@ -321,13 +321,15 @@ async def seed_demo_orgs(factory: async_sessionmaker[AsyncSession]) -> None:
         except (ValueError, IntegrityError):
             # FAR-1539: attribute ``demo_org.seed_failed`` to the demo org when
             # a row survives the rollback (idempotent re-run), so
-            # ErrorTrackingLogHandler persists it instead of dropping it as
-            # no_org_context. ``_bound_org`` resets in finally, so the next
-            # spec's tick and the caller's context never inherit the binding.
+            # ErrorTrackingLogHandler attributes it to that org; unbound ERROR
+            # records are retained with absent attribution. ``_bound_org``
+            # resets in finally, so the next spec's tick and the caller's
+            # context never inherit the binding.
             org_id = await _resolve_demo_org_id(factory, slug)
             if org_id is None:
-                # No surviving organisation to attribute — keep the announced
-                # drop rather than fabricate a binding the FK would reject.
+                # No surviving organisation to attribute — log the failure
+                # unbound with absent attribution rather than fabricate a
+                # binding the FK would reject.
                 _log.exception("demo_org.seed_failed", extra={"slug": slug})
                 continue
             async with _bound_org(org_id):
