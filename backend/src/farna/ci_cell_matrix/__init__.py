@@ -588,24 +588,30 @@ def _live_parity_cell_problems(cell: MatrixCell) -> list[str]:
     return problems
 
 
+def _live_parity_entry_problem(entry: LiveParityEntry, live_cells: Sequence[MatrixCell]) -> str | None:
+    if entry.seam not in LIVE_PARITY_SEAMS:
+        return None
+    expected_binding = entry.binding
+    if expected_binding is None and len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) > 1:
+        return None
+    if any(cell.seam == entry.seam and cell.ports == (entry.port,) and cell.binding == expected_binding for cell in live_cells):
+        return None
+    label = f" binding {expected_binding!r}" if expected_binding is not None else ""
+    return f"matrix must contain a live parity cell for the {entry.seam} seam{label}"
+
+
 def _live_parity_problems(matrix: CellMatrix, definition: MatrixDefinition) -> list[str]:
     live_cells = matrix.of_class("live_parity")
     problems: list[str] = []
     for cell in live_cells:
         problems.extend(_live_parity_cell_problems(cell))
     for seam, expected_port in LIVE_PARITY_SEAMS.items():
-        seam_cells = [cell for cell in live_cells if cell.seam == seam and cell.ports == (expected_port,)]
-        if not seam_cells:
+        if not any(cell.seam == seam and cell.ports == (expected_port,) for cell in live_cells):
             problems.append(f"matrix must contain a live parity cell for the {seam} seam")
     for entry in definition.live_parity:
-        if entry.seam not in LIVE_PARITY_SEAMS:
-            continue
-        expected_binding = entry.binding
-        if expected_binding is None and len(LIVE_PARITY_SEAM_BINDINGS[entry.seam]) > 1:
-            continue
-        if not any(cell.seam == entry.seam and cell.ports == (entry.port,) and cell.binding == expected_binding for cell in live_cells):
-            label = f" binding {expected_binding!r}" if expected_binding is not None else ""
-            problems.append(f"matrix must contain a live parity cell for the {entry.seam} seam{label}")
+        problem = _live_parity_entry_problem(entry, live_cells)
+        if problem is not None:
+            problems.append(problem)
     return problems
 
 
