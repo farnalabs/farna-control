@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "73547117848b481dee7b3989a2eb640a4b9aa03f",
+  "batch_head_sha": "52ca46d07b027a2e03c238eda5d90c529d72ae51",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
   "checkpointed_at": "2027-01-01T14:26:56Z",
@@ -142,13 +142,7 @@
       ],
       "number": 4958,
       "title": "feat(FAR-3726): ship separate Reviewer Starter bundle and review recipe"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3766-trace-e2e",
       "head_sha": "4c5656536986ed17d502fbb8ed17958b3aa7c375",
@@ -160,7 +154,13 @@
       ],
       "number": 5038,
       "title": "test(FAR-3766): prove trace reference end to end from harness stream to API and MCP"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "ticket-far-3806",
       "head_sha": "888e32273b48230a7fd35a456510fd7ac5b640ac",
@@ -224,6 +224,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T14:26:59Z",
+  "updated_at": "2027-01-01T14:30:57Z",
   "version": 1
 }
