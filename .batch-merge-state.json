@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6",
+  "batch_head_sha": "4e219f595e0d1bfa42d8580d8b067184858151e4",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
   "checkpointed_at": "2027-01-01T14:26:56Z",
@@ -297,9 +297,18 @@
       "group_total": 4,
       "partial": false,
       "sha": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 4,
+      "group_key": "job:Validation: sonarcloud",
+      "group_total": 4,
+      "partial": false,
+      "sha": "4e219f595e0d1bfa42d8580d8b067184858151e4"
     }
   ],
-  "repair_commit": "93d71b4d0257f355ca8612f61dbc87f48d32d8c6",
+  "repair_commit": "4e219f595e0d1bfa42d8580d8b067184858151e4",
   "repair_progress": {
     "groups": [
       {
@@ -344,12 +353,45 @@
     "groups_done": [
       "file:backend/tests/integration/test_trace_ref_e2e.py",
       "file:tests/integration/test_sso_licence_degradation.py",
-      "file:tests/integration/test_trace_ref_e2e.py"
+      "file:tests/integration/test_trace_ref_e2e.py",
+      "job:Validation: sonarcloud"
     ],
     "run_id": 53153042699
   },
   "run_id": 53153042699,
-  "updated_at": "2027-01-01T15:25:13Z",
+  "sonar_exceptions": [
+    {
+      "action": "nosonar",
+      "code": "\"LANGFUSE_BASE_URL\": f\"http://{LOOPBACK_HOST}:{langfuse_port}\",  # NOSONAR - loopback fake server only",
+      "file": "scripts/smoke_runner_trace_proof.py",
+      "line": 328,
+      "pr_number": 5077,
+      "reason": "loopback fake server only",
+      "rule": "",
+      "timestamp": "2027-01-01T15:28:17Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "\"baseURL\": f\"http://{LOOPBACK_HOST}:{model_port}/v1\",  # NOSONAR - loopback fake server only",
+      "file": "scripts/smoke_runner_trace_proof.py",
+      "line": 336,
+      "pr_number": 5077,
+      "reason": "loopback fake server only",
+      "rule": "",
+      "timestamp": "2027-01-01T15:28:17Z"
+    },
+    {
+      "action": "nosonar",
+      "code": "base_url = f\"http://{LOOPBACK_HOST}:{port}\"  # NOSONAR - loopback serve endpoint only",
+      "file": "scripts/smoke_runner_trace_proof.py",
+      "line": 419,
+      "pr_number": 5077,
+      "reason": "loopback serve endpoint only",
+      "rule": "",
+      "timestamp": "2027-01-01T15:28:17Z"
+    }
+  ],
+  "updated_at": "2027-01-01T15:28:19Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5077,
   "version": 1
