@@ -1188,10 +1188,11 @@ def _assert_checkpointer_ownership_query(conn: _FakeConn, app_user: str) -> None
 class TestReturnCheckpointerTablesToAppRole:
     """Repair restores (admin-owned) and recognised legacy-owned checkpointer tables."""
 
-    def test_legacy_runtime_owners_are_exactly_the_two_documented_roles(self) -> None:
+    def test_legacy_runtime_owners_are_exactly_the_documented_roles(self) -> None:
         assert set(_LEGACY_RUNTIME_OWNERS) == {
             f"app_{LEGACY_OWNER_ROLE}",
             f"{LEGACY_OWNER_ROLE}_app",
+            "staging_modulo",
         }
 
     async def test_admin_owned_tables_are_transferred(self) -> None:
