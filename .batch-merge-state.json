@@ -149,8 +149,8 @@
       "title": "feat(FAR-3651): persist loop edge metadata in pipeline graphs"
     }
   ],
-  "phase": "composing",
+  "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T17:48:46Z",
+  "updated_at": "2027-01-01T17:48:50Z",
   "version": 1
 }
