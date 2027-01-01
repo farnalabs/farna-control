@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "5d8b5d5210114be2320c22217febc6b0832c09f3",
-  "batch_head_sha": "cb403f3ad3f5498d29c004107f744ea8ff6e9300",
+  "batch_head_sha": "8fe522abb9f2147fafa30dd3c654f96258dc804a",
   "batch_id": "1798790373-9c1a0df8",
   "branch": "batch/1798790373-9c1a0df8",
   "checkpointed_at": "2027-01-01T07:59:51Z",
@@ -178,13 +178,7 @@
       ],
       "number": 5056,
       "title": "feat(FAR-3679) [partial]: workspace scoping for external agents, MCP servers, parameter schemas and composite templates"
-    }
-  ],
-  "options": {
-    "batch_size": 3,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "fix/far-3813-run-detail-metadata-rows",
       "head_sha": "78b4d61eacd6a49381c5067190da47a71163bd0d",
@@ -197,8 +191,23 @@
       "title": "test(FAR-3813): expect six run-detail metadata rows including queue priority"
     }
   ],
-  "phase": "conflict_pending",
+  "options": {
+    "batch_size": 3,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
+  "phase": "preflight_failed",
+  "preflight_failures": [
+    {
+      "files": [
+        "backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py",
+        "backend/src/farna/db/migrations/versions/0420_unattributed_preauth_errors.py"
+      ],
+      "job": "migration_heads",
+      "message": "multiple Alembic migration heads detected: 0420_definition_workspace_scope (backend/src/farna/db/migrations/versions/0420_definition_workspace_scope.py), 0420_unattributed_preauth_errors (backend/src/farna/db/migrations/versions/0420_unattributed_preauth_errors.py); reconcile down_revision so exactly one head remains"
+    }
+  ],
   "run_id": null,
-  "updated_at": "2027-01-01T08:04:52Z",
+  "updated_at": "2027-01-01T08:05:35Z",
   "version": 1
 }
