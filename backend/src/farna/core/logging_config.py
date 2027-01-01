@@ -158,11 +158,6 @@ def record_unattributed_outcome(outcome: str, *, logger: logging.Logger, event: 
 
 
 def _get_unattributed_session_factory() -> "async_sessionmaker[AsyncSession]":
-    """Return the system session factory for unattributed error persistence.
-
-    A seam so the unit suite can refuse a real system-database connection
-    without replacing the general system session factory used by routes.
-    """
     from farna.api.dependencies import get_or_create_system_session_factory
 
     return get_or_create_system_session_factory()
@@ -339,12 +334,7 @@ def _resolve_log_level(module_name: str) -> str:
 
 
 def _log_async_emit_error(future: asyncio.Task[None]) -> None:
-    """Log unhandled async emit errors; cancelled tasks have nothing to report.
-
-    Cancellation is expected during loop/process shutdown and ``future.exception()``
-    raises ``CancelledError`` on a cancelled task. Letting that escape the done
-    callback makes asyncio emit an ERROR record that re-enters this handler.
-    """
+    """Log any unhandled exception from ErrorTrackingLogHandler's async emit."""
     try:
         exc = future.exception()
     except asyncio.CancelledError:

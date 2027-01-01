@@ -1213,7 +1213,6 @@ def test_resolve_log_level_defaults_to_info(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 async def test_log_async_emit_error_ignores_cancelled_future(caplog: pytest.LogCaptureFixture) -> None:
-    """Cancellation is expected during shutdown and must not raise or log."""
     task = asyncio.create_task(asyncio.sleep(10))
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
@@ -1244,7 +1243,6 @@ def test_log_async_emit_error_ignores_clean_future(caplog: pytest.LogCaptureFixt
 def test_get_unattributed_session_factory_delegates_to_dependency_factory(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The real unattributed seam returns the dependency module's factory."""
     from farna.api import dependencies as deps_mod
 
     sentinel = object()
@@ -1382,9 +1380,6 @@ def test_discard_request_unattributed_empty_context() -> None:
 async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The unit guard discards unexpected persistence without opening a socket."""
-    import gc
-
     from farna.api import dependencies as deps
     from farna.core import logging_config as logging_mod
     from farna.core.error_tracking import metrics as metrics_mod
@@ -1427,7 +1422,6 @@ async def test_unattributed_persistence_never_dials_a_database_in_unit_tests(
     assert result is False
     assert not attempts
     assert outcomes == ["discarded"]
-    gc.collect()
 
 
 async def test_unattributed_failed_write_is_not_marked_suppressed(

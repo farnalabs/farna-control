@@ -20,15 +20,6 @@ os.environ.setdefault("FARNA_CONTROL_ADMIN_PASSWORD", "test")
 
 @pytest.fixture(autouse=True)
 def _restore_root_logging() -> Generator[None, None, None]:
-    """Restore root logging after lifespan tests configure the application.
-
-    Lifespan tests call ``configure_logging()``, which replaces non-pytest root
-    handlers and attaches a real ``ErrorTrackingLogHandler``; without restoring,
-    that handler ingests every later test's ERROR records in the same worker
-    (FAR-3820). This mirrors the local fixture in
-    ``tests/unit/core/test_boot_timing.py``. Pytest's own capture handlers are
-    the same handler instances across phases, so restoring the snapshot is safe.
-    """
     root = logging.getLogger()
     handlers = list(root.handlers)
     level = root.level
@@ -38,6 +29,14 @@ def _restore_root_logging() -> Generator[None, None, None]:
     for handler in handlers:
         root.addHandler(handler)
     root.setLevel(level)
+
+
+@pytest.fixture(autouse=True)
+def _guard_unattributed_persistence(monkeypatch: pytest.MonkeyPatch) -> None:
+    from farna.core import logging_config as _logging_config
+    from tests.helpers.unattributed_persistence_guard import install_unattributed_persistence_guard
+
+    install_unattributed_persistence_guard(monkeypatch, _logging_config)
 
 
 @pytest.fixture(autouse=True)
@@ -220,9 +219,7 @@ def _provisioned_system_engine(request: pytest.FixtureRequest, monkeypatch: pyte
     initialises the engine factory itself, so an un-provisioned reading would
     503 every trigger delivery here. With a provisioned URL the flag reads
     False exactly as in production; the created engine is lazy and never
-    connects. The unattributed error-persistence path's session-factory seam is
-    replaced with a refusal guard, so that path fails loudly instead of dialling
-    the configured URL.
+    connects (every system session is overridden per test).
 
     This fixture is registered in the UNIT conftest rather than
     ``tests/unit/api/conftest.py`` (it lived there, FAR-523): pytest keys an
@@ -254,11 +251,8 @@ def _provisioned_system_engine(request: pytest.FixtureRequest, monkeypatch: pyte
     if not _verify_identity_patch_needed(request):
         return
     from farna.api import dependencies as _deps
-    from farna.core import logging_config as _logging_config
-    from tests.helpers.unattributed_persistence_guard import install_unattributed_persistence_guard
 
     monkeypatch.setattr(_deps, "get_settings", lambda: _ProvisionedSystemSettings())
-    install_unattributed_persistence_guard(monkeypatch, _logging_config)
 
 
 #: The module whose import constructs the FastAPI application singleton
