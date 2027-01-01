@@ -1,5 +1,5 @@
 {
-  "attempt": 1,
+  "attempt": 2,
   "base_sha": "9ff6aab994c4c60eb504998ae4d500209951c3de",
   "batch_head_sha": "5ad1f9d20554202abf13c0a0b8e68927c0847af6",
   "batch_id": "1798774954-a5c4297a",
@@ -7,7 +7,6 @@
   "checkpointed_at": "2027-01-01T03:42:46Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
-  "continuation_run_id": "5156f3cb-e81b-44ba-b359-10c89e4a33fd",
   "created_at": "2027-01-01T03:42:34Z",
   "deterministic_repair": {
     "at": "2027-01-01T04:16:38Z",
@@ -21,7 +20,7 @@
     "status": "fallback",
     "transforms": []
   },
-  "dispatched_at": "2027-01-01T03:50:37Z",
+  "dispatched_at": "2027-01-01T04:30:38Z",
   "excluded": [
     {
       "head_sha": "ed7aff58644222a9c5613410cfff20b3072fd4d0",
@@ -156,47 +155,6 @@
       "title": "fix(FAR-3798): return 503 with the initialisation cause when a discovery model backend failed hub init"
     }
   ],
-  "failed_at": "2027-01-01T04:16:04Z",
-  "failed_jobs": [
-    {
-      "conclusion": "failure",
-      "id": 164382016057,
-      "name": "Validation: backend non-unit suites"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164382190687,
-      "name": "Validation: backend unit (shard 5/6)"
-    },
-    {
-      "conclusion": "failure",
-      "id": 164390061215,
-      "name": "Validation: summary"
-    }
-  ],
-  "failure": {
-    "attempt": 1,
-    "conclusion": "failure",
-    "failed_jobs": [
-      {
-        "conclusion": "failure",
-        "id": 164382016057,
-        "name": "Validation: backend non-unit suites"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164382190687,
-        "name": "Validation: backend unit (shard 5/6)"
-      },
-      {
-        "conclusion": "failure",
-        "id": 164390061215,
-        "name": "Validation: summary"
-      }
-    ],
-    "reason": "validation_failed",
-    "run_id": 53084620962
-  },
   "included": [
     {
       "head_ref": "fix/far-3752-preauth-errors",
@@ -227,8 +185,10 @@
     "batch_size": 2,
     "max_batch_size": 8
   },
-  "phase": "failed_validation",
-  "previous_run_ids": [],
+  "phase": "awaiting_validation",
+  "previous_run_ids": [
+    53084620962
+  ],
   "repair_checkpointed": true,
   "repair_checkpoints": [
     {
@@ -260,98 +220,8 @@
     }
   ],
   "repair_commit": "5ad1f9d20554202abf13c0a0b8e68927c0847af6",
-  "repair_progress": {
-    "groups": [
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "file:backend/tests/architecture/test_behaviour_bindings.py",
-        "kind": "test_file",
-        "paths": [
-          "backend/tests/architecture/test_behaviour_bindings.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend non-unit suites"
-        ],
-        "key": "file:tests/architecture/test_behaviour_bindings.py",
-        "kind": "test_file",
-        "paths": [
-          "tests/architecture/test_behaviour_bindings.py"
-        ]
-      },
-      {
-        "jobs": [
-          "Validation: backend unit (shard 5/6)"
-        ],
-        "key": "job:Validation: backend unit (shard 5/6)",
-        "kind": "job",
-        "paths": [
-          "tests/unit/api/middleware/test_cors_logging.py",
-          "tests/unit/api/middleware/test_scim_rate_limiter_app.py",
-          "tests/unit/api/models/test_team_visibility.py",
-          "tests/unit/api/routes/test_admin_sso_presets.py",
-          "tests/unit/api/routes/test_health.py",
-          "tests/unit/api/routes/test_runs_storage_exhausted.py",
-          "tests/unit/api/test_admin_assistant_routes.py",
-          "tests/unit/api/test_admin_feature_flags.py",
-          "tests/unit/api/test_admin_license_permission_agreement.py",
-          "tests/unit/api/test_admin_orgs.py",
-          "tests/unit/api/test_admin_run_concurrency.py",
-          "tests/unit/api/test_admin_snapshot_lock.py",
-          "tests/unit/api/test_admin_system_audit.py",
-          "tests/unit/api/test_admin_work_item_agent_minting.py",
-          "tests/unit/api/test_agent_prompt_versioning.py",
-          "tests/unit/api/test_agents_read_compat.py",
-          "tests/unit/api/test_analytics_scan_route.py",
-          "tests/unit/api/test_assistant_feature_gate.py",
-          "tests/unit/api/test_audit_evidence_pack_redaction_route.py",
-          "tests/unit/api/test_auth_permissions.py",
-          "tests/unit/api/test_break_glass_login.py",
-          "tests/unit/api/test_check_role_parity.py",
-          "tests/unit/api/test_checks_legacy_redirect_unit.py",
-          "tests/unit/api/test_connector_node_graph_roundtrip.py",
-          "tests/unit/api/test_costs_routes_coverage.py",
-          "tests/unit/api/test_credential_mask_registry_totality.py",
-          "tests/unit/api/test_db_backstop_decisions.py",
-          "tests/unit/api/test_detection_only_outputs_endpoint.py",
-          "tests/unit/api/test_dispatch_write_parity.py",
-          "tests/unit/api/test_environment_profiles_routes.py",
-          "tests/unit/api/test_evidence_routes.py",
-          "tests/unit/api/test_far1666_policy_gate_template_strip.py",
-          "tests/unit/api/test_far2696_draft_collection_org_clamp.py",
-          "tests/unit/api/test_feature_flag_override_isolation.py",
-          "tests/unit/api/test_guardrail_config_routes.py",
-          "tests/unit/api/test_hitl_manual_output_signal.py",
-          "tests/unit/api/test_idor_cross_org_deny.py",
-          "tests/unit/api/test_in_app_notifications_run_metadata.py",
-          "tests/unit/api/test_library_collection.py",
-          "tests/unit/api/test_library_template_agent_versioned.py",
-          "tests/unit/api/test_main_coverage_gaps.py",
-          "tests/unit/api/test_mcp_oauth.py",
-          "tests/unit/api/test_mcp_server_feature_gate.py",
-          "tests/unit/api/test_mcp_user_key_scope_gate.py",
-          "tests/unit/api/test_metrics.py",
-          "tests/unit/api/test_model_backends_endpoint.py",
-          "tests/unit/api/test_notifications_endpoint.py",
-          "tests/unit/api/test_onboarding_first_run.py",
-          "tests/unit/api/test_org_context_wiring.py",
-          "tests/unit/api/test_parameter_value_render_roundtrip.py"
-        ]
-      }
-    ],
-    "groups_done": [
-      "file:backend/tests/architecture/test_behaviour_bindings.py",
-      "file:tests/architecture/test_behaviour_bindings.py",
-      "job:Validation: backend unit (shard 5/6)"
-    ],
-    "run_id": 53084620962
-  },
-  "run_id": 53084620962,
-  "updated_at": "2027-01-01T04:30:35Z",
-  "validation_conclusion": "failure",
+  "run_id": 53088733713,
+  "updated_at": "2027-01-01T04:31:09Z",
   "validation_pr_number": 5055,
   "version": 1
 }
