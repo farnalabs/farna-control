@@ -14,7 +14,6 @@ import sys
 import tempfile
 import threading
 import time
-import urllib.error
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -35,24 +34,36 @@ FAKE_COMPLETION_ID = "chatcmpl-fake"
 LOOPBACK_HOST = "127.0.0.1"
 
 
+def _read_chunk_trailers(handler: BaseHTTPRequestHandler) -> None:
+    while True:
+        trailer = handler.rfile.readline()
+        if trailer in (b"\r\n", b"\n", b""):
+            return
+
+
+def _read_chunk_size(line: bytes) -> int:
+    return int(line.split(b";", 1)[0].strip(), 16)
+
+
+def _read_chunked_body(handler: BaseHTTPRequestHandler) -> bytes:
+    chunks: list[bytes] = []
+    while True:
+        line = handler.rfile.readline()
+        if not line:
+            break
+        size = _read_chunk_size(line)
+        if size == 0:
+            _read_chunk_trailers(handler)
+            break
+        chunks.append(handler.rfile.read(size))
+        handler.rfile.read(2)
+    return b"".join(chunks)
+
+
 def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
     transfer_encoding = (handler.headers.get("Transfer-Encoding") or "").lower()
     if "chunked" in transfer_encoding:
-        chunks: list[bytes] = []
-        while True:
-            line = handler.rfile.readline()
-            if not line:
-                break
-            size = int(line.split(b";", 1)[0].strip(), 16)
-            if size == 0:
-                while True:
-                    trailer = handler.rfile.readline()
-                    if trailer in (b"\r\n", b"\n", b""):
-                        break
-                break
-            chunks.append(handler.rfile.read(size))
-            handler.rfile.read(2)
-        return b"".join(chunks)
+        return _read_chunked_body(handler)
     length = int(handler.headers.get(HEADER_CONTENT_LENGTH, "0"))
     return handler.rfile.read(length)
 
@@ -302,6 +313,72 @@ def _verify_trace(payload: dict[str, Any], session_id: str, model_requests: list
     return plugin_spans
 
 
+def _build_environment(home: pathlib.Path, plugin_url: str, model_port: int, langfuse_port: int) -> dict[str, str]:
+    environment = os.environ.copy()
+    for key in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_PURE", "LANGFUSE_DEBUG"):
+        environment.pop(key, None)
+    environment.update(
+        {
+            "HOME": str(home),
+            "OPENCODE_DISABLE_AUTOUPDATE": "1",
+            "OPENCODE_DISABLE_MODELS_FETCH": "1",
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
+            "LANGFUSE_PUBLIC_KEY": "pk-lf-smoke",
+            "LANGFUSE_SECRET_KEY": "sk-lf-smoke",
+            "LANGFUSE_BASE_URL": f"http://{LOOPBACK_HOST}:{langfuse_port}",  # NOSONAR - loopback fake server only
+            "OPENCODE_CONFIG_CONTENT": json.dumps(
+                {
+                    "provider": {
+                        "fake": {
+                            "npm": "@ai-sdk/openai-compatible",
+                            "name": "Fake",
+                            "options": {
+                                "baseURL": f"http://{LOOPBACK_HOST}:{model_port}/v1",  # NOSONAR - loopback fake server only
+                                "apiKey": "test",
+                            },
+                            "models": {FAKE_MODEL_ID: {"name": FAKE_MODEL_ID}},
+                        }
+                    },
+                    "model": "fake/fake-model",
+                    "plugin": [[plugin_url, {"tags": list(RUN_TAGS)}]],
+                }
+            ),
+        }
+    )
+    return environment
+
+
+def _wait_until_ready(process: subprocess.Popen[bytes], base_url: str, err_path: pathlib.Path) -> None:
+    ready_deadline = time.monotonic() + 45.0
+    while time.monotonic() < ready_deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f"opencode serve exited with {process.returncode}\n{_tail(err_path)}")
+        try:
+            _http_json(base_url + "/session", timeout=1.0)
+            return
+        except OSError:
+            time.sleep(0.1)
+    raise RuntimeError(f"opencode serve did not become ready\n{_tail(err_path)}")
+
+
+def _report_failure(exc: Exception, err_path: pathlib.Path, out_path: pathlib.Path) -> None:
+    sys.stderr.write(f"trace proof FAIL: {exc}\n")
+    if err_path.exists():
+        sys.stderr.write(f"--- opencode stderr ---\n{_tail(err_path)}\n")
+    if out_path.exists():
+        sys.stderr.write(f"--- opencode stdout ---\n{_tail(out_path)}\n")
+
+
+def _stop_process(process: subprocess.Popen[bytes] | None) -> None:
+    if process is not None and process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=5.0)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--plugin-file", required=True)
@@ -324,35 +401,11 @@ def main() -> int:
         home.mkdir()
         project.mkdir()
         _seed_config_dependency_state(home, opencode_version)
-        environment = os.environ.copy()
-        for key in ("OPENCODE_CONFIG", "OPENCODE_CONFIG_DIR", "OPENCODE_PURE", "LANGFUSE_DEBUG"):
-            environment.pop(key, None)
-        model_port = model_server.server_address[1]
-        langfuse_port = langfuse_server.server_address[1]
-        environment.update(
-            {
-                "HOME": str(home),
-                "OPENCODE_DISABLE_AUTOUPDATE": "1",
-                "OPENCODE_DISABLE_MODELS_FETCH": "1",
-                "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
-                "LANGFUSE_PUBLIC_KEY": "pk-lf-smoke",
-                "LANGFUSE_SECRET_KEY": "sk-lf-smoke",
-                "LANGFUSE_BASE_URL": f"http://{LOOPBACK_HOST}:{langfuse_port}",
-                "OPENCODE_CONFIG_CONTENT": json.dumps(
-                    {
-                        "provider": {
-                            "fake": {
-                                "npm": "@ai-sdk/openai-compatible",
-                                "name": "Fake",
-                                "options": {"baseURL": f"http://{LOOPBACK_HOST}:{model_port}/v1", "apiKey": "test"},
-                                "models": {FAKE_MODEL_ID: {"name": FAKE_MODEL_ID}},
-                            }
-                        },
-                        "model": "fake/fake-model",
-                        "plugin": [[plugin_url, {"tags": list(RUN_TAGS)}]],
-                    }
-                ),
-            }
+        environment = _build_environment(
+            home,
+            plugin_url,
+            model_server.server_address[1],
+            langfuse_server.server_address[1],
         )
         port = _free_port()
         with out_path.open("wb") as stdout_file, err_path.open("wb") as stderr_file:
@@ -363,18 +416,8 @@ def main() -> int:
                 stdout=stdout_file,
                 stderr=stderr_file,
             )
-        base_url = f"http://{LOOPBACK_HOST}:{port}"
-        ready_deadline = time.monotonic() + 45.0
-        while time.monotonic() < ready_deadline:
-            if process.poll() is not None:
-                raise RuntimeError(f"opencode serve exited with {process.returncode}\n{_tail(err_path)}")
-            try:
-                _http_json(base_url + "/session", timeout=1.0)
-                break
-            except (urllib.error.URLError, TimeoutError, OSError):
-                time.sleep(0.1)
-        else:
-            raise RuntimeError(f"opencode serve did not become ready\n{_tail(err_path)}")
+        base_url = f"http://{LOOPBACK_HOST}:{port}"  # NOSONAR - loopback serve endpoint only
+        _wait_until_ready(process, base_url, err_path)
         session = _http_json(base_url + "/session", method="POST", body={}, timeout=10.0)
         session_id = session["id"]
         _http_json(
@@ -395,20 +438,10 @@ def main() -> int:
         print(f"trace proof passed: session={session_id} spans={len(plugin_spans)} tags={','.join(RUN_TAGS)} encoding={record['content_encoding']}")
         return 0
     except Exception as exc:
-        sys.stderr.write(f"trace proof FAIL: {exc}\n")
-        if err_path.exists():
-            sys.stderr.write(f"--- opencode stderr ---\n{_tail(err_path)}\n")
-        if out_path.exists():
-            sys.stderr.write(f"--- opencode stdout ---\n{_tail(out_path)}\n")
+        _report_failure(exc, err_path, out_path)
         return 1
     finally:
-        if process is not None and process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=5.0)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
+        _stop_process(process)
         for server in (langfuse_server, model_server):
             server.shutdown()
             server.server_close()
