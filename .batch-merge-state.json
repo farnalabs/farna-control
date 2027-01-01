@@ -4,7 +4,8 @@
   "batch_head_sha": "09768b32710d354278face1227c0678721607042",
   "batch_id": "1798794813-5fc54313",
   "branch": "batch/1798794813-5fc54313",
-  "compose_checkpointed": false,
+  "checkpointed_at": "2027-01-01T09:14:35Z",
+  "compose_checkpointed": true,
   "compose_checkpoints": [],
   "created_at": "2027-01-01T09:13:33Z",
   "dispatched_at": null,
@@ -184,6 +185,6 @@
   ],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T09:13:33Z",
+  "updated_at": "2027-01-01T09:14:35Z",
   "version": 1
 }
