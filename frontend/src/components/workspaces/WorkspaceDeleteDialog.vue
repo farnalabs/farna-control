@@ -17,13 +17,16 @@
       <p class="text-sm text-destructive-text" data-testid="workspaces-delete-warning">
         {{ $t('views.WorkspacesView.delete_warning', { name: workspace.name }) }}
       </p>
-      <div
+      <Notice
         v-if="blocked"
-        class="rounded-lg border border-destructive/50 bg-destructive/10 p-3"
-        aria-live="polite"
+        variant="danger"
+        live="polite"
+        :icon="false"
+        padding="sm"
+        radius="lg"
         data-testid="workspaces-delete-blocked"
       >
-        <p class="text-sm font-medium text-destructive-text">
+        <p class="text-sm font-medium">
           <template v-if="blockedCount === null">
             {{ $t('views.WorkspacesView.delete_blocked_unknown') }}
           </template>
@@ -33,12 +36,12 @@
         </p>
         <RouterLink
           :to="`/pipelines?workspace_id=${encodeURIComponent(workspace.id)}`"
-          class="mt-1 inline-block text-sm font-medium underline"
+          class="mt-1 inline-block text-sm font-medium text-foreground underline"
           data-testid="workspaces-delete-blocked-link"
         >
           {{ $t('views.WorkspacesView.delete_blocked_link') }}
         </RouterLink>
-      </div>
+      </Notice>
       <ErrorAlert
         v-if="error"
         compact
@@ -53,6 +56,7 @@
 import { ref } from 'vue'
 import FormDialog from '../shared/FormDialog.vue'
 import ErrorAlert from '../shared/ErrorAlert.vue'
+import Notice from '../shared/Notice.vue'
 import { api } from '../../lib/api/client'
 import { formatApiError } from '../../lib/api/formatError'
 import { getProblemCode } from '../../lib/api/apiError'
