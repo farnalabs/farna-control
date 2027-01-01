@@ -1,11 +1,4 @@
 #!/usr/bin/env python3
-"""Loopback-only smoke proof for the preinstalled Langfuse OpenCode trace plugin.
-
-Starts a local fake OpenAI-compatible model endpoint and a local fake Langfuse
-OTLP receiver, runs the real opencode binary with the preinstalled trace plugin
-referenced by its file URL, and asserts the exported trace carries the farna
-correlation tags and the opencode session id.
-"""
 
 from __future__ import annotations
 
@@ -80,9 +73,9 @@ class _ModelHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         body = _read_request_body(self)
-        server = self.server
-        with server.lock:  # type: ignore[attr-defined]
-            server.requests.append(self.path)  # type: ignore[attr-defined]
+        server = _stub_server(self)
+        with server.lock:
+            server.requests.append(self.path)
         if not self.path.endswith("/chat/completions"):
             self._send_json(404, {"error": "not found"})
             return
@@ -160,9 +153,9 @@ class _LangfuseHandler(BaseHTTPRequestHandler):
             "decode_error": decode_error,
             "payload": payload,
         }
-        server = self.server
-        with server.lock:  # type: ignore[attr-defined]
-            server.records.append(record)  # type: ignore[attr-defined]
+        server = _stub_server(self)
+        with server.lock:
+            server.records.append(record)
         response = b"{}"
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -180,12 +173,25 @@ class _LangfuseHandler(BaseHTTPRequestHandler):
         self._handle()
 
 
-def _start_server(handler: type[BaseHTTPRequestHandler]) -> ThreadingHTTPServer:
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    server.daemon_threads = True
-    server.lock = threading.Lock()  # type: ignore[attr-defined]
-    server.records = []  # type: ignore[attr-defined]
-    server.requests = []  # type: ignore[attr-defined]
+class _StubServer(ThreadingHTTPServer):
+    daemon_threads: bool = True
+    lock: threading.Lock
+    records: list[dict[str, Any]]
+    requests: list[str]
+
+
+def _stub_server(handler: BaseHTTPRequestHandler) -> _StubServer:
+    server = handler.server
+    if not isinstance(server, _StubServer):
+        raise RuntimeError("stub handler is not attached to a _StubServer")
+    return server
+
+
+def _start_server(handler: type[BaseHTTPRequestHandler]) -> _StubServer:
+    server = _StubServer(("127.0.0.1", 0), handler)
+    server.lock = threading.Lock()
+    server.records = []
+    server.requests = []
     thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
     thread.start()
     return server
@@ -199,8 +205,8 @@ def _free_port() -> int:
 
 def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:
     data = json.dumps(body).encode("utf-8") if body is not None else None
-    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})  # noqa: S310
-    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310
+    request = urllib.request.Request(url, data=data, method=method, headers={"Content-Type": "application/json"})  # noqa: S310 - loopback smoke endpoints only
+    with urllib.request.urlopen(request, timeout=timeout) as response:  # noqa: S310 - loopback smoke endpoints only
         raw = response.read().decode("utf-8")
         return json.loads(raw) if raw else None
 
@@ -257,10 +263,10 @@ def _string_list_attribute(attributes: dict[str, Any], key: str) -> list[str]:
     return [item["stringValue"] for item in values if isinstance(item, dict) and isinstance(item.get("stringValue"), str)]
 
 
-def _wait_for_trace(server: ThreadingHTTPServer, deadline: float) -> dict[str, Any]:
+def _wait_for_trace(server: _StubServer, deadline: float) -> dict[str, Any]:
     while time.monotonic() < deadline:
-        with server.lock:  # type: ignore[attr-defined]
-            records = list(server.records)  # type: ignore[attr-defined]
+        with server.lock:
+            records = list(server.records)
         for record in records:
             if record["method"] == "POST" and record["path"] == TRACE_PATH and isinstance(record["payload"], dict):
                 return record
@@ -377,8 +383,8 @@ def main() -> int:
         record = _wait_for_trace(langfuse_server, time.monotonic() + 20.0)
         if record["decode_error"]:
             raise RuntimeError(f"trace body gzip decode failed: {record['decode_error']}")
-        with model_server.lock:  # type: ignore[attr-defined]
-            model_requests = list(model_server.requests)  # type: ignore[attr-defined]
+        with model_server.lock:
+            model_requests = list(model_server.requests)
         plugin_spans = _verify_trace(record["payload"], session_id, model_requests)
         print(f"trace proof passed: session={session_id} spans={len(plugin_spans)} tags={','.join(RUN_TAGS)} encoding={record['content_encoding']}")
         return 0
