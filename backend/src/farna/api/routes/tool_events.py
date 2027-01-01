@@ -78,9 +78,11 @@ async def ingest_run_tool_event(
     bind_audit_actor_source(request, "authenticated")
     ingest_key = f"tool-event-ingest:{credential.organisation_id}:{credential.run_id}"
     if not await _tool_event_ingest_limiter.consume(ingest_key):
+        rejected_run_id = str(credential.run_id)
+        rejected_org_id = str(credential.organisation_id)
         _log.warning(
             "tool_event.ingest.rate_limited",
-            extra={"run_id": str(credential.run_id), "organisation_id": str(credential.organisation_id)},
+            extra={"run_id": rejected_run_id, "organisation_id": rejected_org_id},
         )
         retry_after = max(1, math.ceil(1 / _tool_event_ingest_limiter.rate))
         raise HTTPException(

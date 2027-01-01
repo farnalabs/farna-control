@@ -2149,7 +2149,7 @@ export default {
       "node_agent_agent_label": "Agent",
       "node_agent_none": "No agent (legacy inline prompt)",
       "node_agent_unavailable": "Unavailable agent",
-      "node_agent_no_agents": "No agents are available in this organisation yet. Create one in Agents before pinning a version.",
+      "node_agent_no_agents": "No Agent definitions are available in this organisation yet. Create one before pinning a version.",
       "node_agent_select_hint": "Choose an agent, then pin an exact published version. The server validates the version, node kind, harness capabilities and model class on save.",
       "node_agent_version_label": "Exact version",
       "node_agent_version_hint": "Pins one exact version UUID; there is no latest-version fallback. Legacy inline prompt and commands remain supported when no version is pinned.",
