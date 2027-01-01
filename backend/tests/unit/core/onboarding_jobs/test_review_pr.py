@@ -26,10 +26,12 @@ from farna.core.onboarding_jobs.review_pr import (
     REVIEW_STATUS_POSTED,
     GeneratedReview,
     ReviewFinding,
+    ReviewInputError,
     ReviewJobError,
     ReviewTargetAccessError,
     ReviewTargetClosedError,
     ReviewTargetMergedError,
+    ReviewTargetRefError,
     ReviewValidationError,
     _review_url,
     collect_review_context,
@@ -786,3 +788,37 @@ async def test_collect_review_context_without_owner_uses_repository_location() -
     context = await collect_review_context(adapter, "7", repository="group/repo")
     assert context.location == "group/repo"
     assert context.prompt_input
+
+
+async def test_collect_review_context_bounds_the_diff_in_prompt_input() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.diff = "x" * 80
+    context = await collect_review_context(
+        adapter,
+        "7",
+        repository="repo",
+        owner="owner",
+        max_diff_bytes=10,
+    )
+    assert context.diff == "x" * 80
+    assert "[truncated]" in context.prompt_input
+    assert len(context.diff_sha256) == 64
+    diff_block = context.prompt_input.split('label="diff"', 1)[1].split("</untrusted-data>", 1)[0]
+    assert "x" * 80 not in diff_block
+
+
+async def test_collect_review_context_refuses_a_pull_request_without_a_head_ref() -> None:
+    adapter = FakeReviewAdapter()
+    adapter.pull_request = {
+        "number": "7",
+        "title": "No ref",
+        "state": "open",
+        "merged": False,
+        "head_sha": None,
+        "source_branch": None,
+    }
+    with pytest.raises(ReviewTargetRefError) as caught:
+        await collect_review_context(adapter, "7", repository="repo", owner="owner")
+    assert caught.value.error_code == "review_target_ref_missing"
+    assert {call[0] for call in adapter.calls} == {"get_pull_request"}
+    assert ReviewInputError("bad input").error_code == "review_input_invalid"

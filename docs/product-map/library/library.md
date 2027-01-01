@@ -266,15 +266,20 @@ roster is publishable. Pinned by
 
 The onboarding starter bundle **Review a Pull Request** (`onboarding-review-pr`)
 ships the review-a-PR workflow: a decision schema, a pipeline template with the
-review-a-PR onboarding policy (`pr.review` only) and the collection entry for
-the supported code-source forges (GitHub, GitLab, Gitea and Bitbucket; Azure
-Repos lacks review posting and is excluded). Its first artefact is the posted
-forge review; the job reads the PR/MR diff, relevant files and checks through
-the common code-source contract, records findings with file and line evidence,
-deduplicates retries and preserves a generated-but-not-posted review as
-evidence. It is exercised by
-`backend/tests/unit/library_service/test_onboarding_review_pr_bundle.py` and
-`backend/tests/unit/core/onboarding_jobs/test_review_pr.py`.
+review-a-PR onboarding policy (`pr.review` only) and a manual placeholder node
+executed by the onboarding job runtime through `PipelineExecutor`, and the
+collection entry for the supported code-source forges (GitHub, GitLab, Gitea
+and Bitbucket; Azure Repos lacks review posting and is excluded). Its first
+artefact is the posted forge review; the runtime resolves one team-visible
+connector and one model backend, reads the PR/MR diff, relevant files and
+checks through the common code-source contract, records findings with file and
+line evidence, deduplicates retries and preserves a generated-but-not-posted
+review as evidence. An unposted review fails the run with a review error code.
+It is exercised by
+`backend/tests/unit/library_service/test_onboarding_review_pr_bundle.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_runtime.py` and
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_dispatch.py`.
 
 ## Known Gaps
 

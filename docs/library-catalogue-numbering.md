@@ -218,8 +218,13 @@ for reviewing an existing pull request. Its first artefact is the posted forge
 review, not a code change: it reads the selected PR/MR diff, relevant files and
 available checks through the common code-source contract, produces findings
 with file and line evidence and posts an approve, request-changes or comment
-review. It requires pull-request review permission only (no code write, branch
-push, issue mutation or merge). A forge without review posting is refused with a
-typed capability error; Azure Repos is not listed for this entry. A retry does
-not post a duplicate review, and a review that fails to post is preserved as
-generated-but-not-posted evidence.
+review. Its pipeline template carries a manual placeholder node executed by the
+onboarding job runtime (`backend/src/farna/core/onboarding_jobs/review_pr_runtime.py`)
+from the pipeline executor rather than an agent node. It requires pull-request
+review permission only (no code write, branch push, issue mutation or merge). A
+forge without review posting is refused with a typed capability error; Azure
+Repos is not listed for this entry. A retry does not post a duplicate review,
+and a review that fails to post is preserved as generated-but-not-posted
+evidence. The runtime and executor wiring are exercised by
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_runtime.py` and
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_dispatch.py`.

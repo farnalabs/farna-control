@@ -77,16 +77,38 @@ def test_pipeline_declares_review_a_pr_policy_and_no_code_writing_contract() -> 
     nodes = content["graph_nodes"]
     assert len(nodes) == 1
     node = nodes[0]
-    assert node["node_type"] == "agent"
-    assert node["output_schema_json"] == onboarding_review_pr.REVIEW_DECISION_SCHEMA
+    assert node["node_type"] == "manual"
+    assert node["output_schema_json"] == onboarding_review_pr.REVIEW_RESULT_SCHEMA
     assert node["input_schema_json"] == onboarding_review_pr.REVIEW_INPUT_SCHEMA
-    embedded = content["agents"][0]
-    refs = embedded["connector_type_refs"]
-    assert all(isinstance(ref, dict) for ref in refs)
-    assert [ref["connector_type"] for ref in refs] == ["github", "gitlab", "gitea", "bitbucket"]
-    assert all("write" not in ref["capabilities"] for ref in refs)
-    assert "untrusted data" in embedded["prompt_template"].lower()
-    assert "never modify code" in embedded["prompt_template"].lower()
+    assert "onboarding job runtime" in node["description"]
+    for dead_key in (
+        "agent_index",
+        "template_id",
+        "mode",
+        "model_class",
+        "agent_commands",
+        "agent_prompt",
+        "single_pr_per_run",
+        "git_credentials",
+    ):
+        assert dead_key not in node
+    assert not content["agents"]
+    requirements = content["connector_requirements"]
+    assert [item["connector_type_id"] for item in requirements] == ["github", "gitlab", "gitea", "bitbucket"]
+    assert all(item["alternative_group"] == "code_source" for item in requirements)
+    assert all("write" not in item["capabilities"] for item in requirements)
+    prompt = onboarding_review_pr.REVIEW_PROMPT
+    assert "untrusted data" in prompt.lower()
+    assert "never modify code" in prompt.lower()
+    assert "{{ input }}" in prompt
+
+
+def test_pipeline_placeholder_node_is_accepted_by_the_executor_validator() -> None:
+    from farna.core.pipeline_engine.executor_parts.run_execute import _resolve_onboarding_placeholder_node
+
+    content = _pipeline().content_json
+    graph = {"nodes": content["graph_nodes"], "edges": content["edges"]}
+    assert _resolve_onboarding_placeholder_node(graph) == "review-pr"
 
 
 def test_bundle_build_carries_onboarding_job_config() -> None:
@@ -173,3 +195,39 @@ def test_review_decision_schema_accepts_all_decisions_and_requires_line_evidence
     }
     assert not validator.is_valid(missing_line)
     assert not validator.is_valid({"decision": "reject", "summary": "summary", "findings": []})
+
+
+def test_review_input_schema_requires_forge_context_and_allows_pr_review_scope() -> None:
+    validator = Draft202012Validator(onboarding_review_pr.REVIEW_INPUT_SCHEMA)
+    valid: dict[str, Any] = {
+        "provider": "github",
+        "owner": "acme",
+        "repository": "repo",
+        "pull_number": "7",
+        "credential_scopes": ["pr.review"],
+    }
+    assert not list(validator.iter_errors(valid))
+    gitlab: dict[str, Any] = {"provider": "gitlab", "repository": "group/repo", "pull_number": "7"}
+    assert not list(validator.iter_errors(gitlab))
+    assert not validator.is_valid({"provider": "github", "repository": "repo", "pull_number": "7"})
+    assert not validator.is_valid({"provider": "azure_repos", "owner": "p", "repository": "r", "pull_number": "7"})
+    assert not validator.is_valid({**valid, "credential_scopes": ["pr.review", "push"]})
+
+
+def test_review_result_schema_describes_the_runtime_outcome() -> None:
+    validator = Draft202012Validator(onboarding_review_pr.REVIEW_RESULT_SCHEMA)
+    payload: dict[str, Any] = {
+        "status": "posted",
+        "message": "review posted",
+        "review": {"decision": "approve", "summary": "ok", "findings": []},
+        "evidence": {"operation_key": "key"},
+        "observed": {"provider": "github"},
+        "operation_key": "key",
+        "review_id": "77",
+        "review_url": "https://forge.test/pr/7#pullrequestreview-77",
+        "model_usage": {"input_tokens": 1, "output_tokens": 2, "total_tokens": 3},
+        "model_cost_usd": 0.01,
+    }
+    assert not list(validator.iter_errors(payload))
+    assert not validator.is_valid({**payload, "status": "unknown"})
+    assert not validator.is_valid({"status": "posted", "message": "x"})

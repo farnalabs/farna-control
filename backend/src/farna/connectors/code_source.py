@@ -648,8 +648,10 @@ class CodeSourceAdapter:
 
     async def _azure_pull_request_diff(self, number: str, *, repository: str | None, owner: str | None) -> str:
         pull_request = await self.get_pull_request(number, repository=repository, owner=owner)
-        source_ref = str(pull_request.get("source_branch") or "")
-        target_ref = str(pull_request.get("target_branch") or "main")
+        source_ref = str(pull_request.get("source_branch") or pull_request.get("head_sha") or "").strip()
+        target_ref = str(pull_request.get("target_branch") or "").strip()
+        if not source_ref or not target_ref:
+            raise CodeSourceValidationError(f"azure_repos pull request {number} is missing a source or target ref to diff")
         files = await self.list_pull_request_files(number, repository=repository, owner=owner)
         chunks: list[str] = []
         for item in files.items:
@@ -857,12 +859,22 @@ def _normalise_pull_request_file(record: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _check_name(record: Mapping[str, Any]) -> Any:
+    name = _first(record, "name", "display_name")
+    if name is not None:
+        return name
+    context = record.get("context")
+    if isinstance(context, Mapping):
+        return _first(context, "name")
+    return context if context is not None else _first(record, "description", "id")
+
+
 def _normalise_check(record: Mapping[str, Any]) -> dict[str, Any]:
     return {
-        "name": _scalar(_first(record, "name", "context", "display_name", "description", "id")),
+        "name": _scalar(_check_name(record)),
         "status": _scalar(_first(record, "status", "state")),
         "conclusion": _scalar(_first(record, "conclusion")),
-        "url": _scalar(_first(record, "details_url", "target_url", "url")),
+        "url": _scalar(_first(record, "details_url", "target_url", "targetUrl", "url")),
     }
 
 

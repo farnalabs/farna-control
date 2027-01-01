@@ -39,6 +39,7 @@ REQUIRED_SCOPE = "pr.review"
 MARKER_PREFIX = "farna-onboarding-review:"
 DEFAULT_MAX_FILES = 10
 DEFAULT_MAX_FILE_BYTES = 20000
+DEFAULT_MAX_DIFF_BYTES = 40000
 _REVIEW_FIELDS = frozenset({"decision", "summary", "findings"})
 _FINDING_FIELDS = frozenset({"severity", "file", "line", "comment"})
 
@@ -71,8 +72,20 @@ class ReviewTargetAccessError(ReviewTargetError):
     error_code = "review_target_inaccessible"
 
 
+class ReviewTargetRefError(ReviewTargetError):
+    """The selected pull request carries no head ref to read and check."""
+
+    error_code = "review_target_ref_missing"
+
+
 class ReviewValidationError(ReviewJobError, ValueError):
     error_code = "review_validation_failed"
+
+
+class ReviewInputError(ReviewValidationError):
+    """The review-a-pr job input is missing or invalid."""
+
+    error_code = "review_input_invalid"
 
 
 @dataclass(frozen=True, slots=True)
@@ -250,11 +263,14 @@ def _prompt_sections(
     files: Sequence[Mapping[str, Any]],
     file_contents: Sequence[Mapping[str, Any]],
     checks: Sequence[Mapping[str, Any]],
+    *,
+    max_diff_bytes: int,
 ) -> str:
+    bounded_diff = _bounded_text(diff, max_diff_bytes)
     return "\n\n".join(
         (
             "Pull request metadata:\n" + data_boundary(redact_secrets(str(dict(pull_request))), label="pull_request"),
-            "Diff:\n" + data_boundary(redact_secrets(diff), label="diff"),
+            "Diff:\n" + data_boundary(redact_secrets(bounded_diff), label="diff"),
             "Changed files:\n" + data_boundary(redact_secrets(str([dict(item) for item in files])), label="files"),
             "Relevant file contents:\n" + data_boundary(redact_secrets(str([dict(item) for item in file_contents])), label="file_contents"),
             "Available checks:\n" + data_boundary(redact_secrets(str([dict(item) for item in checks])), label="checks"),
@@ -270,16 +286,19 @@ async def collect_review_context(
     owner: str | None = None,
     max_files: int = DEFAULT_MAX_FILES,
     max_file_bytes: int = DEFAULT_MAX_FILE_BYTES,
+    max_diff_bytes: int = DEFAULT_MAX_DIFF_BYTES,
 ) -> ReviewContext:
     provider = adapter.provider.value
     repository = repository if repository is not None else getattr(adapter, "default_repository", None)
     owner = owner if owner is not None else getattr(adapter, "default_owner", None)
     pull_request = await _pull_request_metadata(adapter, number, repository, owner)
     _target_state(pull_request, provider)
+    ref = str(pull_request.get("head_sha") or pull_request.get("source_branch") or "").strip()
+    if not ref:
+        raise ReviewTargetRefError(f"{provider} pull request {pull_request.get('number') or number} has no head ref to review")
     diff = await adapter.get_pull_request_diff(number, repository=repository, owner=owner)
     listed_files = await adapter.list_pull_request_files(number, repository=repository, owner=owner)
     files = tuple(listed_files.items)
-    ref = str(pull_request.get("head_sha") or pull_request.get("source_branch") or "")
     file_contents: list[dict[str, Any]] = []
     for item in files[:max_files]:
         path = item.get("path")
@@ -292,10 +311,10 @@ async def collect_review_context(
         except CodeSourceNotFoundError:
             continue
         file_contents.append({"path": path, "content": _bounded_text(str(content.get("content") or ""), max_file_bytes)})
-    checks_list = await adapter.list_checks(number, ref or str(pull_request.get("source_branch") or ""), repository=repository, owner=owner)
+    checks_list = await adapter.list_checks(number, ref, repository=repository, owner=owner)
     checks = tuple(checks_list.items)
     location = f"{owner}/{repository}" if owner and repository else str(repository or "")
-    prompt_input = _prompt_sections(pull_request, diff, files, file_contents, checks)
+    prompt_input = _prompt_sections(pull_request, diff, files, file_contents, checks, max_diff_bytes=max_diff_bytes)
     input_sha256 = hash_input(
         {
             "pull_request": pull_request,
@@ -569,6 +588,7 @@ async def execute_review_job(
 
 __all__ = [
     "CLOSED_STATES",
+    "DEFAULT_MAX_DIFF_BYTES",
     "DEFAULT_MAX_FILES",
     "DEFAULT_MAX_FILE_BYTES",
     "FINDING_SEVERITIES",
@@ -586,12 +606,14 @@ __all__ = [
     "GeneratedReview",
     "ReviewContext",
     "ReviewFinding",
+    "ReviewInputError",
     "ReviewJobError",
     "ReviewJobOutcome",
     "ReviewTargetAccessError",
     "ReviewTargetClosedError",
     "ReviewTargetError",
     "ReviewTargetMergedError",
+    "ReviewTargetRefError",
     "ReviewValidationError",
     "collect_review_context",
     "execute_review_job",

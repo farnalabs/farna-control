@@ -1325,7 +1325,7 @@ async def test_executor_dispatch_records_failed_outcome_and_handles_exception() 
     for bad_snapshot in (
         SimpleNamespace(config_json=None),
         SimpleNamespace(config_json={}),
-        SimpleNamespace(config_json={"onboarding_job": {"job": "review-a-pr", "credential_scopes": ["pr.review"]}}),
+        SimpleNamespace(config_json={"other": 1}),
     ):
         assert await executor._execute_onboarding_job_run(snapshot=bad_snapshot, **base) is None
 

@@ -12,7 +12,7 @@ import respx
 from farna.connectors.azure_repos import AzureReposConnector
 from farna.connectors.base import ConnectorBase, ConnectorPartialWriteError, ConnectorQuery, ConnectorResult, ConnectorType, HealthResult
 from farna.connectors.bitbucket import BitbucketConnector
-from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceValidationError
+from farna.connectors.code_source import CodeSourceAdapter, CodeSourceProvider, CodeSourceProviderError, CodeSourceValidationError
 from farna.connectors.gitea import GiteaConnector
 from farna.connectors.github import GitHubConnector
 from farna.connectors.gitlab import GitLabConnector
@@ -440,3 +440,81 @@ class _Resp:
 
     def json(self) -> dict[str, Any]:
         return self._payload
+
+
+def test_normalise_check_preserves_a_real_context_name() -> None:
+    from farna.connectors.code_source import _normalise_check
+
+    azure = _normalise_check({"context": {"name": "Build", "genre": "continuous-integration"}, "state": "succeeded", "targetUrl": "https://az/status"})
+    assert azure["name"] == "Build"
+    assert azure["url"] == "https://az/status"
+    plain_context = _normalise_check({"context": "unit", "status": "success"})
+    assert plain_context["name"] == "unit"
+    described = _normalise_check({"description": "fallback", "state": "failed"})
+    assert described["name"] == "fallback"
+
+
+@respx.mock
+async def test_azure_pull_request_diff_refuses_a_missing_source_or_target_ref() -> None:
+    connector = AzureReposConnector(token="az_test", organization="myorg")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.AZURE_REPOS, owner="myproject", repository="myrepo")
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/4", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"pullRequestId": 4, "title": "PR", "status": "active", "targetRefName": "refs/heads/main"}),
+    )
+    with pytest.raises(CodeSourceValidationError, match="missing a source or target ref"):
+        await adapter.get_pull_request_diff("4")
+    respx.get(f"{_AZ}/myproject/_apis/git/repositories/myrepo/pullrequests/4", params={"api-version": "7.0"}).mock(
+        return_value=httpx.Response(200, json={"pullRequestId": 4, "title": "PR", "status": "active", "sourceRefName": "refs/heads/feature"}),
+    )
+    with pytest.raises(CodeSourceValidationError, match="missing a source or target ref"):
+        await adapter.get_pull_request_diff("4")
+
+
+@respx.mock
+async def test_gitlab_request_changes_partial_write_carries_the_withdrawal_id() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/unapprove").mock(return_value=httpx.Response(201, json={"id": 42}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(500, json={"message": "boom"}))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("5", "request_changes", body="review body")
+    assert caught.value.posted_id == "42"
+    assert "approval withdrawal succeeded" in str(caught.value)
+
+
+@respx.mock
+async def test_gitlab_request_changes_note_failure_without_approval_is_not_a_partial_write() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/unapprove").mock(return_value=httpx.Response(404, json={"message": "404 Not found"}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(500, json={"message": "boom"}))
+    with pytest.raises(CodeSourceProviderError) as caught:
+        await adapter.post_pull_request_review("5", "request_changes", body="review body")
+    assert not isinstance(caught.value, ConnectorPartialWriteError)
+
+
+@respx.mock
+async def test_gitlab_request_changes_unreadable_note_response_without_approval_is_a_partial_write() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/unapprove").mock(return_value=httpx.Response(404, json={"message": "404 Not found"}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(200, text="not-json"))
+    with pytest.raises(ConnectorPartialWriteError) as caught:
+        await adapter.post_pull_request_review("5", "request_changes", body="review body")
+    assert caught.value.posted_id is None
+    assert "accepted but its response was unreadable" in str(caught.value)
+
+
+@respx.mock
+async def test_gitlab_request_changes_unreadable_unapprove_response_still_posts_note() -> None:
+    connector = GitLabConnector(token="glpat_test")
+    adapter = CodeSourceAdapter(connector, CodeSourceProvider.GITLAB, owner="group", repository="repo")
+    respx.get("https://gitlab.com/oauth/token/info").mock(return_value=httpx.Response(200, json={"scope": ["api"]}))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/unapprove").mock(return_value=httpx.Response(201, text="not-json"))
+    respx.post(f"{_GL}/projects/group%2Frepo/merge_requests/5/notes").mock(return_value=httpx.Response(201, json={"id": 555}))
+    result = await adapter.post_pull_request_review("5", "request_changes", body="review body")
+    assert result["decision"] == "request_changes"
+    assert result["id"] == 555

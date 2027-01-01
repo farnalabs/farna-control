@@ -241,6 +241,28 @@ false not-posted state. A successful post returns the posted review id, a
 provider-appropriate review URL, its evidence and a `REVIEW_RECORDED` audit
 event.
 
+`backend/src/farna/core/onboarding_jobs/review_pr_runtime.py` provides the
+production entry point `run_review_pr_onboarding_job`: it validates the
+review-a-pr input under the pipeline policy (`provider`, `owner`, `repository`,
+`pull_number`, with `credential_scopes` defaulting to the policy's `pr.review`
+grant), resolves exactly one team-visible active connector and one usable model
+backend, renders the review prompt through the model, calls
+`execute_review_job` and returns the outcome, token usage, cost, evidence and
+idempotency records. The pipeline executor calls it from
+`RunExecuteMixin._execute_onboarding_job_run` when a snapshot's
+`config_json.onboarding_job` policy selects `review-a-pr`; the shipped template's
+manual placeholder node carries `REVIEW_INPUT_SCHEMA` and
+`REVIEW_RESULT_SCHEMA` and is validated by the same single-node/no-edges guard
+as the deliver-a-ticket placeholder. An unposted or partially posted review
+fails the run with a `review.generated_not_posted` or `review.partially_posted`
+error code while the generated review stays recorded. The job reads and posts
+only through the code-source adapter, never edits code, pushes branches,
+mutates issues or merges. Tests live in
+`backend/tests/unit/core/onboarding_jobs/test_review_pr.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_runtime.py`,
+`backend/tests/unit/core/onboarding_jobs/test_review_pr_dispatch.py` and
+`backend/tests/unit/library_service/test_onboarding_review_pr_bundle.py`.
+
 ## Audit
 
 `build_audit_event` emits frozen `AuditEvent` records for auth, credential

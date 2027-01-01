@@ -7,7 +7,7 @@ import json
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from typing import Any, cast
 from urllib.parse import quote
 
@@ -1679,15 +1679,18 @@ class GitLabConnector(ConnectorBase):
                 # summary/findings would be invisible on the MR. Post them as a
                 # note; the record then genuinely stores a body that was posted.
                 posted_id = str(result.get("id") or "") or None
-                result["note"] = await self._post_mr_review_note(encoded, mr_iid, body, posted_id, "approval")
+                result["note"] = await self._post_mr_review_note(encoded, mr_iid, body, posted_id=posted_id, label="approval")
             return result
 
         if not str(body).strip():
             raise ValueError(
                 f"GitLab resource {payload.resource!r}: 'request_changes' requires a non-empty 'body' (the reason)",
             )
-        unapproved = await self._unapprove_mr(encoded, mr_iid)
-        note = await self._post_mr_review_note(encoded, mr_iid, body, None, "approval withdrawal")
+        unapproved, unapproved_id = await self._unapprove_mr(encoded, mr_iid)
+        if unapproved:
+            note = await self._post_mr_review_note(encoded, mr_iid, body, posted_id=unapproved_id, label="approval withdrawal")
+        else:
+            note = await self._post_mr_note_without_prior_side_effect(encoded, mr_iid, body)
         # The note IS the posted review artefact. A note response without an id
         # must not fail AFTER the side effect (a retry would duplicate the note),
         # so fall back to a deterministic id derived from the target.
@@ -1696,40 +1699,75 @@ class GitLabConnector(ConnectorBase):
             note_id = f"mr-{mr_iid}-request-changes"
         return {"decision": "request_changes", "id": note_id, "note": note, "unapproved": unapproved}
 
-    async def _post_mr_review_note(self, encoded: str, mr_iid: Any, body: Any, posted_id: str | None, label: str) -> dict[str, Any]:
+    async def _post_mr_review_note(self, encoded: str, mr_iid: Any, body: Any, *, posted_id: str | None, label: str) -> dict[str, Any]:
         try:
             r = await self._call_api(
                 "POST",
                 f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
                 json={"body": body},
             )
-            return _safe_json_object(r)
         except ValueError as exc:
             raise ConnectorPartialWriteError(
                 f"GitLab {label} succeeded but the review body note failed: {exc}",
                 posted_id=posted_id,
             ) from exc
+        try:
+            return _safe_json_object(r)
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab {label} succeeded but the review body note response was unreadable: {exc}",
+                posted_id=posted_id,
+            ) from exc
 
-    async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> bool:
+    async def _post_mr_note_without_prior_side_effect(self, encoded: str, mr_iid: Any, body: Any) -> dict[str, Any]:
+        """Post the review-body note when no approval was withdrawn.
+
+        An HTTP failure here happened before any side effect, so it must not be
+        reported as a partial write. A response that cannot be parsed after the
+        note POST was accepted is a partial write with no known id.
+        """
+        r = await self._call_api(
+            "POST",
+            f"/projects/{encoded}/merge_requests/{mr_iid}/notes",
+            json={"body": body},
+        )
+        try:
+            return _safe_json_object(r)
+        except ValueError as exc:
+            raise ConnectorPartialWriteError(
+                f"GitLab review body note was accepted but its response was unreadable: {exc}",
+                posted_id=None,
+            ) from exc
+
+    async def _unapprove_mr(self, encoded: str, mr_iid: Any) -> tuple[bool, str | None]:
         """Withdraw an existing approval on a merge request.
 
         Best-effort: GitLab answers 404 when the request has no approval of the
         caller's to withdraw, which is not a refusal to post a decision, so it is
-        reported as ``False`` rather than raised. Every OTHER ``ValueError``
-        (401/403 auth, network, exhausted retries) is a real failure and
-        propagates — silently treating it as "nothing to unapprove" would post
-        the note while the stale approval stands.
+        reported as ``(False, None)`` rather than raised. Every OTHER
+        ``ValueError`` (401/403 auth, network, exhausted retries) is a real
+        failure and propagates — silently treating it as "nothing to unapprove"
+        would post the note while the stale approval stands.
+
+        Returns whether an approval was withdrawn and the identifier the
+        withdrawal response reported (when any), so a later note failure can
+        report a partial write with the applied side effect's identifier.
         """
         try:
-            await self._call_api(
+            r = await self._call_api(
                 "POST",
                 f"/projects/{encoded}/merge_requests/{mr_iid}/unapprove",
             )
         except ValueError as exc:
             if "HTTP 404" in str(exc):
-                return False
+                return False, None
             raise
-        return True
+        try:
+            body = _safe_json_object(r)
+        except ValueError:
+            body = {}
+        raw_id = body.get("id") if isinstance(body, Mapping) else None
+        return True, str(raw_id) if raw_id is not None else None
 
     async def _write_mr_approval_request(self, payload: ConnectorPayload) -> dict[str, Any]:
         """Request approval from specific users via an approval rule."""

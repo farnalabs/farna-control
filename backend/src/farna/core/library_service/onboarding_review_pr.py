@@ -14,6 +14,7 @@ AGENT_NAME = "Pull Request Reviewer"
 POST_REVIEW_CAPABILITY = "post_pull_request_review"
 SUPPORTED_FORGES = ("github", "gitlab", "gitea", "bitbucket")
 REVIEW_DECISIONS = ["approve", "request_changes", "comment"]
+REVIEW_STATUSES = ["posted", "already_posted", "generated_not_posted", "partially_posted"]
 
 ONBOARDING_JOB_CONFIG: dict[str, Any] = {
     "onboarding_job": {
@@ -25,17 +26,35 @@ ONBOARDING_JOB_CONFIG: dict[str, Any] = {
 
 REVIEW_INPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "required": ["diff"],
+    "required": ["provider", "repository", "pull_number"],
     "properties": {
-        "provider": {"type": "string", "description": "The code-source provider for the selected pull request."},
-        "owner": {"type": "string", "description": "Repository owner, workspace or project where applicable."},
-        "repository": {"type": "string", "description": "Repository or project name."},
-        "pull_number": {"type": "string", "description": "Pull request or merge request number."},
-        "title": {"type": "string", "description": "Pull request title."},
-        "diff": {"type": "string", "description": "Unified diff of the pull request."},
-        "files": {"type": "array", "items": {"type": "string"}, "description": "Relevant changed files."},
-        "checks": {"type": "array", "items": {"type": "string"}, "description": "Available checks for the pull request head."},
+        "provider": {
+            "type": "string",
+            "enum": list(SUPPORTED_FORGES),
+            "description": "The code-source provider for the selected pull request.",
+        },
+        "owner": {
+            "type": "string",
+            "description": "Repository owner, workspace or project where applicable (optional for a namespace-qualified GitLab project).",
+        },
+        "repository": {"type": "string", "minLength": 1, "description": "Repository or project name."},
+        "pull_number": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Pull request or merge request number to review.",
+        },
+        "credential_scopes": {
+            "type": "array",
+            "items": {"type": "string", "enum": ["pr.review"]},
+            "description": "Least-privilege scopes granted to the job for this run; a review-a-pr job accepts pr.review only.",
+        },
     },
+    "allOf": [
+        {
+            "if": {"properties": {"provider": {"const": "gitlab"}}, "required": ["provider"]},
+            "else": {"required": ["owner"]},
+        }
+    ],
 }
 
 REVIEW_DECISION_SCHEMA: dict[str, Any] = {
@@ -86,6 +105,33 @@ REVIEW_DECISION_SCHEMA: dict[str, Any] = {
     },
 }
 
+REVIEW_RESULT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "title": "Onboarding Review a Pull Request Result",
+    "description": "The review-a-pr onboarding job outcome with the generated review and its evidence.",
+    "required": ["status", "message", "review", "evidence", "observed", "operation_key"],
+    "additionalProperties": False,
+    "properties": {
+        "status": {"type": "string", "enum": list(REVIEW_STATUSES)},
+        "message": {"type": "string"},
+        "review": {"type": "object", "description": "The generated review decision, summary and findings."},
+        "evidence": {"type": "object", "description": "Observed review evidence including hashes, target, findings and retry marker."},
+        "observed": {"type": "object", "description": "Observed facts kept separate from model output."},
+        "operation_key": {"type": "string"},
+        "review_id": {"type": ["string", "null"]},
+        "review_url": {"type": ["string", "null"]},
+        "model_usage": {
+            "type": ["object", "null"],
+            "properties": {
+                "input_tokens": {"type": "integer", "minimum": 0},
+                "output_tokens": {"type": "integer", "minimum": 0},
+                "total_tokens": {"type": "integer", "minimum": 0},
+            },
+        },
+        "model_cost_usd": {"type": "number", "minimum": 0},
+    },
+}
+
 REVIEW_PROMPT = (
     "You are a pull-request reviewer for an onboarding starter job.\n\n"
     "Your job is to review the selected pull request and return a structured decision. "
@@ -103,23 +149,15 @@ REVIEW_PROMPT = (
     "Review input:\n{{ input }}"
 )
 
-_CONNECTOR_REFS: list[dict[str, Any]] = [{"connector_type": forge, "capabilities": ["read", "code_review"], "alternative_group": "code_source"} for forge in SUPPORTED_FORGES]
-
-REVIEW_AGENT: dict[str, Any] = {
-    "name": AGENT_NAME,
-    "description": ("Reviews a selected pull request through the forge connector, producing findings with file and line evidence and an approve, request-changes or comment decision. It never edits code or pushes branches."),
-    "prompt_template": REVIEW_PROMPT,
-    "connector_type_refs": _CONNECTOR_REFS,
-    "output_schema": SCHEMA_SLUG,
-}
-
-_EMBEDDED_AGENT: dict[str, Any] = {
-    "name": REVIEW_AGENT["name"],
-    "description": REVIEW_AGENT["description"],
-    "prompt_template": REVIEW_AGENT["prompt_template"],
-    "connector_type_refs": REVIEW_AGENT["connector_type_refs"],
-    "output_schema": SCHEMA_SLUG,
-}
+_CONNECTOR_REQUIREMENTS: list[dict[str, Any]] = [
+    {
+        "connector_type_id": forge,
+        "description": (f"{forge} connector token with pull-request read access and review posting only; contents write, branch push and issue mutation are not required"),
+        "capabilities": ["read", "code_review"],
+        "alternative_group": "code_source",
+    }
+    for forge in SUPPORTED_FORGES
+]
 
 REVIEW_PIPELINE: dict[str, Any] = {
     "name": COLLECTION_NAME,
@@ -133,20 +171,26 @@ REVIEW_PIPELINE: dict[str, Any] = {
     "version": "1.0.0",
     "author": AUTHOR,
     "tags": ["review", "pull-request", "onboarding", "pipeline_template"],
-    "agents": [_EMBEDDED_AGENT],
+    "agents": [],
     "graph_nodes": [
         {
             "id": "review-pr",
-            "node_type": "agent",
-            "agent_index": 0,
+            "node_type": "manual",
             "label": AGENT_NAME,
+            "description": (
+                "Executed by the Review a Pull Request onboarding job runtime: resolves one forge connector and one model "
+                "backend, reads the selected pull request's diff, relevant files and checks through the code-source "
+                "contract, generates the structured review and posts it once. The job never edits code, pushes branches, "
+                "mutates issues or merges."
+            ),
             "position": {"x": 50, "y": 100},
             "input_schema_json": REVIEW_INPUT_SCHEMA,
-            "output_schema_json": REVIEW_DECISION_SCHEMA,
+            "output_schema_json": REVIEW_RESULT_SCHEMA,
         }
     ],
     "edges": [],
     "connector_type_refs": list(SUPPORTED_FORGES),
+    "connector_requirements": _CONNECTOR_REQUIREMENTS,
     "schema_refs": [SCHEMA_SLUG],
     "category": "code-review",
     "config_json": ONBOARDING_JOB_CONFIG,
@@ -168,14 +212,7 @@ REVIEW_COLLECTION: dict[str, Any] = {
         {"slug": SCHEMA_SLUG, "version": "1.0"},
         {"slug": PIPELINE_SLUG, "version": "1.0"},
     ],
-    "connector_requirements": [
-        {
-            "connector_type_id": forge,
-            "description": (f"{forge} connector token with pull-request read access and review posting only; contents write, branch push and issue mutation are not required"),
-            "capabilities": ["read", "code_review"],
-        }
-        for forge in SUPPORTED_FORGES
-    ],
+    "connector_requirements": _CONNECTOR_REQUIREMENTS,
     "required_review_capability": POST_REVIEW_CAPABILITY,
     "review_decisions": list(REVIEW_DECISIONS),
     "first_artefact": "posted_review",
@@ -192,13 +229,14 @@ __all__ = [
     "ONBOARDING_JOB_CONFIG",
     "PIPELINE_SLUG",
     "POST_REVIEW_CAPABILITY",
-    "REVIEW_AGENT",
     "REVIEW_COLLECTION",
     "REVIEW_DECISIONS",
     "REVIEW_DECISION_SCHEMA",
     "REVIEW_INPUT_SCHEMA",
     "REVIEW_PIPELINE",
     "REVIEW_PROMPT",
+    "REVIEW_RESULT_SCHEMA",
+    "REVIEW_STATUSES",
     "SCHEMA_SLUG",
     "SUPPORTED_FORGES",
 ]
