@@ -256,7 +256,7 @@ the `error_forwarders` feature flag.
       counter distinguishes persisted, discarded, suppressed and rate-limited
       outcomes. The dedicated admin UI list is not yet
       built; operators read the system-admin API surface
-      (`db/migrations/versions/0420_unattributed_preauth_errors.py`,
+      (`db/migrations/versions/0419_unattributed_preauth_errors.py`,
       `db/models/error_event.py`, `db/crud/error_tracking.py`,
       `core/logging_config.py`, `api/middleware/catch_all.py`,
       `api/routes/errors.py`, `unit/error_tracking/test_unattributed_errors.py`)
@@ -270,6 +270,11 @@ the `error_forwarders` feature flag.
   `/api/v1/errors/instance/{error_id}?scope=unattributed`), but
   `AdminErrorsView.vue` does not yet render an unattributed scope/table or
   detail view; the viewer UI work is a follow-up.
+- **The unattributed pre-auth migration is `0420_unattributed_preauth_errors.py`**
+  in the combined tree - it was renumbered from `0419` because tool event ingest
+  owns `0419`; the `0419` filename in the `observability-15` behaviour prose is
+  the recorded baseline text and the current migration filename is
+  `0420_unattributed_preauth_errors.py`.
 - **Forwarder end-to-end delivery is not BDD-exercised per provider** - the
   forwarder config contract is locked; actual outbound delivery to each vendor
   is unit-tested at the dispatcher boundary.
