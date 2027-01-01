@@ -1,7 +1,7 @@
 <template>
   <FeatureGate feature-name="error_tracking" show-disabled>
   <div class="page-wide">
-    <BackLink :to="isInstanceScope ? '/admin/errors?scope=instance' : '/admin/errors'" :label="$t('views.AdminErrorDetailView.back_to_error_dashboard')" />
+    <BackLink :to="backLinkTarget" :label="$t('views.AdminErrorDetailView.back_to_error_dashboard')" />
     <PageHeader
       :title="$t('views.AdminErrorDetailView.error_group_detail')"
       :subtitle="$t('views.AdminErrorDetailView.subtitle')"
@@ -41,6 +41,12 @@
         <CardSkeleton :lines="2" />
       </div>
     </div>
+    <EmptyState
+      v-else-if="unattributedUnavailable"
+      :title="$t('views.AdminErrorDetailView.unattributed_unconfigured_title')"
+      :description="$t('views.AdminErrorDetailView.unattributed_unconfigured_description')"
+      data-testid="admin-error-detail-unattributed-unconfigured"
+    />
     <ErrorAlert v-else-if="error" :message="error" :on-retry="loadDetail" />
     <template v-else-if="group">
       <BaseCard
@@ -296,6 +302,89 @@
         </template>
       </DataCard>
     </template>
+
+    <template v-else-if="unattributedRecord">
+      <BaseCard
+        variant="muted"
+        padding="sm"
+        class="mb-4 border border-border text-sm text-muted-foreground"
+        aria-live="polite"
+        data-testid="admin-error-detail-unattributed-readonly"
+      >
+        {{ $t('views.AdminErrorDetailView.unattributed_readonly') }}
+      </BaseCard>
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-3">
+        <StatCard :label="$t('views.AdminErrorDetailView.http_status')" color="muted">
+          <template #content>
+            <p class="mt-0.5 font-mono">{{ unattributedRecord.status_code }}</p>
+          </template>
+        </StatCard>
+        <StatCard :label="$t('views.AdminErrorDetailView.level')" color="muted">
+          <template #content>
+            <p class="mt-0.5">
+              <Badge :variant="levelBadgeVariant(unattributedRecord.level)">{{ unattributedRecord.level }}</Badge>
+            </p>
+          </template>
+        </StatCard>
+        <StatCard :label="$t('views.AdminErrorDetailView.occurrences')" :value="unattributedRecord.occurrence_count" />
+      </div>
+
+      <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <DataCard>
+          <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.first_seen') }}</span>
+          <p class="mt-0.5 text-sm">{{ formatErrorDate(unattributedRecord.first_seen) }}</p>
+        </DataCard>
+        <DataCard>
+          <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.last_seen') }}</span>
+          <p class="mt-0.5 text-sm">{{ formatErrorDate(unattributedRecord.last_seen) }}</p>
+        </DataCard>
+      </div>
+
+      <DataCard heading-level="h2" :title="$t('views.AdminErrorDetailView.sample')">
+        <div class="grid grid-cols-1 gap-4 text-sm sm:grid-cols-2">
+          <div>
+            <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.route') }}</span>
+            <p class="mt-0.5 font-mono break-all">{{ unattributedRoute }}</p>
+          </div>
+          <div>
+            <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.correlation_id') }}</span>
+            <p class="mt-0.5 font-mono break-all">{{ unattributedRecord.correlation_id || '—' }}</p>
+          </div>
+          <div>
+            <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.error_class') }}</span>
+            <p class="mt-0.5 font-mono break-all">{{ unattributedRecord.error_class }}</p>
+          </div>
+          <div>
+            <span class="text-xs font-medium text-muted-foreground">{{ $t('views.AdminErrorDetailView.source') }}</span>
+            <p class="mt-0.5 capitalize">{{ unattributedRecord.source || '—' }}</p>
+          </div>
+        </div>
+        <p class="mt-4 rounded-lg bg-muted p-3 text-sm font-mono">{{ unattributedRecord.message }}</p>
+        <div v-if="unattributedRecord.stacktrace" class="mt-4">
+          <Disclosure
+            v-model:open="showStacktrace"
+            :label="$t('views.AdminErrorDetailView.stacktrace')"
+            class="flex items-center gap-1 rounded text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="admin-error-detail-toggle-stacktrace"
+          >
+            <pre class="mt-2 max-h-96 overflow-auto rounded-lg bg-muted p-3 text-xs leading-relaxed"><code>{{ unattributedRecord.stacktrace }}</code></pre>
+          </Disclosure>
+        </div>
+        <div v-if="unattributedRecord.context_json && Object.keys(unattributedRecord.context_json).length > 0" class="mt-4">
+          <Disclosure
+            v-model:open="showContext"
+            :label="$t('views.AdminErrorDetailView.context_json')"
+            class="flex items-center gap-1 rounded text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            data-testid="admin-error-detail-toggle-context"
+          >
+            <JsonViewer :data="unattributedRecord.context_json" :show-toolbar="true" :max-height="'16rem'" />
+          </Disclosure>
+        </div>
+        <p class="mt-4 text-xs text-muted-foreground" data-testid="admin-error-detail-unattributed-sample-note">
+          {{ $t('views.AdminErrorDetailView.unattributed_sample_note') }}
+        </p>
+      </DataCard>
+    </template>
   </div>
   </FeatureGate>
 </template>
@@ -315,7 +404,7 @@ import { ref, computed, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import { ArrowLeft } from '@lucide/vue'
-import { fetchErrorGroup, updateErrorGroup, fetchErrorGroupEvents, fetchInstanceErrorGroup, fetchInstanceErrorGroupEvents, type ErrorGroupDetail, type ErrorEventDetail, type ErrorEventListResponse } from '../lib/api/errors'
+import { fetchErrorGroup, updateErrorGroup, fetchErrorGroupEvents, fetchInstanceErrorGroup, fetchInstanceErrorGroupEvents, isUnconfiguredSystemDatabaseError, type ErrorGroupDetail, type ErrorEventDetail, type ErrorEventListResponse, type UnattributedErrorEvent } from '../lib/api/errors'
 import { api } from '../lib/api/client'
 import { useCurrentUser } from '../composables/useCurrentUser'
 import { useDataFetch } from '../composables/useDataFetch'
@@ -341,8 +430,12 @@ const errorId = route.params.id as string
 // the list view: without the is_system_admin claim the param resolves to the
 // tenant scope, and the backend independently refuses any instance read with
 // 403, so a forged param can never surface sentinel rows.
+// FAR-3815: ?scope=unattributed renders one retained record that belongs to no
+// organisation at all (pre-auth failures), also read-only and system-admin
+// only.
 const { isSystemAdmin } = useCurrentUser()
 const isInstanceScope = isSystemAdmin.value && route.query?.scope === 'instance'
+const isUnattributedScope = isSystemAdmin.value && route.query?.scope === 'unattributed'
 
 // FAR-2374: the same admin-only permission that gates the PATCH endpoint. The
 // detail view already refuses to render the actions card in instance scope, so
@@ -382,28 +475,52 @@ const eventsLoading = ref(false)
 const eventsOffset = ref(0)
 const eventsLimit = 20
 
-async function fetchDetail(): Promise<ErrorGroupDetail> {
+async function fetchDetail(): Promise<ErrorGroupDetail | UnattributedErrorEvent> {
+  if (isUnattributedScope) return fetchInstanceErrorGroup(errorId, 'unattributed')
   if (!isInstanceScope) return fetchErrorGroup(errorId)
   return fetchInstanceErrorGroup(errorId)
 }
 
+// A 503 from the unconfigured system database role is a normal install state,
+// not a failure to retry: surface it as an explained, actionable empty state
+// naming the missing configuration instead of the generic error alert.
+const unattributedUnavailable = ref(false)
+
 const { data: groupData, loading, error, load: loadDetail } = useDataFetch(
-  () => fetchDetail().then(
-    d => ({ data: d }),
-    e => ({ error: { detail: `${t('views.AdminErrorDetailView.failed_to_load_error_group')} ${formatApiError(e)}` } }),
-  ),
-  { initialValue: null as ErrorGroupDetail | null }
+  () => {
+    unattributedUnavailable.value = false
+    return fetchDetail().then(
+      d => ({ data: d }),
+      e => {
+        if (isUnattributedScope && isUnconfiguredSystemDatabaseError(e)) {
+          unattributedUnavailable.value = true
+        }
+        return { error: { detail: `${t('views.AdminErrorDetailView.failed_to_load_error_group')} ${formatApiError(e)}` } }
+      },
+    )
+  },
+  { initialValue: null as ErrorGroupDetail | UnattributedErrorEvent | null }
 )
 
-const group = computed(() => groupData.value ?? null)
-const sampleEvent = computed(() => groupData.value?.sample_event ?? null)
+const unattributedRecord = computed<UnattributedErrorEvent | null>(() =>
+  isUnattributedScope && groupData.value ? (groupData.value as UnattributedErrorEvent) : null,
+)
+const group = computed<ErrorGroupDetail | null>(() =>
+  !isUnattributedScope && groupData.value ? (groupData.value as ErrorGroupDetail) : null,
+)
+const sampleEvent = computed(() => group.value?.sample_event ?? null)
+const unattributedRoute = computed(() => {
+  const record = unattributedRecord.value
+  if (!record) return ''
+  return record.method ? `${record.method} ${record.route}` : record.route
+})
 
 // FAR-2304: one copy action for the canonical support reference. Built by the
 // shared helper so it can never drift from the error list's reference.
 const supportCopied = ref(false)
 
 const supportReference = computed(() => {
-  const g = groupData.value
+  const g = group.value
   if (!g) return ''
   return buildErrorGroupSupportReference({
     groupId: g.id,
@@ -426,12 +543,26 @@ async function copySupportReference() {
   }
 }
 
-watch(() => groupData.value, (g) => {
+watch(group, (g) => {
   if (g) assigneeId.value = g.assigned_to || ''
 })
 
+const backLinkTarget = computed(() => {
+  if (isInstanceScope) return '/admin/errors?scope=instance'
+  if (isUnattributedScope) return '/admin/errors?scope=unattributed'
+  return '/admin/errors'
+})
+
 function goBack() {
-  router.push(isInstanceScope ? { path: '/admin/errors', query: { scope: 'instance' } } : '/admin/errors')
+  if (isInstanceScope) {
+    router.push({ path: '/admin/errors', query: { scope: 'instance' } })
+    return
+  }
+  if (isUnattributedScope) {
+    router.push({ path: '/admin/errors', query: { scope: 'unattributed' } })
+    return
+  }
+  router.push('/admin/errors')
 }
 
 async function updateStatus(status: string) {
@@ -452,6 +583,9 @@ async function updateAssignee() {
 }
 
 async function loadEvents(offset?: number) {
+  // Unattributed records are aggregates that store a bounded sample, not a
+  // list of raw events, so there is nothing to fetch in that scope.
+  if (isUnattributedScope) return
   eventsLoading.value = true
   if (offset !== undefined) eventsOffset.value = offset
   try {
@@ -494,7 +628,7 @@ void loadEvents(0)
 watch(
   canManageErrors,
   (allowed) => {
-    if (allowed && !isInstanceScope) void loadUsers()
+    if (allowed && !isInstanceScope && !isUnattributedScope) void loadUsers()
   },
   { immediate: true },
 )
