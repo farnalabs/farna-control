@@ -127,7 +127,6 @@ def _resolve_term_base(
 ) -> datetime:
     """The instant the term runs from: explicit start, stack-on-previous, or issue."""
     if starts_at is not None:
-        # An explicit window start: the term runs from there.
         return starts_at
     if expires_from is None:
         return issued
