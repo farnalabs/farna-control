@@ -67,7 +67,7 @@
                       <InputText
                         id="admin-spend-limits-max-run-cost"
                         :model-value="ceilingMaxRun == null ? '' : String(ceilingMaxRun)"
-                        @update:model-value="v => ceilingMaxRun = parseNumericInput(v)"
+                        @update:model-value="(v: unknown) => ceilingMaxRun = parseNumericInput(v)"
                         type="number"
                         min="0"
                         step="0.01"
@@ -84,7 +84,7 @@
                       <InputText
                         id="admin-spend-limits-spend-ceiling"
                         :model-value="ceilingSpend == null ? '' : String(ceilingSpend)"
-                        @update:model-value="v => ceilingSpend = parseNumericInput(v)"
+                        @update:model-value="(v: unknown) => ceilingSpend = parseNumericInput(v)"
                         type="number"
                         min="0"
                         step="0.01"
@@ -142,7 +142,7 @@
                     <td class="table-cell font-medium">{{ team.name }}</td>
                     <td class="table-cell">
                       <InputText :aria-label="$t('views.AdminSpendLimitsView.team_daily_limit_aria', { team: team.name })"
-                        :model-value="team.editingLimit == null ? '' : String(team.editingLimit)" @update:model-value="v => team.editingLimit = parseNumericInput(v)"
+                        :model-value="team.editingLimit == null ? '' : String(team.editingLimit)" @update:model-value="(v: unknown) => team.editingLimit = parseNumericInput(v)"
                         type="number"
                         min="0"
                         step="0.01"
