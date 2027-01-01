@@ -72,6 +72,7 @@ function runDetail(provenance: Record<string, unknown> | null = agentProvenance(
     pipeline_id: 'p-1',
     pipeline_name: 'Agent Provenance Test',
     status: 'failed',
+    queue_priority: 5,
     trigger_type: 'manual',
     created_at: '2026-08-01T10:00:00Z',
     started_at: '2026-08-01T10:00:05Z',

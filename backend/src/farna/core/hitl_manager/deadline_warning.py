@@ -237,8 +237,8 @@ async def dispatch_deadline_notifications(
     for org_id in await _fetch_org_ids(factory):
         # FAR-1501: bind THIS org for the whole per-org tick so every ERROR
         # inside it — recipient resolution, email send, webhook dispatch,
-        # subscriber check, any selection-txn failure — is attributed by
-        # ErrorTrackingLogHandler instead of dropped as no_org_context.
+        # subscriber check, any selection-txn failure — is attributed to that
+        # org by ErrorTrackingLogHandler; unbound records stay unattributed.
         # ``_bound_org`` resets in finally, so the pre-loop phases (org
         # collection) and the next org's tick never inherit the binding; a
         # ``return`` out of ``_process_org_deadline`` exits this ``async

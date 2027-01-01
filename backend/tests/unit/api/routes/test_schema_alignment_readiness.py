@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import SQLAlchemyError
 
 import farna.api.routes.health as route_health_mod
 import farna.core.health as health_mod
@@ -414,3 +415,19 @@ def test_image_head_revision_is_none_when_ambiguous_or_unreadable(monkeypatch: p
 
     monkeypatch.setattr(health_mod, "_load_repo_heads", _boom)
     assert health_mod._image_head_revision(_settings()) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read_error",
+    [OSError("network unreachable"), SQLAlchemyError("database unavailable")],
+    ids=["oserror", "sqlalchemy"],
+)
+async def test_os_and_sqlalchemy_read_failures_count_as_unreadable(read_error: Exception) -> None:
+    """Connection-level read errors degrade and advance the grace counter."""
+    result = await _run_check(database_release=None, read_error=read_error)
+    assert result.status == "degraded"
+    assert result.detail is not None
+    assert "database release identity unreadable" in result.detail
+    assert "(1/4 probes)" in result.detail
+    assert health_mod._consecutive_schema_alignment_unreadable_probes == 1

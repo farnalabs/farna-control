@@ -67,6 +67,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # deliberately has no RLS.
         "schema_release",
         "login_lockouts",
+        "unattributed_error_aggregates",
     }
 )
 
@@ -98,6 +99,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "system_audit_events",
         "system_config",
         "tier_catalog",
+        "unattributed_error_aggregates",
     ]
 
 
@@ -141,6 +143,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "external_agents",
         "feature_flag_catalog",
         "feedback_records",
+        "guardrail_evasion_measurements",
         "hitl_claims",
         "invitations",
         "journeys",
@@ -198,9 +201,15 @@ def test_initial_schema_contains_required_tables() -> None:
         "run_events",
         "run_evidence",
         "run_node_outputs",
+        "run_tool_event_streams",
+        "run_tool_events",
+        "run_trace_refs",
         "runner_probe_cache",
         "runs",
         "scheduled_reports",
+        "directory_connections",
+        "directory_group_links",
+        "directory_check_runs",
         "scim_oauth_clients",
         "scim_rejected_writes",
         "agent_bundle_grants",
@@ -238,11 +247,14 @@ def test_initial_schema_contains_required_tables() -> None:
         "trigger_event_findings",
         "trigger_events",
         "triggers",
+        "typed_judge_backends",
+        "unattributed_error_aggregates",
         "variant_batch_state",
         "variant_groups",
         "webhook_dedup_hashes",
         "webhook_payloads",
         "web_vital_events",
+        "workspaces",
     }
 
     assert required == set(Base.metadata.tables)

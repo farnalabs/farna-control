@@ -269,11 +269,13 @@ class TestApplyApiKeyAuth:
         pipeline = MagicMock()
         pipeline.id = uuid.uuid4()
         pipeline.organisation_id = _ORG_ID
+        pipeline.workspace_id = uuid.UUID("aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         pipeline.name = "Apply Pipeline"
         pipeline.description = None
         pipeline.visibility = "org"
         pipeline.owner_team_id = None
         pipeline.max_concurrent_runs = 5
+        pipeline.queue_priority = 5
         pipeline.lock_wait_timeout_seconds = 300
         pipeline.node_timeout_seconds = 300
         pipeline.run_context_defaults = {}
@@ -320,7 +322,11 @@ class TestApplyApiKeyAuth:
                 client = TestClient(app)
                 resp = client.post(
                     "/api/v1/pipelines",
-                    json={"name": "Apply Pipeline", "max_concurrent_runs": 5},
+                    json={
+                        "workspace_id": str(pipeline.workspace_id),
+                        "name": "Apply Pipeline",
+                        "max_concurrent_runs": 5,
+                    },
                     headers=_AUTH_HEADERS,
                 )
         finally:
@@ -328,6 +334,7 @@ class TestApplyApiKeyAuth:
 
         assert resp.status_code == 201, resp.text
         assert resp.json()["name"] == "Apply Pipeline"
+        assert resp.json()["workspace_id"] == str(pipeline.workspace_id)
 
     def test_api_key_creates_trigger(self) -> None:
         """The pipeline-scoped trigger create (FAR-681: carries the declarative
@@ -335,6 +342,7 @@ class TestApplyApiKeyAuth:
         target_pipeline_id = uuid.UUID("00000000-0000-0000-0000-0000000000aa")
         pipeline_row = MagicMock()
         pipeline_row.max_concurrent_runs = 5
+        pipeline_row.queue_priority = 5
         # FAR-1513: the pipeline team gate resolves an org-visible, ownerless
         # pipeline row (both the dependency resolver and the in-txn re-read).
         pipeline_row.owner_team_id = None

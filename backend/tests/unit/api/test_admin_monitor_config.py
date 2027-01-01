@@ -163,6 +163,24 @@ class TestGetMonitorConfig:
                 resp = await client.get("/api/v1/admin/monitor-config")
         assert resp.status_code == 500
 
+    @pytest.mark.anyio
+    @pytest.mark.parametrize("stored_value", [None, ["sentry"], "legacy"])
+    async def test_non_mapping_stored_config_falls_back_to_defaults(self, stored_value):
+        session = _make_mock_session()
+        with patch(
+            "farna.api.routes.admin_monitor_config.get_config",
+            new_callable=AsyncMock,
+            return_value=_make_entry(stored_value),
+        ):
+            async with _make_client(session, _admin_principal()) as client:
+                resp = await client.get("/api/v1/admin/monitor-config")
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["backends"] == ["builtin"]
+        assert body["sentry"] is None
+        assert body["datadog_rum"] is None
+        assert body["grafana_faro"] is None
+
 
 class TestSetMonitorConfig:
     @pytest.mark.anyio
@@ -339,3 +357,18 @@ class TestSetMonitorConfig:
                     json={"backends": ["builtin"]},
                 )
         assert resp.status_code == 503
+
+    @pytest.mark.anyio
+    async def test_unexpected_error_returns_500(self):
+        session = _make_mock_session()
+        with patch(
+            "farna.api.routes.admin_monitor_config.update_config",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("boom"),
+        ):
+            async with _make_client(session, _admin_principal()) as client:
+                resp = await client.put(
+                    "/api/v1/admin/monitor-config",
+                    json={"backends": ["builtin"]},
+                )
+        assert resp.status_code == 500

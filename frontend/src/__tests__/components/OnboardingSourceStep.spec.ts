@@ -1,5 +1,5 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { flushPromises, mount } from '@vue/test-utils'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { defineComponent, nextTick, ref } from 'vue'
 
 const getMock = vi.hoisted(() => vi.fn())
@@ -21,6 +21,10 @@ import SourceForgeConnection from '../../components/onboarding/SourceForgeConnec
 import SourceForgeTargetPicker from '../../components/onboarding/SourceForgeTargetPicker.vue'
 import AppSelect from '../../components/shared/AppSelect.vue'
 import RadioGroup from '../../components/ui/RadioGroup.vue'
+
+// Every test mounts the step and may start a connection flow; tear wrappers
+// down after each test so pending requests cannot settle into a later spec.
+enableAutoUnmount(afterEach)
 
 const SECRET_TOKEN = 'ghp_secret_token_value_123'
 
@@ -203,6 +207,7 @@ beforeEach(() => {
   postMock.mockReset()
   patchMock.mockReset()
   deleteMock.mockReset()
+  deleteMock.mockResolvedValue({ data: undefined, error: undefined, response: { status: 204 } })
 })
 
 describe('OnboardingSourceStep', () => {
@@ -1071,24 +1076,41 @@ describe('OnboardingSourceStep', () => {
       connectors: fail(500, 'list down'),
       health: ok({ ok: false, detail: 'Invalid or expired GitHub token (HTTP 401)' }),
     })
+    // Cleanup of the rejected connector also fails, so the connection failure
+    // feedback and its Change action must stay visible instead of falling back
+    // to the connect form.
+    deleteMock.mockImplementation(async () => fail(500, 'delete down'))
     const wrapper = mountStep()
     await settle()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
 
     await connectNew(wrapper)
 
+    expect(postMock).toHaveBeenCalledTimes(1)
+    expect(getMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}/health', {
+      params: { path: { connector_id: 'conn-new' } },
+    })
+    expect(deleteMock).toHaveBeenCalledTimes(1)
+    expect(deleteMock).toHaveBeenCalledWith('/api/v1/connectors/{connector_id}', {
+      params: { path: { connector_id: 'conn-new' } },
+    })
+    expect(patchMock).not.toHaveBeenCalled()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-ok"]').exists()).toBe(false)
     const connectionError = wrapper.find('[data-testid="first-run-wizard-source-connection-error"]')
     expect(connectionError.exists()).toBe(true)
     expect(connectionError.text()).toContain('rejected these credentials')
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-retry"]').exists()).toBe(true)
 
     await wrapper.find('[data-testid="first-run-wizard-source-connection-change"]').trigger('click')
     await nextTick()
     expect(wrapper.find('[data-testid="first-run-wizard-source-connect-form"]').exists()).toBe(true)
     expect(wrapper.find('[data-testid="first-run-wizard-source-connection-error"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connection-retry"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="first-run-wizard-source-connectors-error"]').exists()).toBe(true)
   })
 
   it('shows the connected notice while the initial connector list failed', async () => {

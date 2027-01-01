@@ -8,6 +8,7 @@ import {
   createPipeline,
   deactivateJourneyUser,
   deletePipelineBestEffort,
+  resolveDefaultWorkspaceId,
   uniqueName,
   type JourneyUser,
 } from '../setup/realstack-api'
@@ -128,7 +129,11 @@ test.describe('Real-stack journeys: RBAC/tenancy boundary', { tag: '@regression'
       expect(listRes.body?.items.some((p) => p.id === pipeline.id)).toBe(true)
 
       // Cannot create: pipeline.create requires operator.
-      const createRes = await apiFetch(apiBase, token, 'POST', '/api/v1/pipelines', { name: uniqueName('E2E Hijack') })
+      const workspaceId = await resolveDefaultWorkspaceId(apiBase, adminToken)
+      const createRes = await apiFetch(apiBase, token, 'POST', '/api/v1/pipelines', {
+        name: uniqueName('E2E Hijack'),
+        workspace_id: workspaceId,
+      })
       expect(createRes.status).toBe(403)
       expect(createRes.text).toContain("'pipeline.create'")
 
@@ -172,13 +177,14 @@ test.describe('Real-stack journeys: RBAC/tenancy boundary', { tag: '@regression'
     // cookie-authenticated POSTs, so that 403 is the CSRF layer, not the auth
     // boundary. Send a Bearer-shaped but invalid credential to bypass CSRF and
     // exercise the auth boundary itself: the tenant gate must still 401.
+    const workspaceId = await resolveDefaultWorkspaceId(apiBase, await apiLogin(env))
     const createRes = await fetch(`${apiBase}/api/v1/pipelines`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: 'Bearer not-a-valid-jwt',
       },
-      body: JSON.stringify({ name: uniqueName('E2E Unauth') }),
+      body: JSON.stringify({ name: uniqueName('E2E Unauth'), workspace_id: workspaceId }),
       signal: AbortSignal.timeout(10_000),
     })
     expect(createRes.status).toBe(401)

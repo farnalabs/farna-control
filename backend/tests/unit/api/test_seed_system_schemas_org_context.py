@@ -1,24 +1,3 @@
-"""FAR-1546 — per-org isolation + ERROR attribution for ``_seed_system_schemas``.
-
-``farna.api.main._seed_system_schemas`` looped every organisation with NO
-per-org ``try/except`` inside ONE shared transaction: the first org's failure
-poisoned that transaction for every org after it, and the exception bubbled to
-``_boot_seed``'s ORG-LESS ``startup.seed_failed`` ERROR — which
-``ErrorTrackingLogHandler`` announces and drops as ``no_org_context``.
-
-These tests drive the REAL entry point — real ``_seed_system_schemas``, real
-``seed_system_schemas``, the real ``_bound_org`` bind, a real
-``ErrorTrackingLogHandler`` — and never set ``org_id_var`` themselves: the org
-on each forwarded record comes solely from the production bind.
-
-Session I/O runs against a real in-memory SQLite engine carrying only the five
-tables this seeder touches. A SQLite trigger aborts the ``schemas`` INSERT for
-ORG1 ONLY (scoped by an org id bound as a parameter), so that org's seed fails
-for real while ORG2's succeeds — exactly the isolation + attribution pair under
-test. The two org-less phases (enumeration, and the failure it reports through
-``_boot_seed``) are pinned to keep the announced ``no_org_context`` drop.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -257,7 +236,7 @@ async def test_org_enumeration_failure_stays_unbound(
     assert org_id_var.get() is None
 
 
-async def test_boot_seed_failure_keeps_the_announced_drop(
+async def test_boot_seed_failure_retains_unattributed(
     monkeypatch: pytest.MonkeyPatch,
     engine: AsyncEngine,
     factory: async_sessionmaker[AsyncSession],
@@ -265,12 +244,6 @@ async def test_boot_seed_failure_keeps_the_announced_drop(
     sink: _RecordingSink,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """An org-less failure reported through ``_boot_seed`` keeps the drop.
-
-    ``startup.seed_failed`` is logged with no organisation to attribute, so the
-    handler must announce ``no_org_context`` rather than forward the record —
-    the org-less phases of this seeder are deliberately unbound (FAR-1546).
-    """
     assert org_id_var.get() is None
     _patch_seams(monkeypatch, engine, factory)
     async with engine.begin() as conn:
@@ -279,6 +252,6 @@ async def test_boot_seed_failure_keeps_the_announced_drop(
     await main._boot_seed("system_schemas", main._seed_system_schemas(_make_settings()))
     await _drain()
 
-    assert not sink.orgs_for("system_schemas.seed_org_failed")
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.orgs_for("startup.seed_failed") == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None

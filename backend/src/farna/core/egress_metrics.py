@@ -63,6 +63,8 @@ _REASONS = frozenset(
 # Default connector_type label for a call site that has not yet been given an
 # explicit type (see the per-connector staged rollout in docs/architecture.md).
 DEFAULT_CONNECTOR_TYPE = "unknown"
+# Connector label for the typed-judge decision-model egress path (ADR 066 D16).
+TYPED_JUDGE_CONNECTOR_TYPE = "typed_judge"
 
 PINNED_COUNTER_NAME = "modulo_egress_pinned_total"
 REJECTED_COUNTER_NAME = "modulo_egress_rejected_total"

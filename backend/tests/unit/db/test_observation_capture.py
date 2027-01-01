@@ -88,7 +88,7 @@ async def _seed(session: AsyncSession, *, graph_json: dict[str, Any]) -> None:
 
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org"))
     session.add(Account(id=_ACCOUNT, email="capture@example.com", display_name="capture"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await seed_bound_local_profile(session, org_id=_ORG, account_id=_ACCOUNT, profile_id=_ENV_PROFILE)
     session.add(
         PipelineSnapshot(
@@ -334,7 +334,7 @@ async def test_create_run_without_snapshot_row_fails_closed_at_mint(session: Asy
 
     session.add(Organisation(id=_ORG, name="capture org", slug="capture-org-empty"))
     session.add(Account(id=_ACCOUNT, email="capture-empty@example.com", display_name="capture"))
-    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org"))
+    session.add(Pipeline(id=_PIPELINE, organisation_id=_ORG, name="capture-pipeline-empty", account_id=_ACCOUNT, visibility="org", workspace_id=uuid.uuid4()))
     await session.flush()
     with pytest.raises(UnboundSlotError) as excinfo:
         await create_run(

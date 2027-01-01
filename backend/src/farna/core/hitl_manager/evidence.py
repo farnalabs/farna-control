@@ -31,8 +31,8 @@ not allow. The facts:
   ``manual_output_submitted``.
 * ``reason`` -- an optional machine reason (e.g. ``gate_superseded``).
 * ``output_modified`` -- ``True`` only for an approve-with-modification.
-* ``revision`` -- the gate's bound code revision (``hitl_claims.revision``), or
-  ``None`` when the gate carries none.
+* ``revision`` -- the gate's bound governance revision (``hitl_claims.revision``),
+  or ``None`` when the gate carries none.
 * ``actor_account_id`` / ``actor_display_name`` -- who decided (both ``None``
   for an expiry or supersede: no human decided).
 * ``decided_at`` -- the decision timestamp (``None`` for an expiry).
@@ -154,7 +154,7 @@ def gate_node_id(gate: Any) -> str | None:
 
 
 def revision_from_gate(gate: Any) -> str | None:
-    """The gate's bound code revision (``hitl_claims.revision``), or ``None``.
+    """The gate's bound governance revision (``hitl_claims.revision``), or ``None``.
 
     Mirrors :meth:`HITLManager._base_audit_payload`: a non-empty string is a real
     revision; anything else is ``None`` rather than a fabricated claim.

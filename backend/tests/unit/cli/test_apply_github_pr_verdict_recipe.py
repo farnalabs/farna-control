@@ -68,6 +68,9 @@ class TestRecipeConfigLoads:
     def test_trigger_targets_the_declared_pipeline(self) -> None:
         assert _trigger().pipeline == _pipeline().name
 
+    def test_pipeline_declares_default_workspace(self) -> None:
+        assert _pipeline().workspace == "Default"
+
     def test_doc_uses_no_em_dash(self) -> None:
         assert "\u2014" not in _doc_text()
 

@@ -116,7 +116,7 @@ async def _seed_check(
     pipeline_id: uuid.UUID = _PIPELINE_ID,
 ) -> Check:
     session.add(Account(id=_ACCOUNT_ID, email="far1109-gate@example.com", display_name="FAR-1109 Gate"))
-    session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, name="gate-pipeline"))
+    session.add(Pipeline(id=_PIPELINE_ID, organisation_id=_ORG_ID, account_id=_ACCOUNT_ID, name="gate-pipeline", workspace_id=uuid.uuid4()))
     check_row = Check(
         id=check_id,
         organisation_id=_ORG_ID,

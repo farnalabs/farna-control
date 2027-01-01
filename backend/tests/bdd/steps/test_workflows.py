@@ -161,6 +161,7 @@ def _pipeline_with_agent_manual_nodes(ctx: dict[str, Any]) -> None:
     ]
     p.run_context_defaults = {}
     p.node_timeout_seconds = 300
+    p.queue_priority = 5
     p.owner_team_id = FAKE_TEAM_ID
     p.created_by = uuid.uuid4()
     p.created_at = None
@@ -339,6 +340,7 @@ def _pipeline_named_exists(ctx: dict[str, Any], name: str) -> None:
     p.graph_nodes_json = []
     p.run_context_defaults = {}
     p.node_timeout_seconds = 300
+    p.queue_priority = 5
     p.owner_team_id = FAKE_TEAM_ID
     p.created_by = uuid.uuid4()
     p.created_at = None

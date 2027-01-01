@@ -866,7 +866,7 @@ async def test_unbuildable_backend_is_a_failure_not_a_silent_skip() -> None:
 
     assert result["ok"] is False
     assert result["skipped"] is False
-    assert result["status"] == "error configuration (ValueError)"
+    assert result["status"] == "error configuration (BackendConfigurationError)"
     summary = doctor_module._summarise_provider_results([result])
     assert summary.ok is False
     assert "error configuration" in summary.detail

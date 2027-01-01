@@ -128,9 +128,10 @@ class AutonomyPolicy(BaseModel):
     Lives in the PR-gated guardrail config-as-code set (propose -> diff -> apply,
     hashed, snapshot-pinned). The windows, thresholds, sample minimums,
     cooldown and hysteresis count the evaluator reads. ``cooldown_days`` and
-    ``hysteresis_clean_gates`` are recorded in the evidence snapshot and are
-    enforced by the later S3/S4 slices; S2 is shadow-mode only and changes no
-    autonomy state.
+    ``hysteresis_clean_gates`` are recorded in the evidence snapshot (cooldown
+    enforcement belongs to the later S4 slice). With the ``autonomy_gating``
+    flag on the evaluator enforces automatic demotion (S3); with the flag off
+    evaluation is shadow-mode only and changes no autonomy state.
     """
 
     rolling_window_days: int = Field(default=30, ge=1)

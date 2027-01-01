@@ -477,6 +477,36 @@ describe('usePipelineEditorPopovers saveRetryPolicy', () => {
     expect(popovers.retryPolicyError.value).toContain('boom')
     expect(popovers.retryPolicySaving.value).toBe(false)
   })
+
+  it('surfaces a resolved envelope error instead of treating the save as successful', async () => {
+    patchMock.mockResolvedValue({ data: undefined, error: { detail: 'policy rejected' }, response: { status: 400 } })
+    const loadPipeline = vi.fn(() => Promise.resolve())
+    const saveGraphError = ref<string | null>('previous')
+    const wrapper = mount({
+      setup() {
+        const popovers = usePipelineEditorPopovers({
+          pipelineId: PIPELINE_ID,
+          pipeline: ref<PipelineRecord | null | undefined>(null),
+          selectedNodeData: ref(null),
+          canUpdatePipeline: computed(() => true),
+          loadPipeline,
+          saveGraphError,
+        })
+        return { popovers }
+      },
+      render: () => h('div'),
+    })
+    const popovers = (wrapper.vm as unknown as { popovers: ReturnType<typeof usePipelineEditorPopovers> }).popovers
+    await popovers.saveRetryPolicy()
+
+    expect(popovers.retryPolicyError.value).toContain('views.PipelineEditorView.retry_policy_update_failed')
+    expect(popovers.retryPolicyError.value).toContain('policy rejected')
+    expect(popovers.retryPolicyOpen.value).toBe(false)
+    expect(popovers.retryPolicySaving.value).toBe(false)
+    expect(loadPipeline).not.toHaveBeenCalled()
+    expect(saveGraphError.value).toBe('previous')
+    wrapper.unmount()
+  })
 })
 
 describe('usePipelineEditorPopovers autonomy panel', () => {

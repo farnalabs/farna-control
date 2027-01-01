@@ -145,6 +145,12 @@ Credentials are never stored as plaintext in the database:
   `otel_config_json`.
 - **SSO provider secrets** — stored as-is in the `sso_providers` table
   (the column itself is restricted via RLS).
+- **Directory check credentials** — encrypted with Fernet using `FERNET_KEY` in
+  `directory_connections.credential_ciphertext`, deliberately outside the
+  `secrets` table that pipelines can reach. The read-only directory credential is
+  write-only through the admin API and is never returned in any response, is
+  left out of the organisation data export, and is re-encrypted by the Fernet
+  key rotation.
 - **Secrets backend** — pluggable: Fernet DB encryption, HashiCorp Vault,
   or AWS Secrets Manager.
 

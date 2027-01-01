@@ -26,6 +26,12 @@ the CLI would write – as a comment on the PR, and merging to `main` runs the
   binds one job per environment. If you add protection rules (e.g. required
   reviewers) to an environment, every job that names it – plan jobs included –
   pauses until the rules pass, so keep rules only where you want a hold.
+- **Workspace declarations** – every pipeline in the config must declare a
+  `workspace` (workspace name, matched case-insensitively, or workspace UUID).
+  `farna-control apply` resolves the declaration through `GET /api/v1/workspaces`
+  and sends the explicit `workspace_id` on create; an unresolved workspace or a
+  workspace mismatch against an existing pipeline blocks the entity. The apply
+  API key therefore needs read access to the organisation's workspaces.
 - **The apply config** – the YAML file `farna-control apply -f` consumes, committed to
   this repo (the example uses `farna-control.yaml`). It may declare `snippets`, `agents`,
   `schemas`, `model_backends`, `pipelines`, `triggers` and `system_maps`. A

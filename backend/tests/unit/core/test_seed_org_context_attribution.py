@@ -1,22 +1,3 @@
-"""FAR-1539 — per-org ERROR attribution for the boot-time seeders.
-
-``ErrorTrackingLogHandler`` persists an ERROR record only when ``org_id_var``
-is bound at log time; FAR-1501 fixed that across the cron/sweep family, but the
-BOOT seeders reached from ``api.main`` sit outside it, so their per-org ERRORs
-were announced-dropped as ``no_org_context``. These tests drive the REAL entry
-points (real ``_bound_org`` bind, real ``ErrorTrackingLogHandler``) and never
-set ``org_id_var`` themselves — the org on each forwarded record comes solely
-from the production bind.
-
-Session I/O runs against a real in-memory SQLite engine carrying ONLY the
-``organisations`` table: the org enumeration succeeds and each per-org
-cost-component seed then fails for real (``no such table: cost_components``),
-which is exactly the ERROR the bind must attribute. The demo-org seeder's
-failure is likewise real — no signing key configured raises
-``LicenseSigningError`` before any DB write; only the settings lookup is
-stubbed. Each test also asserts the caller context is clean afterwards.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -152,16 +133,6 @@ async def test_cost_components_seed_failures_are_attributed_to_their_own_orgs(
     capture_cost: None,
     sink: _RecordingSink,
 ) -> None:
-    """``seed_cost_components`` attributes each per-org seed failure to its org.
-
-    Two orgs; the ``cost_components`` table is absent, so the real per-org seed
-    raises for every org and ``cost_components.seed_org_failed`` fires once per
-    org inside the real bound tick. This test never touches ``org_id_var``: the
-    two distinct orgs on the forwarded records prove both attribution AND that
-    the second tick did not inherit the first org's context. Before FAR-1539
-    both records are dropped as ``no_org_context``, so the assertions on
-    ``sink.orgs_for`` fail.
-    """
     assert org_id_var.get() is None
     async with factory() as session, session.begin():
         session.add(Organisation(id=ORG1, name="Org One", slug="org-one"))
@@ -231,20 +202,13 @@ async def test_demo_org_seed_failure_is_attributed_when_the_org_row_survives(
     assert org_id_var.get() is None
 
 
-async def test_demo_org_seed_failure_keeps_the_announced_drop_when_no_org_row_survives(
+async def test_demo_org_seed_failure_retains_unattributed_when_no_org_row_survives(
     factory: async_sessionmaker[AsyncSession],
     capture_demo: None,
     sink: _RecordingSink,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """No surviving organisation means no binding — never fabricate one.
-
-    First-run failure: the spec's transaction rolled back its own insert, so
-    there is no row for ``error_events.organisation_id`` to reference. The
-    record must keep the announced ``no_org_context`` drop instead of being
-    attributed to an id the FK would reject.
-    """
     assert org_id_var.get() is None
     monkeypatch.setattr(demo_mod, "DEMO_ORGS", [_DEMO_SPEC])
     monkeypatch.setattr(demo_mod, "get_settings", lambda: types.SimpleNamespace(license_private_key=""))
@@ -252,8 +216,8 @@ async def test_demo_org_seed_failure_keeps_the_announced_drop_when_no_org_row_su
     await seed_demo_orgs(factory)
     await _drain()
 
-    assert not sink.orgs_for("demo_org.seed_failed")
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert sink.orgs_for("demo_org.seed_failed") == [None]
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
     assert org_id_var.get() is None
 
 
@@ -263,14 +227,6 @@ async def test_demo_org_seed_failure_with_no_slug_skips_attribution(
     sink: _RecordingSink,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A spec with a falsy slug has no org to resolve — attribute nothing.
-
-    ``seed_demo_orgs`` reads ``spec.get("slug")`` and, once the per-spec seed
-    fails, asks the resolver to find a surviving row. With a falsy slug there
-    is nothing to look up, so the resolver short-circuits to ``None`` and the
-    caller keeps the announced drop. Pins that the empty-slug guard is a real
-    path, not dead defensive code.
-    """
     assert org_id_var.get() is None
     no_slug_spec: DemoOrgSpec = {
         "slug": "",
@@ -285,7 +241,7 @@ async def test_demo_org_seed_failure_with_no_slug_skips_attribution(
     await seed_demo_orgs(factory)
     await _drain()
 
-    assert not sink.orgs_for("demo_org.seed_failed")
+    assert sink.orgs_for("demo_org.seed_failed") == [None]
     assert org_id_var.get() is None
 
 
@@ -297,13 +253,6 @@ async def test_demo_org_resolution_failure_degrades_to_no_attribution(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    """A resolver failure logs and degrades to ``None`` — never masks the seed error.
-
-    The org lookup itself fails (``organisations`` dropped), so the resolver's
-    ``except`` must swallow the DB error with a warning and return ``None``;
-    the caller then keeps the announced drop. A resolver that propagated here
-    would replace the per-spec seed ERROR with an unrelated lookup ERROR.
-    """
     assert org_id_var.get() is None
     async with engine.begin() as conn:
         await conn.execute(text("DROP TABLE organisations"))
@@ -315,5 +264,5 @@ async def test_demo_org_resolution_failure_degrades_to_no_attribution(
     await _drain()
 
     assert any("demo_org.failure_org_resolution_failed" in record.getMessage() for record in caplog.records)
-    assert not sink.orgs_for("demo_org.seed_failed")
+    assert sink.orgs_for("demo_org.seed_failed") == [None]
     assert org_id_var.get() is None

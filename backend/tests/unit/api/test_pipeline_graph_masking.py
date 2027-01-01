@@ -537,6 +537,7 @@ def _make_pipeline(graph_nodes_json: list[dict[str, Any]]) -> MagicMock:
     pipeline.default_autonomy_level = "manual_approval"
     pipeline.node_timeout_seconds = 300
     pipeline.max_concurrent_runs = 5
+    pipeline.queue_priority = 5
     pipeline.lock_wait_timeout_seconds = 300
     return pipeline
 
@@ -1156,6 +1157,7 @@ def _export_session_for(nodes: list[dict[str, Any]]) -> AsyncMock:
         owner_team_id=None,
         account_id=_USER_ID,
         visibility="org",
+        queue_priority=5,
     )
     pipeline_result = MagicMock()
     pipeline_result.scalar_one_or_none.return_value = pipeline
@@ -1243,7 +1245,7 @@ async def test_v1_import_warns_that_exported_credentials_were_stripped(
     monkeypatch.setattr(wix, "get_existing_agent_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "get_existing_pipeline_names", AsyncMock(return_value=set()))
 
-    session = AsyncMock()
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
 
@@ -1289,8 +1291,7 @@ def _import_session(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(wix, "get_existing_agent_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "get_existing_pipeline_names", AsyncMock(return_value=set()))
     monkeypatch.setattr(wix, "create_agent", AsyncMock(return_value=SimpleNamespace(id=uuid.uuid4())))
-    session = AsyncMock()
-    configure_rls_preamble(session)
+    session = configure_mock_session(AsyncMock(), allow_empty_execute=True)
     session.flush = AsyncMock()
     session.begin_nested = MagicMock(return_value=_AsyncNoopContext())
     return session

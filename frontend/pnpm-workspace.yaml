@@ -606,3 +606,5 @@ minimumReleaseAgeExclude:
   - '@stryker-mutator/vitest-runner@10.3.0'
   - '@tanstack/query-core@5.109.0'
   - '@tanstack/vue-query@5.109.0'
+  - '@lucide/vue@1.97.0'
+  - '@lucide/vue@1.98.0'

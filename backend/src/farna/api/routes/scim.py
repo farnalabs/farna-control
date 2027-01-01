@@ -319,6 +319,53 @@ def _filter_expression(raw: str | None, parser: Callable[[str], ColumnElement[bo
         raise _scim_error(status.HTTP_400_BAD_REQUEST, str(exc), SCIM_TYPE_INVALID_FILTER) from None
 
 
+#: The advertised ``filter.maxResults`` and the server-enforced page bound.
+_SCIM_MAX_RESULTS: Final = 100
+
+
+def _reject_unsupported_sorting(sort_by: str | None, sort_order: str | None) -> None:
+    """Refuse sorting parameters the server advertises as unsupported (AC7).
+
+    ``ServiceProviderConfig`` declares ``sort.supported = false``; ignoring a
+    client's ``sortBy``/``sortOrder`` would still answer 200 and make the
+    discovery document untruthful, so the request gets a SCIM 400 instead.
+    """
+    if sort_by is not None or sort_order is not None:
+        raise _scim_error(
+            status.HTTP_400_BAD_REQUEST,
+            "Sorting is not supported (ServiceProviderConfig advertises sort.supported=false)",
+            SCIM_TYPE_INVALID_VALUE,
+        )
+
+
+def _reject_conditional_request(request: Request) -> None:
+    """Refuse conditional headers the server advertises as unsupported (AC7).
+
+    ``ServiceProviderConfig`` declares ``etag.supported = false`` and resources
+    omit ``meta.version``, so no ``If-Match``/``If-None-Match`` value can ever
+    match. A request carrying one is refused with a SCIM 412 instead of being
+    silently applied.
+    """
+    if request.headers.get("if-match") is not None or request.headers.get("if-none-match") is not None:
+        raise _scim_error(
+            status.HTTP_412_PRECONDITION_FAILED,
+            "Conditional requests are not supported (ServiceProviderConfig advertises etag.supported=false)",
+        )
+
+
+def _normalize_pagination(start_index: int, count: int) -> tuple[int, int]:
+    """Apply RFC 7644 section 3.4.2.4 adjustment rules for bad pagination input.
+
+    ``startIndex`` below 1 is interpreted as 1; ``count`` above the advertised
+    maximum is adjusted to ``maxResults`` (100); a negative ``count`` is
+    interpreted as 0; ``count=0`` is accepted and returns no resources while
+    still reporting ``totalResults``.
+    """
+    normalized_start = max(start_index, 1)
+    normalized_count = min(max(count, 0), _SCIM_MAX_RESULTS)
+    return normalized_start, normalized_count
+
+
 def _user_create_collision_error(user_name: str) -> HTTPException:
     """The ONE 409 every SCIM user-create collision returns.
 
@@ -1567,17 +1614,24 @@ async def search_resources(
 # ── Users ────────────────────────────────────────────────────────────
 
 
-@router.get("/Users", dependencies=[Depends(require_scim_feature)])
+@router.get(
+    "/Users",
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def list_users(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    sort_by: str | None = Query(None, alias="sortBy"),
+    sort_order: str | None = Query(None, alias="sortOrder"),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    _reject_unsupported_sorting(sort_by, sort_order)
+    start_index, count = _normalize_pagination(start_index, count)
     filter_expression = _filter_expression(filter, parse_user_filter)
     projection = _scim_projection(
         USER_SCHEMA,
@@ -1840,6 +1894,7 @@ async def _create_or_resolve_user(
     status_code=status.HTTP_201_CREATED,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_user_created",
@@ -1909,7 +1964,10 @@ async def create_user(
     )
 
 
-@router.get(_LIT_USERS_USER_ID, dependencies=[Depends(require_scim_feature)])
+@router.get(
+    _LIT_USERS_USER_ID,
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def get_user(
     user_id: uuid.UUID,
     request: Request,
@@ -1994,6 +2052,7 @@ async def get_user(
     _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_USER_UPDATED,
@@ -2130,6 +2189,7 @@ async def replace_user(
     _LIT_USERS_USER_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_USER_UPDATED,
@@ -2288,6 +2348,7 @@ async def patch_user(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_user_deleted",
@@ -2398,17 +2459,24 @@ async def delete_user(
 # ── Groups ───────────────────────────────────────────────────────────
 
 
-@router.get("/Groups", dependencies=[Depends(require_scim_feature)])
+@router.get(
+    "/Groups",
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def list_groups(
     filter: str | None = Query(None),
-    start_index: int = Query(1, ge=1, alias="startIndex"),
-    count: int = Query(20, ge=1, le=100),
+    sort_by: str | None = Query(None, alias="sortBy"),
+    sort_order: str | None = Query(None, alias="sortOrder"),
+    start_index: int = Query(1, alias="startIndex"),
+    count: int = Query(20),
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
     excluded_attributes: str | None = Query(None, alias=_LIT_EXCLUDED_ATTRIBUTES),
     settings: Settings = Depends(get_settings),
     principal: ScimPrincipal = Depends(get_scim_principal),
     session: AsyncSession = Depends(get_db_session),
 ) -> ScimListResponse:
+    _reject_unsupported_sorting(sort_by, sort_order)
+    start_index, count = _normalize_pagination(start_index, count)
     filter_expression = _filter_expression(filter, parse_group_filter)
     projection = _scim_projection(
         GROUP_SCHEMA,
@@ -2578,6 +2646,7 @@ async def _create_or_resolve_group(
     status_code=status.HTTP_201_CREATED,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_group_created",
@@ -2643,7 +2712,10 @@ async def create_group(
     return _group_to_scim(outcome.team, members, base_url, external_id=req.externalId)
 
 
-@router.get(_LIT_GROUPS_GROUP_ID, dependencies=[Depends(require_scim_feature)])
+@router.get(
+    _LIT_GROUPS_GROUP_ID,
+    dependencies=[Depends(require_scim_feature), Depends(_reject_conditional_request)],
+)
 async def get_group(
     group_id: uuid.UUID,
     attributes_query: str | None = Query(None, alias=_LIT_ATTRIBUTES),
@@ -2703,6 +2775,7 @@ async def get_group(
     _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_GROUP_UPDATED,
@@ -2814,6 +2887,7 @@ async def _build_group_member_refs(session: AsyncSession, group: Any, base_url: 
     _LIT_GROUPS_GROUP_ID,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 _LIT_SCIM_GROUP_UPDATED,
@@ -2941,6 +3015,7 @@ async def patch_group(
     status_code=status.HTTP_204_NO_CONTENT,
     dependencies=[
         Depends(require_scim_feature),
+        Depends(_reject_conditional_request),
         Depends(
             audited(
                 "scim_group_deleted",

@@ -328,6 +328,8 @@ def test_create_from_template_returns_201(client: TestClient) -> None:
     assert mock_get.await_args is not None
     assert mock_get.await_args.kwargs["org_id"] == _ORG_ID
     mock_create.assert_awaited_once()
+    # FAR-3746 / ADR 077 §10: the route resolves and passes an explicit workspace.
+    assert isinstance(mock_create.await_args.kwargs["workspace_id"], uuid.UUID)
 
 
 def test_create_from_template_not_found(client: TestClient) -> None:

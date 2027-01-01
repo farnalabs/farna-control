@@ -92,8 +92,9 @@ a provenance header inside their `content_json`:
 "trust_header": {"source": "modulo", "verified": true}
 ```
 
-The built-in set has grown since. The current count (fourteen collections) is
-the length of `_BUILTIN_PRIMITIVES` in
+The built-in set has grown since. The current count is fifteen
+`library_collection` entries among the eighty built-in primitives in
+`_BUILTIN_PRIMITIVES` from
 `backend/src/farna/core/library_service/_seed_data.py`, which holds the
 primitives seeded from `_seed_data.py`, including the Find and Fix onboarding
 collection whose content is defined in `onboarding_find_fix.py`, plus the
@@ -102,7 +103,8 @@ Deliver a Ticket starter registered through
 (`_register_onboarding_deliver_ticket_primitives`, which appends the primitives
 built by `onboarding_deliver_ticket.py`); every built-in collection carries the
 header, including the Deliver a Ticket starter added after the FAR-2941
-catalogue pass.
+catalogue pass. The count is frozen by
+`backend/tests/architecture/test_persisted_identifier_contract.py::test_builtin_trust_header_source_is_frozen`.
 
 The header is not the `library_primitives.source` column. That column already
 holds `farna_control` for built-ins (`_make_native` in

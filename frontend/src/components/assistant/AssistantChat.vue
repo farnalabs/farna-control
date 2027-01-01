@@ -1,5 +1,5 @@
 <template>
-  <div class="assistant-chat flex flex-col flex-1 overflow-hidden">
+  <div class="assistant-chat flex flex-col flex-1 overflow-hidden" data-assistant-context="off">
     <div
       ref="scrollRef"
       class="assistant-messages flex-1 overflow-y-auto p-3 space-y-3"
@@ -290,6 +290,7 @@
 import { ref, watch, nextTick, computed, reactive } from "vue";
 import { useRouter } from "vue-router";
 import { useAssistantStore } from "@/composables/useAssistantStore";
+import { useAssistantContext } from "@/composables/useAssistantContext";
 import { useAssistantStream } from "@/composables/useAssistantStream";
 import Button from '../ui/Button.vue'
 import { getAccessToken } from "@/lib/api/client";
@@ -301,6 +302,7 @@ import type { ChatMessage, ToolResult } from "@/types/assistant";
 const store = useAssistantStore();
 const router = useRouter();
 const props = defineProps<{ assistantOnly?: boolean }>();
+useAssistantContext();
 const { connectStream, disconnectStream } = useAssistantStream();
 const scrollRef = ref<HTMLDivElement | null>(null);
 const inputText = ref("");

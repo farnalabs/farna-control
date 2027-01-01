@@ -87,6 +87,7 @@ def _pipeline(*, name: str, owner_team_id: uuid.UUID | None, visibility: str = "
         owner_team_id=owner_team_id,
         default_autonomy_level="manual_approval",
         account_id=_ACCOUNT_ID,
+        workspace_id=uuid.uuid4(),
     )
 
 

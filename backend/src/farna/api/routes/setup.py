@@ -76,12 +76,18 @@ from sqlalchemy import func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from farna.api.constants import RETRY_AFTER_HEADER
 from farna.api.db_error_handling import handle_db_errors
 from farna.api.dependencies import get_db_session
 from farna.api.middleware.rate_limiter import get_auth_rate_limiter
+from farna.api.models.problem import ProblemException, ProblemType
 from farna.auth.passwords import validate_password_strength
 from farna.core.audit_coverage import audited_system, bind_audit_org
-from farna.core.rate_limiter import AuthRateLimiter
+from farna.core.rate_limiter import (
+    AUTH_RATELIMIT_UNAVAILABLE_ERRORS,
+    AuthRateLimiter,
+    auth_ratelimit_unavailable,
+)
 from farna.db.models.account import KIND_HUMAN, Account
 from farna.db.models.org_membership import OrgMembership
 from farna.db.rls import set_rls_org
@@ -569,12 +575,20 @@ async def create_first_admin(
 async def _check_rate_limit(limiter: AuthRateLimiter | None, ip: str) -> None:
     if limiter is None:
         return
-    allowed, retry_after = await limiter.check_login(ip)
+    try:
+        allowed, retry_after = await limiter.check_login(ip)
+    except AUTH_RATELIMIT_UNAVAILABLE_ERRORS:
+        detail, retry_after_value = auth_ratelimit_unavailable("Setup is temporarily unavailable", ip)
+        raise ProblemException(
+            ProblemType.SERVICE_UNAVAILABLE,
+            detail=detail,
+            headers={RETRY_AFTER_HEADER: retry_after_value},
+        ) from None
     if not allowed:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
             detail=_MSG_RATE_LIMITED,
-            headers={"Retry-After": str(retry_after)},
+            headers={RETRY_AFTER_HEADER: str(retry_after)},
         )
 
 

@@ -15,8 +15,10 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from pytest_bdd import given, parsers, scenarios, then, when
+from redis.exceptions import ConnectionError as RedisConnectionError
 
 from farna.api.middleware.rate_limiter import AuthRateLimitMiddleware
+from farna.api.models.problem import ProblemDetail, ProblemType
 from farna.core.rate_limiter import AuthRateLimiter as AuthRateLimiterCls
 from farna.settings import Settings
 
@@ -114,6 +116,18 @@ def _store_response(request: pytest.FixtureRequest, ctx: dict[str, Any], resp: A
 # ===========================================================================
 # Given
 # ===========================================================================
+
+
+@given(parsers.parse('the rate-limit Redis is unreachable from IP "{ip}"'))
+def given_rate_limit_redis_unreachable(ctx: dict[str, Any], ip: str) -> None:
+    mock_redis = _make_mock_redis()
+    mock_redis.ttl = AsyncMock(side_effect=RedisConnectionError("Error 111 connecting to redis:6379. Connection refused."))
+    ctx["limiter"] = AuthRateLimiterCls(
+        redis_client=mock_redis,
+        max_attempts=10,
+        window_s=60,
+    )
+    ctx["failure_counts"] = {ip: 0}
 
 
 @given(
@@ -226,6 +240,19 @@ def then_status_200(request: pytest.FixtureRequest) -> None:
 def then_status_429(request: pytest.FixtureRequest) -> None:
     resp = request.node.response
     assert resp.status_code == 429, f"Expected 429, got {resp.status_code}: {resp.text}"
+
+
+@then("the response status is 503")
+def then_status_503(request: pytest.FixtureRequest) -> None:
+    resp = request.node.response
+    assert resp.status_code == 503, f"Expected 503, got {resp.status_code}: {resp.text}"
+
+
+@then(parsers.parse('the response problem type is "{problem_type}"'))
+def then_problem_type(request: pytest.FixtureRequest, problem_type: str) -> None:
+    expected = ProblemDetail.from_type(ProblemType(problem_type), detail="probe").type
+    resp = request.node.response
+    assert resp.json()["type"] == expected
 
 
 @then("the response has a Retry-After header")
