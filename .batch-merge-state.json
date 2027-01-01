@@ -7,6 +7,7 @@
   "checkpointed_at": "2027-01-01T16:38:42Z",
   "compose_checkpointed": true,
   "compose_checkpoints": [],
+  "continuation_run_id": "c0c49e2e-6fc3-42d7-b2ba-3ad9400bebe5",
   "created_at": "2027-01-01T16:38:29Z",
   "dispatched_at": "2027-01-01T17:16:34Z",
   "excluded": [
@@ -197,7 +198,7 @@
     53168221119
   ],
   "run_id": 53171851306,
-  "updated_at": "2027-01-01T17:17:08Z",
+  "updated_at": "2027-01-01T17:17:10Z",
   "validation_pr_number": 5082,
   "version": 1
 }
