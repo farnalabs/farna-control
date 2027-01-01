@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "b5e652de6c3ee81c0bd109a53a3a227ce57c9868",
-  "batch_head_sha": "b5e652de6c3ee81c0bd109a53a3a227ce57c9868",
+  "batch_head_sha": "aa193c7a536da4d6869622671ec2f42424792275",
   "batch_id": "1798821509-7167f43e",
   "branch": "batch/1798821509-7167f43e",
   "checkpointed_at": "2027-01-01T16:38:42Z",
@@ -119,12 +119,7 @@
       "title": "feat(FAR-3681): workspace management page (create, rename, visibility, delete guard)"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 2,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3807-langfuse-plugin",
       "head_sha": "53a811e7d84063c8897f8931b977521662786fdb",
@@ -137,7 +132,13 @@
       ],
       "number": 5075,
       "title": "feat(FAR-3807): preinstall Langfuse OpenCode trace plugin in runner image"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 2,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3820-abandoned-session",
       "head_sha": "ec7d209efa6ecac26f55abfc8452046030005430",
@@ -152,6 +153,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T16:38:46Z",
+  "updated_at": "2027-01-01T16:45:20Z",
   "version": 1
 }
