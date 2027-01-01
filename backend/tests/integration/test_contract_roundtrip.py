@@ -8065,6 +8065,17 @@ SHAPED_SAMPLED_ROUTES: tuple[dict[str, Any], ...] = (
         "response_shape": "empty",
         "seed": "admin_team",
     },
+    {
+        # FAR-3646 locked SCIM-managed team member removal. The handler answers
+        # 204 with no body, so it is a shaped ``empty`` case; the live case
+        # seeds a team and a membership through the same real API first.
+        "path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "request_path": "/api/v1/teams/{team_id}/members/{membership_id}",
+        "method": "delete",
+        "operation_id": "remove_member_endpoint_api_v1_teams__team_id__members__membership_id__delete",
+        "response_shape": "empty",
+        "seed": "team_member",
+    },
 )
 
 _EVENT_STREAM = "text/event-stream"
@@ -8736,6 +8747,20 @@ async def test_live_shaped_response_matches_its_contract(
         )
         assert seeded.status_code == 201, f"seed POST /api/v1/admin/orgs/{{org_id}}/users -> {seeded.status_code}: {seeded.text}"
         url = url.replace("{org_id}", str(org_id)).replace("{account_id}", seeded.json()["id"])
+    elif sample.get("seed") == "team_member":
+        seeded_team = await integration_client.post(
+            "/api/v1/teams",
+            json={"name": f"contract-team-{uuid.uuid4().hex[:8]}"},
+            headers=headers,
+        )
+        assert seeded_team.status_code == 201, f"seed POST /api/v1/teams -> {seeded_team.status_code}: {seeded_team.text}"
+        seeded_member = await integration_client.post(
+            f"/api/v1/teams/{seeded_team.json()['id']}/members",
+            json={"user_id": str(account_id), "role": "viewer"},
+            headers=headers,
+        )
+        assert seeded_member.status_code == 201, f"seed POST /api/v1/teams/{{team_id}}/members -> {seeded_member.status_code}: {seeded_member.text}"
+        url = url.replace("{team_id}", seeded_team.json()["id"]).replace("{membership_id}", seeded_member.json()["id"])
     elif sample.get("seed") == "snippet":
         seeded = await integration_client.post(
             "/api/v1/snippets",

@@ -23,8 +23,8 @@
 > (`cron_helpers.py:7953`) is the FAR-1914 docstring mention, not a call site, so 4
 > kwarg code sites are counted (`api_keys.py:393`, `account.py:207`,
 > `cron_helpers.py:6733`, `cron_helpers.py:8090`). The prior 73-call-site snapshot
-> missed four locks already on the branch tip (D23-D26: two login-lockout locks and
-> two budget-reservation locks); FAR-3646 adds four category-D SCIM access-control
+> missed four locks already on the branch tip (D23-D26: two budget-reservation locks and
+> two login-lockout locks); FAR-3646 adds four category-D SCIM access-control
 > serialisation guards (D19-D22), bringing the measured totals to **84** SQLAlchemy
 > call sites. The +5 since the FAR-1833
 > cutover are **new sites landed by other work**, neither category C:
@@ -136,11 +136,12 @@ hit; the raw `file:line` set is exactly reproducible from command (1).
 > sites, plus 2 raw locking SQL sites = **80** row-lock sites. That is the 69/73/75
 > snapshot plus five sites: the FAR-1177 **A20**
 > `db/crud/pipeline.py::get_pipeline_for_update`, and four sites landed on main by
-> parallel work that were not yet numbered here — **D19**
-> `db/crud/daily_run_count.py::settle_run_budget`, **D20**
-> `db/crud/daily_run_count.py::release_abandoned_budget_reservations`, **D21**
-> `auth/login_lockout.py::_load_for_update` and **D22**
-> `auth/login_lockout.py::_create_row`. All five are enumerated in §3.
+> parallel work that were not yet numbered here — now **D23**
+> `db/crud/daily_run_count.py::settle_run_budget`, **D24**
+> `db/crud/daily_run_count.py::release_abandoned_budget_reservations`, **D25**
+> `auth/login_lockout.py::_load_for_update` and **D26**
+> `auth/login_lockout.py::_create_row` (renumbered alongside the FAR-3646
+> D19-D22 additions). All five are enumerated in §3.
 
 ---
 
@@ -346,7 +347,7 @@ the measured totals on this branch tip to **84** SQLAlchemy sites (80
 `.with_for_update(` + 4 kwarg code sites) and **86** runtime row-lock sites (plus
 2 raw SQL); category C remains **28** sites. See §3, §5 and §10.
 
-Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19, A20), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), `login_lockouts` (D21–D22), `run_budget_reservations` (D19–D20), plus
+Distinct **locked tables** (by frequency): `runs` (heaviest – A5, A6, A7, A14, A15, A18, R2, D10, D15, D16, D17, R1), `organisations` (C5, C6-generic-fallback, **D1–D3**; D4 is now "none"), `pipelines` (A1–A4, A10–A13, A16, A17, A19, A20), `accounts` (B9, C8), `token_families` (B4–B6), `ScheduledReport` (D8), `login_lockouts` (D25–D26), `run_budget_reservations` (D23–D24, D27–D28), `org_memberships` / `teams` (D19–D22 SCIM guards), plus
 single-use rows for credentials/entities.
 
 ---
@@ -682,8 +683,8 @@ listed in §3. The current merged branch-tip totals are **80** `.with_for_update
 4 kwarg = **84** SQLAlchemy call sites, plus 2 runtime raw SQL = **86** runtime
 row-lock sites (category C = **28**). The delta from the 69/73/75 snapshot is the
 FAR-1177 A20 `get_pipeline_for_update` site, the FAR-3646 SCIM guards D19-D22,
-the budget/login rows D23-D26, and the merged budget-reservation prune/delete
-sites D27-D28 listed in §3.
+the budget-reservation D23-D24 and login-lockout D25-D26 rows, and the merged
+budget-reservation prune/delete sites D27-D28 listed in §3.
 
 **Disposition of every category-C site** (the `txn` column in §3 carries the per-row note):
 
@@ -841,10 +842,10 @@ client secret rotation and revocation read-modify-write. It is inventoried in
 
 While re-deriving the §1 commands on the FAR-3646 branch tip, four row locks
 already present on main were found missing from the previous inventory snapshot:
-`auth/login_lockout.py::_load_for_update` (D23),
-`auth/login_lockout.py::_create_row` (D24),
-`db/crud/daily_run_count.py::settle_run_budget` (D25), and
-`db/crud/daily_run_count.py::release_abandoned_budget_reservations` (D26).
+`db/crud/daily_run_count.py::settle_run_budget` (D23),
+`db/crud/daily_run_count.py::release_abandoned_budget_reservations` (D24),
+`auth/login_lockout.py::_load_for_update` (D25), and
+`auth/login_lockout.py::_create_row` (D26).
 They are added here as category D so the inventory row count matches the measured
 source total; this is a documentation reconciliation, not a behaviour change.
 

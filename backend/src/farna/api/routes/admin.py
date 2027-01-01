@@ -665,6 +665,28 @@ def _raise_unexpected(detail: str) -> NoReturn:
     ) from None
 
 
+async def _user_scim_flags(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account: Account,
+    membership: OrgMembership | None,
+) -> tuple[bool, bool]:
+    """Return the caller-org SCIM badge and the anywhere-managed marker.
+
+    Both helpers are read-only and take no row locks, so this is safe inside a
+    mutation transaction before the response is serialised.
+    """
+    enforced = await scim_marks_shown(
+        session,
+        settings,
+        org_id,
+        any_marked=is_scim_marked_user(account, membership),
+    )
+    anywhere = account.id in await accounts_scim_managed_anywhere(session, settings, {account.id})
+    return enforced, anywhere
+
+
 def _to_user_list_item(
     account: Account,
     org_role: str,
@@ -1789,12 +1811,11 @@ async def _prepare_admin_user_update(
     user_id: uuid.UUID,
     req: UpdateUserRequest,
     settings: Settings,
-) -> tuple[OrgMembership, Account, bool, str]:
+) -> tuple[OrgMembership, Account, str]:
     """Load and validate the target for an admin user update inside its transaction.
 
     Locks the target membership before any team-row or last-admin advisory
-    guard, then returns the membership, account, SCIM lock state and resulting
-    role.
+    guard, then returns the membership, account and resulting role.
     """
 
     # SECURITY (#1188): verify the target has membership in the caller's org
@@ -1849,7 +1870,7 @@ async def _prepare_admin_user_update(
         target_active_after=req.is_active,
     )
 
-    return target_membership, account, scim_locked, target_role_after
+    return target_membership, account, target_role_after
 
 
 async def _apply_admin_user_update(
@@ -1898,13 +1919,15 @@ async def admin_update_user(
         )
 
     org_role = ""
+    scim_enforced = False
+    scim_managed_anywhere = False
     try:
         # This endpoint owns the mutation transaction.  A nested savepoint would
         # release the role/deactivation writes when the surrounding request
         # transaction is rolled back, so always use a durable top-level commit.
         async with session.begin():
             await set_rls_org(session, current_user.organisation_id)
-            target_membership, account, scim_locked, target_role_after = await _prepare_admin_user_update(
+            target_membership, account, target_role_after = await _prepare_admin_user_update(
                 session,
                 current_user,
                 user_id,
@@ -1912,6 +1935,13 @@ async def admin_update_user(
                 settings,
             )
             await _apply_admin_user_update(session, current_user, user_id, req, target_membership)
+            scim_enforced, scim_managed_anywhere = await _user_scim_flags(
+                session,
+                settings,
+                current_user.organisation_id,
+                account,
+                target_membership,
+            )
 
             # The precomputed target role is the requested role when present;
             # otherwise the loaded membership role is unchanged.  Avoid a
@@ -1935,7 +1965,13 @@ async def admin_update_user(
 
         _raise_this_feature_not_available()
 
-    return _to_user_list_item(account, org_role, org_membership=target_membership, scim_enforced=scim_locked)
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=target_membership,
+        scim_enforced=scim_enforced,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 class SystemAdminUpdateRequest(BaseModel):
@@ -1966,6 +2002,7 @@ async def admin_update_system_admin(
     current_user: Annotated[AuthenticatedPrincipal, require_system_permission(PERM_SYSTEM_CONFIG_MANAGE)],
     audit_principal: Annotated[TenantPrincipal, Depends(resolve_audit_principal)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> UserListItem:
     """Grant or revoke the instance-wide system-admin flag on a human account.
 
@@ -2039,12 +2076,19 @@ async def admin_update_system_admin(
                 )
             membership = await get_membership_by_account_and_org(session, user_id, org_id)
             org_role = membership.role if membership is not None else ""
+            scim_enforced, scim_managed_anywhere = await _user_scim_flags(session, settings, org_id, account, membership)
     except LastSystemAdminLockoutError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=exc.reason) from None
 
     if not changed:
         request.state.audit_no_change = True
-    return _to_user_list_item(account, org_role, org_membership=membership)
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_enforced=scim_enforced,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 async def _get_org_role(session: AsyncSession, account_id: uuid.UUID, org_id: uuid.UUID) -> str:
@@ -2104,7 +2148,7 @@ async def _deactivate_target_membership(
     account: Account,
     settings: Settings,
     *,
-    prelocked_team_ids: set[uuid.UUID] | None = None,
+    prelocked_team_ids: set[uuid.UUID],
 ) -> str:
     """Tombstone + revoke the target's membership, returning its org role.
 
@@ -2124,9 +2168,9 @@ async def _deactivate_target_membership(
     team_memberships = await list_team_memberships_for_account(session, user_id)
     exempt = account_is_scim_exempt(account)
     for tm in sorted(team_memberships, key=lambda membership: membership.team_id):
-        if prelocked_team_ids is not None and tm.team_id not in prelocked_team_ids:
+        if tm.team_id not in prelocked_team_ids:
             continue
-        team = await get_team_for_update(session, tm.team_id) if prelocked_team_ids is None else await session.get(Team, tm.team_id)
+        team = await session.get(Team, tm.team_id)
         if await team_is_scim_locked(session, settings, org_id=current_user.organisation_id, team=team):
             if exempt:
                 continue
@@ -2294,7 +2338,20 @@ async def admin_deactivate_user(
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
-    return _to_user_list_item(account, org_role, org_membership=membership)
+        scim_enforced, scim_managed_anywhere = await _user_scim_flags(
+            session,
+            settings,
+            current_user.organisation_id,
+            account,
+            membership,
+        )
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_enforced=scim_enforced,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 @router.post(
@@ -2405,7 +2462,20 @@ async def admin_reactivate_user(
     async with session.begin():
         await set_rls_org(session, current_user.organisation_id)
         await session.refresh(membership)
-    return _to_user_list_item(account, org_role, org_membership=membership)
+        scim_enforced, scim_managed_anywhere = await _user_scim_flags(
+            session,
+            settings,
+            current_user.organisation_id,
+            account,
+            membership,
+        )
+    return _to_user_list_item(
+        account,
+        org_role,
+        org_membership=membership,
+        scim_enforced=scim_enforced,
+        scim_managed_anywhere=scim_managed_anywhere,
+    )
 
 
 class AdminResetPasswordResponse(BaseModel):
@@ -2438,6 +2508,20 @@ async def admin_reset_password(
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=_MSG_BREAK_GLASS_ACCOUNTS_CANNOT,
+                )
+
+            # Non-locking authorisation precheck: an org admin naming an
+            # arbitrary account UUID must not lock that account's memberships in
+            # other organisations before the caller's org membership is checked.
+            precheck_membership = await get_membership_by_account_and_org(
+                session,
+                user_id,
+                current_user.organisation_id,
+            )
+            if precheck_membership is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail=_MSG_USER_NOT_FOUND_IN_ORGANISATION,
                 )
 
             # Lock every membership row for the account in ascending

@@ -21,6 +21,7 @@ There is no override.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -40,6 +41,8 @@ from farna.db.models.org_membership import OrgMembership
 from farna.db.models.team_membership import TeamMembership
 from farna.db.rls import bootstrap_read, clear_rls_org, read_rls_org, set_rls_org
 from farna.settings import Settings
+
+_log = logging.getLogger(__name__)
 
 SCIM_MANAGED_USER_DETAIL: Final = "scim_managed: This user is managed by SCIM. Change their status, name, email and membership in your identity provider."
 SCIM_MANAGED_TEAM_DETAIL: Final = "scim_managed: This team is managed by SCIM. Rename it, delete it and change its members in your identity provider."
@@ -67,19 +70,31 @@ async def _rls_org_scope(session: AsyncSession, org_id: uuid.UUID) -> AsyncItera
     await set_rls_org(session, org_id)
     try:
         yield
-    finally:
-        if prior is not None:
-            await set_rls_org(session, prior)
-        else:
-            await clear_rls_org(session)
+    except BaseException:
+        try:
+            if prior is not None:
+                await set_rls_org(session, prior)
+            else:
+                await clear_rls_org(session)
+        except Exception:
+            _log.debug(
+                "SCIM RLS org scope restore failed after an exception; keeping the original error",
+                exc_info=True,
+            )
+        raise
+    if prior is not None:
+        await set_rls_org(session, prior)
+    else:
+        await clear_rls_org(session)
 
 
 async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_id: uuid.UUID) -> bool:
     """Whether SCIM is operating for *org_id*, so its records are locked.
 
     SCIM operates while it is enabled for the configured target organisation
-    and the plan includes it, and either the static token is configured or a
-    live, currently-authorised OAuth client exists for that organisation.
+    and the plan includes it, and either the effective token (a runtime
+    override over the boot Settings value) is configured or a live,
+    currently-authorised OAuth client exists for that organisation.
     """
     if not settings.scim_enabled or not _targets_org(settings, org_id):
         return False
@@ -87,7 +102,7 @@ async def scim_enforced_for_org(session: AsyncSession, settings: Settings, org_i
     plan = await resolve_plan_context(settings, session, org=org)
     if not plan.feature_enabled("scim"):
         return False
-    if settings.scim_token:
+    if override_or("FARNA_CONTROL_SCIM_TOKEN", settings.scim_token):
         return True
     async with _rls_org_scope(session, org_id):
         return await has_live_scim_oauth_client(session, org_id)
