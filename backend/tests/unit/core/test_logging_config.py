@@ -14,6 +14,7 @@ import pytest
 from pythonjsonlogger.json import JsonFormatter
 from sqlalchemy.exc import ProgrammingError
 
+from farna.core import logging_config as logging_config_module
 from farna.core.logging_config import (
     CorrelationIdFilter,
     ErrorTrackingLogHandler,
@@ -27,6 +28,9 @@ from farna.core.logging_config import (
     org_id_var,
     redact_sensitive,
 )
+
+# Captured before any unit fixture replaces the module attribute with the guard.
+_REAL_GET_UNATTRIBUTED_SESSION_FACTORY = logging_config_module._get_unattributed_session_factory
 
 
 def test_redact_sensitive_flat() -> None:
@@ -1235,6 +1239,17 @@ def test_log_async_emit_error_ignores_clean_future(caplog: pytest.LogCaptureFixt
     with caplog.at_level(logging.ERROR):
         _log_async_emit_error(future)
     assert not [r for r in caplog.records if "async_emit_failed" in r.getMessage()]
+
+
+def test_get_unattributed_session_factory_delegates_to_dependency_factory(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real unattributed seam returns the dependency module's factory."""
+    from farna.api import dependencies as deps_mod
+
+    sentinel = object()
+    monkeypatch.setattr(deps_mod, "get_or_create_system_session_factory", lambda: sentinel)
+    assert _REAL_GET_UNATTRIBUTED_SESSION_FACTORY() is sentinel
 
 
 def test_apply_per_module_levels_sets_logger_level(
