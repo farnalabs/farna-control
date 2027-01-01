@@ -356,13 +356,12 @@ const unattributedStatusFilterOptions: Array<[string, string]> = [
   ['503', 'views.AdminErrorsView.http_status_503'],
 ]
 
-// FAR-1547: the instance scope reads the SYSTEM_ORG_ID sentinel partition
-// (system admin only). FAR-3815 adds the unattributed scope: records the
-// backend retains with no organisation at all (pre-auth failures). The query
-// param is the single source of truth so the scope survives the trip to the
-// detail view and back; a forged ?scope= from a non-system-admin resolves to
-// the tenant scope here AND is refused 403 by the backend, so a tenant can
-// never see (or be shown) these rows.
+// The instance scope reads the SYSTEM_ORG_ID sentinel partition and the
+// unattributed scope reads records the backend retains with no organisation at
+// all (pre-auth failures); both are system-admin only. The query param is the
+// single source of truth so the scope survives the trip to the detail view and
+// back; a forged ?scope= from a non-system-admin resolves to the tenant scope
+// here AND is refused 403 by the backend, so a tenant can never see these rows.
 const scope = computed<'organisation' | 'instance' | 'unattributed'>(() => {
   if (isSystemAdmin.value && route.query.scope === 'instance') return 'instance'
   if (isSystemAdmin.value && route.query.scope === 'unattributed') return 'unattributed'

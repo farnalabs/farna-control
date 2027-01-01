@@ -60,6 +60,7 @@ vi.mock('../lib/api/schema', () => ({}))
 
 import AdminErrorsView from '../views/AdminErrorsView.vue'
 import AdminErrorDetailView from '../views/AdminErrorDetailView.vue'
+import BackLink from '../components/BackLink.vue'
 import { fetchInstanceErrorGroups, isUnconfiguredSystemDatabaseError } from '../lib/api/errors'
 
 const UNATTRIBUTED_RECORD = {
@@ -213,6 +214,56 @@ describe('AdminErrorsView unattributed scope (FAR-3815)', () => {
     wrapper.unmount()
   })
 
+  it('selects the unattributed scope through the control and requests it on the switch', async () => {
+    authState.isSystemAdmin = true
+    const wrapper = mountList()
+    await flushPromises()
+    await nextTick()
+    expect(getMock).toHaveBeenCalledWith('/api/v1/errors', {
+      params: { query: { limit: 20, offset: 0 } },
+    })
+
+    await wrapper.find('[data-testid="admin-errors-scope-unattributed"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({ path: '/admin/errors', query: { scope: 'unattributed' } })
+
+    routeState.query!.scope = 'unattributed'
+    await nextTick()
+    await flushPromises()
+    await nextTick()
+    expect(getMock).toHaveBeenCalledWith('/api/v1/errors/instance', {
+      params: { query: { scope: 'unattributed', limit: 20, offset: 0 } },
+    })
+    wrapper.unmount()
+  })
+
+  it('navigates from an unattributed list row to the detail route with the scope query', async () => {
+    authState.isSystemAdmin = true
+    routeState.query!.scope = 'unattributed'
+    const wrapper = mountList()
+    await flushPromises()
+    await nextTick()
+
+    const vm = wrapper.vm as unknown as { navigateToDetail: (id: string) => void }
+    vm.navigateToDetail('agg-1')
+    expect(routerPush).toHaveBeenCalledWith({ path: '/admin/errors/agg-1', query: { scope: 'unattributed' } })
+    wrapper.unmount()
+  })
+
+  it('ignores a forged unattributed scope for a plain admin', async () => {
+    authState.isSystemAdmin = false
+    routeState.query!.scope = 'unattributed'
+    const wrapper = mountList()
+    await flushPromises()
+    await nextTick()
+
+    expect(getMock).toHaveBeenCalledWith('/api/v1/errors', {
+      params: { query: { limit: 20, offset: 0 } },
+    })
+    expect(getMock).not.toHaveBeenCalledWith('/api/v1/errors/instance', expect.anything())
+    expect(wrapper.find('[data-testid="admin-errors-unattributed-label"]').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
   it('renders an explained empty state naming the missing configuration when the system role read returns 503', async () => {
     authState.isSystemAdmin = true
     routeState.query!.scope = 'unattributed'
@@ -306,11 +357,12 @@ describe('AdminErrorDetailView unattributed scope (FAR-3815)', () => {
       params: { path: { error_id: 'agg-1' }, query: { scope: 'unattributed' } },
     })
     expect(wrapper.find('[data-testid="admin-error-detail-unattributed-readonly"]').exists()).toBe(true)
-    expect(wrapper.text()).toContain('/api/v1/auth/login')
+    expect(wrapper.text()).toContain('POST /api/v1/auth/login')
     expect(wrapper.text()).toContain('401')
     expect(wrapper.text()).toContain('corr-123')
     expect(wrapper.text()).toContain('7')
     expect(wrapper.find('[data-testid="admin-error-detail-acknowledge"]').exists()).toBe(false)
+    expect(wrapper.findComponent(BackLink).props('to')).toBe('/admin/errors?scope=unattributed')
     wrapper.unmount()
   })
 
