@@ -43,6 +43,9 @@ def _make_schema(organisation_id: uuid.UUID = _ORG_ID) -> MagicMock:
     s.created_by = s.account_id
     s.created_at = _NOW
     s.updated_at = _NOW
+    s.visibility = "org"
+    s.owner_team_id = None
+    s.workspace_id = uuid.UUID("00000000-0000-0000-0000-0000000000d1")
     return s
 
 

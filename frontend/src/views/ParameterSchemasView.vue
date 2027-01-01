@@ -783,6 +783,7 @@ import type { components } from '../lib/api/schema'
 import { useDataFetch } from '../composables/useDataFetch'
 import { booleanOptions, parameterOptionValues, parameterTypeOptions } from '../composables/parameterSchemaOptions'
 import { formatApiError } from '../lib/api/formatError'
+import { resolveDefaultWorkspaceId } from '../lib/api/workspaces'
 import { shortId } from '../utils/format'
 import SkeletonBlock from '../components/shared/SkeletonBlock.vue'
 import TableSkeleton from '../components/shared/TableSkeleton.vue'
@@ -849,7 +850,6 @@ const { loading, error, data: schemasResp, load: loadSchemas } = useDataFetch<Sc
 )
 
 const schemas = computed(() => schemasResp.value?.items ?? [])
-
 const editingSchema = ref<SchemaItem | null>(null)
 // "New Schema" opens the editor with no schema loaded — creatingSchema keeps
 // the editor branch visible while editingSchema is still null (FAR-608).
@@ -940,7 +940,7 @@ async function saveSchema() {
 
     let resp
     if (isNew.value) {
-      resp = await api.POST('/api/v1/parameter-schemas', { body: payload })
+      resp = await api.POST('/api/v1/parameter-schemas', { body: { ...payload, workspace_id: await resolveDefaultWorkspaceId() } })
     } else if (editingSchema.value) {
       resp = await api.PUT('/api/v1/parameter-schemas/{schema_id}', {
         params: { path: { schema_id: editingSchema.value.id } },

@@ -3,7 +3,7 @@
 import logging
 import uuid
 from datetime import datetime
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -42,6 +42,7 @@ from farna.db.crud.parameter_set import (
     soft_delete_set,
     update_set,
 )
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.parameter_schema import ParameterSchema
 from farna.db.models.parameter_set import ParameterSet
 from farna.db.rls import set_rls_org, set_rls_user_context
@@ -127,6 +128,7 @@ class ParameterDef(BaseModel):
 
 class SchemaCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
+    workspace_id: uuid.UUID | None = Field(None, description="Workspace this parameter schema belongs to (required).")
     description: str | None = None
     parameters: list[ParameterDef] = Field(default_factory=list)
 
@@ -148,6 +150,9 @@ class SchemaResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     account_id: uuid.UUID
+    visibility: str
+    owner_team_id: uuid.UUID | None = None
+    workspace_id: uuid.UUID | None = None
 
     model_config = {"from_attributes": True}
 
@@ -228,6 +233,7 @@ class ValidateResponse(BaseModel):
 async def list_parameter_schemas_endpoint(
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=20, ge=1, le=100),
+    workspace_id: Annotated[uuid.UUID | None, Query()] = None,
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission_any_credential(_CODE_PARAMETER_SCHEMA_LIST),
 ) -> SchemaListResponse:
@@ -236,7 +242,15 @@ async def list_parameter_schemas_endpoint(
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
-            result = await list_schemas(session, org_id=principal.organisation_id, page=page, limit=page_size)
+            if workspace_id is not None:
+                await require_workspace_open(
+                    session,
+                    workspace_id=workspace_id,
+                    org_id=principal.organisation_id,
+                    account_id=principal.account_id,
+                    org_role=principal.org_role,
+                )
+            result = await list_schemas(session, org_id=principal.organisation_id, workspace_id=workspace_id, page=page, limit=page_size)
     except IntegrityError:
         logger.exception("parameter_schemas.list_parameter_schemas_endpoint")
         raise HTTPException(
@@ -283,13 +297,22 @@ async def create_parameter_schema_endpoint(
     session: AsyncSession = Depends(get_db_session),
     principal: TenantPrincipal = require_permission("parameter_schema.create"),
 ) -> SchemaResponse:
+    workspace_id = require_workspace_id(req.workspace_id)
     try:
         async with session.begin():
             await set_rls_org(session, principal.organisation_id)
             await set_rls_user_context(session, principal.account_id, principal.org_role)
+            await require_workspace_open(
+                session,
+                workspace_id=workspace_id,
+                org_id=principal.organisation_id,
+                account_id=principal.account_id,
+                org_role=principal.org_role,
+            )
             schema = await create_schema(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=workspace_id,
                 name=req.name,
                 description=req.description,
                 parameters=[p.model_dump() for p in req.parameters],
