@@ -328,8 +328,60 @@
     ],
     "run_id": 53153042699
   },
+  "repair_retries": {
+    "53153042699::file:tests/integration/test_sso_licence_degradation.py": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "D\":\"ses_d2e308312ffecEcNMmIC0VjfhZ\",\"type\":\"text\",\"text\":\"Group 2 repair left in the working tree (`backend/tests/integration/test_sso_licence_degradation.py`):\\n\\n- Hardened the autouse org-restore fixture to restore both `status` and `deleted_at` and to suspend test-created orgs.\\n- Restricted `_make_only_login_active_org` to the canonical login-active predicate (`deleted_at IS NULL`, excluding sentinel orgs) so shared-database tenant narrowing matches product behaviour.\\n\\nQuick gates: `git diff --check` and `python3 -m py_compile` passed; ruff was unavailable in this environment. The integration test could not be executed here because it requires Testcontainers/Postgres (no Docker in the sandbox). No frontend changes; frontend type-check not applicable.\",\"time\":{\"start\":1798816596109,\"end\":1798816596933}}}\n{\"type\":\"step_finish\",\"timestamp\":1798816597027,\"sessionID\":\"ses_d2e308312ffecEcNMmIC0VjfhZ\",\"part\":{\"id\":\"prt_2d1d303ca001X1ivk2NaaseBGR\",\"reason\":\"stop\",\"messageID\":\"msg_2d1d2ef40001Se8dnGzanmtkg5\",\"sessionID\":\"ses_d2e308312ffecEcNMmIC0VjfhZ\",\"type\":\"step-finish\",\"tokens\":{\"total\":124409,\"input\":1816,\"output\":165,\"reasoning\":60,\"cache\":{\"write\":0,\"read\":122368}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_format: Would reformat: backend/tests/integration/test_sso_licence_degradation.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "file:tests/integration/test_sso_licence_degradation.py",
+      "last_failure_at": "2027-01-01T15:16:37Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/tests/integration/test_sso_licence_degradation.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "name": "ruff_check",
+            "status": "passed"
+          },
+          {
+            "detail": "Would reformat: backend/tests/integration/test_sso_licence_degradation.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format",
+            "status": "failed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "Would reformat: backend/tests/integration/test_sso_licence_degradation.py\n1 file would be reformatted\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_format"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 53153042699,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 53153042699,
-  "updated_at": "2027-01-01T15:12:35Z",
+  "updated_at": "2027-01-01T15:16:37Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5077,
   "version": 1
