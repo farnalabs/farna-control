@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "f5adf95d11ab1582f3aa872e3dadd52211cd6efe",
-  "batch_head_sha": "7a89329a7c06132d658394009821b71834052d1f",
+  "batch_head_sha": "73e37d122f22f62107eebbd0e16ca04570fc0f54",
   "batch_id": "1798803328-2eecb17f",
   "branch": "batch/1798803328-2eecb17f",
   "checkpointed_at": "2027-01-01T11:35:46Z",
@@ -15,23 +15,6 @@
       "pr_number": 4724
     }
   ],
-  "conflict_retries": {
-    "1798803328-2eecb17f::5067": {
-      "agent_returncode": 124,
-      "attempts": 1,
-      "batch_id": "1798803328-2eecb17f",
-      "diagnostics": {
-        "agent_stderr": "agent timed out after 1200s",
-        "agent_stdout": ""
-      },
-      "forbidden_paths": [],
-      "last_failure_at": "2027-01-01T11:56:36Z",
-      "last_reason": "conflict_agent_timeout",
-      "pr_number": 5067,
-      "timed_out": true,
-      "timeout_seconds": 1200.0
-    }
-  },
   "continuation_run_id": "f7fd0a42-416f-4129-8da9-e2b43c016f81",
   "created_at": "2027-01-01T11:35:28Z",
   "dispatched_at": null,
@@ -177,13 +160,7 @@
       ],
       "number": 4724,
       "title": "feat(FAR-3529): pipeline editor agent version picker and runner validation display"
-    }
-  ],
-  "options": {
-    "batch_size": 4,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3805-trace-tags",
       "head_sha": "1d4e3094cea59609a2c13229e9607371469739a7",
@@ -196,7 +173,13 @@
       ],
       "number": 5067,
       "title": "feat(FAR-3805): add optional farna instance trace tag"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 4,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "deliver/far-3795-tool-event-followups",
       "head_sha": "3cdb41dc927cdc93be0b60ac8bc6fa2acab3fe23",
@@ -228,6 +211,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T11:58:21Z",
+  "updated_at": "2027-01-01T12:02:06Z",
   "version": 1
 }
