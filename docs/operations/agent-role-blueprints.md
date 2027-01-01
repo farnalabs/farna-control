@@ -117,13 +117,14 @@ Packaging claim rule: these entries are published as a working configured starte
 
 The optional reviewer-only stack pack also ships as an installable built-in collection so a
 fresh organisation can install the reviewer specializations and a valid Review pipeline
-with only a model backend and a sandbox runner. It is an optional stack pack, not the
-default starter package (Starter Factory is the default), and it makes no efficacy claim:
+with only a model backend; running the review step needs a sandbox runner. It is an
+optional stack pack, not the default starter package (Starter Factory is the default), and
+it makes no efficacy claim:
 
 | Primitive | Slug | Notes |
 |---|---|---|
 | Collection | `reviewer-starter` | Name `Reviewer Starter`. Installs the reviewers only, not an implementer or fixer roster. |
-| Pipeline template | `reviewer-starter-review-pipeline` | Name `Reviewer Starter Review Pipeline`. One `sandbox_agent` review node (`template_id: opencode`, `timeout_seconds: 1200`, `model_class: builder`, `read_only: true`) with no `environment_profile_id`, so the existing default route applies (Bundled Runner when bound/configured, otherwise the legacy E2B default). |
+| Pipeline template | `reviewer-starter-review-pipeline` | Name `Reviewer Starter Review Pipeline`. One `sandbox_agent` review node (`template_id: opencode`, `timeout_seconds: 1200`, `model_class: builder`, `read_only: true`) with no `environment_profile_id`, so the deployment default route applies: the legacy E2B default unless an environment profile binding is configured on the node or pipeline (the Bundled Runner needs a bound `runner_docker` environment profile). |
 
 The collection pins the non-executable `reviewer-base` v1 blueprint first and then
 the review pipeline template. The template's review node references
