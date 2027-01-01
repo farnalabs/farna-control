@@ -32,6 +32,7 @@ from farna.api.mcp_server import (
 from tests.unit.api.mock_session import make_session_scope
 from tests.unit.mcp.helpers import AuthContext, make_session_context
 from tests.unit.mcp.test_mcp_parameter_schema_write_tools import (
+    _WORKSPACE_ID,
     _make_mock_schema,
     _make_mock_set,
 )
@@ -74,7 +75,7 @@ class TestCreateParameterSchemaErrors(AuthContext):
     async def test_sqlalchemy_error_returns_database_unavailable(self, mock_create, mock_session, mock_validate):
         mock_create.side_effect = SQLAlchemyError("dead")
         mock_session.return_value = _session()
-        result = await create_parameter_schema(name="test")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         assert result["error"] == "database_unavailable"
 
     @patch("farna.api.mcp_server.validate_current_auth", return_value=True)
@@ -83,7 +84,7 @@ class TestCreateParameterSchemaErrors(AuthContext):
     async def test_session_contract_error_returns_internal_error(self, mock_create, mock_session, mock_validate):
         mock_create.side_effect = InvalidRequestError("Autobegin is disabled on this Session")
         mock_session.return_value = _session()
-        result = await create_parameter_schema(name="test")
+        result = await create_parameter_schema(workspace_id=_WORKSPACE_ID, name="test")
         _assert_session_contract(result)
 
 

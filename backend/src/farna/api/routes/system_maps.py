@@ -77,7 +77,12 @@ from farna.core.audit_logger import append_audit_event
 from farna.core.check_engine import CheckDefinition, CheckEngine, CheckType
 from farna.core.check_engine.discovery_judge import build_discovery_model_judge_callable
 from farna.core.check_engine.typed_judge import JudgeOutcome
-from farna.core.model_backend_hub import BackendNotFoundError, BackendUnavailableError, ModelBackendHub
+from farna.core.model_backend_hub import (
+    BackendInitialisationError,
+    BackendNotFoundError,
+    BackendUnavailableError,
+    ModelBackendHub,
+)
 from farna.core.secrets_backend import create_secrets_backend
 from farna.core.system_map_persistence import SystemMapDiscoveryRepository, SystemMapNameConflictError
 from farna.core.system_maps_ai_discovery import (
@@ -91,6 +96,7 @@ from farna.core.system_maps_discovery import (
     cap_discovery_sources,
     discover_draft,
 )
+from farna.credential_redaction import mask_secret_values_in_text
 from farna.db.models.check import Check
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.model_backend import ModelBackend
@@ -101,6 +107,7 @@ from farna.db.models.trigger import Trigger
 from farna.db.repositories.system_map import SystemMapRepository
 from farna.db.rls import set_rls_org, set_rls_user_context
 from farna.settings import get_settings
+from farna.util import sanitise_log_value
 
 _CODE_SYSTEM_MAPS_AUDIT_FAILED = "system_maps.audit_failed"
 _CODE_SYSTEM_MAPS_READ = SYSTEM_MAPS_READ_PERMISSION
@@ -2266,6 +2273,14 @@ async def _resolve_discovery_backend(hub: ModelBackendHub, model_backend_id: uui
     """Resolve the backend from the hub, mapping hub errors onto HTTP errors."""
     try:
         return await hub.get(model_backend_id)
+    except BackendInitialisationError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={
+                "code": "model_backend_unavailable",
+                "message": (f"Selected model backend could not be initialised: {sanitise_log_value(mask_secret_values_in_text(exc.reason), limit=500)}"),
+            },
+        ) from exc
     except BackendNotFoundError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -2357,12 +2372,6 @@ async def _run_ai_discovery(
     except BaseException:
         await hub.__aexit__(None, None, None)
         raise
-    if model_backend_id not in hub.backend_ids:
-        await hub.__aexit__(None, None, None)
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail={"code": "model_backend_unavailable", "message": "Selected model backend is unavailable"},
-        )
     try:
         backend = await _resolve_discovery_backend(hub, model_backend_id)
         candidate, ai_outcome = await enhance_discovery_with_outcome(
