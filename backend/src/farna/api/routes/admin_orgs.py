@@ -859,6 +859,23 @@ async def admin_update_org_member(
         _raise_internal_error("Unexpected error in admin_update_org_member", exc)
 
 
+async def _remove_unlocked_team_memberships(
+    session: AsyncSession,
+    settings: Settings,
+    org_id: uuid.UUID,
+    account_id: uuid.UUID,
+    exempt: bool,
+) -> None:
+    team_memberships = await list_team_memberships_for_account(session, account_id)
+    for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
+        team = await get_team_for_update(session, team_membership.team_id)
+        if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
+            if exempt:
+                continue
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
+        await remove_team_member(session, team_membership.id)
+
+
 @router.delete(
     "/{org_id}/members/{account_id}",
     dependencies=[Depends(audited("organisation_member_removed", "user", principal_dep=resolve_audit_principal))],
@@ -906,15 +923,7 @@ async def admin_delete_org_member(
                 now=datetime.now(UTC),
                 revocation_reason=REVOCATION_REASON_OPERATOR,
             )
-            team_memberships = await list_team_memberships_for_account(session, account_id)
-            exempt = account_is_scim_exempt(account)
-            for team_membership in sorted(team_memberships, key=lambda membership: membership.team_id):
-                team = await get_team_for_update(session, team_membership.team_id)
-                if await team_is_scim_locked(session, settings, org_id=org_id, team=team):
-                    if exempt:
-                        continue
-                    raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SCIM_MANAGED_TEAM_MEMBERSHIP_DETAIL)
-                await remove_team_member(session, team_membership.id)
+            await _remove_unlocked_team_memberships(session, settings, org_id, account_id, account_is_scim_exempt(account))
             await session.flush()
     except (LastAdminLockoutError, LastAdminLockoutUnavailableError) as exc:
         _guard_member_refusal(exc)
