@@ -2703,8 +2703,7 @@ async def _before_process_hook(ctx: dict[str, Any]) -> None:  # NOSONAR S7503 - 
     System crons carry none; they bind ``None`` EXPLICITLY rather than leaving
     whatever was there, so a job can never inherit a previous job's
     organisation. Residual (no org to bind): those system-cron ERROR records
-    are stdout-only — persisting them would need a system/unknown organisation
-    (schema decision, reported under FAR-1417).
+    are retained with absent attribution, never guessed to a tenant organisation.
     """
     job = ctx.get("job")
     kwargs = getattr(job, "kwargs", None) or {}
