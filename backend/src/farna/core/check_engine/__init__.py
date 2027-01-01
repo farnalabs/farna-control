@@ -1,6 +1,6 @@
 """CheckEngine — evaluates node outputs against check definitions.
 
-Supports five check types:
+Supports six check types:
   - model_judge      : LLM-as-judge via ModelBackendHub (soft signal, injection-prone)
   - regex          : pattern match against output field (shape-only)
   - json_schema    : validate output against JSON Schema (shape-only)
@@ -8,9 +8,11 @@ Supports five check types:
                      operator resolved by name (e.g. ``set_relation``)
   - human_set      : run a registered, versioned, human-authored check set
                      (deterministic correctness checks; the trustworthy path)
+  - diff_policy    : deterministic path policy over the platform-resolved
+                     changed set (observed over reported; see ``changed_sets``)
 
-Each check has a configurable failure_behaviour (warn | block).
-Blocked checks raise CheckBlockedError.
+Each check has a configurable failure_behaviour (warn | escalate | block).
+Blocked checks raise CheckBlockedError; escalated checks are routed to a human.
 """
 
 import asyncio
@@ -108,6 +110,7 @@ class CheckType(StrEnum):
     CUSTOM_FUNCTION = "custom_function"
     GUARDRAIL = "guardrail"
     HUMAN_SET = "human_set"
+    DIFF_POLICY = "diff_policy"
 
 
 FailureBehaviour = Literal["warn", "block"]
@@ -160,6 +163,7 @@ class CheckResult(BaseModel):
     score: float | None = None
     detail: str = ""
     judge_verdict: JudgeVerdict | None = None
+    diff_policy_outcome: Any = None
     evaluated_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
 
     @model_validator(mode="before")
@@ -303,6 +307,7 @@ class CheckEngine:
         check_def: CheckDefinition,
         run_id: UUID,
         model_judge_callable: ModelJudgeCallable | None = None,
+        changed_set: Any = None,
     ) -> CheckResult:
         """Core compute dispatch — shared by ``evaluate()`` and ``evaluate_result()``.
 
@@ -330,6 +335,8 @@ class CheckEngine:
                 raise GuardrailMisroutedError(check_def.name)
             case CheckType.HUMAN_SET:
                 return self._evaluate_human_set(output, check_def, run_id)
+            case CheckType.DIFF_POLICY:
+                return self._evaluate_diff_policy(check_def, run_id, changed_set)
             case _:
                 raise UnknownCheckTypeError(str(check_def.check_type))
 
@@ -340,6 +347,7 @@ class CheckEngine:
         *,
         run_id: UUID | None = None,
         model_judge_callable: ModelJudgeCallable | None = None,
+        changed_set: Any = None,
     ) -> CheckResult:
         """Run a single check against *output*.
 
@@ -350,6 +358,9 @@ class CheckEngine:
             model_judge_callable: Required for ``model_judge`` type. Should accept
                 ``(output_dict, check_def)`` and return a dict with keys
                 ``passed`` (bool), ``score`` (float|None), ``detail`` (str).
+            changed_set: Resolved changed set for ``diff_policy`` checks (a
+                ``ResolvedChangedSet``). ``None`` fails such a check closed; other
+                check types ignore it.
 
         Returns:
             CheckResult with pass/fail outcome.
@@ -359,7 +370,7 @@ class CheckEngine:
 
         """
         run_id = run_id or uuid4()
-        result = self._compute_result(output, check_def, run_id, model_judge_callable)
+        result = self._compute_result(output, check_def, run_id, model_judge_callable, changed_set)
 
         if result.outcome is not JudgeOutcome.PASS:
             # An ``error`` outcome is not a verdict, but it still fails closed:
@@ -383,6 +394,7 @@ class CheckEngine:
         *,
         run_id: UUID | None = None,
         model_judge_callable: ModelJudgeCallable | None = None,
+        changed_set: Any = None,
     ) -> CheckResult:
         """Compute-only: return the result without raising ``CheckBlockedError``.
 
@@ -393,7 +405,7 @@ class CheckEngine:
         exceptions from custom functions) are still raised.
         """
         run_id = run_id or uuid4()
-        result = self._compute_result(output, check_def, run_id, model_judge_callable)
+        result = self._compute_result(output, check_def, run_id, model_judge_callable, changed_set)
         if result.outcome is not JudgeOutcome.PASS:
             _log.warning(
                 "Check %s %s: %s",
@@ -410,6 +422,7 @@ class CheckEngine:
         *,
         run_id: UUID | None = None,
         model_judge_callable: Any = None,
+        changed_set: Any = None,
     ) -> CheckResult:
         """Compute-only async twin of :meth:`evaluate_result`.
 
@@ -422,7 +435,7 @@ class CheckEngine:
         if check_def.check_type == CheckType.MODEL_JUDGE:
             result = await self._evaluate_model_judge_async(output, check_def, run_id, model_judge_callable)
         else:
-            result = self._compute_result(output, check_def, run_id, None)
+            result = self._compute_result(output, check_def, run_id, None, changed_set)
         if result.outcome is not JudgeOutcome.PASS:
             _log.warning(
                 "Check %s %s: %s",
@@ -1095,6 +1108,59 @@ class CheckEngine:
                 detail="Human-set check missing 'set_name' in config",
             )
         return run_human_check_set(set_name, output, check_def=check_def, run_id=run_id)
+
+    def _evaluate_diff_policy(
+        self,
+        check_def: CheckDefinition,
+        run_id: UUID,
+        changed_set: Any,
+    ) -> CheckResult:
+        from farna.core.check_engine.changed_sets import (
+            DiffPolicyConfig,
+            DiffPolicyConfigError,
+            evaluate_diff_policy,
+        )
+
+        if changed_set is None:
+            detail = "diff_policy check has no resolved changed set (neither observed nor reported input available); failing closed"
+            _log.warning("Diff policy check %s has no resolved changed set", check_def.id)
+            return CheckResult(
+                run_id=run_id,
+                node_id=check_def.node_id or "",
+                check_id=check_def.id,
+                outcome=JudgeOutcome.ERROR,
+                passed=False,
+                score=None,
+                detail=detail,
+            )
+        try:
+            config = DiffPolicyConfig.from_mapping(check_def.config)
+        except DiffPolicyConfigError as exc:
+            detail = f"diff_policy config is malformed: {exc}"
+            _log.warning("Diff policy check %s has a malformed config: %s", check_def.id, exc)
+            return CheckResult(
+                run_id=run_id,
+                node_id=check_def.node_id or "",
+                check_id=check_def.id,
+                outcome=JudgeOutcome.ERROR,
+                passed=False,
+                score=None,
+                detail=detail,
+            )
+        outcome = evaluate_diff_policy(config, changed_set)
+        detail = outcome.detail
+        if outcome.risk_inputs:
+            detail = f"{detail} risk_inputs={list(outcome.risk_inputs)}"
+        return CheckResult(
+            run_id=run_id,
+            node_id=check_def.node_id or "",
+            check_id=check_def.id,
+            outcome=JudgeOutcome.PASS if outcome.passed else JudgeOutcome.FAIL,
+            passed=outcome.passed,
+            score=_SCORE_PASS if outcome.passed else _SCORE_FAIL,
+            detail=detail[:_DETAIL_MAX_LENGTH],
+            diff_policy_outcome=outcome,
+        )
 
     # ------------------------------------------------------------------
     # Standalone evaluate() path for Feedback System (§8.20)

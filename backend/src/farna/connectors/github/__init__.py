@@ -128,6 +128,9 @@ def is_fine_grained_pat(token: str) -> bool:
     return token.startswith(_FINE_GRAINED_PAT_PREFIX)
 
 
+_COMMIT_FILES_RESPONSE_CAP = 3000
+_PINNED_COMMIT_SHA_RE = re.compile(r"^[0-9a-f]{40}$")
+
 # Actions accepted by the batch commit resource (write("commit") / write("files"))
 _COMMIT_ACTIONS = frozenset({"create", "update", "delete", "move"})
 
@@ -312,6 +315,23 @@ def _validate_path(path: Any, resource: str) -> str:
     return path
 
 
+def _normalise_commit_file_path(path: Any, resource: str) -> str:
+    validated = _validate_path(path, resource)
+    normalized = validated.replace("\\", "/")
+    while normalized.startswith("./"):
+        normalized = normalized[2:]
+    return normalized
+
+
+def _validate_pinned_commit_sha(value: Any, resource: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError(f"GitHub resource {resource!r} requires a 40-hex commit SHA")
+    sha = value.strip().lower()
+    if _PINNED_COMMIT_SHA_RE.fullmatch(sha) is None:
+        raise ValueError(f"GitHub resource {resource!r} requires a 40-hex commit SHA")
+    return sha
+
+
 def _validate_owner_repo(repo: str, resource: str) -> str:
     """Validate an ``owner/name`` repository id before it enters a URL path.
 
@@ -481,6 +501,16 @@ class GitHubConnector(ConnectorBase):
                          (returns the PR object: title, state, merged, html_url — FAR-737)
       "pr_commits"      — list commits on a PR; filters: {"repo": ..., "pull_number": ...}
       "pr_files"        — list changed files on a PR; filters: {"repo": ..., "pull_number": ...}
+      "commit_files"    — list the changed file paths of a commit; filters: {"repo": ..., "ref": <sha-or-ref>}
+                          (GET /repos/{owner}/{repo}/commits/{ref}; one record per changed file with a
+                          normalised ``path``; metadata ``files_truncated`` is true when GitHub's
+                          3000-file response cap is reached, so a caller never reads a truncated list
+                          as a complete changed set)
+      "compare_files"   — list the paths changed between a PR's merge-base and pinned head;
+                          filters: {"repo": ..., "base": <40-hex-sha>, "head": <40-hex-sha>}
+                          (resolves the merge-base of the two pinned commits and diffs its tree
+                          against the head tree; metadata ``files_truncated`` is true when GitHub
+                          marks either tree truncated)
       "issues"          — list issues; filters: {"repo": ..., "state": ..., "labels": ..., ...}
       "issue"           — get a single issue; filters: {"repo": ..., "issue_number": ...}
       "labels"          — list labels; filters: {"repo": ...}
@@ -1334,13 +1364,17 @@ class GitHubConnector(ConnectorBase):
         *,
         total: int | None = None,
         next_cursor: str | None = None,
+        metadata: dict[str, Any] | None = None,
     ) -> ConnectorResult:
         """Build a ConnectorResult, wiring GitHub rate-limit budget metadata."""
+        result_metadata: dict[str, Any] = {"rate_limit": _rate_limit_metadata(response)}
+        if metadata:
+            result_metadata.update(metadata)
         return ConnectorResult(
             records=records,
             total=total,
             next_cursor=next_cursor,
-            metadata={"rate_limit": _rate_limit_metadata(response)},
+            metadata=result_metadata,
         )
 
     def _paginated_result(
@@ -1425,6 +1459,8 @@ class GitHubConnector(ConnectorBase):
             "pull": self._query_pull,
             "pr_commits": self._query_pr_commits,
             "pr_files": self._query_pr_files,
+            "commit_files": self._query_commit_files,
+            "compare_files": self._query_compare_files,
             "issues": self._query_issues,
             "issue": self._query_issue,
             "labels": self._query_labels,
@@ -1549,6 +1585,112 @@ class GitHubConnector(ConnectorBase):
         )
         files: list[dict[str, Any]] = self._parse_json(r)
         return self._result(files, r, total=len(files))
+
+    async def _commit_tree_map(
+        self,
+        owner_repo: str,
+        commit_sha: str,
+        resource: str,
+    ) -> tuple[dict[str, str], bool, httpx.Response]:
+        commit_r = await self._call_api("GET", f"/repos/{owner_repo}/git/commits/{commit_sha}")
+        commit_body = self._parse_json_object(commit_r)
+        tree = commit_body.get("tree")
+        tree_sha = tree.get("sha") if isinstance(tree, dict) else None
+        if not isinstance(tree_sha, str) or _PINNED_COMMIT_SHA_RE.fullmatch(tree_sha.lower()) is None:
+            raise ValueError(f"GitHub {resource} commit response has no valid tree SHA")
+        tree_r = await self._call_api(
+            "GET",
+            f"/repos/{owner_repo}/git/trees/{tree_sha.lower()}",
+            params={"recursive": "1"},
+        )
+        tree_body = self._parse_json_object(tree_r)
+        entries = tree_body.get("tree")
+        if entries is None:
+            entries = []
+        if not isinstance(entries, list):
+            raise ValueError(f"GitHub {resource} tree response 'tree' is not a list")
+        paths: dict[str, str] = {}
+        for entry in entries:
+            if not isinstance(entry, dict):
+                raise ValueError(f"GitHub {resource} tree entry is not an object")
+            entry_type = entry.get("type")
+            if entry_type == "tree":
+                continue
+            if entry_type not in ("blob", "commit"):
+                raise ValueError(f"GitHub {resource} tree entry has unknown type")
+            path = _normalise_commit_file_path(entry.get("path"), resource)
+            sha = entry.get("sha")
+            if not isinstance(sha, str) or not sha:
+                raise ValueError(f"GitHub {resource} tree entry has no sha")
+            paths[path] = sha
+        return paths, tree_body.get("truncated") is True, tree_r
+
+    async def _query_compare_files(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "compare_files"), "compare_files")
+        base_sha = _validate_pinned_commit_sha(self._require_filter(q.filters, "base", "compare_files"), "compare_files")
+        head_sha = _validate_pinned_commit_sha(self._require_filter(q.filters, "head", "compare_files"), "compare_files")
+        compare_r = await self._call_api("GET", f"/repos/{owner_repo}/compare/{base_sha}...{head_sha}")
+        compare_body = self._parse_json_object(compare_r)
+        merge_base = compare_body.get("merge_base_commit")
+        merge_base_raw = merge_base.get("sha") if isinstance(merge_base, dict) else None
+        merge_base_sha = _validate_pinned_commit_sha(merge_base_raw, "compare_files")
+        merge_base_paths, merge_base_truncated, _ = await self._commit_tree_map(owner_repo, merge_base_sha, "compare_files")
+        head_paths, head_truncated, head_response = await self._commit_tree_map(owner_repo, head_sha, "compare_files")
+        changed = sorted(path for path in set(merge_base_paths) | set(head_paths) if merge_base_paths.get(path) != head_paths.get(path))
+        records = [{"path": path} for path in changed]
+        page, next_cursor = bounded_page(records, q.cursor, q.limit)
+        return self._result(
+            page,
+            head_response,
+            total=len(records),
+            next_cursor=next_cursor,
+            metadata={
+                "files_truncated": merge_base_truncated or head_truncated,
+                "base_sha": base_sha,
+                "merge_base_sha": merge_base_sha,
+                "head_sha": head_sha,
+                "commit_sha": head_sha,
+            },
+        )
+
+    async def _query_commit_files(self, q: ConnectorQuery) -> ConnectorResult:
+        owner_repo = _validate_owner_repo(self._require_filter(q.filters, "repo", "commit_files"), "commit_files")
+        ref = validate_code_source_ref(_validate_git_ref(self._require_filter(q.filters, "ref", "commit_files"), "commit_files"))
+        r = await self._call_api("GET", f"/repos/{owner_repo}/commits/{quote(ref, safe='/')}")
+        body = self._parse_json_object(r)
+        raw_files = body.get("files")
+        if raw_files is None:
+            raw_file_list: list[Any] = []
+        elif isinstance(raw_files, list):
+            raw_file_list = raw_files
+        else:
+            raise ValueError("GitHub commit_files response 'files' is not a list")
+        records: list[dict[str, Any]] = []
+        for entry in raw_file_list:
+            if not isinstance(entry, dict):
+                raise ValueError("GitHub commit_files response 'files' entry is not an object")
+            path = _normalise_commit_file_path(entry.get("filename"), "commit_files")
+            previous_raw = entry.get("previous_filename")
+            previous = _normalise_commit_file_path(previous_raw, "commit_files") if previous_raw is not None else None
+            records.append(
+                {
+                    "path": path,
+                    "status": entry.get("status") if isinstance(entry.get("status"), str) else None,
+                    "previous_path": previous,
+                    "additions": entry.get("additions") if isinstance(entry.get("additions"), int) else None,
+                    "deletions": entry.get("deletions") if isinstance(entry.get("deletions"), int) else None,
+                    "changes": entry.get("changes") if isinstance(entry.get("changes"), int) else None,
+                }
+            )
+        page, next_cursor = bounded_page(records, q.cursor, q.limit)
+        truncated = len(raw_file_list) >= _COMMIT_FILES_RESPONSE_CAP
+        return self._result(
+            page,
+            r,
+            total=len(records),
+            next_cursor=next_cursor,
+            metadata={"files_truncated": truncated, "commit_sha": body.get("sha")},
+        )
 
     async def _query_issues(self, q: ConnectorQuery) -> ConnectorResult:
         owner_repo = self._require_filter(q.filters, "repo", "issues")

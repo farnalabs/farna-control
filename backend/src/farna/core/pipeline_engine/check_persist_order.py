@@ -25,7 +25,7 @@ import asyncio
 import json
 import logging
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal
 from typing import Any
@@ -38,6 +38,7 @@ from farna.core.check_engine import (
 from farna.core.check_engine import (
     CheckResult as EngineCheckResult,
 )
+from farna.core.check_engine.changed_sets import DiffPolicyOutcome, record_changed_set_evidence
 from farna.core.check_engine.policy_gate import (
     CheckPolicySnapshot,
     CheckResultView,
@@ -49,6 +50,10 @@ from farna.core.check_engine.policy_gate import (
 from farna.core.check_engine.policy_gate_escalation import (
     PolicyGateEscalationRequiredError,
     find_matching_escalation_exemption,
+)
+from farna.core.pipeline_engine.diff_policy_wiring import (
+    DiffPolicyCheckContext,
+    resolve_run_diff_policy_changed_set,
 )
 from farna.credential_redaction import REDACTED_VALUE, scrub_credentials, scrub_text_credentials
 from farna.db.models.check_result import CheckResult as CheckResultModel
@@ -295,6 +300,8 @@ async def _persist_decision_row(
 # async context manager yielding an ``AsyncSession``.
 SessionFactory = Callable[[], Any]
 
+ChangedSetResolver = Callable[[CheckDefDTO, Any], Awaitable[DiffPolicyCheckContext | None]]
+
 
 # ---------------------------------------------------------------------------
 # Per-phase helpers for run_checks_persist_before_decide (S3776 structural
@@ -318,6 +325,7 @@ def _compute_check_result(
     resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
     resolved_judge: Any = _UNRESOLVED,
+    changed_set: Any = None,
 ) -> EngineCheckResult:
     """Phase 1 — compute the check result (never raises ``CheckBlockedError``)."""
     judge = resolve_model_judge(check_def) if resolved_judge is _UNRESOLVED else resolved_judge
@@ -327,6 +335,7 @@ def _compute_check_result(
         check_def,  # type: ignore[arg-type]  # CheckDefDTO duck-types CheckDefinition
         run_id=compute_run_id,
         model_judge_callable=judge,
+        changed_set=changed_set,
     )
     # Per-check structured log callback (Defect 3 fix).
     if on_check_result is not None:
@@ -342,6 +351,7 @@ async def _compute_check_result_async(
     resolve_check_target: Callable[[CheckDefDTO], Any],
     judge: Any,
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
+    changed_set: Any = None,
 ) -> EngineCheckResult:
     """Phase 1 for an async-capable judge — awaited on the caller's own loop.
 
@@ -355,6 +365,7 @@ async def _compute_check_result_async(
         check_def,  # type: ignore[arg-type]  # CheckDefDTO duck-types CheckDefinition
         run_id=compute_run_id,
         model_judge_callable=judge,
+        changed_set=changed_set,
     )
     if on_check_result is not None:
         on_check_result(check_def, check_result)
@@ -369,6 +380,8 @@ async def _persist_check_outcome(
     org_id: uuid.UUID,
     run_id: uuid.UUID,
     node_id: str | None,
+    diff_policy_context: DiffPolicyCheckContext | None = None,
+    diff_policy_outcome: DiffPolicyOutcome | None = None,
 ) -> tuple[bool, uuid.UUID | None]:
     """Phase 2 — persist one ``CheckResult`` row in its own transaction.
 
@@ -413,6 +426,23 @@ async def _persist_check_outcome(
             )
             session.add(check_result_row)
             await session.flush()
+            if diff_policy_context is not None:
+                if diff_policy_context.skip_evidence:
+                    _log.warning(
+                        "check_persist_order.changed_set_evidence_skipped",
+                        extra={"check_id": str(check_def.id), "run_id": str(run_id)},
+                    )
+                else:
+                    record_changed_set_evidence(
+                        session,
+                        organisation_id=org_id,
+                        run_id=run_id,
+                        resolved=diff_policy_context.resolved,
+                        outcome=diff_policy_outcome,
+                        owner_team_id=diff_policy_context.owner_team_id,
+                        check_id=check_def.id,
+                        node_id=node_id or check_def.node_id,
+                    )
             # Capture the id for decision-record construction.
             return True, check_result_row.id
     except asyncio.CancelledError:
@@ -608,6 +638,7 @@ async def _compute_check_outcome(
     resolve_check_target: Callable[[CheckDefDTO], Any],
     resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None,
+    changed_set: Any = None,
 ) -> EngineCheckResult:
     resolved_judge = resolve_model_judge(check_def)
     if hasattr(resolved_judge, "ajudge"):
@@ -618,6 +649,7 @@ async def _compute_check_outcome(
             resolve_check_target=resolve_check_target,
             judge=resolved_judge,
             on_check_result=on_check_result,
+            changed_set=changed_set,
         )
     return _compute_check_result(
         check_def,
@@ -627,6 +659,7 @@ async def _compute_check_outcome(
         resolve_model_judge=resolve_model_judge,
         on_check_result=on_check_result,
         resolved_judge=resolved_judge,
+        changed_set=changed_set,
     )
 
 
@@ -639,6 +672,8 @@ async def _persist_check_result_if_enabled(
     org_id: uuid.UUID | None,
     run_id: uuid.UUID | None,
     node_id: str | None,
+    diff_policy_context: DiffPolicyCheckContext | None = None,
+    diff_policy_outcome: DiffPolicyOutcome | None = None,
 ) -> tuple[bool, uuid.UUID | None]:
     if not can_persist:
         return True, None
@@ -652,6 +687,8 @@ async def _persist_check_result_if_enabled(
         org_id=org_id,
         run_id=run_id,
         node_id=node_id,
+        diff_policy_context=diff_policy_context,
+        diff_policy_outcome=diff_policy_outcome,
     )
     if not persisted:
         return False, None
@@ -677,6 +714,7 @@ async def run_checks_persist_before_decide(
     resolve_model_judge: Callable[[CheckDefDTO], ModelJudgeCallable | None],
     on_check_result: Callable[[CheckDefDTO, EngineCheckResult], None] | None = None,
     approved_escalations: Sequence[Any] = (),
+    resolve_changed_set: ChangedSetResolver | None = None,
 ) -> dict[str, EngineCheckResult]:
     """Per-check compute→persist→decide loop (shared by both call sites).
 
@@ -737,6 +775,9 @@ async def run_checks_persist_before_decide(
             evidence dicts). A failing ``escalate`` check matching an exemption
             (run + gate + check + node) is skipped before compute — the
             capability exemption means the evaluation is not re-escalated.
+        resolve_changed_set: Optional resolver for a ``diff_policy`` check's
+            changed-set context; defaults to resolving the run's observed
+            (GitHub) or agent-reported changed set.
 
     Returns:
         Name→result mapping for all checks that were *computed* (including
@@ -755,6 +796,16 @@ async def run_checks_persist_before_decide(
     engine = CheckEngine()
     results: dict[str, EngineCheckResult] = {}
     can_persist = session_factory is not None and org_id is not None and run_id is not None
+
+    async def _default_changed_set_resolver(_check_def: CheckDefDTO, output: Any) -> DiffPolicyCheckContext | None:
+        return await resolve_run_diff_policy_changed_set(
+            output=output,
+            run_id=run_id,
+            org_id=org_id,
+            session_factory=session_factory,
+        )
+
+    changed_set_resolver: ChangedSetResolver = resolve_changed_set or _default_changed_set_resolver
     # Use a stable UUID for the engine compute call when no run_id is
     # available — the engine needs a run_id parameter, but we must NOT
     # use it for persistence (Defect 2 fix: absent run_id ⇒ no persist).
@@ -764,6 +815,13 @@ async def run_checks_persist_before_decide(
         if _skip_check_def(check_def, node_id=node_id, run_id=run_id, approved_escalations=approved_escalations):
             continue
 
+        diff_policy_context: DiffPolicyCheckContext | None = None
+        changed_set: Any = None
+        if str(check_def.check_type) == "diff_policy":
+            diff_policy_output = resolve_check_target(check_def)
+            diff_policy_context = await changed_set_resolver(check_def, diff_policy_output)
+            changed_set = diff_policy_context.resolved if diff_policy_context is not None else None
+
         check_result = await _compute_check_outcome(
             check_def,
             engine=engine,
@@ -771,6 +829,7 @@ async def run_checks_persist_before_decide(
             resolve_check_target=resolve_check_target,
             resolve_model_judge=resolve_model_judge,
             on_check_result=on_check_result,
+            changed_set=changed_set,
         )
         results[check_def.name] = check_result
 
@@ -782,6 +841,8 @@ async def run_checks_persist_before_decide(
             org_id=org_id,
             run_id=run_id,
             node_id=node_id,
+            diff_policy_context=diff_policy_context,
+            diff_policy_outcome=getattr(check_result, "diff_policy_outcome", None),
         )
         if not persisted:
             continue

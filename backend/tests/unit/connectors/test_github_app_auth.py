@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any, cast
@@ -108,6 +109,32 @@ def test_derive_installation_scope_query_repository_and_read_permissions() -> No
     assert scope.permissions == {"pull_requests": "read"}
     assert scope.request_body() == {"repositories": ["hello"], "permissions": {"pull_requests": "read"}}
     assert scope.to_dict() == {"repositories": ["hello"], "permissions": {"pull_requests": "read"}}
+
+
+def test_github_query_permission_map_covers_every_documented_query_resource() -> None:
+    from farna.connectors.github.app_auth import _GITHUB_QUERY_PERMISSIONS
+
+    docstring = GitHubConnector.__doc__ or ""
+    query_section = docstring.split("Supported query resources:", 1)[1].split("Every query result", 1)[0]
+    documented = set(re.findall(r'^ {6}"([a-z_]+)"\s', query_section, flags=re.MULTILINE))
+    assert documented
+    unsupported_installation_resource = {"repos"}
+    assert not (unsupported_installation_resource & set(_GITHUB_QUERY_PERMISSIONS))
+    missing = documented - unsupported_installation_resource - set(_GITHUB_QUERY_PERMISSIONS)
+    assert not missing
+
+
+@pytest.mark.parametrize("resource", ["commit_files", "compare_files"])
+def test_derive_installation_scope_changed_file_queries_require_contents_read(resource: str) -> None:
+    scope = derive_github_installation_scope(
+        capability_scope={"allowed_connectors": ["github"]},
+        operation="query",
+        resources=(resource,),
+        filters={"repo": "octo/hello"},
+        data={},
+    )
+
+    assert scope.permissions == {"contents": "read"}
 
 
 def test_derive_installation_scope_unions_write_permissions_for_multiple_resources() -> None:

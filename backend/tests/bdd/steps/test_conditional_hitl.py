@@ -392,7 +392,7 @@ def _patch_mock_scores(
         if ms is not None:
             score_map[ed["name"]] = float(ms)
 
-    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None):
+    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None, changed_set=None):
         mock_score = score_map.get(check_def.name)
         if mock_score is not None:
             _passed = mock_score >= 0.5
@@ -436,7 +436,7 @@ def _patch_check_engine(
     _score = mock_result.get("score")
     _detail = mock_result.get("detail", "")
 
-    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None):
+    def _mock_evaluate_result(self, output, check_def, *, run_id=None, model_judge_callable=None, changed_set=None):
         return CheckResult(
             id=uuid.uuid4(),
             run_id=uuid.uuid4(),

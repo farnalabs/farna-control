@@ -757,6 +757,18 @@ class ConnectorHub:
             self._acls[connector_id].check(operation)
         return connector
 
+    def connector_ids_of_type(self, connector_type: str) -> list[uuid.UUID]:
+        if not self._initialised:
+            return []
+        target = connector_type.strip().lower()
+        ids: list[uuid.UUID] = []
+        for connector_id, connector in self._connectors.items():
+            registered_type = str(self._connector_types.get(connector_id) or "").strip().lower()
+            enum_type = str(getattr(connector.connector_type, "value", "")).strip().lower()
+            if target and target in {registered_type, enum_type}:
+                ids.append(connector_id)
+        return ids
+
     def acl(self, connector_id: uuid.UUID) -> ConnectorACL:
         """Return the ACL for a connector. Raises ConnectorNotFoundError if absent."""
         self._get_or_raise(connector_id)

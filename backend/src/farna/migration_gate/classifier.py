@@ -23,7 +23,15 @@ from typing import Any
 from .acceptances import blocking_index_acceptance_rationale
 from .model import RecordedOp, Violation
 
-_ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql)\b")
+_ANNOTATION_RE = re.compile(r"#\s*migration-gate:\s*(data-only|additive-sql|expand-check)\b(?P<rest>.*)$")
+_EXPAND_CHECK_PREVIOUS_RE = re.compile(r'\bprevious\s*=\s*"(?P<predicate>[^"]*)"')
+_IDENTIFIER_TOKEN = r'(?:"(?:[^"]|"")+"|[A-Za-z_][A-Za-z0-9_]*)'
+_IN_LIST_PREDICATE_RE = re.compile(rf"^\s*(?P<column>{_IDENTIFIER_TOKEN})\s+IN\s*\((?P<values>.*)\)\s*$", re.IGNORECASE | re.DOTALL)
+_VALIDATE_CONSTRAINT_RE = re.compile(
+    rf"^\s*ALTER\s+TABLE\s+(?:ONLY\s+)?(?:(?P<schema>{_IDENTIFIER_TOKEN})\s*\.\s*)?(?P<table>{_IDENTIFIER_TOKEN})\s+"
+    rf"VALIDATE\s+CONSTRAINT\s+(?P<constraint>{_IDENTIFIER_TOKEN})\s*;?\s*$",
+    re.IGNORECASE | re.DOTALL,
+)
 
 #: First significant keyword a statement declared ``data-only`` must start with.
 _DML_FIRST_KEYWORDS = frozenset({"INSERT", "UPDATE", "DELETE", "WITH", "SELECT", "MERGE"})
@@ -389,13 +397,7 @@ def _split_sql_statements(sql: str) -> list[str]:
     return [statement for statement in statements if _first_keyword(statement)]
 
 
-def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> str | None:
-    """Find a ``# migration-gate:`` annotation for the call at *lineno*.
-
-    The annotation is accepted on the call line itself (a trailing comment) or
-    on the contiguous comment block immediately above it. Anywhere else is not
-    accepted: the placement must be unambiguous and reviewable.
-    """
+def _annotation_match_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> re.Match[str] | None:
     lines = cache.get(filename)
     if lines is None:
         try:
@@ -408,7 +410,7 @@ def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> 
     if 0 <= idx < len(lines):
         match = _ANNOTATION_RE.search(lines[idx])
         if match:
-            return match.group(1)
+            return match
 
     probe = idx - 1
     while 0 <= probe < len(lines):
@@ -417,9 +419,14 @@ def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> 
             break
         match = _ANNOTATION_RE.search(lines[probe])
         if match:
-            return match.group(1)
+            return match
         probe -= 1
     return None
+
+
+def _annotation_for(filename: str, lineno: int, cache: dict[str, list[str]]) -> str | None:
+    match = _annotation_match_for(filename, lineno, cache)
+    return match.group(1) if match is not None else None
 
 
 # ---------------------------------------------------------------------------
@@ -715,6 +722,16 @@ def _classify_execute(
             operation=label,
             detail="raw SQL with no classification; the gate cannot decide whether it is additive and fails closed",
             remedy="add `# migration-gate: data-only` or `# migration-gate: additive-sql` on the call line or the comment directly above it",
+            lineno=op.lineno,
+        )
+
+    if annotation == "expand-check":
+        return Violation(
+            path=Path(op.filename).name,
+            revision="",
+            operation=label,
+            detail="expand-check is only valid on drop_constraint paired with a provably wider IN-list NOT VALID check and a later VALIDATE CONSTRAINT",
+            remedy="pair the drop_constraint with a same-name NOT VALID create_check_constraint that widens the previous IN-list and validate it on the same table and constraint",
             lineno=op.lineno,
         )
 
@@ -1311,6 +1328,139 @@ def _unresolved(op: RecordedOp, detail: str) -> Violation:
     )
 
 
+def _normalize_identifier(token: str) -> str:
+    value = token.strip()
+    if value.startswith('"') and value.endswith('"'):
+        value = value[1:-1].replace('""', '"')
+    return value.lower()
+
+
+def _constraint_identity(op: RecordedOp) -> tuple[str | None, str | None]:
+    name = op.args[0] if op.args else op.kwargs.get("constraint_name")
+    table = op.args[1] if len(op.args) > 1 else op.kwargs.get("table_name")
+    return (
+        _normalize_identifier(name) if isinstance(name, str) else None,
+        _normalize_identifier(table) if isinstance(table, str) else None,
+    )
+
+
+def _parse_sql_literal_list(raw: str) -> frozenset[str] | None:
+    index = 0
+    values: set[str] = set()
+    length = len(raw)
+    while True:
+        while index < length and raw[index].isspace():
+            index += 1
+        if index >= length or raw[index] != "'":
+            return None
+        index += 1
+        characters: list[str] = []
+        closed = False
+        while index < length:
+            character = raw[index]
+            if character == "'":
+                if index + 1 < length and raw[index + 1] == "'":
+                    characters.append("'")
+                    index += 2
+                    continue
+                index += 1
+                closed = True
+                break
+            characters.append(character)
+            index += 1
+        if not closed:
+            return None
+        values.add("".join(characters))
+        while index < length and raw[index].isspace():
+            index += 1
+        if index >= length:
+            return frozenset(values)
+        if raw[index] != ",":
+            return None
+        index += 1
+
+
+def _parse_in_list_predicate(sql: str | None) -> tuple[str, frozenset[str]] | None:
+    if sql is None:
+        return None
+    match = _IN_LIST_PREDICATE_RE.fullmatch(sql)
+    if match is None:
+        return None
+    values = _parse_sql_literal_list(match.group("values"))
+    if values is None:
+        return None
+    return _normalize_identifier(match.group("column")), values
+
+
+def _validate_constraint_target(op: RecordedOp) -> tuple[str | None, str, str] | None:
+    if op.name not in {"execute", _BIND_EXECUTE}:
+        return None
+    raw = op.args[0] if op.args else op.kwargs.get("sqltext")
+    sql = _sql_text(raw)
+    if sql is None:
+        return None
+    match = _VALIDATE_CONSTRAINT_RE.fullmatch(sql)
+    if match is None:
+        return None
+    schema = match.group("schema")
+    return (
+        _normalize_identifier(schema) if schema is not None else None,
+        _normalize_identifier(match.group("table")),
+        _normalize_identifier(match.group("constraint")),
+    )
+
+
+def _matching_not_valid_create(
+    name: str,
+    table: str,
+    remaining_ops: list[RecordedOp],
+) -> tuple[int, RecordedOp] | None:
+    for index, candidate in enumerate(remaining_ops):
+        if candidate.name != "create_check_constraint":
+            continue
+        candidate_name, candidate_table = _constraint_identity(candidate)
+        if candidate_name == name and candidate_table == table and candidate.kwargs.get("postgresql_not_valid") is True:
+            return index, candidate
+    return None
+
+
+def _has_matching_validate(
+    name: str,
+    table: str,
+    following_ops: list[RecordedOp],
+) -> bool:
+    target = (None, table, name)
+    return any(_validate_constraint_target(candidate) == target for candidate in following_ops)
+
+
+def _is_expand_check_replacement(op: RecordedOp, remaining_ops: list[RecordedOp], annotation_cache: dict[str, list[str]]) -> bool:
+    if op.name != "drop_constraint" or op.kwargs.get("type_") != "check":
+        return False
+    match = _annotation_match_for(op.filename, op.lineno, annotation_cache)
+    if match is None or match.group(1) != "expand-check":
+        return False
+    previous_match = _EXPAND_CHECK_PREVIOUS_RE.search(match.group("rest") or "")
+    previous = _parse_in_list_predicate(previous_match.group("predicate") if previous_match is not None else None)
+    if previous is None:
+        return False
+    name, table = _constraint_identity(op)
+    if name is None or table is None:
+        return False
+    matched_create = _matching_not_valid_create(name, table, remaining_ops)
+    if matched_create is None:
+        return False
+    create_index, create_op = matched_create
+    condition = create_op.args[2] if len(create_op.args) > 2 else create_op.kwargs.get("condition")
+    replacement = _parse_in_list_predicate(_sql_text(condition))
+    if replacement is None:
+        return False
+    previous_column, previous_values = previous
+    replacement_column, replacement_values = replacement
+    if replacement_column != previous_column or not previous_values <= replacement_values:
+        return False
+    return _has_matching_validate(name, table, remaining_ops[create_index + 1 :])
+
+
 def _created_tables_for_ops(ops: Sequence[Any]) -> set[str]:
     tables = {_normalize_table_name(str(op.args[0])) for op in ops if op.name == "create_table" and op.args and isinstance(op.args[0], str)}
     for op in ops:
@@ -1346,7 +1496,7 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
     annotation_cache: dict[str, list[str]] = {}
     violations: list[Violation] = []
 
-    for op in ops:
+    for index, op in enumerate(ops):
         result: Violation | None
         if op.name == "create_table":
             result = None  # a new table is empty; its indexes and constraints are safe
@@ -1362,6 +1512,8 @@ def classify_ops(ops: list[RecordedOp], revision: str) -> list[Violation]:
             result = _classify_drop_index(op, recreated_index_names)
         elif op.name in {"execute", _BIND_EXECUTE}:
             result = _classify_execute(op, created_tables, annotation_cache, revision, recreated_index_names, replaced_index_names)
+        elif _is_expand_check_replacement(op, ops[index + 1 :], annotation_cache):
+            result = None
         elif op.name in {"drop_column", "drop_table", "drop_constraint", "drop_sequence", "drop_schema", "rename_table", "rename_schema"}:
             result = Violation(
                 path=Path(op.filename).name,

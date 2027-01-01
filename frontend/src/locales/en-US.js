@@ -799,7 +799,8 @@ export default {
         "model_judge": "\\{ \"field\": \"output\", \"answer_contract\": \"typed_questions\", \"backing\": \\{ \"kind\": \"model_backend\" \\}, \"questions\": [\\{ \"id\": \"verdict\", \"type\": \"noul\", \"instructions\": \"...\" \\}], \"pass_rule\": \\{ \"kind\": \"weighted_score_at_least\", \"threshold\": 0.5 \\}, \"verdict_kind\": \"assessment\" \\}",
         "regex": "\\{ \"pattern\": \"(error|failed)\", \"field\": \"output\" \\}",
         "json_schema": "\\{ \"schema\": \\{ \"type\": \"object\", \"properties\": \\{ \"valid\": \\{ \"type\": \"boolean\" \\} \\} \\} \\}",
-        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}"
+        "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}",
+        "diff_policy": "\\{ \"allow\": [\"src/**\"], \"forbidden\": [\"infra/**\"], \"agent_config_is_violation\": true \\}"
       },
       "publish_confirm": "Publish",
       "model_judge": "Model judge",
@@ -3227,6 +3228,7 @@ export default {
       "type_json_schema": "JSON schema",
       "type_custom_function": "Custom function / operator",
       "type_human_set": "Human set",
+      "type_diff_policy": "Diff policy",
       "type_guardrail": "Guardrail",
     },
     "CheckEditorView": {
@@ -3251,6 +3253,7 @@ export default {
         "regex": "\\{ \"pattern\": \"(error|failed)\", \"field\": \"output\" \\}",
         "json_schema": "\\{ \"schema\": \\{ \"type\": \"object\", \"properties\": \\{ \"valid\": \\{ \"type\": \"boolean\" \\} \\} \\} \\}",
         "custom_function": "\\{ \"function\": \"set_relation\", \"function_config\": \\{ \"left_field\": \"expected\", \"right_field\": \"actual\", \"relation\": \"subset\" \\} \\}",
+        "diff_policy": "\\{ \"allow\": [\"src/**\"], \"forbidden\": [\"infra/**\"], \"agent_config_is_violation\": true \\}",
         "human_set": "\\{ \"set_name\": \"demo_classification\", \"field\": \"output\" \\}"
       },
       "pass_threshold": "Pass Threshold",

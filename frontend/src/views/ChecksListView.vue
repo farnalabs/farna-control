@@ -215,6 +215,7 @@ const CHECK_TYPES: CheckTypeOption[] = [
   { value: 'json_schema', labelKey: 'views.ChecksListView.type_json_schema' },
   { value: 'custom_function', labelKey: 'views.ChecksListView.type_custom_function' },
   { value: 'human_set', labelKey: 'views.ChecksListView.type_human_set' },
+  { value: 'diff_policy', labelKey: 'views.ChecksListView.type_diff_policy' },
   { value: 'guardrail', labelKey: 'views.ChecksListView.type_guardrail' },
 ]
 
