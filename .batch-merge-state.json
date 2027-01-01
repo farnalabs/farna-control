@@ -565,8 +565,60 @@
     ],
     "run_id": 53057314670
   },
+  "repair_retries": {
+    "53057314670::file:backend/tests/integration/test_tool_event_ingest.py": {
+      "agent_returncode": 0,
+      "attempts": 1,
+      "checkpointed": false,
+      "diagnostics": {
+        "agent_stderr": "[opencode-rules-wrapper] loaded patched opencode-rules from /home/user/.config/opencode/rules-plugin/node_modules/opencode-rules/dist/src/index.js\n",
+        "agent_stdout": "type\":\"text\",\"timestamp\":1798762517003,\"sessionID\":\"ses_d3166b182ffe1SaIoeM7IIrrtB\",\"part\":{\"id\":\"prt_2ce99d0a7001m5uSFkWR7RBAk6\",\"messageID\":\"msg_2ce99c31e001BxihkxtSOr1z6o\",\"sessionID\":\"ses_d3166b182ffe1SaIoeM7IIrrtB\",\"type\":\"text\",\"text\":\"Fixed `backend/tests/integration/test_tool_event_ingest.py`: the `_create_run` helper's raw `pipelines` INSERT omitted `workspace_id`, violating `ck_pipelines_workspace_id_required` added by migration 0413. It now populates `workspace_id` via `test_default_workspace(:oid)`, matching the other integration fixtures.\\n\\nQuick gate: `git diff --check` and `py_compile` passed; ruff unavailable. The integration test could not be executed here (no Docker/testcontainers runtime or backend virtualenv available in this environment).\",\"time\":{\"start\":1798762516647,\"end\":1798762516937}}}\n{\"type\":\"step_finish\",\"timestamp\":1798762517003,\"sessionID\":\"ses_d3166b182ffe1SaIoeM7IIrrtB\",\"part\":{\"id\":\"prt_2ce99d1ce001H15ru5XODeobEU\",\"reason\":\"stop\",\"messageID\":\"msg_2ce99c31e001BxihkxtSOr1z6o\",\"sessionID\":\"ses_d3166b182ffe1SaIoeM7IIrrtB\",\"type\":\"step-finish\",\"tokens\":{\"total\":46132,\"input\":604,\"output\":129,\"reasoning\":87,\"cache\":{\"write\":0,\"read\":45312}},\"cost\":0}}\n",
+        "quick_gate_failure": "- ruff_check: E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled."
+      },
+      "forbidden_paths": [],
+      "group_key": "file:backend/tests/integration/test_tool_event_ingest.py",
+      "last_failure_at": "2027-01-01T00:15:17Z",
+      "last_reason": "repair_failed_quick_gate",
+      "quick_gate": {
+        "changed_paths": [
+          "backend/tests/integration/test_tool_event_ingest.py"
+        ],
+        "checks": [
+          {
+            "name": "git_diff_check",
+            "status": "passed"
+          },
+          {
+            "name": "python_syntax",
+            "status": "passed"
+          },
+          {
+            "detail": "E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check",
+            "status": "failed"
+          },
+          {
+            "name": "ruff_format",
+            "status": "passed"
+          }
+        ],
+        "failures": [
+          {
+            "detail": "E501 Line too long (341 > 300)\n  --> backend/tests/integration/test_tool_event_ingest.py:48:301\n   |\n46 | \u2026\n47 | \u2026\n48 | \u2026uid, 10, 30, 300, '{}'::json, (:graph)::json, :profile, test_default_workspace(:oid))\",\n   |                                                ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n49 | \u2026\n50 | \u2026\n   |\n\nFound 1 error.\nwarning: Selection `LOG004` has no effect because preview is not enabled.",
+            "name": "ruff_check"
+          }
+        ],
+        "ok": false,
+        "skipped": [],
+        "warnings": []
+      },
+      "run_id": 53057314670,
+      "timed_out": false,
+      "timeout_seconds": 1800.0
+    }
+  },
   "run_id": 53057314670,
-  "updated_at": "2027-01-01T00:14:33Z",
+  "updated_at": "2027-01-01T00:15:17Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5049,
   "version": 1
