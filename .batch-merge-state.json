@@ -1,7 +1,7 @@
 {
   "attempt": 1,
   "base_sha": "91513d4429d27ac46864c8b6d1a42d017b358d30",
-  "batch_head_sha": "e7dad6aaa05b60eea9c6c46924f72399ce00aa65",
+  "batch_head_sha": "e956d065dc9ac0d5f103c4f15fa59967d1f9dcf4",
   "batch_id": "1798767815-7f70a21b",
   "branch": "batch/1798767815-7f70a21b",
   "checkpointed_at": "2027-01-01T01:43:49Z",
@@ -311,9 +311,18 @@
       "group_total": 5,
       "partial": false,
       "sha": "e7dad6aaa05b60eea9c6c46924f72399ce00aa65"
+    },
+    {
+      "attempt": 1,
+      "completed": true,
+      "group_index": 4,
+      "group_key": "job:Validation: frontend unit (shard 1/2)",
+      "group_total": 5,
+      "partial": false,
+      "sha": "e956d065dc9ac0d5f103c4f15fa59967d1f9dcf4"
     }
   ],
-  "repair_commit": "e7dad6aaa05b60eea9c6c46924f72399ce00aa65",
+  "repair_commit": "e956d065dc9ac0d5f103c4f15fa59967d1f9dcf4",
   "repair_progress": {
     "groups": [
       {
@@ -468,12 +477,13 @@
     "groups_done": [
       "file:backend/tests/integration/test_tool_event_ingest.py",
       "file:tests/integration/test_sso_licence_degradation.py",
-      "file:tests/integration/test_tool_event_ingest.py"
+      "file:tests/integration/test_tool_event_ingest.py",
+      "job:Validation: frontend unit (shard 1/2)"
     ],
     "run_id": 53072001236
   },
   "run_id": 53072001236,
-  "updated_at": "2027-01-01T02:31:12Z",
+  "updated_at": "2027-01-01T02:35:06Z",
   "validation_conclusion": "failure",
   "validation_pr_number": 5052,
   "version": 1
