@@ -2570,6 +2570,7 @@ import { buildHitlReviewConfig, populateEdgeForm } from './pipelineEditorEdgeFor
 import { onTextInput, textValue } from './parameterValues'
 import { usePipelineEditorCatalog } from '../composables/usePipelineEditorCatalog'
 import { usePipelineEditorNodeInspector } from '../composables/usePipelineEditorNodeInspector'
+import { usePipelineEditorPipelineActions } from '../composables/usePipelineEditorPipelineActions'
 import { usePipelineEditorPipelineSettings } from '../composables/usePipelineEditorPipelineSettings'
 import { usePipelineEditorRunFlow } from '../composables/usePipelineEditorRunFlow'
 import { usePipelineEditorViewportFit } from '../composables/usePipelineEditorViewportFit'
@@ -2587,11 +2588,6 @@ const Select = AppSelect
  * focus-return wiring.
  */
 type ButtonInstance = InstanceType<typeof Button>
-
-// The legacy useApi `post` helper aborted every request after 30s; the typed
-// client has no deadline of its own, so the archive/pause toggles keep the
-// same bound and still surface an error if the request stalls.
-const TOGGLE_REQUEST_TIMEOUT_MS = 30000
 
 const { t } = useI18n()
 const { track } = useProductAnalytics()
@@ -2701,6 +2697,11 @@ const groupDividerClass = 'mx-0.5 hidden h-5 w-px shrink-0 bg-border md:block'
 // loadGraph, loadLifecycleMaps) read/write pageError — the binding must be
 // initialised before the fetcher can run.
 const pageError = ref<string | null>(null)
+// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors below
+// it still work (the record only supplies the name and settings), so it is
+// surfaced as an inline banner instead of taking the page over. Kept separate
+// from `pageError`, which replaces the editor.
+const pipelineLoadError = ref<string | null>(null)
 
 const {
   agents,
@@ -2966,8 +2967,45 @@ const {
   pipeline,
   selectedNodeData,
   canUpdatePipeline,
-  loadPipeline,
+  loadPipeline: () => loadPipeline(),
   saveGraphError,
+})
+
+// FAR-3293: pipeline record lifecycle actions (load, rename, archive, pause,
+// resume, delete) live in usePipelineEditorPipelineActions. Called after the
+// settings and popovers composables so the four sync* helpers it calls on a
+// successful load are already declared; `loadPipeline` reaches popovers through
+// a getter for the same reason.
+const {
+  loadPipeline,
+  openRenameDialog,
+  handleRename,
+  handleArchive,
+  handleUnarchive,
+  handlePause,
+  handleResume,
+  handleDelete,
+} = usePipelineEditorPipelineActions({
+  pipelineId,
+  pageError,
+  pipelineLoadError,
+  pipeline,
+  maxDurationInput,
+  circuitBreakerInput,
+  maxAutonomyInput,
+  syncHitlReviewWindowFromPipeline,
+  syncQueueTimeoutFromPipeline,
+  syncOwnerTeamFromPipeline,
+  syncRetryPolicyFromPipeline,
+  renameName,
+  renameError,
+  showRenameDialog,
+  renaming,
+  canUpdatePipeline,
+  canDeletePipeline,
+  deleteError,
+  saveGraphError,
+  router,
 })
 
 const folders = ref<FolderItem[]>([])
@@ -3445,128 +3483,6 @@ async function revertToManual() {
   }
 }
 
-async function loadPipeline() {
-  pageError.value = null
-  pipelineLoadError.value = null
-  try {
-    const { data, error: pipelineError } = await withTimeout((signal) => api.GET('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }))
-    // A non-2xx response RESOLVES with `error` set rather than throwing, so
-    // without this branch a 403/404/500 left `pipeline` null and the editor
-    // rendered nameless with no failure surface at all. It is non-fatal: the
-    // graph-driven editor stays usable and this banner offers the retry.
-    if (pipelineError) {
-      pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(pipelineError) })
-      return
-    }
-    pipeline.value = data
-    maxDurationInput.value = data?.max_duration_seconds ?? undefined
-    circuitBreakerInput.value = data?.circuit_breaker_threshold ?? ''
-    maxAutonomyInput.value = data?.max_autonomy_level ?? null
-    syncHitlReviewWindowFromPipeline()
-    syncQueueTimeoutFromPipeline()
-    syncOwnerTeamFromPipeline()
-    syncRetryPolicyFromPipeline()
-  } catch (e) {
-    pipelineLoadError.value = t('views.PipelineEditorView.failed_to_load_pipeline', { error: formatApiError(e) })
-  }
-}
-
-function openRenameDialog() {
-  renameName.value = pipeline.value?.name || ''
-  renameError.value = null
-  showRenameDialog.value = true
-}
-
-async function handleRename() {
-  if (!canUpdatePipeline.value) return
-  if (!renameName.value.trim()) return
-  renaming.value = true
-  renameError.value = null
-  try {
-    const data = throwOnError(await withTimeout((signal) => api.PATCH('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      body: { name: renameName.value.trim() },
-      signal,
-    })))
-    pipeline.value = data
-    showRenameDialog.value = false
-  } catch (e: unknown) {
-    renameError.value = formatApiError(e)
-  } finally {
-    renaming.value = false
-  }
-}
-
-async function handleArchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/archive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_archive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleUnarchive() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/unarchive', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-  } catch (e: unknown) {
-    pageError.value = t('views.PipelineEditorView.failed_to_unarchive_pipeline', { error: formatApiError(e) })
-  }
-}
-
-// FAR-1530: pause/resume are in-place toolbar toggles, so their failures report
-// through the inline toolbar error (not `pageError`, which replaces the whole
-// editor and would drop the open graph over a failed toggle).
-async function handlePause() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/pause', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_pause_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleResume() {
-  if (!canUpdatePipeline.value) return
-  try {
-    pipeline.value = throwOnError(await withTimeout((signal) => api.POST('/api/v1/pipelines/{pipeline_id}/resume', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    }), TOGGLE_REQUEST_TIMEOUT_MS))
-    saveGraphError.value = null
-  } catch (e: unknown) {
-    saveGraphError.value = t('views.PipelineEditorView.failed_to_resume_pipeline', { error: formatApiError(e) })
-  }
-}
-
-async function handleDelete() {
-  if (!canDeletePipeline.value) return
-  deleteError.value = null
-  try {
-    throwOnError(await withTimeout((signal) => api.DELETE('/api/v1/pipelines/{pipeline_id}', {
-      params: { path: { pipeline_id: pipelineId } },
-      signal,
-    })))
-    router.push({ name: 'library' })
-  } catch (e: unknown) {
-    deleteError.value = formatApiError(e)
-  }
-}
-
 provide(PIPELINE_TEAM_NAMES_KEY, teamNamesById)
 provide(PIPELINE_CONNECTORS_KEY, connectors)
 void loadOwnerTeamsIfEntitled()
@@ -3658,12 +3574,6 @@ async function loadFolders() {
     console.warn('Failed to load folders', e)
   }
 }
-
-// A failed PIPELINE-RECORD load is non-fatal: the graph and the editors
-// below it still work (the record only supplies the name and settings), so
-// it is surfaced as an inline banner instead of taking the page over. Kept
-// separate from `pageError`, which replaces the editor.
-const pipelineLoadError = ref<string | null>(null)
 
 // ---------------------------------------------------------------------------
 // FAR-1812: read-only historic version view.

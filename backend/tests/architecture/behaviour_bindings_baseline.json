@@ -77,62 +77,6 @@
       "entry": "docs/product-map/infra/container-deployment.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
     },
-    "determination-01": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-02": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-03": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-04": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-05": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-06": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-07": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-08": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-09": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-10": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-11": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-12": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-13": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
-    "determination-14": {
-      "entry": "docs/product-map/build/determination.md",
-      "reason": "behaviour text names no test; only code paths (or nothing) are cited"
-    },
     "environments-02": {
       "entry": "docs/product-map/environments/environments.md",
       "reason": "behaviour text names no test; only code paths (or nothing) are cited"
@@ -1064,8 +1008,8 @@
     "agents-11": "2b99d9927d7b4ee3",
     "agents-12": "bc85a632293d3955",
     "agents-13": "e919674c5cb455e1",
-    "agents-14": "de834f22ca0850bc",
-    "agents-15": "08cdc1ca02ca38d0",
+    "agents-14": "d63591be86aadd1e",
+    "agents-15": "c40d1e05a6e6142e",
     "agents-catalogue-01": "55d97a2692161bc5",
     "agents-catalogue-02": "5e962f9e0dc87637",
     "agents-catalogue-03": "51509b8398331960",
@@ -1201,7 +1145,7 @@
     "backup-restore-24": "cc6b689fa59eee87",
     "backup-restore-25": "0cc64001793d8a10",
     "backup-restore-26": "0936c7263f949793",
-    "backup-restore-27": "9de7721efbcbc7c2",
+    "backup-restore-27": "ac057cdfce36b745",
     "backup-restore-28": "c2b704c50b934beb",
     "backup-restore-29": "7b17a0147447d67c",
     "capability-manifest-01": "030dca2801256b8f",
@@ -1265,7 +1209,7 @@
     "connectors-28": "04e8604a2dc46dd9",
     "connectors-29": "2804640ecf199b0d",
     "connectors-30": "d7505bb398723a55",
-    "connectors-31": "9c730e25ee7801b2",
+    "connectors-31": "c05415f817a9fbb3",
     "container-deployment-01": "fc18b094b391806d",
     "container-deployment-02": "3837bf7570f22c69",
     "container-deployment-03": "55316547861b5ebb",
@@ -1361,7 +1305,7 @@
     "egress-broker-04": "8d318fcf62ece689",
     "egress-broker-05": "139af8b7b326e8a4",
     "egress-broker-06": "8696908f0c4e4ec5",
-    "environments-01": "8a37278b281c4c31",
+    "environments-01": "039688e473ea11fd",
     "environments-02": "bb82916981f03bf1",
     "environments-03": "d71a95be56959e6f",
     "environments-04": "905b497318196fb0",
@@ -1396,7 +1340,7 @@
     "evals-17": "114656d8791f9dc7",
     "evals-18": "764fc191073f7c63",
     "evals-19": "4695607662a6050a",
-    "evals-20": "3c975f9e60ec9342",
+    "evals-20": "f376fd54d1e3931a",
     "evidence-01": "3fd340e4af3e73a1",
     "evidence-02": "869da6b989644dd8",
     "evidence-03": "ea9ff1f5c813cfed",
@@ -1603,7 +1547,7 @@
     "lifecycle-maps-08": "61db468073b95a19",
     "lifecycle-maps-09": "3870f1f12b413e84",
     "lifecycle-maps-10": "892376ba08af1978",
-    "lifecycle-maps-11": "33674395482f0472",
+    "lifecycle-maps-11": "708fbff01f281e21",
     "mcp-01": "72b78726c35e1347",
     "mcp-02": "74b27aee733d1aeb",
     "mcp-03": "23506dc39dbf8c47",
@@ -1655,7 +1599,7 @@
     "model-backends-10": "0db94562b121637c",
     "model-backends-11": "e803970e001b5d49",
     "model-backends-12": "6519fccd98e1faa1",
-    "model-backends-13": "7370c62643e77fe6",
+    "model-backends-13": "59d9c100f05fddec",
     "native-single-install-01": "9f23517307a0da7e",
     "native-single-install-02": "04842ec5e2b92295",
     "native-single-install-03": "8eaf96cab463bcc4",
@@ -1777,6 +1721,7 @@
     "pipeline-diff-rollback-20": "e94124b5c05a31bd",
     "pipeline-diff-rollback-21": "31e8ff0bf26e896e",
     "pipeline-diff-rollback-22": "18e455c8bf76cf76",
+    "pipeline-diff-rollback-23": "be7f8211bcd76e92",
     "pipelines-01": "44e6ca560dd952e6",
     "pipelines-02": "dacf11abf8a86bba",
     "pipelines-03": "445a99ecca1489c5",
@@ -1793,6 +1738,7 @@
     "pipelines-14": "2318e8900e5e0613",
     "pipelines-15": "8f594a539d716ada",
     "pipelines-16": "007620b8e672a0e3",
+    "pipelines-17": "69bacdfcbb0973c3",
     "plugins-01": "f1b13cc0661c24f0",
     "plugins-02": "7336190450283ab2",
     "plugins-03": "b289653d5c294db7",
@@ -2010,7 +1956,7 @@
     "schemas-08": "8f225eaf16a3eac5",
     "schemas-09": "b2df93aefdba7cd7",
     "schemas-10": "f917bf5caea7561a",
-    "schemas-11": "ee36284522ed4664",
+    "schemas-11": "035f97dba9c66fc3",
     "scim-provisioning-01": "b4603429ea21832d",
     "scim-provisioning-02": "19e425abdf38e3ef",
     "scim-provisioning-03": "531d3d344358cc36",
@@ -2159,7 +2105,7 @@
     "system-maps-35": "b329bc4f4a0f7d1f",
     "system-maps-36": "24d24dad2f57afdd",
     "system-maps-37": "40129ed4daa7af73",
-    "system-maps-38": "708cfcfb56a643b9",
+    "system-maps-38": "30ab21b54796676e",
     "system-orgs-01": "a8903016c1aa6576",
     "system-orgs-02": "35d707df056bb4e7",
     "system-orgs-03": "eea37e84a06cc860",
@@ -2235,7 +2181,11 @@
     "variants-13": "ccc5f1ddfc8b8e18",
     "workspace-rules-01": "ee4c075833d00e93",
     "workspace-rules-02": "b73f01ba3b4e3207",
-    "workspace-rules-03": "de39423250d6cd92"
+    "workspace-rules-03": "de39423250d6cd92",
+    "workspaces-01": "36a8e7ebc4271005",
+    "workspaces-02": "102c9a81ea6fa7c6",
+    "workspaces-03": "21fc1fd9570ce426",
+    "workspaces-04": "28854cd4df53db25"
   },
   "approved_removals": []
 }

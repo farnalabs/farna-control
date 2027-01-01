@@ -22,8 +22,8 @@ from sqlalchemy.engine import make_url
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0422_definition_workspace_scope_remainder.py"
-_PG_URL_ENV = "FARNA_0422_TEST_PG_URL"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0423_definition_workspace_scope_remainder.py"
+_PG_URL_ENV = "FARNA_0423_TEST_PG_URL"
 _TABLES = (
     "agents",
     "model_backends",
@@ -39,7 +39,7 @@ _TABLES = (
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0422_definition_workspace_scope_remainder", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0423_definition_workspace_scope_remainder", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -49,15 +49,15 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0422_definition_workspace_scope_remainder"
+    assert assert_single_linear_head(script_directory()) == "0423_definition_workspace_scope_remainder"
     assert not classify_file(_MIGRATION_PATH)
 
 
 def test_migration_adds_workspace_and_visibility_columns_and_verifies() -> None:
     source = _MIGRATION_PATH.read_text(encoding="utf-8")
     module = _load_migration()
-    assert module.revision == "0422_definition_workspace_scope_remainder"
-    assert module.down_revision == "0421_definition_workspace_scope"
+    assert module.revision == "0423_definition_workspace_scope_remainder"
+    assert module.down_revision == "0422_pipeline_edge_loop_fields"
     assert module._WORKSPACE_TABLES == _TABLES
     assert module._NEW_VISIBILITY_TABLES == ("agents", "schemas", "snippets")
     assert module._FORCE_RLS_TABLES == ("workspaces", "agents", "system_maps")

@@ -7,7 +7,7 @@ code:
   - backend/src/farna/api/routes/pipelines.py
   - backend/src/farna/db/crud/environment_profile.py
   - backend/src/farna/db/models/environment_profile.py
-  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
   - backend/src/farna/db/crud/pipeline_snapshot.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
   - backend/src/farna/core/graph_validator/__init__.py
@@ -66,7 +66,7 @@ into the Runners page as redirects.)
       optional `workspace_id` filter, and responses carry `workspace_id`
       (`backend/src/farna/api/routes/environment_profiles.py#create_profile`,
       `backend/tests/integration/crud/test_environment_profiles.py`,
-      `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+      `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
       <!-- behaviour: environments-01 | tests: backend/tests/unit/api/test_environment_profiles_routes.py::test_create_profile_requires_workspace_id, backend/tests/unit/api/test_environment_profiles_routes.py::test_create_profile_forwards_workspace_and_validates_open, backend/tests/unit/api/test_environment_profiles_routes.py::test_list_profiles_workspace_filter_validates_open_and_forwards -->
 - [x] Profiles are listed paginated (page / page_size capped 1..100) and fetchable by
       id; a missing profile resolves 404 with message "Environment profile not found"

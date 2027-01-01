@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
-import { createRouter, createWebHistory } from 'vue-router'
-import { nextTick } from 'vue'
+import { createRouter, createWebHistory, useRoute } from 'vue-router'
+import { nextTick, reactive } from 'vue'
 import { createPinia, setActivePinia } from 'pinia'
 
 // FAR-3223: the create action is gated on the org role. The permissions
@@ -33,7 +33,7 @@ vi.mock('../composables/useProductAnalytics', () => ({
 }))
 
 vi.mock('../lib/api/client', () => {
-  const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number; include_archived?: boolean } } }) => {
+  const mockGet = vi.fn((url: string, options?: { params?: { query?: { page_size?: number; include_archived?: boolean; workspace_id?: string } } }) => {
     if (url === '/api/v1/workspaces') {
       return Promise.resolve({
         data: {
@@ -67,9 +67,10 @@ vi.mock('../lib/api/client', () => {
       // existing fixture keeps matching the default (archived-hidden) request.
       // Only an explicit include_archived=true looks up the archived-inclusive
       // fixture under its own key.
+      const workspaceQuery = typeof query.workspace_id === 'string' && query.workspace_id ? `&workspace_id=${query.workspace_id}` : ''
       const key = query.include_archived === true
-        ? `/api/v1/pipelines?page_size=${pageSize}&include_archived=true`
-        : `/api/v1/pipelines?page_size=${pageSize}`
+        ? `/api/v1/pipelines?page_size=${pageSize}&include_archived=true${workspaceQuery}`
+        : `/api/v1/pipelines?page_size=${pageSize}${workspaceQuery}`
       return Promise.resolve({
         data: mockResponses[key] ?? mockResponses.default,
         error: undefined,
@@ -2888,6 +2889,56 @@ describe('PipelineListView — defensive payload edges', () => {
       wrapper.unmount()
     } finally {
       delete mockResponses['/api/v1/pipelines?page_size=1']
+    }
+  })
+})
+
+describe('PipelineListView — workspace filter query parameter', () => {
+  it('passes workspace_id from the URL to the list and total requests', async () => {
+    const inWorkspace = {
+      id: 'p1', organisation_id: 'org1', name: 'Workspace Pipeline', description: null, visibility: 'org',
+      created_at: '2025-01-01T00:00:00Z', updated_at: '2025-01-01T00:00:00Z', archived_at: null,
+    }
+    mockResponses['/api/v1/pipelines?page_size=100&workspace_id=ws-1'] = { items: [inWorkspace], total: 1, page: 1, page_size: 100 }
+    mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1'] = { items: [], total: 1, page: 1, page_size: 1 }
+    const routeState = reactive({ query: { workspace_id: 'ws-1' } as Record<string, string> })
+    const useRouteMock = vi.mocked(useRoute)
+    const originalImplementation = useRouteMock.getMockImplementation()
+    useRouteMock.mockReturnValue(routeState as unknown as ReturnType<typeof useRoute>)
+    try {
+      const wrapper = mount(PipelineListView, {
+        global: { plugins: [router], stubs: { FolderTree: true } },
+      })
+      await flushPromises()
+      await nextTick()
+      const getMock = api.GET as unknown as ReturnType<typeof vi.fn>
+
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 100, workspace_id: 'ws-1' } },
+      })
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 1, workspace_id: 'ws-1' } },
+      })
+      expect(wrapper.find('[data-testid="pipeline-tree-row-p1"]').exists()).toBe(true)
+      expect(wrapper.text()).toContain('Showing pipelines in the selected workspace.')
+      expect(wrapper.text()).toContain('Show all pipelines')
+      const clearFilter = wrapper.find('[data-testid="pipeline-list-clear-workspace-filter"]')
+      expect(clearFilter.exists()).toBe(true)
+      expect(clearFilter.attributes('href')).toBe('/pipelines')
+
+      routeState.query = {}
+      await flushPromises()
+      await nextTick()
+      expect(getMock).toHaveBeenCalledWith('/api/v1/pipelines', {
+        params: { query: { page_size: 100 } },
+      })
+      expect(wrapper.text()).not.toContain('Showing pipelines in the selected workspace.')
+      wrapper.unmount()
+    } finally {
+      if (originalImplementation) useRouteMock.mockImplementation(originalImplementation)
+      else useRouteMock.mockReset()
+      delete mockResponses['/api/v1/pipelines?page_size=100&workspace_id=ws-1']
+      delete mockResponses['/api/v1/pipelines?page_size=1&workspace_id=ws-1']
     }
   })
 })

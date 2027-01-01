@@ -86,6 +86,18 @@ routes:
         deprecated: false
         exact: true
 
+    /workspaces:
+        name: workspaces
+        breadcrumb: Workspaces
+        parent: /
+        product_map: [feat-workspaces]
+        sidebar_group: pipelines
+        sidebar_order: 15
+        type: list_page
+        exact: true
+        <<: *community
+        deprecated: false
+
     /analytics:
         name: analytics
         breadcrumb: Analytics
@@ -2821,6 +2833,85 @@ elements:
         dynamic_testid: false
       - testid: workspace-rules-detection-only-output-row
         type: element
+        dynamic_testid: false
+    /workspaces:
+      - testid: workspaces-page
+        type: element
+        dynamic_testid: false
+      - testid: page-header-right
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-intro
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-status
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-lookup-notice
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-loading
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-load-error
+        type: alert
+        dynamic_testid: false
+      - testid: error-alert-retry
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-empty-create
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-list
+        type: list
+        dynamic_testid: false
+      - testid: workspaces-filter-input
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-filter-empty
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-form-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-form-name
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-description
+        type: textbox
+        dynamic_testid: false
+      - testid: workspaces-form-error
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-visibility
+        type: radiogroup
+        dynamic_testid: false
+      - testid: workspaces-delete-submit
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-cancel
+        type: button
+        dynamic_testid: false
+      - testid: workspaces-delete-warning
+        type: element
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked
+        type: alert
+        dynamic_testid: false
+      - testid: workspaces-delete-blocked-link
+        type: link
+        dynamic_testid: false
+      - testid: workspaces-delete-error
+        type: alert
         dynamic_testid: false
     /library/collections/:id:
       - testid: collection-install
@@ -6700,6 +6791,9 @@ elements:
         dynamic_testid: false
       - testid: pipeline-list-truncated-note
         type: element
+        dynamic_testid: false
+      - testid: pipeline-list-clear-workspace-filter
+        type: link
         dynamic_testid: false
       - testid: filter-bar-search
         type: input
@@ -11304,6 +11398,7 @@ features:
             - "[x] The pipeline editor exposes per-pipeline capacity-queue priority (FAR-3739): one numeric `queue_priority` field (0..9, default 5, lower runs sooner) sits next to the queue timeout field, PATCHes a valid integer to `/api/v1/pipelines/{pipeline_id}`, refuses out-of-range, non-integer or empty input without calling the API and reverts a failed write to the stored value, and renders the derived band name (0..1 Urgent, 2..4 High, 5 Normal, 6..8 Low, 9 Background) from the stored number - the number is the only stored value (frontend/src/utils/queuePriority.ts, frontend/src/components/pipeline/PipelineQueuePriorityControl.vue, frontend/src/views/PipelineEditorView.vue, frontend/src/components/pipeline/PipelineQueuePriorityControl.spec.ts, frontend/src/__tests__/PipelineEditorViewQueuePriority.spec.ts)"
             - "[x] An explicit pipeline graph save records an immutable version_kind='edit' / created_kind='edit' snapshot in the SAME transaction as the write, AFTER the graph rows and the policy-gate reconciliation — on every explicit-save path (PUT /api/v1/pipelines/{pipeline_id}/graph, PATCH /api/v1/pipelines/{pipeline_id} carrying graph_json, the node-targeted PATCH /api/v1/pipelines/{pipeline_id}/graph/nodes/{node_id}, the two node-conversion saves, and the MCP update_pipeline_graph tool). A save whose incoming graph is semantically identical to the live one records no snapshot (no-op suppression), and a snapshot that cannot be allocated fails the whole save closed — a save never commits without its history (backend/src/farna/db/crud/pipeline.py replace_pipeline_graph + _record_edit_snapshot_if_needed, backend/src/farna/db/crud/pipeline_snapshot.py create_snapshot_edit, backend/src/farna/api/routes/pipelines.py, backend/src/farna/api/mcp_server.py)"
             - "[x] Pipeline graphs are written against a canonical node/edge contract (FAR-2457): the editor validates the graph payload on every whole-graph and edge save (and the auto-layout input) through validateCanonicalGraph so an unknown top-level, node or edge field fails the save with a visible error instead of being silently dropped by the API extra=ignore model; build_graph_from_json rejects the same unknown keys for imported graphs and stored run snapshots that bypass the API while underscore-prefixed engine keys and the legacy compiler-read aliases (source/target/type, model_backend_id, prompt_template, routing_prompt, manual_prompt, allowed_hosts, input_schema_json, output_schema_version, loop_intercept, prompt) stay accepted so historical snapshots compile; a frontend graph write that bypasses the canonical helper is rejected by scripts/run_validate_graph_schema.py and the .semgrep/canonical-graph-write.yml rule in pre-commit and CI (backend/src/farna/core/pipeline_engine/graph_cache.py, frontend/src/types/pipeline-graph.ts, backend/tests/unit/core/test_graph_cache.py, frontend/src/__tests__/graph-schema.spec.ts)"
+            - "[x] Loop edges persist their routing metadata end to end (FAR-3651): edge_type loop is admitted by ck_pipeline_edges_type and PipelineGraphEdge/PipelineEdge carry nullable max_iterations and default_target; the write path, graph read, run snapshot, clone, snapshot diff/rollback and library/template/workflow export-import serializers preserve both fields, default_target is remapped as a node reference when template/workflow node ids are regenerated, and a loop edge with a missing or unknown default_target or a non-negative-int max_iterations violation is rejected at REST/MCP save time (backend/src/farna/db/migrations/versions/0422_pipeline_edge_loop_fields.py, backend/src/farna/db/models/pipeline_edge.py, backend/src/farna/api/routes/pipelines.py, backend/src/farna/core/pipeline_engine/graph_cache.py)"
             - "[x] Snapshots carry a channel tag (none/stable/canary) set on explicit save; the trigger release-channel resolver hook (resolve_channel_binding / resolve_snapshot_for_channel / resolve_snapshot_id_for_trigger) exists and is unit-tested but no trigger fire path calls it, and the trigger write gate rejects release_channel as an unrecognised config_json key, so a trigger cannot bind a channel through the API and the pin-capable types (cron, polling, ongoing, agent_signal) can pin a concrete snapshot_id instead (backend/src/farna/core/release_channels.py, backend/src/farna/db/crud/pipeline_snapshot_versioning.py, backend/src/farna/core/trigger_engine/__init__.py, backend/src/farna/core/trigger_validation.py)"
             - "[x] diff_snapshots surfaces port-signature deltas with impact oracle"
             - "[x] Run recovery and retry are shipped across the run surface: checkpoint/resume replays a failed run from its last checkpoint (pipelines/checkpoint_resume.feature), a terminal run re-runs via POST /api/v1/runs/{run_id}/rerun, and a failed node recovers via POST /api/v1/runs/{run_id}/nodes/{node_id}/recover (run-level details under feat-runs, docs/product-map/pipelines/pipelines.md)"
@@ -11746,6 +11841,17 @@ features:
             - "[x] /variants/compare lists comparison groups in the shared DataTable (name, pipeline, variants, declared checks, selection strategy, runs, degraded checks, actions) with a pipeline select and a name search; it requests the endpoint's 100-row page ceiling and prints a 'Showing N comparisons' count (plus a capped-list notice at 100) because the endpoint returns a bare array with no total, and it surfaces a pipeline-name read failure instead of silently showing ids. A row selects the comparison IN PLACE (the per-node comparison table and output diff viewer render below it) and never navigates to the batch-detail route; the pipeline_id deep link still opens the builder (VariantCompareView.vue, VariantCompareView.spec.ts, variant-compare-groups.spec.ts)"
             - "[x] The comparison builder lets the operator turn degraded checks on for the group (default off) and sends it as the `degraded_checks` field of CreateVariantGroupRequest; the backend persists it and, when on, adds `_degraded_checks: true` to every run's input payload — it does NOT skip or weaken check execution, so the help copy says a pipeline only reacts if its templates read that input. The comparisons table renders a 'degraded' badge (with a tooltip stating the same) only when the returned group has degraded_checks true (VariantGroupBuilder.vue, VariantCompareView.vue, locales/en-US.js, VariantGroupBuilder.spec.ts, VariantCompareView.spec.ts)"
             - "[x] User-visible copy on the variants surface standardises on 'comparison' (table columns, empty state, the inline explainer link to /checks, and the builder title/subtitle) while 'variant group' stays the code and route vocabulary; the declared-check column is labelled 'Declared checks' with a tooltip because variants[].check_definition_ids are declarations the UI builder writes empty, NOT the scores a run received (VariantCompareView.vue, VariantGroupBuilder.vue, locales/en-US.js)"
+    feat-workspaces:
+        description: Workspace management page listing the workspaces a caller can open with admin-only create rename describe visibility and delete guarded by referenced items
+        status: covered
+        behaviours:
+            - "[x] The /workspaces page lists every workspace the caller can open with its owner team and visibility stated as consequences, its pipeline item count and created date, and groups the list with a filter input once more than eight workspaces exist (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Organisation admins create, rename and describe workspaces and see the visibility control state its consequences while the team-private option stays disabled and explained as a later phase; non-admin callers see no create edit or delete controls (frontend/src/components/workspaces/WorkspaceFormDialog.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] Deleting a workspace blocked by referencing pipelines shows the blocking count and a link to the pipelines list filtered to that workspace instead of removing the workspace (frontend/src/components/workspaces/WorkspaceDeleteDialog.vue, frontend/src/lib/api/workspaces.ts, frontend/src/__tests__/WorkspacesView.spec.ts)"
+            - "[x] An admin opening a workspace owned by a team they do not belong to sees an admin view marker, and the empty and error states explain the workspace concept and offer retry and create actions (frontend/src/views/WorkspacesView.vue, frontend/src/__tests__/WorkspacesView.spec.ts)"
+        deferrals:
+            - "Phase 1 exposes org-visible workspaces only; team-private workspace creation is unavailable until a later phase (ADR 077 section 12)"
+            - "Item counts issue one pipeline-list request per workspace (N+1) until the workspace API exposes a pipeline count field"
 sidebar_groups:
     pipelines:
         label: PIPELINES

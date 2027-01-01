@@ -22,7 +22,7 @@ code:
   - backend/src/farna/api/routes/agent_versions.py
   - backend/src/farna/db/models/agent.py
   - backend/src/farna/db/models/snippet.py
-  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
   - backend/src/farna/api/routes/runs.py
 unit-tests:
   - frontend/src/__tests__/agentsNavigationScaffold.spec.ts
@@ -68,9 +68,9 @@ stay live.
 
 ## Behaviors
 
-- [x] Snippets are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and snippet responses carry `workspace_id`, `visibility` and `owner_team_id` (`backend/src/farna/api/routes/snippets.py`, `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+- [x] Snippets are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and snippet responses carry `workspace_id`, `visibility` and `owner_team_id` (`backend/src/farna/api/routes/snippets.py`, `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
       <!-- behaviour: agents-15 | tests: backend/tests/unit/api/test_farna_agents_api.py::test_create_snippet_requires_workspace_id, backend/tests/unit/api/test_farna_agents_api.py::test_snippet_workspace_filter_and_response -->
-- [x] Agent definitions are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and agent responses carry `workspace_id` (`backend/src/farna/api/routes/agents.py`, `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+- [x] Agent definitions are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and agent responses carry `workspace_id` (`backend/src/farna/api/routes/agents.py`, `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
       <!-- behaviour: agents-14 | tests: backend/tests/unit/api/test_agents_endpoint.py::test_create_agent_requires_workspace_id, backend/tests/unit/api/test_agents_endpoint.py::test_create_agent_forwards_workspace_and_validates_open, backend/tests/unit/api/test_agents_endpoint.py::test_list_agents_workspace_filter_validates_open_and_forwards -->
 - [x] Agents list shows name, description, kind badge, harness, current version,
       based-on parent and used-by pipeline count from the agents API metadata;

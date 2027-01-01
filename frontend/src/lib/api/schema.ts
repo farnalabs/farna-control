@@ -22861,6 +22861,16 @@ export interface components {
              */
             condition_expression?: string | null;
             /**
+             * Max Iterations
+             * @description Loop edge iteration cap (non-negative integer). None or 0 means no cap.
+             */
+            max_iterations?: number | null;
+            /**
+             * Default Target
+             * @description Node id a loop edge exits to once its iteration cap or condition stops the loop.
+             */
+            default_target?: string | null;
+            /**
              * Retry
              * @description Transition-edge retry block (max_attempts/backoff/on); re-executes the source node on the configured events.
              */

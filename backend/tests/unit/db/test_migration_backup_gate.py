@@ -5,6 +5,7 @@ import runpy
 import sqlite3
 import subprocess
 import sys
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,9 @@ _FLY_RELEASE = _REPO_ROOT / "deploy" / "fly" / "release.sh"
 _BACKEND_ENTRYPOINT = _REPO_ROOT / "backend" / "entrypoint.sh"
 _SUPERVISOR_ENTRYPOINT = _REPO_ROOT / "deploy" / "supervisor" / "entrypoint.sh"
 _SRC = _REPO_ROOT / "backend" / "src"
+
+_ANCHOR = datetime(2027, 1, 1, 6, 58, 34, tzinfo=UTC)
+_STALE_TIMESTAMP = "2020-01-01T00:00:00Z"
 
 
 def _head() -> str:
@@ -31,8 +35,26 @@ def _older_revision() -> str:
     return candidates[0]
 
 
-def _ack(*, backup: str = "/backups/pre-upgrade.dump", release: str = "0.4.9", head: str | None = None) -> str:
-    return f"backup={backup};release={release};head={head if head is not None else _head()}"
+def _iso_utc(value: datetime) -> str:
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _fresh_timestamp() -> str:
+    return _iso_utc(datetime.now(UTC))
+
+
+def _ack(
+    *,
+    backup: str = "/backups/pre-upgrade.dump",
+    release: str = "0.4.9",
+    backed_up_at: str | None = None,
+) -> str:
+    timestamp = _fresh_timestamp() if backed_up_at is None else backed_up_at
+    return f"backup={backup};release={release};backed_up_at={timestamp}"
+
+
+def _ack_for_timestamp(timestamp: datetime) -> gate.Ack:
+    return gate.parse_ack(_ack(backed_up_at=_iso_utc(timestamp)))
 
 
 def _write_sqlite(tmp_path: Path, revisions: set[str], *, create_table: bool = True) -> str:
@@ -100,10 +122,15 @@ def _in_process(
 
 
 def test_parse_ack_accepts_the_documented_shape() -> None:
-    parsed = gate.parse_ack("backup=/backups/pre.dump;release=0.4.9;head=abc")
+    parsed = gate.parse_ack("backup=/backups/pre.dump;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z")
     assert parsed.backup == "/backups/pre.dump"
     assert parsed.release == "0.4.9"
-    assert parsed.heads == frozenset({"abc"})
+    assert parsed.backed_up_at == datetime(2027, 1, 1, 6, 58, 34, tzinfo=UTC)
+
+
+def test_parse_ack_converts_an_offset_timestamp_to_utc() -> None:
+    parsed = gate.parse_ack("backup=/backups/pre.dump;release=0.4.9;backed_up_at=2027-01-01T08:58:34+02:00")
+    assert parsed.backed_up_at == datetime(2027, 1, 1, 6, 58, 34, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
@@ -112,13 +139,21 @@ def test_parse_ack_accepts_the_documented_shape() -> None:
         (None, "is not set"),
         ("", "is not set"),
         ("backup=x;release=0.4.9", "missing required key"),
-        ("backup=<backup-reference>;release=0.4.9;head=abc", "placeholder"),
-        ("backup=x;release=<version>;head=abc", "placeholder"),
-        ("backup=x;release=0.4.9;head=abc;extra=y", "unknown acknowledgement key"),
-        ("backup=x;backup=y;release=0.4.9;head=abc", "duplicate acknowledgement key"),
-        ("backup=x;release=;head=abc", "is empty"),
-        ("backup=x;release=0.4.9;head=,", "names no target migration head"),
-        ("backup=x;;release=0.4.9;head=abc", "contains an empty field"),
+        ("backup=<backup-reference>;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z", "placeholder"),
+        ("backup=x;release=<version>;backed_up_at=2027-01-01T06:58:34Z", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=<backed-up-at>", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=<only", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=only>", "placeholder"),
+        ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z;extra=y", "unknown acknowledgement key"),
+        ("backup=x;release=0.4.9;head=abc", "unknown acknowledgement key"),
+        ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z;head=abc", "unknown acknowledgement key"),
+        ("backup=x;backup=y;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z", "duplicate acknowledgement key"),
+        ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z;backed_up_at=2027-01-01T06:58:34Z", "duplicate acknowledgement key"),
+        ("backup=x;release=;backed_up_at=2027-01-01T06:58:34Z", "is empty"),
+        ("backup=x;release=0.4.9;backed_up_at=", "is empty"),
+        ("backup=x;release=0.4.9;backed_up_at=2027-01-01T06:58:34", "has no timezone offset"),
+        ("backup=x;release=0.4.9;backed_up_at=yesterday", "not a valid ISO-8601 timestamp"),
+        ("backup=x;;release=0.4.9;backed_up_at=2027-01-01T06:58:34Z", "contains an empty field"),
     ],
     ids=[
         "unset",
@@ -126,16 +161,34 @@ def test_parse_ack_accepts_the_documented_shape() -> None:
         "missing-key",
         "backup-placeholder",
         "release-placeholder",
+        "timestamp-placeholder",
+        "timestamp-angle-bracket-open-only",
+        "timestamp-angle-bracket-close-only",
         "unknown-key",
+        "head-key-rejected",
+        "head-key-with-new-shape-rejected",
         "duplicate-key",
-        "empty-value",
-        "no-head",
+        "duplicate-timestamp-key",
+        "empty-release",
+        "empty-timestamp",
+        "naive-timestamp",
+        "unparseable-timestamp",
         "empty-field",
     ],
 )
 def test_parse_ack_rejects_malformed_or_placeholder_values(value: str | None, fragment: str) -> None:
     with pytest.raises(gate.GateError, match=fragment):
         gate.parse_ack(value)
+
+
+@pytest.mark.parametrize("raw", ["<only", "only>"])
+def test_parse_ack_backed_up_at_placeholder_names_field_and_expected_form(raw: str) -> None:
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.parse_ack(_ack(backed_up_at=raw))
+    message = str(exc_info.value)
+    assert "backed_up_at" in message
+    assert "explicit UTC offset" in message
+    assert "converted to UTC" in message
 
 
 def test_parse_ack_redacts_credentials_in_a_malformed_field() -> None:
@@ -148,6 +201,74 @@ def test_parse_ack_redacts_credentials_in_an_unknown_key() -> None:
     with pytest.raises(gate.GateError, match="unknown acknowledgement key") as exc_info:
         gate.parse_ack("postgresql://user:supersecret@host/db?sslmode=require=1;backup=x")
     assert "supersecret" not in str(exc_info.value)
+
+
+def test_check_freshness_truncates_the_displayed_age_to_whole_seconds() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24, seconds=1, microseconds=500000))
+    message = str(exc_info.value)
+    assert "1 day, 0:00:01 old" in message
+    assert "500000" not in message
+
+
+def test_check_freshness_accepts_a_fresh_backup() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=1))
+    assert ack.backed_up_at == _ANCHOR
+
+
+def test_check_freshness_accepts_a_backup_exactly_at_the_24_hour_boundary() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24))
+    assert ack.backed_up_at == _ANCHOR
+
+
+def test_check_freshness_rejects_a_backup_just_past_the_24_hour_boundary() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=24, seconds=1))
+    assert "24-hour" in str(exc_info.value)
+    assert "stale" in str(exc_info.value)
+
+
+def test_check_freshness_rejects_a_stale_backup_naming_timestamp_age_and_window() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR + timedelta(hours=25))
+    message = str(exc_info.value)
+    assert "2027-01-01T06:58:34Z" in message
+    assert "1 day, 1:00:00" in message
+    assert "24-hour freshness window" in message
+    assert "(stale)" in message
+
+
+def test_check_freshness_accepts_a_future_timestamp_within_the_clock_skew_tolerance() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=4))
+    assert ack.backed_up_at == _ANCHOR
+
+
+def test_check_freshness_accepts_a_future_timestamp_exactly_at_the_clock_skew_limit() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=5))
+    assert ack.backed_up_at == _ANCHOR
+
+
+def test_check_freshness_rejects_a_future_timestamp_beyond_the_clock_skew_tolerance() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(gate.GateError) as exc_info:
+        gate.check_freshness(ack, now=_ANCHOR - timedelta(minutes=5, seconds=1))
+    message = str(exc_info.value)
+    assert "2027-01-01T06:58:34Z" in message
+    assert "future" in message
+    assert "5-minute clock-skew tolerance" in message
+
+
+def test_check_freshness_rejects_a_naive_reference_clock() -> None:
+    ack = _ack_for_timestamp(_ANCHOR)
+    with pytest.raises(TypeError, match="timezone-aware"):
+        gate.check_freshness(ack, now=datetime(2027, 1, 1, 6, 58, 34))
 
 
 @pytest.mark.parametrize(
@@ -240,21 +361,36 @@ def test_pending_migration_without_ack_is_blocked_with_actionable_guidance(
     assert gate.ACK_ENV in captured.err
     assert "pg_dump" in captured.err
     assert "DATABASE_ADMIN_URL" in captured.err
-    assert "release=0.4.9;head=head" in captured.err
+    assert "release=0.4.9;backed_up_at=" in captured.err
+    assert "backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>" in captured.err
+    assert "within the last 24 hours" in captured.err
     assert "Fly Managed Postgres" in captured.err
     assert "Railway Postgres" in captured.err
+    assert "fly postgres backup list" in captured.err
     assert set_hint in captured.err
+
+
+def test_fly_blocked_message_prints_the_expected_secrets_command(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    code = _in_process(monkeypatch, revisions=frozenset({"older"}), owner="fly-release")
+    captured = capsys.readouterr()
+    assert code == 1
+    assert ("flyctl secrets set FARNA_CONTROL_UPGRADE_BACKUP_ACK='backup=<backup-reference>;release=0.4.9;backed_up_at=<ISO-8601 timestamp with an explicit UTC offset, e.g. 2027-01-01T06:58:34Z>' -a <fly-app>") in captured.err
+    assert "then re-run the deploy (flyctl deploy)" in captured.err
 
 
 def test_pending_migration_with_valid_ack_is_accepted_and_logged(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
 ) -> None:
-    code = _in_process(monkeypatch, revisions=frozenset({"older"}), ack=_ack(head="head"))
+    timestamp = _fresh_timestamp()
+    code = _in_process(monkeypatch, revisions=frozenset({"older"}), ack=_ack(backed_up_at=timestamp))
     captured = capsys.readouterr()
     assert code == 0
     assert "backup acknowledgement accepted" in captured.out
-    assert "backup=/backups/pre-upgrade.dump;release=0.4.9;head=head" in captured.out
+    assert f"backup=/backups/pre-upgrade.dump;release=0.4.9;backed_up_at={timestamp}" in captured.out
 
 
 def test_accepted_ack_redacts_credentials_in_the_backup_reference(
@@ -264,7 +400,7 @@ def test_accepted_ack_redacts_credentials_in_the_backup_reference(
     code = _in_process(
         monkeypatch,
         revisions=frozenset({"older"}),
-        ack=_ack(head="head", backup="postgresql://user:supersecret@host/db"),
+        ack=_ack(backup="postgresql://user:supersecret@host/db"),
     )
     captured = capsys.readouterr()
     assert code == 0
@@ -275,12 +411,12 @@ def test_accepted_ack_redacts_credentials_in_the_backup_reference(
 @pytest.mark.parametrize(
     ("stale_ack", "fragment"),
     [
-        (_ack(head="an_old_head"), "names head"),
+        (_ack(backed_up_at=_STALE_TIMESTAMP), "24-hour freshness window"),
         (_ack(release="0.4.8"), "names release"),
     ],
-    ids=["wrong-head", "wrong-release"],
+    ids=["stale-backup-timestamp", "wrong-release"],
 )
-def test_stale_acknowledgement_for_another_head_or_release_is_rejected(
+def test_stale_acknowledgement_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     stale_ack: str,
@@ -291,7 +427,29 @@ def test_stale_acknowledgement_for_another_head_or_release_is_rejected(
     assert code == 1
     assert fragment in captured.err
     assert "stale" in captured.err
-    assert "head=head" in captured.err
+    assert "release=0.4.9" in captured.err
+
+
+def test_pending_migration_with_a_future_backup_timestamp_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    future = _iso_utc(datetime.now(UTC) + timedelta(minutes=10))
+    code = _in_process(monkeypatch, revisions=frozenset({"older"}), ack=_ack(backed_up_at=future))
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "5-minute clock-skew tolerance" in captured.err
+
+
+def test_pending_migration_rejects_the_old_head_bearing_acknowledgement(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    old_ack = f"backup=/backups/pre.dump;release=0.4.9;head={_head()}"
+    code = _in_process(monkeypatch, revisions=frozenset({"older"}), ack=old_ack)
+    captured = capsys.readouterr()
+    assert code == 1
+    assert "unknown acknowledgement key 'head'" in captured.err
 
 
 def test_evaluation_fails_closed_without_a_database_url(
@@ -373,7 +531,7 @@ def test_pending_migration_without_ack_is_blocked(tmp_path: Path) -> None:
     result = _run_gate(tmp_path, database_url=url)
     assert result.returncode == 1
     assert gate.ACK_ENV in result.stderr
-    assert f"release=0.4.9;head={_head()}" in result.stderr
+    assert "release=0.4.9;backed_up_at=" in result.stderr
 
 
 @pytest.mark.posix_only
@@ -387,7 +545,7 @@ def test_pending_migration_with_valid_ack_is_accepted(tmp_path: Path) -> None:
 @pytest.mark.posix_only
 def test_pending_migration_with_stale_ack_is_rejected(tmp_path: Path) -> None:
     url = _write_sqlite(tmp_path, {_older_revision()})
-    result = _run_gate(tmp_path, database_url=url, ack=_ack(head="an_old_head"))
+    result = _run_gate(tmp_path, database_url=url, ack=_ack(backed_up_at=_STALE_TIMESTAMP))
     assert result.returncode == 1
     assert "stale" in result.stderr
 
@@ -513,9 +671,10 @@ def test_fly_release_pending_with_valid_ack_migrates(tmp_path: Path) -> None:
 @pytest.mark.posix_only
 def test_fly_release_pending_with_stale_ack_is_rejected(tmp_path: Path) -> None:
     url = _write_sqlite(tmp_path, {_older_revision()})
-    result, calls = _run_fly_release(tmp_path, database_url=url, ack=_ack(head="an_old_head"))
+    result, calls = _run_fly_release(tmp_path, database_url=url, ack=_ack(backed_up_at=_STALE_TIMESTAMP))
     assert result.returncode != 0
     assert "stale" in result.stderr
+    assert "24-hour" in result.stderr
     assert not [call for call in calls if call.startswith("alembic upgrade")]
 
 
@@ -603,9 +762,20 @@ def test_railway_boot_pending_with_valid_ack_migrates(tmp_path: Path) -> None:
 @pytest.mark.posix_only
 def test_railway_boot_pending_with_stale_ack_is_rejected(tmp_path: Path) -> None:
     url = _write_sqlite(tmp_path, {_older_revision()})
+    result, calls = _run_boot_entrypoint(tmp_path, database_url=url, ack=_ack(backed_up_at=_STALE_TIMESTAMP))
+    assert result.returncode != 0
+    assert "stale" in result.stderr
+    assert "24-hour" in result.stderr
+    assert not [call for call in calls if call.startswith("alembic upgrade")]
+
+
+@pytest.mark.posix_only
+def test_railway_boot_pending_with_wrong_release_ack_is_rejected(tmp_path: Path) -> None:
+    url = _write_sqlite(tmp_path, {_older_revision()})
     result, calls = _run_boot_entrypoint(tmp_path, database_url=url, ack=_ack(release="0.4.8"))
     assert result.returncode != 0
     assert "stale" in result.stderr
+    assert "names release" in result.stderr
     assert not [call for call in calls if call.startswith("alembic upgrade")]
 
 

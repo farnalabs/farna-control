@@ -47,8 +47,8 @@ Downgrade
 Drops the added constraints, indexes and columns. **DATA LOSS**: workspace
 assignments written or backfilled here are discarded.
 
-Revision ID: 0422_definition_workspace_scope_remainder
-Revises: 0421_definition_workspace_scope
+Revision ID: 0423_definition_workspace_scope_remainder
+Revises: 0422_pipeline_edge_loop_fields
 Create Date: 2026-12-31
 """
 
@@ -60,8 +60,8 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "0422_definition_workspace_scope_remainder"
-down_revision: str | None = "0421_definition_workspace_scope"
+revision: str = "0423_definition_workspace_scope_remainder"
+down_revision: str | None = "0422_pipeline_edge_loop_fields"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
@@ -128,13 +128,13 @@ RETURNING t.id
 
 def _validate_identifier(value: str) -> str:
     if not _IDENTIFIER_RE.match(value):
-        raise ValueError(f"0422: unsafe SQL identifier {value!r}")
+        raise ValueError(f"0423: unsafe SQL identifier {value!r}")
     return value
 
 
 def _backfill_table(bind: sa.Connection, table: str) -> int:
     if table not in _WORKSPACE_TABLES:
-        raise ValueError(f"0422: unknown backfill table {table!r}")
+        raise ValueError(f"0423: unknown backfill table {table!r}")
     table = _validate_identifier(table)
     statement = sa.text(_BACKFILL_BATCH_SQL.format(table=table))
     total = 0
@@ -224,17 +224,17 @@ def _verify(bind: sa.Connection, before: dict[str, int]) -> None:
     )
     missing_orgs = int(bind.execute(orgs_without_default).scalar_one())  # migration-gate: data-only
     if missing_orgs:
-        raise RuntimeError(f"0422_definition_workspace_scope_remainder: {missing_orgs} organisation(s) left without a Default workspace")
+        raise RuntimeError(f"0423_definition_workspace_scope_remainder: {missing_orgs} organisation(s) left without a Default workspace")
     for raw_table in _WORKSPACE_TABLES:
         table = _validate_identifier(raw_table)
         missing_sql = f"SELECT count(*) FROM public.{table} WHERE workspace_id IS NULL"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
         missing = int(bind.execute(sa.text(missing_sql)).scalar_one())  # migration-gate: data-only
         if missing:
-            raise RuntimeError(f"0422_definition_workspace_scope_remainder: {missing} {table} row(s) left without a workspace")
+            raise RuntimeError(f"0423_definition_workspace_scope_remainder: {missing} {table} row(s) left without a workspace")
         count_sql = f"SELECT count(*) FROM public.{table}"  # noqa: S608  # nosec B608 - identifiers validated by _validate_identifier
         after = int(bind.execute(sa.text(count_sql)).scalar_one())  # migration-gate: data-only
         if after != before[table]:
-            raise RuntimeError(f"0422_definition_workspace_scope_remainder: {table} row count changed from {before[table]} to {after}")
+            raise RuntimeError(f"0423_definition_workspace_scope_remainder: {table} row count changed from {before[table]} to {after}")
 
 
 def _assert_owned_tables(bind: sa.Connection, current_role: str) -> None:
@@ -254,7 +254,7 @@ def _assert_owned_tables(bind: sa.Connection, current_role: str) -> None:
             unowned.append(f"public.{table} (owner {owner})")
     if unowned:
         raise RuntimeError(
-            "0422_definition_workspace_scope_remainder requires the migration connection to be a superuser: "
+            "0423_definition_workspace_scope_remainder requires the migration connection to be a superuser: "
             f"role {current_role!r} does not own {', '.join(unowned)}. "
             "Helm migrations transfer table ownership to farna_control_migrate, so DATABASE_ADMIN_URL must connect as a superuser "
             "(CREATEROLE + CREATEDB alone is insufficient; see deploy/helm/farna-control/README.md)."
@@ -264,10 +264,10 @@ def _assert_owned_tables(bind: sa.Connection, current_role: str) -> None:
 def _assert_required_privileges(bind: sa.Connection, current_role: str) -> None:
     privilege_rows = bind.execute(sa.text("SELECT has_table_privilege(current_user, 'public.organisations', 'SELECT'), has_table_privilege(current_user, 'public.teams', 'REFERENCES')")).all()  # migration-gate: data-only
     if not privilege_rows:
-        raise RuntimeError("0422_definition_workspace_scope_remainder could not determine migration role privileges: has_table_privilege returned no row for current_user")
+        raise RuntimeError("0423_definition_workspace_scope_remainder could not determine migration role privileges: has_table_privilege returned no row for current_user")
     missing_privileges = [privilege for granted, privilege in zip(privilege_rows[0], ("SELECT on public.organisations", "REFERENCES on public.teams"), strict=True) if not bool(granted)]
     if missing_privileges:
-        raise RuntimeError(f"0422_definition_workspace_scope_remainder requires the migration connection to hold {' and '.join(missing_privileges)} (missing for role {current_role!r}). Grant those privileges to the migration role or connect as a PostgreSQL superuser.")
+        raise RuntimeError(f"0423_definition_workspace_scope_remainder requires the migration connection to hold {' and '.join(missing_privileges)} (missing for role {current_role!r}). Grant those privileges to the migration role or connect as a PostgreSQL superuser.")
 
 
 def _assert_migration_privileges(bind: sa.Connection) -> None:
@@ -277,7 +277,7 @@ def _assert_migration_privileges(bind: sa.Connection) -> None:
         return
     role_rows = bind.execute(sa.text("SELECT current_user, rolsuper FROM pg_roles WHERE rolname = current_user")).all()  # migration-gate: data-only
     if not role_rows:
-        raise RuntimeError("0422_definition_workspace_scope_remainder could not determine migration role privileges: no pg_roles row found for current_user")
+        raise RuntimeError("0423_definition_workspace_scope_remainder could not determine migration role privileges: no pg_roles row found for current_user")
     current_role = str(role_rows[0][0])
     if bool(role_rows[0][1]):
         return

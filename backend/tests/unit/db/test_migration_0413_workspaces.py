@@ -37,7 +37,7 @@ def _load_migration() -> ModuleType:
 
 
 def test_revision_is_the_single_linear_head_and_expand_only() -> None:
-    assert assert_single_linear_head(script_directory()) == "0422_definition_workspace_scope_remainder"
+    assert assert_single_linear_head(script_directory()) == "0423_definition_workspace_scope_remainder"
     assert not classify_file(_MIGRATION_PATH)
 
 

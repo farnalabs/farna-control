@@ -16,7 +16,7 @@ code:
   - backend/src/farna/model_backends/openai
   - backend/src/farna/model_backends/anthropic
   - backend/src/farna/db/models/model_backend.py
-  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
 unit-tests:
   - backend/tests/unit/model_backend_hub/test_hub.py
   - backend/tests/unit/model_backends/test_base.py
@@ -81,7 +81,7 @@ carry no `reason_code`.
       (missing gives 422 `workspace_required`), list accepts an optional
       `workspace_id` filter, and responses carry `workspace_id`
       (`backend/src/farna/api/routes/model_backends.py`,
-      `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+      `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
       <!-- behaviour: model-backends-13 | tests: backend/tests/unit/api/test_model_backends_endpoint.py::test_create_model_backend_requires_workspace_id, backend/tests/unit/api/test_model_backends_endpoint.py::test_create_model_backend_forwards_workspace_and_validates_open, backend/tests/unit/api/test_model_backends_endpoint.py::test_list_model_backends_workspace_filter_validates_open_and_forwards -->
 - [x] The API key is never echoed in responses - `has_credentials: true` with the secret
       redacted (`backend_crud.feature`)

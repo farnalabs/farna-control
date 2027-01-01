@@ -18,7 +18,7 @@ code:
   - backend/src/farna/db/models/policy_gate.py
   - backend/src/farna/db/models/policy_gate_decision.py
   - backend/src/farna/db/migrations/versions/0350_baseline_schema.py
-  - backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py
+  - backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py
   - backend/src/farna/api/routes/feedback.py
   - frontend/src/views/ChecksListView.vue
   - frontend/src/views/CheckEditorView.vue
@@ -75,7 +75,7 @@ Surfaces: `/checks` (the all-checks list), `/checks/editor` and
 
 ## Behaviors
 
-- [x] Check suites and check datasets are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and responses carry `workspace_id` (`backend/src/farna/api/routes/checks.py`, `backend/src/farna/db/migrations/versions/0422_definition_workspace_scope_remainder.py`)
+- [x] Check suites and check datasets are workspace-scoped: create requires an open `workspace_id` (missing gives 422 `workspace_required`), list accepts an optional `workspace_id` filter, and responses carry `workspace_id` (`backend/src/farna/api/routes/checks.py`, `backend/src/farna/db/migrations/versions/0423_definition_workspace_scope_remainder.py`)
       <!-- behaviour: evals-20 | tests: backend/tests/unit/api/test_check_crud_routes_coverage.py::test_create_dataset_requires_workspace_id, backend/tests/unit/api/test_check_crud_routes_coverage.py::test_create_suite_requires_workspace_id, backend/tests/unit/api/test_check_crud_routes_coverage.py::test_create_dataset_forwards_workspace_and_validates_open, backend/tests/unit/api/test_check_crud_routes_coverage.py::test_create_suite_forwards_workspace_and_validates_open, backend/tests/unit/api/test_check_crud_routes_coverage.py::test_list_datasets_workspace_filter_validates_open, backend/tests/unit/api/test_check_crud_routes_coverage.py::test_list_suites_workspace_filter_validates_open -->
 - [x] Five check types: `model_judge` (LLM-as-judge via ModelBackendHub),
       `regex` (pattern match against an output field), `json_schema` (validate

@@ -120,11 +120,12 @@ RUN set -eu; \
     npm prune --omit=dev --ignore-scripts; \
     mkdir -p /opt/farna-opencode-plugins; \
     npm install --prefix /opt/farna-opencode-plugins --ignore-scripts --no-audit --no-fund --no-save \
-        "@langfuse/opencode-observability-plugin@${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
+      "@langfuse/opencode-observability-plugin@${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
     chmod -R a+rX /opt/farna-opencode-plugins; \
-    test -f /opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin/dist/index.js; \
     PLUGIN_DIR=/opt/farna-opencode-plugins/node_modules/@langfuse/opencode-observability-plugin; \
-    test "$(node -p "require('${PLUGIN_DIR}/package.json').version")" = "${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
+    test -f "${PLUGIN_DIR}/dist/index.js"; \
+    test "$(node -p "require('${PLUGIN_DIR}/package.json').version")" \
+      = "${LANGFUSE_OPENCODE_PLUGIN_VERSION}"; \
     npm cache clean --force; \
     test "$(node -p 'require("/opt/farna-bootstrapper/package.json").version')" = "${BOOTSTRAPPER_VERSION}"; \
     chmod 0755 /opt/farna-bootstrapper/dist/cli/main.js; \

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import io
 import json
 import os
 import pathlib
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -34,9 +36,9 @@ FAKE_COMPLETION_ID = "chatcmpl-fake"
 LOOPBACK_HOST = "127.0.0.1"
 
 
-def _read_chunk_trailers(handler: BaseHTTPRequestHandler) -> None:
+def _discard_chunk_trailers(stream: io.BufferedIOBase) -> None:
     while True:
-        trailer = handler.rfile.readline()
+        trailer = stream.readline()
         if trailer in (b"\r\n", b"\n", b""):
             return
 
@@ -45,25 +47,25 @@ def _read_chunk_size(line: bytes) -> int:
     return int(line.split(b";", 1)[0].strip(), 16)
 
 
-def _read_chunked_body(handler: BaseHTTPRequestHandler) -> bytes:
+def _read_chunked_body(stream: io.BufferedIOBase) -> bytes:
     chunks: list[bytes] = []
     while True:
-        line = handler.rfile.readline()
+        line = stream.readline()
         if not line:
             break
         size = _read_chunk_size(line)
         if size == 0:
-            _read_chunk_trailers(handler)
+            _discard_chunk_trailers(stream)
             break
-        chunks.append(handler.rfile.read(size))
-        handler.rfile.read(2)
+        chunks.append(stream.read(size))
+        stream.read(2)
     return b"".join(chunks)
 
 
 def _read_request_body(handler: BaseHTTPRequestHandler) -> bytes:
     transfer_encoding = (handler.headers.get("Transfer-Encoding") or "").lower()
     if "chunked" in transfer_encoding:
-        return _read_chunked_body(handler)
+        return _read_chunked_body(handler.rfile)
     length = int(handler.headers.get(HEADER_CONTENT_LENGTH, "0"))
     return handler.rfile.read(length)
 
@@ -220,6 +222,10 @@ def _free_port() -> int:
         return int(sock.getsockname()[1])
 
 
+def _loopback_url(port: int, path: str = "") -> str:
+    return urllib.parse.urlunsplit(("http", f"{LOOPBACK_HOST}:{port}", path, "", ""))  # NOSONAR - loopback smoke endpoint only
+
+
 def _http_json(url: str, method: str = "GET", body: dict[str, Any] | None = None, timeout: float = 10.0) -> Any:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     request = urllib.request.Request(url, data=data, method=method, headers={HEADER_CONTENT_TYPE: CONTENT_TYPE_JSON})  # noqa: S310 - loopback smoke endpoints only
@@ -325,17 +331,14 @@ def _build_environment(home: pathlib.Path, plugin_url: str, model_port: int, lan
             "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1",
             "LANGFUSE_PUBLIC_KEY": "pk-lf-smoke",
             "LANGFUSE_SECRET_KEY": "sk-lf-smoke",
-            "LANGFUSE_BASE_URL": f"http://{LOOPBACK_HOST}:{langfuse_port}",  # NOSONAR - loopback fake server only
+            "LANGFUSE_BASE_URL": _loopback_url(langfuse_port),
             "OPENCODE_CONFIG_CONTENT": json.dumps(
                 {
                     "provider": {
                         "fake": {
                             "npm": "@ai-sdk/openai-compatible",
                             "name": "Fake",
-                            "options": {
-                                "baseURL": f"http://{LOOPBACK_HOST}:{model_port}/v1",  # NOSONAR - loopback fake server only
-                                "apiKey": "test",
-                            },
+                            "options": {"baseURL": _loopback_url(model_port, "/v1"), "apiKey": "test"},
                             "models": {FAKE_MODEL_ID: {"name": FAKE_MODEL_ID}},
                         }
                     },
@@ -346,6 +349,23 @@ def _build_environment(home: pathlib.Path, plugin_url: str, model_port: int, lan
         }
     )
     return environment
+
+
+def _spawn_serve(
+    project: pathlib.Path,
+    environment: dict[str, str],
+    out_path: pathlib.Path,
+    err_path: pathlib.Path,
+    port: int,
+) -> subprocess.Popen[bytes]:
+    with out_path.open("wb") as stdout_file, err_path.open("wb") as stderr_file:
+        return subprocess.Popen(
+            ["opencode", "serve", "--hostname", LOOPBACK_HOST, "--port", str(port)],
+            cwd=str(project),
+            env=environment,
+            stdout=stdout_file,
+            stderr=stderr_file,
+        )
 
 
 def _wait_until_ready(process: subprocess.Popen[bytes], base_url: str, err_path: pathlib.Path) -> None:
@@ -370,13 +390,20 @@ def _report_failure(exc: Exception, err_path: pathlib.Path, out_path: pathlib.Pa
 
 
 def _stop_process(process: subprocess.Popen[bytes] | None) -> None:
-    if process is not None and process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(timeout=5.0)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait()
+    if process is None or process.poll() is not None:
+        return
+    process.terminate()
+    try:
+        process.wait(timeout=5.0)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+
+
+def _stop_servers(servers: tuple[_StubServer, ...]) -> None:
+    for server in servers:
+        server.shutdown()
+        server.server_close()
 
 
 def main() -> int:
@@ -408,15 +435,8 @@ def main() -> int:
             langfuse_server.server_address[1],
         )
         port = _free_port()
-        with out_path.open("wb") as stdout_file, err_path.open("wb") as stderr_file:
-            process = subprocess.Popen(
-                ["opencode", "serve", "--hostname", LOOPBACK_HOST, "--port", str(port)],
-                cwd=str(project),
-                env=environment,
-                stdout=stdout_file,
-                stderr=stderr_file,
-            )
-        base_url = f"http://{LOOPBACK_HOST}:{port}"  # NOSONAR - loopback serve endpoint only
+        process = _spawn_serve(project, environment, out_path, err_path, port)
+        base_url = _loopback_url(port)
         _wait_until_ready(process, base_url, err_path)
         session = _http_json(base_url + "/session", method="POST", body={}, timeout=10.0)
         session_id = session["id"]
@@ -442,9 +462,7 @@ def main() -> int:
         return 1
     finally:
         _stop_process(process)
-        for server in (langfuse_server, model_server):
-            server.shutdown()
-            server.server_close()
+        _stop_servers((langfuse_server, model_server))
         shutil.rmtree(workdir, ignore_errors=True)
 
 

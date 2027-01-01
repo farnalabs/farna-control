@@ -1826,6 +1826,7 @@ def test_node_label_and_edge_helpers() -> None:
             # target is remapped onto the materialised node id.
             {"source": "b", "target": "a", "edge_type": "normal", "retry": retry},
             {"source": "a", "target": "b", "edge_type": "normal", "on_failure_target": "b"},
+            {"source": "a", "target": "b", "edge_type": "loop", "max_iterations": 4, "default_target": "a"},
         ],
         node_map,
     )
@@ -1835,6 +1836,8 @@ def test_node_label_and_edge_helpers() -> None:
     assert edges[1]["source_node_id"] == "missing"
     assert edges[2]["retry"] == retry
     assert edges[3]["on_failure_target"] == node_map["b"]
+    assert edges[4]["max_iterations"] == 4
+    assert edges[4]["default_target"] == node_map["a"]
 
 
 def test_add_pipeline_edges_persists_failure_policy() -> None:
@@ -1856,12 +1859,21 @@ def test_add_pipeline_edges_persists_failure_policy() -> None:
         [
             {"source_node_id": source, "target_node_id": target, "edge_type": "normal", "retry": retry},
             {"source_node_id": target, "target_node_id": source, "edge_type": "normal", "on_failure_target": source},
+            {
+                "source_node_id": source,
+                "target_node_id": target,
+                "edge_type": "loop",
+                "max_iterations": 5,
+                "default_target": source,
+            },
         ],
     )
 
-    assert len(added) == 2
+    assert len(added) == 3
     assert added[0].retry == retry
     assert added[1].on_failure_target == source
+    assert added[2].max_iterations == 5
+    assert added[2].default_target == source
 
 
 def test_bind_helpers_stamp_resolved_ids() -> None:
