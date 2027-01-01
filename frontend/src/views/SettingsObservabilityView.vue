@@ -199,19 +199,12 @@
           </p>
           <div class="space-y-4">
             <div class="flex items-center gap-3">
-              <button
-                type="button"
-                class="relative inline-flex h-6 w-11 items-center"
+              <ToggleSwitch
+                :checked="agentTraceEnabled"
+                :label="$t('views.SettingsObservabilityView.toggle_agent_trace')"
                 data-testid="settings-observability-agent-trace-toggle"
-                role="switch"
-                :aria-checked="agentTraceEnabled"
-                :aria-label="$t('views.SettingsObservabilityView.toggle_agent_trace')"
-                @click="agentTraceEnabled = !agentTraceEnabled"
-              >
-                <div class="h-6 w-11 rounded-full transition-colors" :class="agentTraceEnabled ? 'bg-primary' : 'bg-input'">
-                  <div class="h-5 w-5 translate-x-0.5 rounded-full bg-white shadow-sm transition-transform" :class="agentTraceEnabled ? 'translate-x-[1.375rem]' : ''" style="margin-top: 2px;" />
-                </div>
-              </button>
+                @toggle="agentTraceEnabled = $event"
+              />
               <span class="text-sm font-medium">{{ $t('views.SettingsObservabilityView.enable_agent_trace') }}</span>
             </div>
             <div v-if="agentTraceEnabled" class="space-y-4">
@@ -315,6 +308,7 @@ import Field from '../components/ui/Field.vue'
 import Input from '../components/ui/Input.vue'
 import Textarea from '../components/ui/Textarea.vue'
 import Button from '../components/ui/Button.vue'
+import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { X } from '@lucide/vue'
 import { normalizeVaultKeyNameReference } from '../composables/useAgentResources'
 
@@ -428,90 +422,128 @@ function removeHeader(index: number) {
   otlpHeaders.value.splice(index, 1)
 }
 
+type AgentTraceRefs = {
+  publicKeyRef: string | null
+  secretKeyRef: string | null
+}
+
+type SettingsValidation = {
+  error: string | null
+  refs: AgentTraceRefs
+}
+
+const EMPTY_AGENT_TRACE_REFS: AgentTraceRefs = { publicKeyRef: null, secretKeyRef: null }
+
+function invalidAgentTraceReference(): string {
+  return t('views.SettingsObservabilityView.agent_trace_invalid_reference')
+}
+
+function validateEndpoint(): string | null {
+  if (!otlpEndpoint.value) return null
+  try {
+    new URL(otlpEndpoint.value)
+    return null
+  } catch {
+    return t('views.SettingsObservabilityView.invalid_endpoint_url_please_enter_a_valid_url_eg_httpsotlpex')
+  }
+}
+
+function normalizeAgentTraceRef(raw: string): string | null {
+  return raw ? normalizeVaultKeyNameReference(raw) : null
+}
+
+function isMissingAgentTraceRef(publicRaw: string, secretRaw: string): boolean {
+  const publicMissing = !publicRaw && !hasAgentTracePublicKeyRef.value
+  const secretMissing = !secretRaw && !hasAgentTraceSecretKeyRef.value
+  return publicMissing || secretMissing
+}
+
+function isInvalidAgentTraceRef(raw: string, normalized: string | null): boolean {
+  return Boolean(raw) && !normalized
+}
+
+function validateAgentTraceRefs(): SettingsValidation {
+  if (!agentTraceEnabled.value) return { error: null, refs: EMPTY_AGENT_TRACE_REFS }
+
+  const publicRaw = agentTracePublicKeyRef.value.trim()
+  const secretRaw = agentTraceSecretKeyRef.value.trim()
+  if (isMissingAgentTraceRef(publicRaw, secretRaw)) {
+    return { error: invalidAgentTraceReference(), refs: EMPTY_AGENT_TRACE_REFS }
+  }
+
+  const refs: AgentTraceRefs = {
+    publicKeyRef: normalizeAgentTraceRef(publicRaw),
+    secretKeyRef: normalizeAgentTraceRef(secretRaw),
+  }
+  if (isInvalidAgentTraceRef(publicRaw, refs.publicKeyRef)) {
+    return { error: invalidAgentTraceReference(), refs: EMPTY_AGENT_TRACE_REFS }
+  }
+  if (isInvalidAgentTraceRef(secretRaw, refs.secretKeyRef)) {
+    return { error: invalidAgentTraceReference(), refs: EMPTY_AGENT_TRACE_REFS }
+  }
+  return { error: null, refs }
+}
+
+function validateSettings(): SettingsValidation {
+  const endpointError = validateEndpoint()
+  if (endpointError) return { error: endpointError, refs: EMPTY_AGENT_TRACE_REFS }
+  if (exportIntervalSeconds.value < 1) {
+    return { error: t('views.SettingsObservabilityView.export_interval_must_be_at_least_1_second'), refs: EMPTY_AGENT_TRACE_REFS }
+  }
+  return validateAgentTraceRefs()
+}
+
+function buildSettingsBody(refs: AgentTraceRefs): Record<string, unknown> {
+  const body: Record<string, unknown> = {
+    otlp_headers: rowsToHeaders(otlpHeaders.value),
+    export_interval_seconds: exportIntervalSeconds.value,
+    langsmith_enabled: langsmithEnabled.value,
+    agent_trace: {
+      enabled: agentTraceEnabled.value,
+      provider: agentTraceEnabled.value ? 'langfuse' : agentTraceProvider.value,
+      host: agentTraceHost.value,
+      project_id: agentTraceProjectId.value,
+    },
+  }
+  const agentTrace = body.agent_trace as Record<string, unknown>
+  if (refs.publicKeyRef) agentTrace.public_key_ref = refs.publicKeyRef
+  if (refs.secretKeyRef) agentTrace.secret_key_ref = refs.secretKeyRef
+  if (otlpEndpoint.value) body.otlp_endpoint = otlpEndpoint.value
+  if (langsmithApiKey.value) body.langsmith_api_key = langsmithApiKey.value
+  else if (!hasLangsmithKey.value) body.langsmith_api_key = ''
+  return body
+}
+
+function showSaveSuccess(data: OtelSettingsResponse) {
+  applySettingsResponse(data)
+  langsmithApiKey.value = ''
+  formSuccess.value = t('views.SettingsObservabilityView.settings_saved_successfully')
+  if (observabilityFormTimeout) clearTimeout(observabilityFormTimeout)
+  observabilityFormTimeout = setTimeout(() => { formSuccess.value = null }, 3000)
+}
+
 async function saveSettings() {
   if (!canManage.value) return
   saving.value = true
   formError.value = null
   formSuccess.value = null
 
-  if (otlpEndpoint.value) {
-    try {
-      new URL(otlpEndpoint.value)
-    } catch {
-      formError.value = t('views.SettingsObservabilityView.invalid_endpoint_url_please_enter_a_valid_url_eg_httpsotlpex')
-      saving.value = false
-      return
-    }
-  }
-
-  if (exportIntervalSeconds.value < 1) {
-    formError.value = t('views.SettingsObservabilityView.export_interval_must_be_at_least_1_second')
+  const validation = validateSettings()
+  if (validation.error) {
+    formError.value = validation.error
     saving.value = false
     return
   }
 
-  let normalizedPublicKeyRef: string | null = null
-  let normalizedSecretKeyRef: string | null = null
-  if (agentTraceEnabled.value) {
-    const publicRaw = agentTracePublicKeyRef.value.trim()
-    const secretRaw = agentTraceSecretKeyRef.value.trim()
-    if ((!publicRaw && !hasAgentTracePublicKeyRef.value) || (!secretRaw && !hasAgentTraceSecretKeyRef.value)) {
-      formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
-      saving.value = false
-      return
-    }
-    if (publicRaw) {
-      normalizedPublicKeyRef = normalizeVaultKeyNameReference(publicRaw)
-      if (!normalizedPublicKeyRef) {
-        formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
-        saving.value = false
-        return
-      }
-    }
-    if (secretRaw) {
-      normalizedSecretKeyRef = normalizeVaultKeyNameReference(secretRaw)
-      if (!normalizedSecretKeyRef) {
-        formError.value = t('views.SettingsObservabilityView.agent_trace_invalid_reference')
-        saving.value = false
-        return
-      }
-    }
-  }
-
   try {
-    const headers = rowsToHeaders(otlpHeaders.value)
-    const body: Record<string, unknown> = {}
-    if (otlpEndpoint.value !== '') {
-      body.otlp_endpoint = otlpEndpoint.value
-    }
-    body.otlp_headers = headers
-    body.export_interval_seconds = exportIntervalSeconds.value
-    body.langsmith_enabled = langsmithEnabled.value
-    const agentTrace: Record<string, unknown> = {
-      enabled: agentTraceEnabled.value,
-      provider: agentTraceEnabled.value ? 'langfuse' : agentTraceProvider.value,
-      host: agentTraceHost.value,
-      project_id: agentTraceProjectId.value,
-    }
-    if (normalizedPublicKeyRef) agentTrace.public_key_ref = normalizedPublicKeyRef
-    if (normalizedSecretKeyRef) agentTrace.secret_key_ref = normalizedSecretKeyRef
-    body.agent_trace = agentTrace
-    if (langsmithApiKey.value) {
-      body.langsmith_api_key = langsmithApiKey.value
-    } else if (!hasLangsmithKey.value) {
-      body.langsmith_api_key = ''
-    }
+    const body = buildSettingsBody(validation.refs)
     const { data, error: err } = await api.PUT('/api/v1/settings/observability', {
       body: body as components['schemas']['OtelSettingsUpdate'],
     })
     if (err) {
       formError.value = t('views.SettingsObservabilityView.save_failed') + ' ' + formatApiError(err)
     } else if (data) {
-      applySettingsResponse(data as unknown as OtelSettingsResponse)
-      langsmithApiKey.value = ''
-      formSuccess.value = t('views.SettingsObservabilityView.settings_saved_successfully')
-      if (observabilityFormTimeout) clearTimeout(observabilityFormTimeout)
-      observabilityFormTimeout = setTimeout(() => { formSuccess.value = null }, 3000)
+      showSaveSuccess(data as unknown as OtelSettingsResponse)
     }
   } catch (e: unknown) {
     formError.value = t('views.SettingsObservabilityView.save_failed') + ' ' + formatApiError(e)

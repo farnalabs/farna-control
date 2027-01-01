@@ -51,6 +51,7 @@ vi.mock('../lib/api/client', () => ({
 import { api, getAccessToken } from '../lib/api/client'
 import SettingsObservabilityView from '../views/SettingsObservabilityView.vue'
 import ErrorAlert from '../components/shared/ErrorAlert.vue'
+import ToggleSwitch from '../components/shared/ToggleSwitch.vue'
 import { usePlanStore } from '../stores/planStore'
 
 const DEFAULT_GET_RESPONSE = {
@@ -421,9 +422,13 @@ describe('SettingsObservabilityView', () => {
     expect(toggle.exists()).toBe(true)
     expect(toggle.attributes('role')).toBe('switch')
     expect(toggle.attributes('aria-checked')).toBe('false')
+    const toggleSwitch = wrapper.findComponent(ToggleSwitch)
+    expect(toggleSwitch.exists()).toBe(true)
+    expect(toggleSwitch.props('checked')).toBe(false)
     expect(wrapper.find('[data-testid="settings-observability-agent-trace-host"]').exists()).toBe(false)
     await toggle.trigger('click')
     expect(toggle.attributes('aria-checked')).toBe('true')
+    expect(toggleSwitch.props('checked')).toBe(true)
     expect(wrapper.find('[data-testid="settings-observability-agent-trace-host"]').exists()).toBe(true)
   })
 
