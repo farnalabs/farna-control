@@ -14,8 +14,8 @@ Ticket onboarding starter entries registered from
 `backend/src/farna/core/library_service/onboarding_deliver_ticket.py` through
 `backend/src/farna/core/library_service/__init__.py`) is:
 
-- **14 `library_collection` entries** (the Collections tab);
-- **76 built-in primitives in total** across every primitive type, including
+- **15 `library_collection` entries** (the Collections tab);
+- **80 built-in primitives in total** across every primitive type, including
   the three stack-independent generic default roles (`implementer`,
   `reviewer`, `fixer`).
 
@@ -113,6 +113,38 @@ that shape:
 
 `backend/tests/unit/library_service/test_catalogue_naming.py` pins both
 statements so a future copy edit cannot drop them silently.
+
+## Starter Factory collection and recipes
+
+The default starter package is the generic-role **Starter Factory** collection
+(`starter-factory`). It pins the three non-executable role blueprints
+(`implementer-base`, `reviewer-base`, `fixer-base`, v1) before the three
+stack-independent executable generic roles (`implementer`, `reviewer`, `fixer`,
+v1), which extend those bases. The collection carries only the shared role,
+work, evidence, honesty, scope discipline, stop/safety, discover-first check
+guidance and reviewer verdict-contract snippets. Stack-specialized Python and
+TypeScript/Vue agents are optional separate catalogue primitives and are not
+part of the default collection. The collection has no connector prerequisite:
+installing it needs only a model backend.
+
+Three pipeline-template recipes bind the generic roles by slug and version:
+
+- **Starter Issue to Pull Request** (`starter-issue-to-pr-pipeline`): generic
+  implementer, generic reviewer with a conditional request-changes branch,
+  generic fixer loop and a HITL approval gate.
+- **Starter Pull Request Review** (`starter-pr-review-pipeline`): generic
+  reviewer, read-only.
+- **Starter Fix CI** (`starter-fix-ci-pipeline`): generic fixer.
+
+Each recipe declares its GitHub connector requirements as install-time metadata
+without requiring a connector to install, and each is installable on a fresh
+organisation with only a model backend. On install, a recipe's agent references
+resolve to an already-installed org agent version when one matches, or
+materialise the role chain with each base before its child; preflight validates
+the same planned-parent chain without writing and uses the same assigned-slug
+(including org collision suffix) semantics as install. The recipes are a
+working configured starter factory; no benchmark-efficacy superiority claim is
+made here. Efficacy measurement is a separate gate.
 
 ## Onboarding starter entries
 

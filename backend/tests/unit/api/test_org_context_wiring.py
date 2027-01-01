@@ -1,28 +1,3 @@
-"""FAR-1417 — the org context behind ``ErrorTrackingLogHandler`` must be wired by the REAL request path.
-
-The regression this guards: ``org_id_var`` was declared and read by the
-handler but never set anywhere in production code, so every backend ERROR
-record was dropped before it could reach ``error_events`` — while the existing
-tests stayed green because they set the contextvar by hand.
-
-These tests deliberately do NOT set ``org_id_var`` themselves. They drive a
-real ASGI app (real ``CorrelationIdMiddleware`` + ``CatchAllMiddleware``, real
-``get_current_user`` dependency, real signed JWT) and assert that:
-
-1. a route-level ERROR is forwarded by a real ``ErrorTrackingLogHandler``;
-2. an unhandled exception — which ``CatchAllMiddleware`` logs from OUTSIDE the
-   route's task context — is forwarded too, and its direct-ingest helper is
-   handed a real ``request.state.organisation_id``;
-3. nothing leaks into the caller's context or into the next request.
-
-The two QA-gated follow-up surfaces (same defect class) are covered by
-``TestMcpAuthSurface`` (MCP ``McpAuthMiddleware``) and
-``TestRunWebSocketSurface`` (the run-streaming WebSocket, whose scope never
-traverses ``BaseHTTPMiddleware``); ``TestMcpAuthFailureArms`` covers the four
-MCP ``mcp.auth.db_unavailable`` arms, including the one case where the org is
-genuinely unknown and the drop is correct.
-"""
-
 from __future__ import annotations
 
 import asyncio
@@ -220,7 +195,7 @@ async def test_unhandled_exception_is_forwarded_and_ingest_gets_a_real_org(
     assert ingested_request.state.organisation_id == str(_ORG_ID)
 
 
-async def test_unauthenticated_request_inherits_nothing_and_the_drop_is_visible(
+async def test_unauthenticated_request_inherits_nothing_and_is_retained_as_unattributed(
     app: FastAPI,
     capture: object,
     sink: _RecordingSink,
@@ -237,9 +212,9 @@ async def test_unauthenticated_request_inherits_nothing_and_the_drop_is_visible(
     assert resp.status_code == 200
     assert app.state.seen["in_public"] is None
     assert org_id_var.get() is None
-    # Not forwarded (no org) — and the drop is announced, never silent.
-    assert "orgwiring.public_error" not in sink.messages
-    assert any("no_org_context" in record.getMessage() for record in caplog.records)
+    assert "orgwiring.public_error" in sink.messages
+    assert sink.orgs[1] is None
+    assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
 
 
 def test_principal_without_an_org_is_returned_unchanged_and_binds_nothing() -> None:
@@ -615,12 +590,6 @@ class TestMcpAuthFailureArms:
         sink: _RecordingSink,
         caplog: pytest.LogCaptureFixture,
     ) -> None:
-        """Arm 1, the org-determining step — deliberately NO bind.
-
-        Here the failing statement IS ``lookup_api_key_org``: no organisation
-        exists yet, so the record must be the announced drop rather than a
-        guess. Pins the "do not fabricate" half of the verdict.
-        """
         from sqlalchemy.exc import SQLAlchemyError
 
         from farna.api.mcp_server import _authenticate_api_key
@@ -643,9 +612,9 @@ class TestMcpAuthFailureArms:
         assert handled is False
         assert err is not None
         assert err.status_code == 503
-        assert "mcp.auth.db_unavailable" not in sink.messages
-        assert not sink.messages
-        assert any("no_org_context" in record.getMessage() for record in caplog.records)
+        assert "mcp.auth.db_unavailable" in sink.messages
+        assert sink.orgs == [None]
+        assert not any(record.name == "farna.core.logging_config" and "no_org_context" in record.getMessage() for record in caplog.records)
         assert org_id_var.get() is None
         assert getattr(request.state, "organisation_id", None) is None
 
@@ -732,3 +701,12 @@ class TestMcpAuthFailureArms:
         assert "mcp.auth.db_unavailable" in sink.messages
         assert sink.orgs == [str(_ORG_MCP)]
         assert request.state.organisation_id == str(_ORG_MCP)
+
+
+@pytest.fixture(autouse=True)
+def _reset_unattributed_suppression() -> None:
+    from farna.core import logging_config
+
+    logging_config._unattributed_last_persisted.clear()
+    logging_config._unattributed_admission_times.clear()
+    logging_config._unattributed_system_role_warned = False

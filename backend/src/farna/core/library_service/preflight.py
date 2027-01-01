@@ -366,6 +366,45 @@ async def _build_preflight_bundle(
     return bundle, []
 
 
+async def _plan_bundle_agent_import(
+    session: AsyncSession,
+    org_id: uuid.UUID,
+    agent_name: str,
+    agent: dict[str, Any],
+    *,
+    secret_use_allowed: bool,
+    planned_parents: dict[tuple[str, int], PlannedParentVersion],
+) -> tuple[AgentVersionImportPlan | None, PreflightIssue | None]:
+    try:
+        validate_agent_entry_content_pins(agent_name, agent)
+        plan = await plan_agent_version_import(
+            session,
+            org_id,
+            agent_name,
+            agent,
+            created_by=uuid.uuid4(),
+            resolved_agent_fields={},
+            secret_use_allowed=secret_use_allowed,
+            planned_parents=planned_parents,
+        )
+    except PermissionDenied as exc:
+        return None, PreflightIssue(code="secret_use_required", detail=str(exc))
+    except ValueError as exc:
+        return None, PreflightIssue(code="agent_definition_invalid", detail=str(exc))
+    return plan, None
+
+
+def _planned_agent_slug(
+    import_name: str,
+    raw_slug: object,
+    plan: AgentVersionImportPlan | None,
+    taken_slugs: set[str],
+) -> str:
+    if plan is not None and plan.publish:
+        return derive_imported_agent_slug(import_name, raw_slug, taken_slugs)
+    return collision_safe_slug(slugify_agent_name(import_name), taken_slugs)
+
+
 async def _agent_definition_issues(
     session: AsyncSession,
     org_id: uuid.UUID,
@@ -395,30 +434,23 @@ async def _agent_definition_issues(
     identity: tuple[set[str], set[str]] | None = None
     for agent in agent_entries:
         agent_name = str(agent.get("name") or "Imported Agent")
-        try:
-            validate_agent_entry_content_pins(agent_name, agent)
-            plan = await plan_agent_version_import(
-                session,
-                org_id,
-                agent_name,
-                agent,
-                created_by=uuid.uuid4(),
-                resolved_agent_fields={},
-                secret_use_allowed=secret_use_allowed,
-                planned_parents=planned_parents,
-            )
-        except PermissionDenied as exc:
-            issues.append(PreflightIssue(code="secret_use_required", detail=str(exc)))
-            continue
-        except ValueError as exc:
-            issues.append(PreflightIssue(code="agent_definition_invalid", detail=str(exc)))
+        plan, issue = await _plan_bundle_agent_import(
+            session,
+            org_id,
+            agent_name,
+            agent,
+            secret_use_allowed=secret_use_allowed,
+            planned_parents=planned_parents,
+        )
+        if issue is not None:
+            issues.append(issue)
             continue
         if identity is None:
             identity = await _imported_agent_identity_state(session, org_id)
         taken_slugs, existing_names = identity
         import_name = suggest_import_name(existing_names, agent_name)
         existing_names.add(import_name)
-        slug = derive_imported_agent_slug(import_name, agent.get("slug"), taken_slugs) if plan is not None and plan.publish else collision_safe_slug(slugify_agent_name(import_name), taken_slugs)
+        slug = _planned_agent_slug(import_name, agent.get("slug"), plan, taken_slugs)
         taken_slugs.add(slug)
         if plan is not None and plan.publish and plan.kind == "harness":
             planned_parents.setdefault((slug, plan.version_no), _planned_parent_from_plan(slug, plan))

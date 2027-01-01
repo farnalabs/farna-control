@@ -67,6 +67,7 @@ _ORG_SCOPED_EXEMPT_TABLES: frozenset[str] = frozenset(
         # deliberately has no RLS.
         "schema_release",
         "login_lockouts",
+        "unattributed_error_aggregates",
     }
 )
 
@@ -98,6 +99,7 @@ def test_org_scoped_exempt_tables_is_pinned() -> None:
         "system_audit_events",
         "system_config",
         "tier_catalog",
+        "unattributed_error_aggregates",
     ]
 
 
@@ -199,6 +201,8 @@ def test_initial_schema_contains_required_tables() -> None:
         "run_events",
         "run_evidence",
         "run_node_outputs",
+        "run_tool_event_streams",
+        "run_tool_events",
         "run_trace_refs",
         "runner_probe_cache",
         "runs",
@@ -244,6 +248,7 @@ def test_initial_schema_contains_required_tables() -> None:
         "trigger_events",
         "triggers",
         "typed_judge_backends",
+        "unattributed_error_aggregates",
         "variant_batch_state",
         "variant_groups",
         "webhook_dedup_hashes",

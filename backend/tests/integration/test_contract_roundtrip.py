@@ -1159,6 +1159,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "operation_id": "list_instance_error_groups_api_v1_errors_instance_get",
     },
     {
+        "path": "/api/v1/errors/instance/{error_id}",
+        "method": "get",
+        "operation_id": "get_instance_error_group_detail_api_v1_errors_instance__error_id__get",
+    },
+    {
         "path": "/api/v1/errors/instance/{error_id}/events",
         "method": "get",
         "operation_id": "list_instance_error_events_api_v1_errors_instance__error_id__events_get",
@@ -2053,6 +2058,11 @@ CONTRACT_SAMPLED_ROUTES: tuple[dict[str, str], ...] = (
         "path": "/api/v1/settings/observability",
         "method": "put",
         "operation_id": "update_observability_settings_api_v1_settings_observability_put",
+    },
+    {
+        "path": "/api/v1/runs/{run_id}/tool-events",
+        "method": "post",
+        "operation_id": "ingest_run_tool_event_api_v1_runs__run_id__tool_events_post",
     },
     # FAR-2042 added the judge-backend registry (ADR 066 S3). Its JSON routes
     # are gated on the org-scoped typed_judge flag (default off) and need
@@ -4241,6 +4251,17 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
         "limit": 20,
         "offset": 0,
     },
+    "/api/v1/errors/instance/{error_id}": {
+        "id": "00000000-0000-0000-0000-0000000000e4",
+        "fingerprint": "contract-roundtrip-instance-fingerprint",
+        "status": "unresolved",
+        "level_peak": "error",
+        "count": 1,
+        "first_seen": "2026-01-02T03:04:05Z",
+        "last_seen": "2026-01-02T03:04:05Z",
+        "sample_event": None,
+        "assigned_to": None,
+    },
     "/api/v1/errors/instance/{error_id}/events": {
         "items": [
             {
@@ -5459,6 +5480,14 @@ SAMPLE_PAYLOADS: dict[str, Any] = {
     },
     "/api/v1/runs/{run_id}/work-items/enrichment": {"items": []},
     "/api/v1/runs/{run_id}/schema-enforcement": {},
+    "/api/v1/runs/{run_id}/tool-events": {
+        "status": "accepted",
+        "call_id": "call-1",
+        "seq": 1,
+        "provenance": "reported",
+        "witnessed_via": "opencode@1.2.3/plugin@abc123",
+        "stream_unavailable": False,
+    },
     "/api/v1/schemas": {
         "items": [
             {
