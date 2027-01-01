@@ -32,6 +32,7 @@ from farna.db.models.model_backend import ModelBackend
 from farna.db.models.pipeline_snapshot import PipelineSnapshot
 from farna.db.models.run import Run
 from farna.db.models.run_binding_snapshot import RunBindingSnapshot
+from farna.endpoint_profiles import endpoint_profile_from_pipeline_config
 from farna.reference_bindings import SOURCE_HOST_BINDING_IDENTIFIERS, TRACKER_BINDING_IDENTIFIERS
 from farna.tracker_source_host_bindings import build_configured_source_host_binding, build_configured_tracker_binding
 
@@ -557,6 +558,7 @@ async def mint_run_binding_snapshot_in_session(
     connector_binding_resolver: ConnectorBindingResolver | None = None,
     snapshot_reference: RunSnapshotReference | None = None,
     onboarding_source: Mapping[str, Any] | None = None,
+    endpoint_profile: Any | None = None,
 ) -> tuple[SlotBindingSnapshot, ...]:
     """Build and stage every slot snapshot row for one run (mint-time, same transaction)."""
     profile = await _load_environment_profile(session, org_id=org_id, environment_profile_id=environment_profile_id)
@@ -622,6 +624,7 @@ async def mint_run_binding_snapshot_in_session(
         source_host_binding=resolved_source_host_binding,
         compiled_rules_digest=compiled_rules_digest if isinstance(compiled_rules_digest, str) else None,
         agent_versions=agent_versions,
+        endpoint_profile=endpoint_profile,
     )
     snapshots = _attach_run_snapshot(
         snapshots,
@@ -690,6 +693,7 @@ async def ensure_run_binding_snapshot_in_session(
                     snapshot_id=getattr(run, "snapshot_id", None),
                     snapshot_version=getattr(snapshot, "snapshot_version", None),
                 ),
+                endpoint_profile=endpoint_profile_from_pipeline_config(getattr(snapshot, "config_json", None)),
             )
     except IntegrityError:
         rows_after = await _select_run_slot_rows(session, org_id=org_id, run_id=run_id)

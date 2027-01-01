@@ -6,8 +6,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "0419_check_type_diff_policy"
-down_revision: str | None = "0418_guardrail_evasion_measurements"
+revision: str = "0422_check_type_diff_policy"
+down_revision: str | None = "0421_definition_workspace_scope"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 

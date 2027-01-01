@@ -23,11 +23,14 @@ its intra-module references and the test monkeypatch strings that target
 """
 
 import asyncio
+import contextlib
+import inspect
 import json
 import os
 import re as _re
 import time
-from collections.abc import Awaitable, Callable
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -56,6 +59,19 @@ from farna.core.guardrails.loop_intercept import (
     parse_bridge_escalation_marker,
 )
 from farna.core.model_class_registry import effective_model_template_value
+from farna.core.opencode_trace_config import (
+    LANGFUSE_BASE_URL_ENV,
+    LANGFUSE_PUBLIC_KEY_ENV,
+    LANGFUSE_SECRET_KEY_ENV,
+    OPENCODE_TRACE_PLUGIN_SPEC,
+    AgentTraceUnavailableError,
+    LangfuseDestination,
+    OpenCodeTraceConfigError,
+    attempt_number_from_attempt_key,
+    build_agent_trace_tags,
+    build_opencode_trace_config,
+    node_supports_opencode_trace,
+)
 from farna.core.parameter_validation import guard_resolved_parameters
 from farna.core.pipeline_engine.node_cost import (
     _TOKEN_USAGE_FIELD_MAP,
@@ -1039,6 +1055,186 @@ def validate_runner_binding_targets(
     )
 
 
+def _required_agent_trace_field(trace_config: dict[str, Any], field_name: str) -> str:
+    """Read one required agent-trace setting, failing loud when it is absent."""
+    value = trace_config.get(field_name)
+    if not isinstance(value, str) or not value.strip():
+        raise AgentTraceUnavailableError(f"agent tracing is enabled but the destination setting {field_name!r} is missing")
+    return value.strip()
+
+
+@contextlib.asynccontextmanager
+async def _org_session_context(session_factory: Callable[..., Any]) -> AsyncIterator[Any]:
+    """Open an org-RLS transaction from a sync-or-async session factory.
+
+    ``async_sessionmaker()`` returns a session context manager directly; some
+    dispatcher seams supply an async factory returning one. Both shapes are
+    entered here so the trace resolver works on every dispatch path (including
+    test fakes) without duplicating the session lifecycle.
+    """
+    factory_result = session_factory()
+    if inspect.isawaitable(factory_result):
+        factory_result = await factory_result
+    async with factory_result as session, session.begin():
+        yield session
+
+
+async def _read_org_otel_config_best_effort(
+    session_factory: Callable[..., Any],
+    org_uuid: uuid.UUID,
+) -> dict[str, Any] | None:
+    """Read the org's OTel config; a DB outage logs and degrades to default-off.
+
+    Observability enrichment is additive: a settings-read failure must not fail
+    every dispatch in the fleet. It is NOT silent — the warning names the org
+    and the exception class, and tracing stays off for this dispatch.
+    """
+    from farna.db.crud.observability import get_otel_config
+    from farna.db.rls import set_rls_org
+
+    try:
+        async with _org_session_context(session_factory) as session:
+            await set_rls_org(session, org_uuid)
+            return await get_otel_config(session, org_uuid)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_trace.settings_read_failed",
+            extra={"org_id": str(org_uuid)},
+            exc_info=True,
+        )
+        return None
+
+
+async def _resolve_agent_trace_credentials(
+    session_factory: Callable[..., Any],
+    org_uuid: uuid.UUID,
+    public_key_ref: str,
+    secret_key_ref: str,
+) -> tuple[str, str]:
+    """Resolve the two Langfuse vault refs under the org RLS context.
+
+    Fail closed with the typed AgentTraceUnavailableError — the error carries
+    only the vault key name (via CredentialReferenceError) and never a value.
+    """
+    from farna.core.secrets_backend import (
+        CredentialReferenceError,
+        create_secrets_backend,
+        is_secret_ref,
+        resolve_credential,
+    )
+    from farna.db.rls import set_rls_org
+    from farna.settings import get_settings
+
+    for field_name, reference in (("public_key_ref", public_key_ref), ("secret_key_ref", secret_key_ref)):
+        if not is_secret_ref(reference):
+            raise AgentTraceUnavailableError(f"agent trace setting {field_name!r} must be a secretref:// vault reference")
+    try:
+        async with _org_session_context(session_factory) as session:
+            await set_rls_org(session, org_uuid)
+            backend = create_secrets_backend(fernet_key=get_settings().fernet_key, session=session)
+            public_key = await resolve_credential(backend, public_key_ref)
+            secret_key = await resolve_credential(backend, secret_key_ref)
+    except asyncio.CancelledError:
+        raise
+    except CredentialReferenceError as exc:
+        raise AgentTraceUnavailableError(f"agent trace credentials could not be resolved: {exc}") from None
+    except Exception as exc:
+        raise AgentTraceUnavailableError(f"agent trace credentials could not be resolved ({type(exc).__name__})") from None
+    return public_key, secret_key
+
+
+async def _read_org_slug_best_effort(
+    session_factory: Callable[..., Any],
+    org_uuid: uuid.UUID,
+) -> str | None:
+    from sqlalchemy import select
+
+    from farna.db.models.organisation import Organisation
+    from farna.db.rls import set_rls_org
+    from farna.db.soft_delete import include_soft_deleted
+
+    try:
+        async with _org_session_context(session_factory) as session:
+            await set_rls_org(session, org_uuid)
+            result = await session.execute(include_soft_deleted(select(Organisation.slug).where(Organisation.id == org_uuid)))
+            slug = result.scalar_one_or_none()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _log.warning(
+            "sandbox_agent.agent_trace.instance_slug_read_failed",
+            extra={"org_id": str(org_uuid)},
+            exc_info=True,
+        )
+        return None
+    return slug.strip() if isinstance(slug, str) and slug.strip() else None
+
+
+async def _resolve_agent_trace_payload(
+    *,
+    session_factory: Callable[..., Any] | None,
+    org_id: str,
+    run_id: str,
+    node_id: str,
+    attempt_key: str | None,
+    node_def: dict[str, Any],
+    sandbox_mode: str,
+) -> LangfuseDestination | None:
+    """Resolve an org's opt-in Langfuse trace destination for one dispatch.
+
+    Returns ``None`` when tracing is off (the default, or when no org DB context
+    exists to read the setting). When the org HAS enabled a destination but the
+    dispatch cannot honour it — non-OpenCode harness, malformed settings,
+    unresolvable vault reference — raises the typed AgentTraceUnavailableError
+    rather than silently sending nothing.
+    """
+    if session_factory is None:
+        return None
+    try:
+        org_uuid = uuid.UUID(str(org_id))
+    except (ValueError, AttributeError, TypeError):
+        _log.warning(
+            "sandbox_agent.agent_trace.invalid_org_context",
+            extra={"org_id": org_id},
+        )
+        return None
+    config = await _read_org_otel_config_best_effort(session_factory, org_uuid)
+    if not isinstance(config, dict):
+        return None
+    trace_config = config.get("agent_trace")
+    if not isinstance(trace_config, dict) or trace_config.get("enabled") is not True:
+        return None
+    provider = str(trace_config.get("provider") or "").strip().lower()
+    if provider != "langfuse":
+        raise AgentTraceUnavailableError(f"agent tracing provider {provider!r} is not supported (only 'langfuse')")
+    base_url = _required_agent_trace_field(trace_config, "host")
+    _required_agent_trace_field(trace_config, "project_id")
+    public_key_ref = _required_agent_trace_field(trace_config, "public_key_ref")
+    secret_key_ref = _required_agent_trace_field(trace_config, "secret_key_ref")
+    supported, reason = node_supports_opencode_trace(node_def, sandbox_mode)
+    if not supported:
+        raise AgentTraceUnavailableError(f"agent tracing is enabled for this organisation but node {node_id!r} cannot be traced: {reason}")
+    public_key, secret_key = await _resolve_agent_trace_credentials(session_factory, org_uuid, public_key_ref, secret_key_ref)
+    instance_slug = await _read_org_slug_best_effort(session_factory, org_uuid)
+    attempt = attempt_number_from_attempt_key(attempt_key)
+    tags = build_agent_trace_tags(run_id=run_id, node_id=node_id, attempt=attempt, instance=instance_slug)
+    return LangfuseDestination(
+        base_url=base_url,
+        public_key=public_key,
+        secret_key=secret_key,
+        tags=tags,
+    )
+
+
+def _bound_endpoint_profile() -> dict[str, Any] | None:
+    """Return the run's frozen endpoint-profile selection, or ``None`` when none is bound."""
+    from farna.binding_snapshot import frozen_endpoint_profile, slot_snapshot
+
+    return frozen_endpoint_profile(slot_snapshot("model_endpoint"))
+
+
 def _build_sandbox_envs(
     *,
     run_id: str,
@@ -1052,6 +1248,7 @@ def _build_sandbox_envs(
     provider_type: str | None = None,
     node_id: str | None = None,
     mediated_egress: MediatedEgress | None = None,
+    agent_trace: LangfuseDestination | None = None,
 ) -> dict[str, str]:
     """Compose the sandbox envs dict with a per-run broker token and no provider key.
 
@@ -1066,6 +1263,14 @@ def _build_sandbox_envs(
     A mediated dispatch also receives a separate general egress token inside
     its proxy variables. Those are set last, so node ``env_vars`` cannot
     redirect them; the internal job network is what enforces the route.
+
+    When the organisation opted into agent tracing, ``agent_trace`` supplies the
+    resolved Langfuse destination: its credentials are placed in
+    ``LANGFUSE_PUBLIC_KEY`` / ``LANGFUSE_SECRET_KEY`` / ``LANGFUSE_BASE_URL`` and
+    the OpenCode observability plugin (with farna correlation tags) is merged
+    into the final ``OPENCODE_CONFIG_CONTENT`` (after the egress-helper config,
+    so both the provider routing and the plugin survive). Those keys are set
+    after ``env_vars_extra`` so a node cannot redirect the org's destination.
     """
     require_floor_component(FloorComponent.EGRESS_MEDIATOR)
     sandbox_envs: dict[str, str] = {
@@ -1092,6 +1297,7 @@ def _build_sandbox_envs(
         ttl_seconds=resolve_egress_token_ttl(sandbox_timeout),
         provider_credentials=host_provider_credentials or None,
         node_id=node_id,
+        endpoint_profile=_bound_endpoint_profile(),
     )
     sandbox_envs.update(broker_env)
     if mediated_egress is not None:
@@ -1114,6 +1320,19 @@ def _build_sandbox_envs(
             existing_content=existing_opencode_config if isinstance(existing_opencode_config, str) else None,
             credential_env_names=host_provider_credentials.keys(),
         )
+    if agent_trace is not None:
+        sandbox_envs[LANGFUSE_PUBLIC_KEY_ENV] = agent_trace.public_key
+        sandbox_envs[LANGFUSE_SECRET_KEY_ENV] = agent_trace.secret_key
+        sandbox_envs[LANGFUSE_BASE_URL_ENV] = agent_trace.base_url
+        existing_trace_content = sandbox_envs.get("OPENCODE_CONFIG_CONTENT")
+        try:
+            sandbox_envs["OPENCODE_CONFIG_CONTENT"] = build_opencode_trace_config(
+                existing_trace_content if isinstance(existing_trace_content, str) else None,
+                OPENCODE_TRACE_PLUGIN_SPEC,
+                agent_trace.tags,
+            )
+        except OpenCodeTraceConfigError as exc:
+            raise AgentTraceUnavailableError(f"agent trace plugin could not be applied: {exc}") from None
     return sandbox_envs
 
 

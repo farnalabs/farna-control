@@ -762,12 +762,13 @@ async def revoke_run_api_key_sweep(
             if time.monotonic() > deadline:
                 break
             # FAR-1501: bind THIS org for the whole per-org tick so
-            # ``api_key.revoke_run_sweep_org_failed`` is attributed by
-            # ErrorTrackingLogHandler instead of dropped as no_org_context.
-            # ``_bound_org`` resets in finally, so the org self-selection
-            # (org-less) and the next org's tick never inherit the binding;
-            # the job-level ``api_key.revoke_run_sweep_failed`` below runs
-            # OUTSIDE this loop and keeps the announced drop.
+            # ``api_key.revoke_run_sweep_org_failed`` is attributed to that org
+            # by ErrorTrackingLogHandler; unbound ERROR records are retained
+            # with absent attribution. ``_bound_org`` resets in finally, so the
+            # org self-selection (org-less) and the next org's tick never
+            # inherit the binding; the job-level
+            # ``api_key.revoke_run_sweep_failed`` below runs OUTSIDE this loop
+            # and is retained unattributed (never guessed to a tenant).
             async with _bound_org(org_id):
                 outcome = await _seal_terminal_run_keys_for_org(
                     org_id,

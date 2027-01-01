@@ -1,4 +1,4 @@
-"""Migration 0419 widens ``ck_checks_type`` to admit ``diff_policy``."""
+"""Migration 0422 widens ``ck_checks_type`` to admit ``diff_policy``."""
 
 from __future__ import annotations
 
@@ -14,11 +14,11 @@ from farna.db.models.check import CHECK_TYPE_VALUES
 from farna.migration_gate import classify_file
 from tests.unit.db._migration_graph import assert_single_linear_head, script_directory
 
-_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0419_check_type_diff_policy.py"
+_MIGRATION_PATH = Path(__file__).parents[3] / "src" / "farna" / "db" / "migrations" / "versions" / "0422_check_type_diff_policy.py"
 
 
 def _load_migration() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("migration_0419_check_type_diff_policy", _MIGRATION_PATH)
+    spec = importlib.util.spec_from_file_location("migration_0422_check_type_diff_policy", _MIGRATION_PATH)
     assert spec is not None
     assert spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -28,9 +28,9 @@ def _load_migration() -> ModuleType:
 
 def test_revision_continues_the_single_linear_head() -> None:
     module = _load_migration()
-    assert module.revision == "0419_check_type_diff_policy"
-    assert module.down_revision == "0418_guardrail_evasion_measurements"
-    assert assert_single_linear_head(script_directory()) == "0419_check_type_diff_policy"
+    assert module.revision == "0422_check_type_diff_policy"
+    assert module.down_revision == "0421_definition_workspace_scope"
+    assert assert_single_linear_head(script_directory()) == "0422_check_type_diff_policy"
     assert not classify_file(_MIGRATION_PATH)
 
 

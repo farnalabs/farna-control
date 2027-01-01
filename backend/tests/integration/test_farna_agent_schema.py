@@ -114,7 +114,7 @@ async def _model_backend(conn: AsyncConnection, org_id: uuid.UUID, account_id: u
 async def _parameter_schema(conn: AsyncConnection, org_id: uuid.UUID, account_id: uuid.UUID) -> uuid.UUID:
     schema_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO parameter_schemas (id, organisation_id, account_id, name, version, parameters) VALUES (:id, :oid, :aid, :name, 1, '[]'::jsonb)"),
+        text("INSERT INTO parameter_schemas (id, organisation_id, workspace_id, account_id, name, version, parameters) VALUES (:id, :oid, test_default_workspace(:oid), :aid, :name, 1, '[]'::jsonb)"),
         {"id": str(schema_id), "oid": str(org_id), "aid": str(account_id), "name": f"schema-{schema_id.hex[:6]}"},
     )
     return schema_id
@@ -123,7 +123,7 @@ async def _parameter_schema(conn: AsyncConnection, org_id: uuid.UUID, account_id
 async def _mcp_server(conn: AsyncConnection, org_id: uuid.UUID) -> uuid.UUID:
     server_id = uuid.uuid4()
     await conn.execute(
-        text("INSERT INTO mcp_servers (id, organisation_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) VALUES (:id, :oid, :name, 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"),
+        text("INSERT INTO mcp_servers (id, organisation_id, workspace_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) VALUES (:id, :oid, test_default_workspace(:oid), :name, 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"),
         {"id": str(server_id), "oid": str(org_id), "name": f"Server {server_id.hex[:6]}"},
     )
     return server_id
@@ -223,7 +223,10 @@ async def test_cross_org_composite_fk_rejects_foreign_mcp_server(db_engine: Asyn
             agent_a = await _agent(conn, org_a, account_id, "agent-a")
             version_a = await _agent_version(conn, org_a, agent_a)
             await conn.execute(
-                text("INSERT INTO mcp_servers (id, organisation_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) VALUES (:id, :oid, 'Server B', 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"),
+                text(
+                    "INSERT INTO mcp_servers (id, organisation_id, workspace_id, name, transport, endpoint, declared_scopes, tools_json, approval_status, visibility) "
+                    "VALUES (:id, :oid, test_default_workspace(:oid), 'Server B', 'http', 'https://example.com/mcp', '[]'::jsonb, '[]'::jsonb, 'approved', 'org')"
+                ),
                 {"id": str(server_b), "oid": str(org_b)},
             )
         with pytest.raises(IntegrityError):

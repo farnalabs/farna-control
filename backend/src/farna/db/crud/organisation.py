@@ -750,11 +750,33 @@ def _pg_patch_statement(column: str, require_live_row: bool, *, nested: bool = F
                 "RETURNING settings_json"
             )
         return text("UPDATE organisations SET settings_json = (COALESCE(settings_json, '{}'::jsonb) || CAST(:patch AS jsonb)) - CAST(:delete_keys AS text[]) WHERE id = :org_id AND deleted_at IS NULL RETURNING settings_json")
+    if column == "otel_config_json" and not require_live_row and nested:
+        # Same atomic nested compose as settings_json, without the
+        # ``deleted_at IS NULL`` predicate (FAR-1025: the OTel column stays
+        # writable during the pending-deletion window). A single JSONB
+        # statement is the only write, so concurrent partial writers of
+        # sibling sub-fields compose instead of clobbering each other.
+        return text(
+            "UPDATE organisations "
+            "SET otel_config_json = jsonb_set("
+            "(COALESCE(otel_config_json, '{}'::jsonb) || CAST(:patch AS jsonb)), "
+            "ARRAY[:nested_key]::text[], "
+            "(CASE WHEN jsonb_typeof("
+            "(COALESCE(otel_config_json, '{}'::jsonb) || CAST(:patch AS jsonb)) "
+            "-> CAST(:nested_key AS text)) = 'object' "
+            "THEN (COALESCE(otel_config_json, '{}'::jsonb) || CAST(:patch AS jsonb)) "
+            "-> CAST(:nested_key AS text) "
+            "ELSE '{}'::jsonb END "
+            "|| CAST(:nested_patch AS jsonb)) "
+            "- CAST(:nested_delete_keys AS text[])) "
+            "- CAST(:delete_keys AS text[]) "
+            "WHERE id = :org_id "
+            "RETURNING otel_config_json"
+        )
     if column == "otel_config_json" and not require_live_row and not nested:
         # No ``deleted_at IS NULL`` predicate (FAR-1025, see
         # ``update_org_json_column_patch``); the empty ``delete_keys`` clear is
-        # a no-op and keeps ONE statement shape across both columns. The OTel
-        # writer never uses a nested sub-patch.
+        # a no-op and keeps ONE statement shape across both columns.
         return text("UPDATE organisations SET otel_config_json = (COALESCE(otel_config_json, '{}'::jsonb) || CAST(:patch AS jsonb)) - CAST(:delete_keys AS text[]) WHERE id = :org_id RETURNING otel_config_json")
     raise ValueError(f"unsupported org JSON patch configuration: column={column!r} require_live_row={require_live_row!r} nested={nested!r}")
 

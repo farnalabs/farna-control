@@ -224,8 +224,9 @@ documentation for current availability.
 
 The Helm chart at `deploy/helm/farna-control` deploys the API, background
 workers and web application to a Kubernetes cluster (Kubernetes 1.25+, Helm
-3.10+), against an external PostgreSQL 16 database; the chart expects an admin
-role with CREATEROLE + CREATEDB and creates the app and system roles on startup.
+3.10+), against an external PostgreSQL 16 database; the chart expects a
+PostgreSQL superuser admin role (CREATEROLE + CREATEDB alone is insufficient)
+and creates the app and system roles on startup.
 Install it by following the
 [chart README](deploy/helm/farna-control/README.md). Validated end to end on an
 EKS cluster on 2026-11-26 (chart and app version 0.3.330). The pre-install and

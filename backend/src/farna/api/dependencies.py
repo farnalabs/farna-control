@@ -13,11 +13,13 @@ and crons all share one per-process pool with identical Fly/HAProxy knobs
 divergent second pool.
 """
 
+import asyncio
 import logging
 import threading
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextvars import Token
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, NoReturn, cast
 
@@ -37,6 +39,8 @@ from farna.api.db_error_handling import raise_session_contract_error
 from farna.api.models.problem import ProblemException, ProblemType
 from farna.api.team_scope import TeamGateDenial, TeamScopeProvider, evaluate_team_gate
 from farna.auth.dependencies import (
+    InvalidToken,
+    _bearer_optional,
     bind_principal_context,
     get_current_tenant_user,
     get_current_tenant_user_or_api_key,
@@ -450,6 +454,150 @@ def require_permission_any_credential(permission: str) -> Any:
         return principal
 
     return _tagged_dep(Depends(_check), permission=permission, permission_kind="tenant_or_api_key")
+
+
+_RUN_SCOPED_TOOL_EVENT_PERMISSION = "tool_event.ingest"
+
+
+@dataclass(frozen=True)
+class RunScopedToolEventCredential:
+    """The authenticated run-scoped runner credential for one tool-event ingest."""
+
+    principal: TenantPrincipal
+    organisation_id: uuid.UUID
+    run_id: uuid.UUID
+
+
+def _tool_event_run_id(request: Request) -> uuid.UUID | None:
+    raw = request.path_params.get("run_id")
+    if raw is None:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
+
+
+def _auth_rejection_reason(exc: HTTPException, credentials: HTTPAuthorizationCredentials | None) -> str:
+    if credentials is None:
+        return "missing_credential"
+    if exc.status_code == status.HTTP_401_UNAUTHORIZED:
+        return "invalid_credential"
+    return "permission_denied"
+
+
+def _is_run_scoped_runner_credential(principal: TenantPrincipal) -> bool:
+    return principal.via_api_key and principal.api_key_role == "runner" and principal.org_role == "runner" and principal.api_key_run_id is not None
+
+
+async def _record_tool_event_auth_rejection(
+    *,
+    session: AsyncSession,
+    engine: AsyncEngine,
+    run_id: uuid.UUID,
+    reason: str,
+    principal_org_id: uuid.UUID | None,
+) -> None:
+    if principal_org_id is None:
+        logger.warning("tool_event.auth_rejection_unauthenticated", extra={"run_id": str(run_id), "reason": reason})
+        from farna.core.guardrails.tool_event_ingest import record_unauthenticated_auth_rejection
+
+        await record_unauthenticated_auth_rejection(run_id=run_id, reason=reason)
+        return
+    from farna.core.guardrails.tool_event_ingest import dispatch_stream_unavailable_alert, record_auth_rejection
+    from farna.db.rls import set_rls_org
+
+    try:
+        async with session.begin():
+            await set_rls_org(session, principal_org_id)
+            record = await record_auth_rejection(session, org_id=principal_org_id, run_id=run_id, reason=reason)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        logger.warning(
+            "tool_event.auth_rejection_record_failed",
+            extra={"run_id": str(run_id), "reason": reason},
+            exc_info=True,
+        )
+        return
+    if record is not None and record.unavailable_transitioned:
+        await dispatch_stream_unavailable_alert(
+            engine=engine,
+            org_id=principal_org_id,
+            run_id=run_id,
+            reason=record.unavailable_reason or reason,
+            rejected_count=record.rejected_count,
+        )
+
+
+def require_run_scoped_tool_event_credential() -> Any:
+    """FastAPI dependency factory — require a run-scoped runner-role API key.
+
+    Resolves the credential through the existing ``mk_`` API-key auth path,
+    enforces the runner permission floor, requires the key to be runner-role
+    and run-scoped (``OrgApiKey.run_id`` set), and binds it to the path run.
+    Only an authenticated principal in the run's own organisation that passes
+    the runner permission floor can have a rejection counted and audited
+    against that run; a permission-floor failure keeps the existing 403
+    permission-denial path. An unauthenticated or different-organisation
+    request is refused with no write into the target run's stream, audit chain
+    or notifications; an unauthenticated attempt records a throttled
+    system-level unattributed pre-auth record that never writes into the target
+    run's organisation.
+    """
+    permission = _RUN_SCOPED_TOOL_EVENT_PERMISSION
+    required = resolve_required(permission)
+
+    async def _check(
+        request: Request,
+        credentials: HTTPAuthorizationCredentials | None = Depends(_bearer_optional),
+        settings: Settings = Depends(get_settings),
+        session: AsyncSession = Depends(get_db_session),
+        engine: AsyncEngine = Depends(_get_engine),
+    ) -> RunScopedToolEventCredential:
+        run_id = _tool_event_run_id(request)
+        if run_id is None:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail="Invalid run_id")
+        principal: TenantPrincipal | None = None
+        try:
+            if credentials is None:
+                raise InvalidToken
+            principal = await get_current_tenant_user_or_api_key(credentials=credentials, settings=settings, request=request)
+        except HTTPException as exc:
+            await _record_tool_event_auth_rejection(
+                session=session,
+                engine=engine,
+                run_id=run_id,
+                reason=_auth_rejection_reason(exc, credentials),
+                principal_org_id=principal.organisation_id if principal is not None else None,
+            )
+            raise
+        await _assert_tenant_permission(session, principal, permission, required, request=request)
+        if not _is_run_scoped_runner_credential(principal):
+            await _record_tool_event_auth_rejection(
+                session=session,
+                engine=engine,
+                run_id=run_id,
+                reason="not_run_scoped_runner_credential",
+                principal_org_id=principal.organisation_id,
+            )
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Run-scoped runner credential required")
+        if principal.api_key_run_id != run_id:
+            await _record_tool_event_auth_rejection(
+                session=session,
+                engine=engine,
+                run_id=run_id,
+                reason="credential_run_mismatch",
+                principal_org_id=principal.organisation_id,
+            )
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Credential is bound to a different run")
+        return RunScopedToolEventCredential(
+            principal=principal,
+            organisation_id=principal.organisation_id,
+            run_id=run_id,
+        )
+
+    return _tagged_dep(Depends(_check), permission=permission, permission_kind="run_scoped", min_role=required)
 
 
 def _deny_non_system_admin(permission: str) -> NoReturn:

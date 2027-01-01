@@ -106,6 +106,12 @@ _MIGRATION_OWNED_CHECKS: dict[str, frozenset[str]] = {
     # FAR-3678 (0412): pipelines require a workspace via a validation-only DB
     # CHECK (expand-only keeps the column nullable; the ORM column is nullable).
     "pipelines": frozenset({"ck_pipelines_workspace_id_required"}),
+    # FAR-3679 (0417): the definition slice requires a workspace via the same
+    # validation-only DB CHECK; the ORM columns stay nullable for expand-only.
+    "external_agents": frozenset({"ck_external_agents_workspace_id_required"}),
+    "mcp_servers": frozenset({"ck_mcp_servers_workspace_id_required"}),
+    "parameter_schemas": frozenset({"ck_parameter_schemas_workspace_id_required"}),
+    "composite_templates": frozenset({"ck_composite_templates_workspace_id_required"}),
     "notification_delivery_log": frozenset({"ck_notification_delivery_attempt_count"}),
     "notification_endpoints": frozenset({"ck_notification_endpoint_dead_letter"}),
     "org_daily_run_counts": frozenset({"ck_daily_run_count_run_count"}),

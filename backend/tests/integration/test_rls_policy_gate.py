@@ -178,7 +178,9 @@ _BOOTSTRAP_GRANT_TABLES: dict[str, str] = {
 # (136 = 133 + 3).
 # Migration 0417_run_trace_refs adds ``run_trace_refs``, org-scoped with RLS (137 = 136 + 1).
 # Migration 0418_guardrail_evasion_measurements adds ``guardrail_evasion_measurements``, org-scoped with RLS (138 = 137 + 1).
-_EXPECTED_TENANT_TABLE_COUNT = 138
+# Migration 0419_tool_event_ingest adds ``run_tool_events`` and ``run_tool_event_streams``,
+# both org-scoped with RLS (140 = 138 + 2).
+_EXPECTED_TENANT_TABLE_COUNT = 140
 
 # The exception list is now only the two deliberate global-asset catalogues.
 _REQUIRED_EXEMPTIONS: dict[str, str] = {

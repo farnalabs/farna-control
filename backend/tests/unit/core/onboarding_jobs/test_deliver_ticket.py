@@ -507,6 +507,19 @@ def test_prompt_input_local_context_and_no_tracker_section() -> None:
     assert 'label="tracker_ticket"' not in prompt
 
 
+def test_pr_marker_docstring_states_provenance_only_contract() -> None:
+    docstring = pr_marker.__doc__
+    assert docstring is not None
+    lowered = docstring.lower()
+    assert "deterministic pull-request body marker" in lowered
+    assert "provenance" in lowered
+    assert "not read" in lowered
+    assert "duplicate detection" in lowered
+    assert "operation records" in lowered
+    assert "source branch" in lowered
+    assert "used to detect duplicates" not in lowered
+
+
 def test_prompt_input_wraps_selected_tracker_and_fetched_ticket_as_untrusted_data() -> None:
     from dataclasses import replace
 

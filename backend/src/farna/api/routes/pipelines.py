@@ -197,7 +197,7 @@ from farna.db.crud.pipeline_snapshot_versioning import (
     tag_snapshot,
 )
 from farna.db.crud.row_lock import set_mutation_row_lock_timeout
-from farna.db.crud.workspace import require_workspace_open
+from farna.db.crud.workspace import require_workspace_id, require_workspace_open
 from farna.db.models.agent import Agent
 from farna.db.models.connector_instance import ConnectorInstance
 from farna.db.models.environment_profile import EnvironmentProfile
@@ -532,6 +532,7 @@ def _reject_graph_validation_issues(issues: list[Any]) -> None:
             "COMPENSATION_TARGET_NOT_FOUND",
             "SANDBOX_MISSING_COMMAND",
             "ONBOARDING_JOB_POLICY_INVALID",
+            "ENDPOINT_PROFILE_CONFIG_INVALID",
         ):
             raise HTTPException(
                 status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -811,16 +812,26 @@ def _validate_pipeline_config_json(value: Any) -> dict[str, Any]:
     The optional ``onboarding_job`` safety contract is parsed here so a
     malformed or over-scoped declaration is refused with 422 rather than
     persisted; the same parser re-runs in GraphValidator at save and run time.
+    The optional ``endpoint_profile`` model-endpoint selection is validated
+    against its closed profile schema and returned normalised, so the stored
+    value is the validated one GraphValidator and run-binding mint will pin.
     """
     if not isinstance(value, dict):
         raise ValueError("config_json must be an object")
     from farna.core.onboarding_jobs import OnboardingJobPolicyError, parse_onboarding_job_policy
+    from farna.endpoint_profiles import ENDPOINT_PROFILE_CONFIG_KEY, EndpointProfileConfigurationError, endpoint_profile_from_config
 
     try:
         parse_onboarding_job_policy(value)
     except OnboardingJobPolicyError as exc:
         raise ValueError(str(exc)) from exc
-    return value
+    normalized = dict(value)
+    if ENDPOINT_PROFILE_CONFIG_KEY in normalized:
+        try:
+            normalized[ENDPOINT_PROFILE_CONFIG_KEY] = endpoint_profile_from_config(normalized[ENDPOINT_PROFILE_CONFIG_KEY])
+        except EndpointProfileConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+    return normalized
 
 
 class PipelineCreate(TeamVisibilityMixin):
@@ -871,7 +882,7 @@ class PipelineCreate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] = Field(default_factory=dict)
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Currently carries the optional onboarding_job safety contract {onboarding_job: {...}}. Validated fail-closed; empty object = no declaration."),
+        description=("Optional pipeline-level configuration declaration. Carries the onboarding_job safety contract {onboarding_job: {...}} and/or an endpoint profile selection {endpoint_profile: {profile, ...}}. Validated fail-closed; empty object = no declaration."),
     )
     default_autonomy_level: str = "manual_approval"
     max_autonomy_level: str | None = Field(
@@ -1020,7 +1031,7 @@ class PipelineUpdate(TeamVisibilityMixin):
     run_context_defaults: dict[str, Any] | None = None
     config_json: dict[str, Any] = Field(
         default_factory=dict,
-        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract is validated fail-closed."),
+        description=("Optional pipeline-level configuration declaration. Set to {} to clear. The optional onboarding_job safety contract and the optional endpoint_profile model-endpoint selection are validated fail-closed."),
     )
     default_autonomy_level: str | None = None
     # FAR-1163: PATCH merges with the EXISTING row for the ceiling >= default
@@ -1746,6 +1757,10 @@ class PipelineGraphNode(StdoutRetentionValidatorMixin, BaseModel):
         ge=60,
         le=604800,
         description="Per-node timeout override (60-604800s). Overrides pipeline node_timeout_seconds.",
+    )
+    input_schema_json: dict[str, Any] | None = Field(
+        default=None,
+        description="Inline JSON Schema defining the node's input shape.",
     )
     output_schema_json: dict[str, Any] | None = Field(
         default=None,
@@ -6269,9 +6284,11 @@ async def save_as_composite_endpoint(
                 org_id=principal.organisation_id,
                 graph={"nodes": sub_graph_nodes, "edges": sub_edges},
             )
+            template_workspace_id = require_workspace_id(pipeline.workspace_id)
             template = await create_composite_template(
                 session,
                 org_id=principal.organisation_id,
+                workspace_id=template_workspace_id,
                 account_id=principal.account_id,
                 name=req.name,
                 description=req.description,

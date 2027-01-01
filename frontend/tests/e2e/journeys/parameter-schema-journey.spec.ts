@@ -66,13 +66,14 @@ test.describe('Real-stack journeys: parameter schema + set', { tag: '@regression
 
       // ...and the schema + parameter really persisted.
       const list = await apiFetch<{
-        items: Array<{ id: string; name: string; parameters: Array<Record<string, unknown>> }>
+        items: Array<{ id: string; name: string; workspace_id?: string | null; parameters: Array<Record<string, unknown>> }>
       }>(apiBase, token, 'GET', '/api/v1/parameter-schemas?page=1&page_size=100')
       expect(list.status).toBe(200)
       const created = list.body?.items.find((s) => s.name === schemaName)
       expect(created, 'created parameter schema must be returned by GET /api/v1/parameter-schemas').toBeTruthy()
       schemaId = created?.id ?? null
       if (!schemaId) throw new Error('[realstack] created parameter schema id could not be resolved')
+      expect(created?.workspace_id, 'created parameter schema must carry the resolved workspace_id').toEqual(expect.any(String))
       expect((created?.parameters ?? []).length).toBe(1)
       expect((created?.parameters ?? [])[0]?.name).toBe(paramName)
 

@@ -487,7 +487,12 @@ def required_code_source_capabilities(provider: CodeSourceProvider, open_pr: boo
 
 
 def pr_marker(key: str) -> str:
-    """Return the deterministic pull-request body marker used to detect duplicates."""
+    """Return the deterministic pull-request body marker.
+
+    The marker is embedded in the pull-request body for provenance only.
+    Duplicate detection does not read it: it uses operation records and an
+    open-pull-request lookup by source branch.
+    """
     return f"<!-- {PR_MARKER_PREFIX}{key} -->"
 
 

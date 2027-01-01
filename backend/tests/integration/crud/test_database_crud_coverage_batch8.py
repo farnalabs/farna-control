@@ -129,9 +129,11 @@ async def test_schema_folder_crud_and_org_ownership_guard(rls_session: AsyncSess
 
 
 async def test_parameter_schema_crud_lifecycle_and_references(rls_session: AsyncSession, test_org: uuid.UUID, test_user: uuid.UUID) -> None:
+    workspace = await ensure_default_workspace(rls_session, org_id=test_org, created_by=test_user)
     schema = await create_parameter_schema(
         rls_session,
         org_id=test_org,
+        workspace_id=workspace.id,
         name="Parameters",
         description="Initial",
         parameters=[{"name": "temperature", "type": "number", "default": 0.5}],
