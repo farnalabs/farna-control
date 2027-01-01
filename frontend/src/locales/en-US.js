@@ -1139,6 +1139,7 @@ export default {
         "guardrails": {
           "enforcement_gap": "Guardrail enforcement gap",
           "kill_switch": "Guardrail kill switch",
+          "tool_event_stream_unavailable": "Tool event stream unavailable",
           "unexpected_skip": "Guardrail unexpected skip"
         },
         "hitl": {
@@ -4195,6 +4196,7 @@ export default {
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
       "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable",
       "autonomy_demoted": "Autonomy Demoted",
       "response_body": "Response Body",
       "admin_view_of_all_webhook_notification_deliveries": "Admin view of all webhook notification deliveries",
@@ -7583,6 +7585,7 @@ export default {
       "pipeline_decay": "Pipeline Degraded",
       "pipeline_decay_recovered": "Pipeline Recovered",
       "audit_chain_lapse": "Audit Chain Continuity Alert",
+      "tool_event_stream_unavailable": "Tool Event Stream Unavailable",
       "autonomy_demoted": "Autonomy Demoted"
     },
     "NotificationBell": {
