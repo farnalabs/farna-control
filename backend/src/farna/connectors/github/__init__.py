@@ -323,6 +323,22 @@ def _normalise_commit_file_path(path: Any, resource: str) -> str:
     return normalized
 
 
+def _commit_file_record(entry: Any) -> dict[str, Any]:
+    if not isinstance(entry, dict):
+        raise ValueError("GitHub commit_files response 'files' entry is not an object")
+    path = _normalise_commit_file_path(entry.get("filename"), "commit_files")
+    previous_raw = entry.get("previous_filename")
+    previous = _normalise_commit_file_path(previous_raw, "commit_files") if previous_raw is not None else None
+    return {
+        "path": path,
+        "status": entry.get("status") if isinstance(entry.get("status"), str) else None,
+        "previous_path": previous,
+        "additions": entry.get("additions") if isinstance(entry.get("additions"), int) else None,
+        "deletions": entry.get("deletions") if isinstance(entry.get("deletions"), int) else None,
+        "changes": entry.get("changes") if isinstance(entry.get("changes"), int) else None,
+    }
+
+
 def _validate_pinned_commit_sha(value: Any, resource: str) -> str:
     if not isinstance(value, str):
         raise ValueError(f"GitHub resource {resource!r} requires a 40-hex commit SHA")
@@ -1665,23 +1681,7 @@ class GitHubConnector(ConnectorBase):
             raw_file_list = raw_files
         else:
             raise ValueError("GitHub commit_files response 'files' is not a list")
-        records: list[dict[str, Any]] = []
-        for entry in raw_file_list:
-            if not isinstance(entry, dict):
-                raise ValueError("GitHub commit_files response 'files' entry is not an object")
-            path = _normalise_commit_file_path(entry.get("filename"), "commit_files")
-            previous_raw = entry.get("previous_filename")
-            previous = _normalise_commit_file_path(previous_raw, "commit_files") if previous_raw is not None else None
-            records.append(
-                {
-                    "path": path,
-                    "status": entry.get("status") if isinstance(entry.get("status"), str) else None,
-                    "previous_path": previous,
-                    "additions": entry.get("additions") if isinstance(entry.get("additions"), int) else None,
-                    "deletions": entry.get("deletions") if isinstance(entry.get("deletions"), int) else None,
-                    "changes": entry.get("changes") if isinstance(entry.get("changes"), int) else None,
-                }
-            )
+        records = [_commit_file_record(entry) for entry in raw_file_list]
         page, next_cursor = bounded_page(records, q.cursor, q.limit)
         truncated = len(raw_file_list) >= _COMMIT_FILES_RESPONSE_CAP
         return self._result(

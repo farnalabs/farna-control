@@ -214,9 +214,6 @@ async def test_compare_files_ignores_base_tip_changes_outside_the_pr(connector: 
     respx.get(f"https://api.github.com/repos/acme/repo/git/commits/{MERGE_BASE_SHA}").mock(
         return_value=httpx.Response(200, json={"tree": {"sha": MERGE_BASE_TREE}}),
     )
-    respx.get(f"https://api.github.com/repos/acme/repo/git/commits/{BASE_SHA}").mock(
-        return_value=httpx.Response(200, json={"tree": {"sha": "9" * 40}}),
-    )
     respx.get(f"https://api.github.com/repos/acme/repo/git/commits/{SHA}").mock(
         return_value=httpx.Response(200, json={"tree": {"sha": HEAD_TREE}}),
     )
@@ -382,7 +379,15 @@ async def test_compare_files_rejects_malformed_tree_entries(
     merge_base_entries: object,
     match: str,
 ) -> None:
-    _mock_compare_trees(merge_base_entries=merge_base_entries, head_entries=[])
+    respx.get(f"https://api.github.com/repos/acme/repo/compare/{BASE_SHA}...{SHA}").mock(
+        return_value=httpx.Response(200, json={"merge_base_commit": {"sha": MERGE_BASE_SHA}}),
+    )
+    respx.get(f"https://api.github.com/repos/acme/repo/git/commits/{MERGE_BASE_SHA}").mock(
+        return_value=httpx.Response(200, json={"tree": {"sha": MERGE_BASE_TREE}}),
+    )
+    respx.get(f"https://api.github.com/repos/acme/repo/git/trees/{MERGE_BASE_TREE}").mock(
+        return_value=httpx.Response(200, json={"tree": merge_base_entries}),
+    )
 
     with pytest.raises(ValueError, match=match):
         await connector.query(

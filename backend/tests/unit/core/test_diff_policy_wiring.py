@@ -525,8 +525,7 @@ async def test_default_resolver_reads_run_input_and_owner_team(monkeypatch: Any)
         trigger_event_run_id=run_id,
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -562,8 +561,7 @@ async def test_default_resolver_manual_run_with_forged_github_payload_never_quer
         trigger_event_run_id=run_id,
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -599,8 +597,7 @@ async def test_default_resolver_webhook_origin_without_violation_keeps_owner_and
         trigger_event_validation_result="rejected",
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -639,8 +636,7 @@ async def test_default_resolver_missing_webhook_anchor_keeps_owner_and_evidence(
     base_row = _webhook_base_row(run_id)
     session = _session_with_row(base_row)
     session.execute.return_value.first = MagicMock(side_effect=[base_row, None])
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -672,8 +668,7 @@ async def test_default_resolver_webhook_anchor_read_failure_keeps_owner_and_evid
     first_result = MagicMock()
     first_result.first = MagicMock(return_value=base_row)
     session.execute = AsyncMock(side_effect=[first_result, RuntimeError("anchor read failed")])
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     caplog.set_level(logging.WARNING, logger="farna.core.pipeline_engine.diff_policy_wiring")
     set_connector_hub(None)
     try:
@@ -707,8 +702,7 @@ async def test_default_resolver_mapped_webhook_input_uses_platform_raw_payload(m
         webhook_raw_payload=_github_payload(),
     )
     session = _session_with_row(row)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))
     set_connector_hub(_FakeHub({cid: connector}))
@@ -785,8 +779,7 @@ async def test_default_resolver_without_run_context_falls_back_to_reported() -> 
 
 async def test_default_resolver_handles_missing_run_row(monkeypatch: Any) -> None:
     session = _session_with_row(None)
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -805,8 +798,7 @@ async def test_default_resolver_handles_missing_run_row(monkeypatch: Any) -> Non
 
 async def test_default_resolver_handles_tuple_row_and_owner_string(monkeypatch: Any) -> None:
     session = _session_with_row(({"note": "no github"}, str(OWNER)))
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -823,8 +815,7 @@ async def test_default_resolver_handles_tuple_row_and_owner_string(monkeypatch: 
 
 async def test_default_resolver_ignores_invalid_owner_team(monkeypatch: Any) -> None:
     session = _session_with_row((None, "not-a-uuid"))
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     set_connector_hub(None)
     try:
         context = await resolve_run_diff_policy_changed_set(
@@ -1166,8 +1157,7 @@ async def test_check_loop_default_resolver_manual_run_persists_reported_evidence
     session.execute = AsyncMock(return_value=execute_result)
     monkeypatch.setattr(check_persist_order, "set_rls_org", AsyncMock())
     monkeypatch.setattr(check_persist_order, "set_rls_execution_context", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_org", AsyncMock())
-    monkeypatch.setattr(diff_policy_wiring, "set_rls_execution_context", AsyncMock())
+    monkeypatch.setattr("farna.db.background.apply_background_grant", AsyncMock())
     caplog.set_level(logging.WARNING)
     cid = uuid.uuid4()
     connector = _FakeConnector(ConnectorResult(records=[{"path": "infra/db.py"}]))

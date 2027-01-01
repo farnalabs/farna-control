@@ -1344,40 +1344,44 @@ def _constraint_identity(op: RecordedOp) -> tuple[str | None, str | None]:
     )
 
 
-def _parse_sql_literal_list(raw: str) -> frozenset[str] | None:
-    index = 0
-    values: set[str] = set()
-    length = len(raw)
-    while True:
-        while index < length and raw[index].isspace():
-            index += 1
-        if index >= length or raw[index] != "'":
-            return None
-        index += 1
-        characters: list[str] = []
-        closed = False
-        while index < length:
-            character = raw[index]
-            if character == "'":
-                if index + 1 < length and raw[index + 1] == "'":
-                    characters.append("'")
-                    index += 2
-                    continue
-                index += 1
-                closed = True
-                break
+def _parse_sql_literal(raw: str, index: int) -> tuple[str, int] | None:
+    if index >= len(raw) or raw[index] != "'":
+        return None
+    index += 1
+    characters: list[str] = []
+    while index < len(raw):
+        character = raw[index]
+        if character != "'":
             characters.append(character)
             index += 1
-        if not closed:
-            return None
-        values.add("".join(characters))
-        while index < length and raw[index].isspace():
-            index += 1
-        if index >= length:
+            continue
+        if index + 1 < len(raw) and raw[index + 1] == "'":
+            characters.append("'")
+            index += 2
+            continue
+        return "".join(characters), index + 1
+    return None
+
+
+def _parse_sql_literal_list(raw: str) -> frozenset[str] | None:
+    values: set[str] = set()
+    parsed = _parse_sql_literal(raw, _skip_sql_whitespace(raw, 0))
+    if parsed is None:
+        return None
+    value, index = parsed
+    values.add(value)
+    while index < len(raw):
+        index = _skip_sql_whitespace(raw, index)
+        if index >= len(raw):
             return frozenset(values)
         if raw[index] != ",":
             return None
-        index += 1
+        parsed = _parse_sql_literal(raw, _skip_sql_whitespace(raw, index + 1))
+        if parsed is None:
+            return None
+        value, index = parsed
+        values.add(value)
+    return frozenset(values)
 
 
 def _parse_in_list_predicate(sql: str | None) -> tuple[str, frozenset[str]] | None:

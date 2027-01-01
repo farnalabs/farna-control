@@ -91,6 +91,7 @@
     "tests/unit/connectors/test_gitea_required_check.py",
     "tests/unit/connectors/test_github.py",
     "tests/unit/connectors/test_github_circuit_breaker.py",
+    "tests/unit/connectors/test_github_commit_files.py",
     "tests/unit/connectors/test_github_create_branch.py",
     "tests/unit/connectors/test_github_errors.py",
     "tests/unit/connectors/test_github_issues.py",

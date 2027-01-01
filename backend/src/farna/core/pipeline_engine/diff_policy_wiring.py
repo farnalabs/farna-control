@@ -16,7 +16,6 @@ from farna.core.check_engine.changed_sets import (
     ResolvedChangedSet,
     resolve_changed_set,
 )
-from farna.db.rls import set_rls_execution_context, set_rls_org
 
 _log = logging.getLogger(__name__)
 
@@ -371,12 +370,11 @@ async def _load_run_context(
 ) -> tuple[Any, UUID | None, bool]:
     if run_id is None or org_id is None or session_factory is None:
         return None, None, False
+    from farna.db.background import background_session
     from farna.db.models.run import Run
 
     try:
-        async with session_factory() as session, session.begin():
-            await set_rls_org(session, org_id)
-            await set_rls_execution_context(session)
+        async with background_session(org_id, session_factory=session_factory) as session:
             run_statement = select(
                 Run.input_payload,
                 Run.owner_team_id,
