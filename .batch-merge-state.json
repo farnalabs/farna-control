@@ -1,12 +1,20 @@
 {
   "attempt": 0,
   "base_sha": "a3e74bce26d11a5d1e3351dc5cb41183ee4016ad",
-  "batch_head_sha": "a3e74bce26d11a5d1e3351dc5cb41183ee4016ad",
+  "batch_head_sha": "bd471b3ef2ecbe4bf560a10a2bd0f62b813ff87a",
   "batch_id": "1798799434-050e9939",
   "branch": "batch/1798799434-050e9939",
-  "checkpointed_at": "2027-01-01T10:30:47Z",
+  "checkpointed_at": "2027-01-01T10:30:52Z",
   "compose_checkpointed": true,
-  "compose_checkpoints": [],
+  "compose_checkpoints": [
+    {
+      "checkpointed_at": "2027-01-01T10:30:52Z",
+      "head_sha": "bd471b3ef2ecbe4bf560a10a2bd0f62b813ff87a",
+      "included_count": 1,
+      "pending_count": 0,
+      "pr_number": 5064
+    }
+  ],
   "created_at": "2027-01-01T10:30:34Z",
   "dispatched_at": null,
   "excluded": [
@@ -149,12 +157,7 @@
       "title": "fix(FAR-3795): harden tool-event ingest (settings window, dedicated permission, rate limit, durable 401 audit, recoverable stream)"
     }
   ],
-  "included": [],
-  "options": {
-    "batch_size": 1,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+  "included": [
     {
       "head_ref": "deliver/far-3804-observability-ui",
       "head_sha": "5e1b60b01ca7fa6b87e14d05fab2d6b1ce528a1a",
@@ -168,8 +171,13 @@
       "title": "feat(FAR-3804): add agent trace settings UI"
     }
   ],
+  "options": {
+    "batch_size": 1,
+    "max_batch_size": 8
+  },
+  "pending_prs": [],
   "phase": "composing",
   "run_id": null,
-  "updated_at": "2027-01-01T10:30:47Z",
+  "updated_at": "2027-01-01T10:30:52Z",
   "version": 1
 }
