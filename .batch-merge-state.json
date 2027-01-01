@@ -1,7 +1,7 @@
 {
   "attempt": 0,
   "base_sha": "2d8614dc6e34ad46461759ba0abafd36117d91cd",
-  "batch_head_sha": "9c2b36f029b822b10c1027e3c2f64fca94fabc91",
+  "batch_head_sha": "6d5d84eba9b2475e70e405aa51d3357a024a6e85",
   "batch_id": "1798813594-7c87575f",
   "branch": "batch/1798813594-7c87575f",
   "checkpointed_at": "2027-01-01T14:26:56Z",
@@ -188,13 +188,7 @@
       ],
       "number": 5074,
       "title": "feat(FAR-3803): confirm trace refs via Langfuse read-back and sweep"
-    }
-  ],
-  "options": {
-    "batch_size": 7,
-    "max_batch_size": 8
-  },
-  "pending_prs": [
+    },
     {
       "head_ref": "deliver/far-3807-langfuse-plugin",
       "head_sha": "4bd783bd42346df2654eff469d035a5cc0bb45ad",
@@ -208,7 +202,13 @@
       ],
       "number": 5075,
       "title": "feat(FAR-3807): preinstall Langfuse OpenCode trace plugin in runner image"
-    },
+    }
+  ],
+  "options": {
+    "batch_size": 7,
+    "max_batch_size": 8
+  },
+  "pending_prs": [
     {
       "head_ref": "fix/far-3825-conflict-scope-v2",
       "head_sha": "a205288a94fa64561c65517ad172dfdec8c4cf5e",
@@ -225,6 +225,6 @@
   ],
   "phase": "conflict_pending",
   "run_id": null,
-  "updated_at": "2027-01-01T14:33:26Z",
+  "updated_at": "2027-01-01T14:37:44Z",
   "version": 1
 }
