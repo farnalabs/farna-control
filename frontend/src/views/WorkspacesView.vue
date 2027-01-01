@@ -332,14 +332,14 @@ async function loadTeamContext(): Promise<void> {
     api.GET('/api/v1/teams', { params: { query: { page: 1, page_size: 100 } } }),
     api.GET('/api/v1/teams/my'),
   ])
-  if (teamsResult.status === 'fulfilled' && teamsResult.value.data) {
+  if (teamsResult.status === 'fulfilled' && !teamsResult.value.error && teamsResult.value.data) {
     const names: Record<string, string> = {}
     for (const team of teamsResult.value.data.items ?? []) names[team.id] = team.name
     teamNames.value = names
   } else {
     teamLookupFailed.value = true
   }
-  if (mineResult.status === 'fulfilled' && Array.isArray(mineResult.value.data)) {
+  if (mineResult.status === 'fulfilled' && !mineResult.value.error && Array.isArray(mineResult.value.data)) {
     const memberships = mineResult.value.data as TeamMembership[]
     myTeamIds.value = new Set(memberships.map((membership) => membership.team_id))
     membershipKnown.value = true

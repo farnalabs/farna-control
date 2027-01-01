@@ -126,12 +126,15 @@ async function submit(): Promise<void> {
       description: descriptionValue,
       ...(visibilityChanged ? { visibility: visibility.value } : {}),
     }
-    const result = props.workspace
-      ? await api.PATCH('/api/v1/workspaces/{workspace_id}', {
+    let result
+    if (props.workspace) {
+      result = await api.PATCH('/api/v1/workspaces/{workspace_id}', {
         params: { path: { workspace_id: props.workspace.id } },
         body,
       })
-      : await api.POST('/api/v1/workspaces', { body: { ...body, visibility: visibility.value } })
+    } else {
+      result = await api.POST('/api/v1/workspaces', { body: { ...body, visibility: visibility.value } })
+    }
     if (result.error) {
       error.value = formatApiError(result.error)
       return
