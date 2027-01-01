@@ -727,7 +727,7 @@ describe('WorkspacesView', () => {
     server.workspaces = [makeWorkspace()]
     server.counts = { 'ws-1': 2 }
     server.deleteError = {
-      type: 'urn:problem:modulo:conflict',
+      type: 'urn:problem:conflict',
       title: 'Conflict',
       status: 409,
       detail: 'Workspace cannot be deleted while 2 pipeline(s) reference it',
@@ -776,7 +776,7 @@ describe('WorkspacesView', () => {
     server.workspaces = [makeWorkspace()]
     server.counts = { 'ws-1': 0 }
     server.deleteError = {
-      type: 'urn:problem:modulo:forbidden',
+      type: 'urn:problem:forbidden',
       title: 'Forbidden',
       status: 403,
       detail: 'Only organisation admins can delete workspaces',
