@@ -11,6 +11,7 @@ from farna.db.rls import (
     _inject_from_mapper_classes,
     _inject_tenant_filter,
     _operation_label,
+    clear_rls_org,
     set_rls_org,
     set_rls_user_context,
 )
@@ -102,6 +103,28 @@ class TestSetRlsOrgMultiBackend:
         session = _make_session(dialect="postgresql")
         await set_rls_org(session, _ORG_ID)
         session.execute.assert_awaited_once()
+
+    async def test_clear_postgres_calls_set_config_with_empty_scope(self) -> None:
+        session = _make_session(dialect="postgresql", org_id=_ORG_ID)
+        await clear_rls_org(session)
+        session.execute.assert_awaited_once()
+        assert session.info[_TENANT_KEY] == _ORG_ID
+        statement, params = session.execute.await_args.args
+        call_text = str(statement.compile())
+        assert "set_config" in call_text
+        assert "app.organisation_id" in call_text
+        assert params == {"oid": ""}
+
+    async def test_clear_generic_removes_session_scope(self) -> None:
+        session = _make_session(dialect="sqlite", org_id=_ORG_ID)
+        await clear_rls_org(session)
+        session.execute.assert_not_called()
+        assert _TENANT_KEY not in session.info
+
+    async def test_clear_requires_active_transaction(self) -> None:
+        session = _make_session(in_tx=False, org_id=_ORG_ID)
+        with pytest.raises(RuntimeError, match="requires an active transaction"):
+            await clear_rls_org(session)
 
 
 class TestInjectTenantFilter:
