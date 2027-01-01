@@ -21,6 +21,7 @@ from farna.db.rls import (
     _set_config_statement,
     _target_is_connection,
     clear_rls_bootstrap_context,
+    clear_rls_org,
     read_rls_org,
     register_rls_reset_hook,
     set_rls_bootstrap_context,
@@ -156,6 +157,38 @@ class TestSetRlsOrgOnConnection:
     )
     def test_connection_shape_is_detected(self, target: Any, expected: bool) -> None:
         assert _target_is_connection(target) is expected
+
+
+class TestClearRlsOrg:
+    async def test_postgres_session_clears_the_guc(self) -> None:
+        session = _make_session(dialect="postgresql")
+
+        await clear_rls_org(session)
+
+        session.execute.assert_awaited_once()
+        call_args = session.execute.await_args
+        assert call_args is not None
+        assert str(call_args[0][0]) == "SELECT set_config('app.organisation_id', :oid, true)"
+        assert call_args[0][1]["oid"] == ""
+
+    async def test_generic_session_drops_the_tenant_key(self) -> None:
+        session = _make_session(dialect="sqlite")
+        session.info = {"org_id": _ORG_ID}
+
+        await clear_rls_org(session)
+
+        assert "org_id" not in session.info
+        session.execute.assert_not_called()
+
+    async def test_connection_clears_the_guc(self) -> None:
+        conn = _RecordingConnection()
+
+        await clear_rls_org(conn)
+
+        assert len(conn.calls) == 1
+        stmt, params = conn.calls[0]
+        assert str(stmt) == "SELECT set_config('app.organisation_id', :oid, true)"
+        assert params == {"oid": ""}
 
 
 class TestSetRlsUserContext:

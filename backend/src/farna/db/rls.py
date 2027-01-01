@@ -323,6 +323,25 @@ async def set_rls_org(session: AsyncSession | AsyncConnection, org_id: uuid.UUID
         session.info[_TENANT_KEY] = org_id
 
 
+async def clear_rls_org(session: AsyncSession | AsyncConnection) -> None:
+    """Remove the org scope bound to *session* within the current transaction.
+
+    The inverse of :func:`set_rls_org` when the previous context was unbound:
+    Postgres clears the ``app.organisation_id`` GUC and the generic backend
+    drops the tenant key from ``session.info``.
+    """
+    if _target_is_connection(session):
+        await _set_org_scope(session, "")
+        return
+
+    dialect = await _ensure_active_transaction(session)
+
+    if dialect == "postgresql":
+        await _set_org_scope(session, "")
+    else:
+        session.info.pop(_TENANT_KEY, None)
+
+
 def _record_context_marker(session: AsyncSession, key: str, value: object) -> None:
     """Record an in-process RLS-context marker on ``session.info``, best-effort.
 

@@ -52,9 +52,12 @@ from farna.db.models.base import Base
 from farna.db.models.invitation import Invitation
 from farna.db.models.org_membership import OrgMembership
 from farna.db.models.organisation import Organisation
+from farna.db.models.scim_oauth_client import ScimOAuthClient
+from farna.db.models.system_config import SystemConfig
 from farna.db.models.team import Team
 from farna.db.models.team_membership import TeamMembership
 from farna.db.models.token_family import TokenFamily
+from farna.db.rls import read_rls_org, set_rls_org
 from farna.settings import get_settings
 from tests.unit.scim.helpers import AUTH_HEADERS, ORG_ID, make_settings
 
@@ -81,6 +84,8 @@ _TABLES = [
     Invitation.__table__,
     OrgApiKey.__table__,
     TokenFamily.__table__,
+    ScimOAuthClient.__table__,
+    SystemConfig.__table__,
 ]
 
 
@@ -149,6 +154,23 @@ class _Database:
 
     def team(self) -> Team:
         return self.scalar(select(Team).where(Team.id == _TEAM_ID))
+
+    def add_oauth_client(self, *, org_id: uuid.UUID = ORG_ID, minter_id: uuid.UUID = _ADMIN_ID, revoked: bool = False) -> None:
+        """Add a SCIM OAuth client, optionally revoked or for another org."""
+
+        async def _add(session: AsyncSession) -> None:
+            session.add(
+                ScimOAuthClient(
+                    organisation_id=org_id,
+                    client_id=f"scim_{uuid.uuid4().hex[:24]}",
+                    client_secret_hash="0" * 64,
+                    name="Entra",
+                    account_id=minter_id,
+                    revoked_at=datetime.now(UTC) if revoked else None,
+                )
+            )
+
+        self.run(_add)
 
 
 @pytest.fixture
@@ -280,6 +302,73 @@ def test_the_lock_lifts_when_scim_is_not_operating(
     assert response.status_code == 200, response.text
     assert database.member().deactivated_at is None
     assert database.member().scim_managed is True
+
+
+def test_an_oauth_client_enforces_scim_without_a_static_token(client: TestClient, database: _Database, config: dict[str, Any]) -> None:
+    database.manage()
+    database.deactivate_member()
+    database.execute(update(Account).where(Account.id == _ADMIN_ID).values(is_system_admin=True))
+    database.add_oauth_client()
+    config["settings"] = _settings(scim_token="")
+
+    listed = client.get("/api/v1/admin/users", params={"include_deactivated": True})
+    response = client.post(f"{_USER_URL}/reactivate")
+
+    assert [item["scim_managed"] for item in listed.json()["items"]] == [False, True]
+    _refused(response, SCIM_MANAGED_USER_DETAIL)
+    assert database.member().deactivated_at is not None
+
+
+@pytest.mark.parametrize(
+    ("client_options", "expected"),
+    [
+        ({}, True),
+        ({"revoked": True}, False),
+        ({"minter_id": _MEMBER_ID}, False),
+        ({"org_id": _OTHER_ORG_ID}, False),
+    ],
+    ids=["live", "revoked", "minter-without-authority", "another-org"],
+)
+def test_only_a_live_oauth_client_for_the_target_org_operates_scim(
+    database: _Database,
+    client_options: dict[str, Any],
+    expected: bool,
+) -> None:
+    database.execute(update(Account).where(Account.id == _ADMIN_ID).values(is_system_admin=True))
+    database.add_oauth_client(**client_options)
+
+    with patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())):
+        enforced = database.run(lambda session: scim_enforced_for_org(session, _settings(scim_token=""), ORG_ID))
+
+    assert enforced is expected
+
+
+def test_enforcement_restores_the_previous_rls_context(database: _Database) -> None:
+    database.execute(update(Account).where(Account.id == _ADMIN_ID).values(is_system_admin=True))
+    database.add_oauth_client()
+
+    async def _call(session: AsyncSession) -> uuid.UUID | None:
+        await set_rls_org(session, _OTHER_ORG_ID)
+        assert await scim_enforced_for_org(session, _settings(scim_token=""), ORG_ID) is True
+        return await read_rls_org(session)
+
+    with patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())):
+        restored = database.run(_call)
+
+    assert restored == _OTHER_ORG_ID
+
+
+def test_enforcement_clears_the_rls_context_when_it_was_unbound(database: _Database) -> None:
+    database.execute(update(Account).where(Account.id == _ADMIN_ID).values(is_system_admin=True))
+    database.add_oauth_client()
+
+    async def _call(session: AsyncSession) -> None:
+        assert await scim_enforced_for_org(session, _settings(scim_token=""), ORG_ID) is True
+        assert await read_rls_org(session) is None
+        assert "org_id" not in session.info
+
+    with patch("farna.core.scim_managed.resolve_plan_context", new=AsyncMock(return_value=_team_plan())):
+        database.run(_call)
 
 
 def test_a_system_admin_is_never_locked(client: TestClient, database: _Database) -> None:
