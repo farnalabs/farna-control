@@ -22909,6 +22909,13 @@ export interface components {
              */
             timeout_seconds?: number | null;
             /**
+             * Input Schema Json
+             * @description Inline JSON Schema defining the node's input shape.
+             */
+            input_schema_json?: {
+                [key: string]: unknown;
+            } | null;
+            /**
              * Output Schema Json
              * @description Inline JSON Schema defining the node's output shape.
              */
