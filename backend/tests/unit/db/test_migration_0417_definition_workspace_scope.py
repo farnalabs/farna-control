@@ -149,7 +149,7 @@ def test_assert_migration_privileges_accepts_direct_owner() -> None:
     table_count = len((*module._WORKSPACE_TABLES, "workspaces"))
     bind = _PrivBind(results=[[("admin", False)], *([("admin",)] for _ in range(table_count))])
     module._assert_migration_privileges(bind)
-    assert bind._results == []
+    assert not bind._results
 
 
 def test_assert_migration_privileges_rejects_missing_and_other_owners() -> None:
